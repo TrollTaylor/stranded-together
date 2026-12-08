@@ -80,8 +80,9 @@ void DerivePskBytes(const char (&secret)[kSecretChars], std::uint8_t (&out)[kSha
 // True for an upper-case character of kCrockford.
 bool IsCanonicalSecretChar(char c) noexcept;
 
-// link-secret.txt: exactly 20 canonical characters followed by "\n" or
-// "\r\n" (21 or 22 bytes, ASCII). `missing` is the caller's (no file).
+// The 20 canonical characters on their own (session.ini's `secret=`, as the launcher writes it),
+// or followed by "\n" or "\r\n" (link-secret.txt: 21 or 22 bytes, ASCII).
+// `missing` is the caller's (no file).
 enum class SecretStatus : std::uint8_t { ok, missing, bad_length, bad_char };
 const char* SecretStatusName(SecretStatus status) noexcept;
 SecretStatus ParseSecretText(const char* text, std::size_t size, char (&out)[kSecretChars]) noexcept;

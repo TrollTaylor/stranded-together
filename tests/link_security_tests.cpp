@@ -426,12 +426,33 @@ void TestInviteRules() {
     CHECK(wrong.status != stcoop::steam_code::JoinStatus::ok);
 }
 
+// session.ini writes the bare 20-character secret (the launcher's `secret=` value); link-secret.txt
+// carries the same characters followed by a newline. Both forms must parse.
+void TestSecretText() {
+    char out[lk::kSecretChars];
+    const char* bare = "YTSJ1FZNZSHX3SEQ0CV0";
+    CHECK(lk::ParseSecretText(bare, std::strlen(bare), out) == lk::SecretStatus::ok);
+    CHECK(std::memcmp(out, bare, lk::kSecretChars) == 0);
+    const char with_lf[] = "YTSJ1FZNZSHX3SEQ0CV0\n";
+    CHECK(lk::ParseSecretText(with_lf, sizeof(with_lf) - 1, out) == lk::SecretStatus::ok);
+    const char with_crlf[] = "YTSJ1FZNZSHX3SEQ0CV0\r\n";
+    CHECK(lk::ParseSecretText(with_crlf, sizeof(with_crlf) - 1, out) == lk::SecretStatus::ok);
+    CHECK(lk::ParseSecretText(bare, lk::kSecretChars - 1, out) == lk::SecretStatus::bad_length);
+    CHECK(lk::ParseSecretText(bare, lk::kSecretChars + 3, out) == lk::SecretStatus::bad_length);
+    const char bad_crockford[] = "YTSJ1FZNZSHX3SEQ0CVI";  // I is not a Crockford character
+    CHECK(lk::ParseSecretText(bad_crockford, sizeof(bad_crockford) - 1, out) == lk::SecretStatus::bad_char);
+    const char bad_tail[] = "YTSJ1FZNZSHX3SEQ0CV0X";      // 21 bytes but not a newline
+    CHECK(lk::ParseSecretText(bad_tail, sizeof(bad_tail) - 1, out) == lk::SecretStatus::bad_char);
+    CHECK(lk::ParseSecretText(nullptr, lk::kSecretChars, out) == lk::SecretStatus::bad_length);
+}
+
 }  // namespace
 
 int main() {
     TestGcmVectors();
     TestChannelSeal();
     TestSealKeySchedule();
+    TestSecretText();
     TestPinning();
     TestRedaction();
     TestInviteRules();

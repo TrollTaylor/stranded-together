@@ -235,12 +235,16 @@ const char* SecretStatusName(SecretStatus status) noexcept {
 }
 
 SecretStatus ParseSecretText(const char* text, std::size_t size, char (&out)[kSecretChars]) noexcept {
-    if (!text || (size != kSecretChars + 1 && size != kSecretChars + 2)) return SecretStatus::bad_length;
+    // Both the bare 20 characters (session.ini's `secret=` value, as the launcher writes it) and the
+    // same followed by "\n" or "\r\n" (link-secret.txt: 21 or 22 bytes) are accepted.
+    if (!text || (size != kSecretChars && size != kSecretChars + 1 && size != kSecretChars + 2)) return SecretStatus::bad_length;
     for (std::size_t i = 0; i < kSecretChars; ++i)
         if (!IsCanonicalSecretChar(text[i])) return SecretStatus::bad_char;
-    const bool lf = size == kSecretChars + 1 && text[kSecretChars] == '\n';
-    const bool crlf = size == kSecretChars + 2 && text[kSecretChars] == '\r' && text[kSecretChars + 1] == '\n';
-    if (!lf && !crlf) return SecretStatus::bad_char;
+    if (size != kSecretChars) {
+        const bool lf = size == kSecretChars + 1 && text[kSecretChars] == '\n';
+        const bool crlf = size == kSecretChars + 2 && text[kSecretChars] == '\r' && text[kSecretChars + 1] == '\n';
+        if (!lf && !crlf) return SecretStatus::bad_char;
+    }
     std::memcpy(out, text, kSecretChars);
     return SecretStatus::ok;
 }
