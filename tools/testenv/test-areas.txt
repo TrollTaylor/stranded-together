@@ -241,6 +241,8 @@ native/mod/sub_rules.hpp               subtitles
 native/mod/notice_rules.hpp            native-ui host-save
 native/mod/cut_follow.*                cut-follow cutscene
 native/mod/cut_diff.*                  cut-follow story-follow
+# GitHub issue #2 r5: the story fact mirror (cut_mirror; gates two-games-cutscene-mirror, two-games-cutscene-mirror-missed)
+native/mod/cut_mirror*                 cut-follow cutscene story-follow
 # GitHub issue #2 extra D1: the private room together (cut_room_together; gates room-together-wakeup, two-games-room-together)
 native/mod/room_together*              private-room cut-follow
 # GitHub issue #2 extra D3: flashback movies together (cut_movie_follow; gates flashback-lab, two-games-flashback-follow)
