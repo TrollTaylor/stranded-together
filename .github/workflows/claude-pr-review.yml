@@ -12,6 +12,7 @@ permissions:
   id-token: write
 
 env:
+  ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
   ANTHROPIC_FEDERATION_RULE_ID: fdrl_019pM7VzhAXyz8jrKpTLzrCa
   ANTHROPIC_ORGANIZATION_ID: e659a4c5-0677-4625-9782-11c3f926bae7
   ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01Br9muadB6wv9Ez7PGKEQ3N
@@ -43,6 +44,6 @@ jobs:
           or merge. If the diff was truncated, say so.
           SYS
           { printf 'Title: %s\n\nDescription:\n%s\n\nDiff:\n' "$PR_TITLE" "$PR_BODY"; gh pr diff "$PR" | head -c 150000; } > "$RUNNER_TEMP/user.txt"
-          reply=$(.github/scripts/claude-call.sh "$RUNNER_TEMP/sys.txt" "$RUNNER_TEMP/user.txt")
+          reply=$(bash .github/scripts/claude-call.sh "$RUNNER_TEMP/sys.txt" "$RUNNER_TEMP/user.txt")
           printf '%s\n\n<sub>Automated review by Claude; a maintainer decides whether to merge.</sub>\n' "$reply" > "$RUNNER_TEMP/out.md"
           gh pr comment "$PR" --body-file "$RUNNER_TEMP/out.md"
