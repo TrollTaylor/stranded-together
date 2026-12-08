@@ -18,6 +18,6 @@ fi
 
 jq -n --rawfile sys "$sys_file" --rawfile usr "$user_file" --arg model "${CLAUDE_MODEL:-claude-sonnet-5-5}" \
     '{model:$model,max_tokens:1500,system:$sys,messages:[{role:"user",content:$usr}]}' \
-  | curl -sS https://api.anthropic.com/v1/messages -H "authorization: Bearer $access" \
+  | curl -sS https://api.anthropic.com/v1/messages "${auth[@]}" \
       -H "anthropic-version: 2023-06-01" -H "content-type: application/json" --data @- \
   | jq -er 'if .type=="error" then error(tojson) else .content[0].text end'
