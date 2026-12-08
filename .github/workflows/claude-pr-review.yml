@@ -33,4 +33,4 @@ jobs:
             concrete problems with file:line, and anything missing (tests, docs). Be concise.
             Never approve, request changes formally, merge or push.
           claude_args: >-
-            --allowedTools "Read,Grep,Glob,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*)"
+            --model claude-sonnet-5-5 --allowedTools "Read,Grep,Glob,Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*)"
