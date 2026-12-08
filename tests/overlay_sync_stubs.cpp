@@ -461,6 +461,12 @@ bool HitTest(const double (&)[3], char* msg, std::size_t cap) noexcept { return 
 bool HitSend(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss hit send (stub)"), true; }
 bool Status(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss share (stub)"), true; }
 }  // namespace st::bossshare
+namespace st::roomtogether {  // GitHub issue #2 extra D1: dev_room
+bool DevCommand(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "room together (stub)"), true; }
+}  // namespace st::roomtogether
+namespace st::moviefollow {  // GitHub issue #2 extra D3: dev_flashback
+bool DevCommand(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "flashback follow (stub)"), true; }
+}  // namespace st::moviefollow
 namespace st::bpuppet {
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss puppet (stub)"), true; }
 }  // namespace st::bpuppet

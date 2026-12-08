@@ -1,0 +1,102 @@
+# GitHub issue #2 r5 stage 2, hidden run 1 (docs/coop-session.md "The activation gate and the put-back"): the host's cut of a
+# row whose Scene is NOT activated in the guest's world is held there, with no teleport. Story point 13, both at the spawn.
+# The host goes to row 40 cs50_s01010's scene (story_cut 5 40), sets its gate fact #38 ldfp_00060_Cs02S01300_end (sandbox
+# tier; stage 1 run 20261208-001502: his three copies of its Scene activate within 0.1 s, its network spawns in its wait loop)
+# and plays it by its play fact (story_cut 1 40: his row 40 does not begin by itself, stage 1): his CUTPLAN. The guest stays at
+# the spawn ~2.3 km away; her fact #38 is 0, so every copy of row 40's Scene is inactive in her world: before stage 2 her follow
+# teleported her to his place (the network absent, the scene known; mission 75 not in progress here gave a hold only by luck of
+# the mission rule) and left her there 15 s. With cut_active_gate=1 she is held at once: "its Scene's condition is false here
+# (activated 0)", no teleport, no put-back (nothing moved her); her presence banner holds her as before. Read only on her side.
+# Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-follow-inactive -SeedSaves story-pack -GuestSeed profile-only -Id i2-s2-inactive
+# covers: cut-follow cutscene story host-save
+role host
+graphics low
+timeout 420
+launcherini local-test
+ini cut_active_gate=1
+ini cut_follow_back=1
+ini cut_force=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_pull=1 .* cut_rows=3 .*cut_active_gate=1 cut_follow_back=1
+@guest waitlog 5 \[config\] cut_pull=1 .* cut_rows=3 .*cut_active_gate=1 cut_follow_back=1
+waitlog 5 \[scene\] cut activation gate on \(cut_active_gate=1
+@guest waitlog 5 \[scene\] cut activation gate on \(cut_active_gate=1
+@guest waitlog 5 \[scene\] cut follow put-back on \(cut_follow_back=1
+waitlog 5 \[scene\] cut follow on \(host: the DSNotifyStartSequence / network Start detours in
+@guest waitlog 5 \[scene\] cut follow on \(guest: the host's CUTPLAN starts the same network here\)
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*scene fields on.*conditions on
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*scene fields on.*conditions on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+action log_positions
+@guest action log_positions
+# ---- the guest's probe of row 40 (read only): every copy inactive in her world
+@guest action story_cut 6 40
+@guest waitlog 10 \[story\] cut probe row 40 cs50_s01010: 
+# ---- the host: to row 40's scene, its gate fact set (sandbox tier), its network spawns in its wait loop
+log HOST: STORY_CUT 5 40, STORY_FACT 1 33 1
+action story_cut 5 40
+waitlog 5 \[story\] cut go cs50_s01010 \(row 40\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+action story_fact 1 38 1
+waitlog 10 \[story\] story fact #38 ldfp_00060_Cs02S01300_end \(bool, F demo flag\) set: [01] -> 1 \(read back 1\)
+wait 5000
+action story_cut 4 40
+waitlog 5 \[story\] cut row 40: cs50_s01010, .*network 50d50257-d012-1449-bdef-ba2cd9b09ed1: [1-9][0-9]* of the
+screenshot 01-host-row40
+@guest screenshot 01-guest-spawn
+# ---- the host plays it (its play fact, reported to the cut follow): CUTPLAN
+log HOST: STORY_CUT 1 40 (THE PLAY FACT)
+action story_cut 1 40
+waitlog 5 \[story\] cut play cs50_s01010 \(row 40\): the play fact ldfn_00075_play_sqCs50S01010 \(Global, persistent 0, default 0\) set: 0 -> 1
+waitlog 15 \[scene\] cut follow: host started network 50d50257-d012-1449-bdef-ba2cd9b09ed1 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: the host plays network 50d50257-d012-1449-bdef-ba2cd9b09ed1 \(play fact
+@guest waitlog 10 \[scene\] cut follow: held: its Scene's condition is false here \(activated 0
+@guest waitlog 20 \[scene\] host cutscene kind [1-3] \(guid [0-9a-f-]+\): guest held
+@guest action log_positions
+wait 3000
+screenshot 02-host-playing
+@guest screenshot 02-guest-held
+# ---- the host skips his cut
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 60 \[story\] cut play cs50_s01010 \(row 40\): network started yes, ran yes
+wait 3000
+@guest action log_positions
+@guest action story_cut 6 40
+@guest waitlog 10 \[story\] cut probe row 40 cs50_s01010: 
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+action story_cut 3
+wait 5000
+@both action scene 1 0
+@guest nolog \[scene\] cut follow: teleported
+@guest nolog \[scene\] cut follow: this game starts the same network
+@guest nolog \[scene\] cut follow: put back at
+@guest nolog \[scene\] cut follow: put-back armed
+@guest nolog \[scene\] cut pull: .*teleported to its trigger place
+nolog \[story\] jump byte check FAILED
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

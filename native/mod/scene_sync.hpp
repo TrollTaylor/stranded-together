@@ -18,6 +18,7 @@
 
 #include "config.hpp"
 #include "game_api.hpp"
+#include "movie_follow_rules.hpp"
 #include "scene_rules.hpp"
 
 namespace st::scene {
@@ -247,6 +248,21 @@ bool SendCutPlan(const scenerules::CutPlanMsg& m, const char** why) noexcept;
 // taking them, the link, the encoder).
 bool SendCutAsk(const scenerules::CutAskMsg& m, const char** why) noexcept;
 bool SendCutAns(const scenerules::CutAnsMsg& m, const char** why) noexcept;
+// GitHub issue #2 r5 stage 3 (cut_follow.cpp, game thread; docs/coop-session.md "Containment and resync"): the host's CAPS3 say
+// kCap3Resync (he takes RESYNC); the guest's RESYNC (false and why: not sent); the stuck-copy escape's local skip of this game's
+// cutscene (the host-skip relay's own: the pause opened, OnSkip; nullptr: started, else why not), logged "stuck-copy escape: ...".
+bool PeerTakesResync() noexcept;
+bool SendResync(const scenerules::ResyncMsg& m, const char** why) noexcept;
+const char* LocalSkip(double now_ms) noexcept;
+// GitHub issue #2 r5 stage 4 (game thread; cut_mirror.cpp): the partner's CAPS3 say kCap3FactMirror on this link session, and
+// FACTS (the host's) / FACTREQ (the guest's) to it. false: not sent (`why`).
+bool PeerTakesFacts() noexcept;
+bool SendFacts(const scenerules::FactsMsg& m, const char** why) noexcept;
+bool SendFactReq(std::uint32_t crc, const char** why) noexcept;
+// GitHub issue #2 extra D3 (game thread; movie_follow.cpp): the guest's CAPS3 say kCap3MovieFollow on this link session, and the
+// host's MOVIE to her. false: not sent (`why`).
+bool PeerTakesMovie() noexcept;
+bool SendMovie(const moviefollow::MovieMsg& m, const char** why) noexcept;
 // Debug action "scene" (debug_actions.cpp; game thread): 0 the state once; 1 <1|0> the probe; hidden runs or dev_tools:
 // 2 [mode] open the cutscene pause (DemoPause, mode default 3), 3 close it (OnContinue), 4 skip (OnSkip, while it is open);
 // 5 / 6 pause / resume (Stage C); 7 the linear section state once (Stage E, any mode).

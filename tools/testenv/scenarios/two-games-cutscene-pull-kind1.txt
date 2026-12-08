@@ -1,0 +1,96 @@
+# GitHub issue #2 stage 3, hidden run H2 (docs/coop-session.md "The pull", the kind 1 pull): a story demo with no in-game
+# lead-in begins on the guest first, by her own walk-in trigger, and the host is pulled to it by its runtime root. cut_rows=0
+# (both): no demo row is planned or held, so her trigger is not held and nothing but the pull links the two. The row is H1's,
+# cs02_s00850 (row 16, mission 60, story point 13; run 20261207-201510: kind 1 with no kind 2 first). Her dev_goto from the spawn
+# to its walk-in place begins it once the scene has streamed in (she stands there 1.4 s before the begin, so her pose before the
+# begin is the place; the host stays at the spawn, 942 m away: a far pull). Must show: her kind 1 begin, the host's pull with its root
+# sqCs02S00850 (story, walk-in, mission 60 in progress, not played here), his own trigger firing his own copy, linked within
+# 5 s on both games (the same root), and his skip reaching her. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-pull-kind1 -SeedSaves story-pack -GuestSeed profile-only -Id i2-h2
+# covers: cut-follow cutscene story host-save
+role host
+graphics low
+timeout 480
+launcherini local-test
+ini cut_rows=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_relay=1 cut_relay_wait_s=120
+@guest waitlog 5 \[config\] cut_relay=1 cut_relay_wait_s=120
+waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=0 cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15 cut_rows=0 cut_pull_kind1=1 cut_pull_root_ms=3000
+@guest waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=0 cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15 cut_rows=0 cut_pull_kind1=1 cut_pull_root_ms=3000
+waitlog 5 \[scene\] cut follow on \(host: .*cut relay on
+waitlog 5 \[scene\] cut pull on \(host:
+@guest waitlog 5 \[scene\] cut pull on \(guest:
+waitlog 5 \[scene\] cut pull for a cutscene with no in-game lead-in on \(cut_pull_kind1=1
+@guest waitlog 5 \[scene\] cut pull for a cutscene with no in-game lead-in on \(cut_pull_kind1=1
+@guest waitlog 5 \[scene\] cut relay on \(guest: the FactDatabase bool set detour in
+waitlog 5 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\), movie (on|OFF), scene on, scene fields on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner caps \(caps2 0x[89A-F][0-9A-F]{7}\)
+waitlog 60 \[scene\] partner caps \(caps2 0x[89A-F][0-9A-F]{7}\)
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+# ---- 1. both at the spawn (305.9 1158.1), 942 m from cs02_s00850's walk-in place (-215.7 375.1; its scene's origin
+# -301.4 551.2, radius 400 m). A dev_goto there from the spawn begins the demo by itself once the scene has streamed in
+# (run 20261207-210510: her cut began 1.4 s after the goto, Sam standing at the place since; at 692092d9 in run 201510)
+action log_positions
+@guest action log_positions
+screenshot 01-host-start
+@guest screenshot 01-guest-start
+# ---- 2. the guest goes to its walk-in place: her own demo begins (kind 1); her trigger is not held (cut_rows=0)
+log GUEST: TO THE WALK-IN PLACE
+@guest action dev_goto -215.7 375.1 0
+@guest waitlog 45 \[scene\] cut begin #[0-9]+ at -?[0-9.]+ -?[0-9.]+ -?[0-9.]+ \(kind 1;
+@guest waitlog 10 \[scene\] cut #[0-9]+ root f10ef6d6-61c3-0d42-927a-aafbf62d68fd: sqCs02S00850 \(story, mission 60, row 16 cs02_s00850\)
+# ---- 3. the host: her kind 1 by its root, the pull, his own trigger, his own copy
+waitlog 10 \[scene\] cut pull: the guest's cut #[0-9]+ \(kind 1\) began at .*: its trigger place
+waitlog 10 \[scene\] cut pull: the guest's cut #[0-9]+ \(kind 1\) has its root f10ef6d6-61c3-0d42-927a-aafbf62d68fd: sqCs02S00850 \(story, mission 60, row 16 cs02_s00850\)
+waitlog 10 \[scene\] cut pull: the guest's cut #[0-9]+: teleported to its trigger place \(.*from its cut's begin\)
+waitlog 20 \[scene\] cut pull: the guest's cut #[0-9]+: this game's own trigger fired at its place: cut #[0-9]+ kind 1 after
+waitlog 5 \[scene\] cut #[0-9]+ root f10ef6d6-61c3-0d42-927a-aafbf62d68fd: sqCs02S00850 \(story, mission 60, row 16 cs02_s00850\)
+waitlog 10 \[scene\] linked \(guid
+@guest waitlog 10 \[scene\] linked \(guid
+action log_positions
+wait 3000
+screenshot 03-host-playing
+@guest screenshot 03-guest-playing
+# ---- the host skips: the skip reaches her (linked: the same root)
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 5 \[scene\] host skip \(cut #[0-9]+, guid [0-9a-f-]+.*\): SKIP sent
+@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid [0-9a-f-]+.*\): skipping here too
+@guest waitlog 30 \[scene\] host skipped: skipped here too
+wait 5000
+screenshot 04-host-after
+@guest screenshot 04-guest-after
+# she is never pulled, nothing is planned or held (cut_rows=0), the host is never put back
+@guest nolog \[scene\] cut pull: .*teleported to its trigger place
+nolog \[scene\] cut pull: .*no cutscene of this game's own began
+nolog \[scene\] cut follow: host started network
+@guest nolog \[scene\] cut relay: her mission set the play fact
+@guest nolog \[scene\] host skipped: NOT skipped here
+@both action scene 1 0
+nolog \[scene\] cut pull: .*did not land
+@guest nolog \[scene\] cut pull: .*did not land
+nolog \[game\] teleport: Sam is in the air
+@guest nolog \[game\] teleport: Sam is in the air
+nolog \[story\] jump byte check FAILED
+@guest nolog \[story\] jump byte check FAILED
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest quit
+wait 3000
+quit

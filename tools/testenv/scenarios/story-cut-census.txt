@@ -4,6 +4,8 @@
 # P-Census (read only): story points 10, 11, 12 and 13 loaded in turn, each followed by story_cut 0 (the loaded scenes of
 # that world and which demo scenes of tools/testenv/demo-scenes.txt they are). `scene 1 1` logs the cutscene signals
 # throughout. It decides whether playing a loaded demo scene (story_cut 1) is worth a probe. No write tool is called.
+# Issue #2 r5 stage 0: at points 11-13 story_cut 4 also logs the rows whose Scene came from the stage 0 scan (20, 24, 64,
+# 110, 133 and the X2 rows 195, 196), so the log shows whether their Scene GUIDs resolve to a loaded scene.
 # covers: story
 # select: probe
 role solo
@@ -32,6 +34,13 @@ wait 6000
 action story_cut 0
 waitnew 10 \[story\] cut census: [0-9]+ scenes
 action story_cut 4 0
+action story_cut 4 20
+action story_cut 4 24
+action story_cut 4 64
+action story_cut 4 110
+action story_cut 4 133
+action story_cut 4 195
+action story_cut 4 196
 screenshot p11
 log STORY POINT 12
 action story_load 12
@@ -40,6 +49,13 @@ wait 6000
 action story_cut 0
 waitnew 10 \[story\] cut census: [0-9]+ scenes
 action story_cut 4 0
+action story_cut 4 20
+action story_cut 4 24
+action story_cut 4 64
+action story_cut 4 110
+action story_cut 4 133
+action story_cut 4 195
+action story_cut 4 196
 screenshot p12
 log STORY POINT 13
 action story_load 13
@@ -48,6 +64,13 @@ wait 6000
 action story_cut 0
 waitnew 10 \[story\] cut census: [0-9]+ scenes
 action story_cut 4 0
+action story_cut 4 20
+action story_cut 4 24
+action story_cut 4 64
+action story_cut 4 110
+action story_cut 4 133
+action story_cut 4 195
+action story_cut 4 196
 screenshot p13
 action scene 1 0
 nolog \[scene\].*FAULTED

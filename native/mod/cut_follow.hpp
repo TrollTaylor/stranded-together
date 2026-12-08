@@ -70,5 +70,20 @@ void NoteFactStart(std::uintptr_t inst, const std::uint8_t play[16]) noexcept;
 // Game thread, scene_sync's presence: the linked window for these two cut numbers (local, partner): kFollowLinkWindowMs for a
 // cutscene the cut follow started on both (the host sent its plan, the guest started it), else kLinkWindowMs.
 double LinkWindowMs(std::uint32_t local_cut_no, std::uint32_t partner_cut_no) noexcept;
+// GitHub issue #2 stage 2 (any thread; set once at Install): the cut_rows key, the demo rows the cut follow binds
+// (storycat::DemoInRows; story_jump's play fact watch, armed table and follow use the same set).
+int CutRows() noexcept;
+// GitHub issue #2 r5 stage 2 (any thread; set once at Install): cut_active_gate (story_jump's FollowCutscene waits for an AutoStart
+// network's wait loop instead of idle-starting it).
+bool ActiveGate() noexcept;
+// GitHub issue #2 r5 stage 7 (any thread; set once at Install): cut_arm_script on this guest's cut relay (story_jump's armed table
+// takes the script-set rows, storycat::DemoArmable's `script`).
+bool ArmScript() noexcept;
+// GitHub issue #2 extra D4 (any thread; set once at Install): cut_arm_beats with cut_pull_beats and ArmScript (story_jump's armed
+// table takes the cs50 NXT beats 189-194 too, storycat::DemoArmable's `beats`). Off by default: no run has held one of them yet.
+bool ArmBeats() noexcept;
+// GitHub issue #2 r5 stage 4 (game thread; cut_mirror.cpp's owner-row suppression and critic C14): demo row `row` is followed
+// here now (the host's plan for it pending or her copy running) or its follow ended less than 5 s ago. The guest only.
+bool RowFollowBusy(int row, double now_ms) noexcept;
 
 }  // namespace st::cutfollow

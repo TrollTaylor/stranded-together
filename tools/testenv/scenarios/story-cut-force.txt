@@ -1,0 +1,76 @@
+# GitHub issue #2 r5 stage 1, hidden run 2 (docs/coop-session.md "Scene conditions: the stage 1 probe"): the R2 override
+# (story_cut 7: the condition-cache bytes of a row's Scene and its inactive ancestors, then SetForcedActivation; restored at
+# the cut's end), solo, sandbox tier. Proven first on row 44 cs56_s50120 (critic C6: a short, unchained beat that is
+# present and inactive at point 13), then row 40 cs50_s01010, then the gate's refusal of row 17 (parent private room, read
+# through story_cut 6), then row 62 cs02_s03600 read only (the Ep2-end order-start cut: its place cannot be stood
+# on at point 13, see step 4). Each force is followed by 35 s (its network spawns and
+# plays, or story_cut 1's watch gives up after 30 s with no network), story_cut 2 (stops a play still running; nothing to stop is ok), and the
+# restore lines (the caches put back, the Scene's forced state back). Solo (not launcherini: the supervisor's launcherini needs role
+# host). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios story-cut-force -SeedSaves story-pack -Id i2-s1-force
+# covers: cutscene story
+# select: probe
+role solo
+timeout 420
+ini dev_tools=1
+start
+wait 1000
+action scene 1 1
+waitlog 5 \[scene\] probe on
+action story_load 13
+waitlog 120 \[story\] load of manualsave13: in the world after
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*conditions on, int fact on, force on
+wait 6000
+# ---- 1. row 44 cs56_s50120 (C6's proof)
+log ROW 44: PROBE, GO, FORCE
+action story_cut 6 44
+waitlog 10 \[story\] cut probe row 44 cs56_s50120: 
+action story_cut 5 44
+waitnew 60 \[dev\] goto #[0-9]+: settled at
+waitlog 5 \[story\] cut go cs56_s50120 \(row 44\): Sam to the scene's origin
+wait 5000
+action story_cut 6 44
+action story_cut 7 44
+waitlog 10 \[story\] cut force cs56_s50120 \(row 44\): .*SetForcedActivation ok
+wait 35000
+screenshot 01-row44
+action story_cut 2
+?waitlog 30 \[story\] cut force row 44: caches restored
+?waitlog 5 \[story\] cut play row 44: the scene's forced state back to
+wait 2000
+# ---- 2. row 40 cs50_s01010
+log ROW 40: PROBE, GO, FORCE
+action story_cut 5 40
+waitnew 60 \[dev\] goto #[0-9]+: settled at
+waitlog 5 \[story\] cut go cs50_s01010 \(row 40\): Sam to the scene's origin
+wait 5000
+action story_cut 6 40
+action story_cut 7 40
+?waitlog 10 \[story\] cut force cs50_s01010 \(row 40\): .*SetForcedActivation ok
+wait 35000
+screenshot 02-row40
+action story_cut 2
+?waitlog 30 \[story\] cut force row 40: caches restored
+?waitlog 5 \[story\] cut play row 40: the scene's forced state back to
+wait 2000
+# ---- 3. row 17: the force's gate refuses it (parent private room). story_cut 7 17 itself would refuse with no byte written,
+# but a refused action fails its step (and an optional one the run): the probe's verdict runs the same gate (unit-tested)
+log ROW 17: REFUSED
+action story_cut 6 17
+waitlog 10 \[story\] cut probe row 17 cs02_s01200: [0-9]+ copies; mirror would: never \(parent private room.*; force would: refuse: parent private room
+# ---- 4. row 62 cs02_s03600: read only. Its force is not run: its place cannot be stood on at point 13 (story_cut 5 62
+# lands on ground 536 m above the Scene's origin, out of its streaming reach: run 20261208-002441, refused with no byte
+# written; a goto to z 200 or z 182 over its origin drops Sam down to z ~149 and he dies: runs 20261208-002751 and
+# 20261208-003130). R2 on row 62 waits for a stand point (stage 5)
+log ROW 62: PROBE ONLY
+action story_cut 6 62
+waitlog 10 \[story\] cut probe row 62 cs02_s03600: 1 copies; mirror would: partly .*; force would: ok: 
+wait 2000
+action scene 1 0
+nolog \[story\] cut force row [0-9]+: a re-assert FAULTED
+nolog \[story\] jump byte check FAILED
+nolog byte check FAILED
+nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+nolog \[gate\] OTGC WRITE
+quit

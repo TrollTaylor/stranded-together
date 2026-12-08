@@ -14,6 +14,9 @@
 #include "automation.hpp"
 #include "coop_session.hpp"
 #include "cut_follow.hpp"
+#include "room_together.hpp"
+#include "cut_mirror.hpp"
+#include "movie_follow.hpp"
 #include "dev_tools.hpp"
 #include "game_actions.hpp"
 #include "link.hpp"
@@ -74,11 +77,22 @@ namespace nrules = st::notice::rules;
 constexpr std::uintptr_t kImage = 0x140000000ull;  // ds.exe VAs at its preferred base
 std::uintptr_t A(std::uintptr_t va) noexcept { return mem::Base() + (va - kImage); }
 
-// "; cut cs02_s00400" when the root SequenceResource GUID is in the story catalogue (tools/testenv/cutscenes.txt), else empty.
+// "; root sqCs02S00400 (story, mission 50, row 9 cs02_s00400)" from the runtime root table (tools/testenv/cut-roots.txt,
+// GitHub issue #2), else "; cut cs02_s00400" from the older cut catalogue (tools/testenv/cutscenes.txt), else "; root not in
+// the root table" for a non-zero GUID, so every logged cut names what it is (or shows it is a root to add).
 void CutTag(const std::uint8_t* guid, char* out, std::size_t cap) noexcept {
+    if (!cap) return;
+    out[0] = 0;
+    if (!guid || storycat::GuidZero(guid)) return;
+    if (storycat::FindRoot(guid) >= 0) {
+        char rt[160];
+        storycat::RootText(guid, rt, sizeof(rt));
+        std::snprintf(out, cap, "; root %s", rt);
+        return;
+    }
     const char* n = storycat::CutName(guid);
     if (n) std::snprintf(out, cap, "; cut %s", n);
-    else if (cap) out[0] = 0;
+    else std::snprintf(out, cap, "; root not in the root table");
 }
 
 // ---------------------------------------------------------------- game addresses (ds.exe, Director's Cut)
@@ -207,6 +221,10 @@ struct Cfg {
     bool ft_follow = false;     // round 41 (G57): ft_follow=1 for a host or guest with cutscene_sync=1 (FAST; the follow: host_save=1)
     bool frange_follow = false; // round 41 (G58): frange_follow=1 (the guest: Frange followed; 0, the default: not followed, a banner only)
     int hold_max_s = R::kHoldMaxDefaultS;  // round 38 (G33): session.ini cutscene_hold_max_s (0: only the 10 min cap)
+    bool resync = false;          // GitHub issue #2 r5 stage 3: cut_resync=1 with the cut follow on (CAPS3 kCap3Resync; RESYNC)
+    bool skip_relay_test = false; // ... cut_skip_relay_test=1 in a hidden run (the host): his SKIP is not sent (the stuck-copy test)
+    bool force = false;           // GitHub issue #2 r5 stage 5: cut_force=1 with the cut follow on (CAPS3 kCap3Force, informational)
+    bool area_early = false;      // GitHub issue #2 r5 stage 6: cut_follow_area_early=1, cut_follow_area_s > 0, the cut follow on (the early section follow)
 } g_cfg;
 // Round 38 (G33): the guest's 'Keep playing' (the F9 menu's button through coop_session, or scene 9): taken by Presence.
 std::atomic<bool> g_keep_req{false};
@@ -397,6 +415,11 @@ struct Link {
     std::uint32_t peer_caps2 = 0;  // round 42 (the Hey relay): the partner's CAPS (0 until one came: an older build sends none)
     bool peer_caps = false;
     std::uint64_t tx_caps = 0, rx_caps = 0;
+    std::uint32_t peer_caps3 = 0;  // GitHub issue #2 r5 stage 3: the partner's CAPS3 (0 until one came: an older build sends none)
+    bool peer_caps3_seen = false;
+    std::uint64_t tx_caps3 = 0, tx_resync = 0, rx_resync = 0;
+    std::uint64_t tx_movie = 0, rx_movie = 0;  // GitHub issue #2 extra D3
+    std::uint64_t tx_facts = 0, rx_facts = 0, rx_factreq = 0;  // GitHub issue #2 r5 stage 4
 } g_ln;
 R::Episode g_ep;
 double g_link_ms = 0;  // round 33 S3: the episode linked since (local clock; 0 not linked)
@@ -429,6 +452,7 @@ struct Mirror {
     int skip_phase = 0;          // the guest's skip mirror: 1 the pause opening, 2 open: OnSkip after kSkipSettleMs
     double skip_t = 0;
     std::uint32_t skip_cut_no = 0;
+    const char* skip_who = "host skipped";  // GitHub issue #2 r5 stage 3: or "stuck-copy escape" (LocalSkip)
     std::uint8_t skip_guid[16] = {};
     bool watch = false;          // 3 s after a skip: did the cutscene end here?
     double watch_at = 0;
@@ -695,6 +719,14 @@ void SendHello(double now) {
     if (!Send(c, R::EncodeCaps(g_ln.seq, caps2, c, sizeof(c)))) return;
     ++g_ln.tx_caps;
     if (g_ln.tx_caps == 1) Log("[scene] caps sent (caps2 0x%X)", caps2);
+    // GitHub issue #2 r5 stage 3: CAPS3 right after (caps2 is full); an older build counts it as bad, nothing else
+    const std::uint32_t caps3 = (g_cfg.resync ? R::kCap3Resync : 0) | (cutmirror::MirrorTakes() ? R::kCap3FactMirror : 0) |  // r5 stage 4
+                                (g_cfg.force ? R::kCap3Force : 0) |                                                        // r5 stage 5
+                                (moviefollow::Takes() ? R::kCap3MovieFollow : 0);                                          // extra D3
+    std::uint8_t c3[R::kScnCaps3Size];
+    if (!Send(c3, R::EncodeCaps3(g_ln.seq, caps3, c3, sizeof(c3)))) return;
+    ++g_ln.tx_caps3;
+    if (g_ln.tx_caps3 == 1) Log("[scene] caps3 sent (caps3 0x%X)", caps3);
 }
 
 R::CutMsg CurrentCut(double now) {
@@ -743,6 +775,7 @@ void NewGeneration(std::uint32_t gen) {
     g_ln.end_reason = reason;
     g_ln.gen = gen;
     g_pc = PartnerCut{};
+    moviefollow::OnNewLink();  // issue #2 extra D3 review fix: the host's flashback serials are per process
     g_stag.have_peer = false;   // Stage D: the new link's partner sends its own tag
     g_stag.sent_any = false;
     g_al.sent_any = false;      // Stage E: the host's AREA again at once
@@ -766,6 +799,7 @@ void NewGeneration(std::uint32_t gen) {
     g_fast.follow = false;
     g_fast.hold = R::TravelHold{};
     g_fast.peer_no = 0;
+    cutmirror::OnNewLink();  // GitHub issue #2 r5 stage 4: the old partner's facts go; the new link's are asked afresh
 }
 
 // Round 38 (G31), the host: the guest's DOWN (game thread, from Drain).
@@ -921,7 +955,10 @@ void Drain(double now) {
                 continue;
             }
             ++g_ln.rx_plan;
-            if (g_ln.peer_hello && g_cfg.role == 2) cutfollow::OnPlan(m, now);
+            if (g_ln.peer_hello && g_cfg.role == 2) {
+                cutmirror::NotePlan(storycat::FindDemoNet(m.net, m.kind == R::kPlanFact ? m.play : nullptr, storycat::kRowsMax), m.cut_no, now);  // r5 stage 4
+                cutfollow::OnPlan(m, now);
+            }
         } else if (h.type == R::kScnCutAsk) {  // GitHub issue #2: the guest's held trigger
             R::CutAskMsg m;
             if (!R::DecodeCutAsk(b, n, m)) {
@@ -964,6 +1001,54 @@ void Drain(double now) {
             }
             g_ln.peer_caps = true;
             g_ln.peer_caps2 = c2;
+        } else if (h.type == R::kScnCaps3) {  // GitHub issue #2 r5 stage 3: the partner's caps3
+            std::uint32_t c3 = 0;
+            if (!R::DecodeCaps3(b, n, c3)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            if (!g_ln.peer_caps3_seen || c3 != g_ln.peer_caps3) {
+                Log("[scene] partner caps3 (caps3 0x%X)", c3);
+                Log("[session] peer: caps3 0x%X", c3);
+            }
+            g_ln.peer_caps3_seen = true;
+            g_ln.peer_caps3 = c3;
+        } else if (h.type == R::kScnResync) {  // GitHub issue #2 r5 stage 3: the guest asks the host for a resync
+            R::ResyncMsg m;
+            if (!R::DecodeResync(b, n, m)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            ++g_ln.rx_resync;
+            if (g_ln.peer_hello && g_cfg.role == 1) {
+                Log("[scene] cut resync: the guest asks for a resync (your cut #%u: %s)", m.cut_no, R::ResyncReasonName(m.reason));
+                if (g_cfg.resync) coop::HostCutResync(m.cut_no, static_cast<int>(m.reason));
+                else Log("[scene] cut resync: not taken here (cut_resync=0)");
+            }
+        } else if (h.type == R::kScnFacts) {  // GitHub issue #2 r5 stage 4: the host's facts (the guest)
+            R::FactsMsg m;
+            if (!R::DecodeFacts(b, n, m)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            ++g_ln.rx_facts;
+            if (g_ln.peer_hello && g_cfg.role == 2) cutmirror::OnFacts(m, now);
+        } else if (h.type == R::kScnMovie) {  // GitHub issue #2 extra D3: the host's private-room flashback (the guest)
+            moviefollow::MovieMsg m;
+            if (!moviefollow::DecodeMovie(b, n, m)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            ++g_ln.rx_movie;
+            if (g_ln.peer_hello && g_cfg.role == 2) moviefollow::OnMovie(m, now);
+        } else if (h.type == R::kScnFactReq) {  // GitHub issue #2 r5 stage 4: the guest asks for the facts now (the host)
+            std::uint32_t crc = 0;
+            if (!R::DecodeFactReq(b, n, crc)) {
+                ++g_ln.rx_bad;
+                continue;
+            }
+            ++g_ln.rx_factreq;
+            if (g_ln.peer_hello && g_cfg.role == 1) cutmirror::OnFactReq(crc, now);
         } else if (h.type == R::kScnLike) {  // round 48 (M14 G123): the guest's likes, shown on the host
             R::LikeMsg m;
             if (!R::DecodeLike(b, n, m)) {
@@ -1083,8 +1168,14 @@ void Presence(double now) {
     in.partner_since = g_pc.since;
     // round 33 S3: a cutscene the cut follow started on both (cutfollow::LinkWindowMs) links within 30 s
     const bool both = partner_cut && g_lc.kind != 0;
+    // GitHub issue #2 extra D1 (cut_room_together): a story room row's copies (each player's own room) link within 120 s
+    const double cut_window = cutfollow::LinkWindowMs(g_lc.cut_no, g_pc.cut.cut_no);
+    const double room_window = both && !g_ep.linked ? roomtogether::LinkWindowMs(g_lc.guid, now) : 0;
     const bool guid_linked =
-        both && !g_ep.linked && R::Linked(g_lc.guid, g_lc.guid_since, g_pc.cut.guid, g_pc.guid_first, cutfollow::LinkWindowMs(g_lc.cut_no, g_pc.cut.cut_no));
+        both && !g_ep.linked && R::Linked(g_lc.guid, g_lc.guid_since, g_pc.cut.guid, g_pc.guid_first, room_window > cut_window ? room_window : cut_window);
+    if (guid_linked && room_window > cut_window && !R::Linked(g_lc.guid, g_lc.guid_since, g_pc.cut.guid, g_pc.guid_first, cut_window))
+        Log("[room] together: a story room row's copies link by the room window (begins %.1f s apart, within %.0f s)", (g_lc.guid_since - g_pc.guid_first) / 1000.0,
+            room_window / 1000.0);
     // round 34: the guest's copy of the host's section intro (no root GUID, no CUTPLAN: each game's own begins at its arrival)
     const bool intro_linked = both && !g_ep.linked && !guid_linked && g_cfg.intro_link && R::IntroLinked(IntroNow(now));
     in.linked = both && (g_ep.linked || guid_linked || intro_linked);
@@ -1117,7 +1208,7 @@ void Presence(double now) {
     const R::StepOut o = R::StepEpisode(g_ep, in);
     const bool guest = g_cfg.role == 2;
     const char* who = guest ? "host" : "guest";
-    char gt[40], nm[64];
+    char gt[40], nm[192];
     R::GuidText(in.guid, gt, sizeof(gt));
     CutTag(in.guid, nm, sizeof(nm));
     if (o.begin) {
@@ -1326,7 +1417,7 @@ struct Probe {
 } g_probe;
 
 void LogLocal(const char* head, const Local& l, double now) {
-    char gt[40], nm[64];
+    char gt[40], nm[192];
     R::GuidText(l.guid, gt, sizeof(gt));
     CutTag(l.guid, nm, sizeof(nm));
     Log("[scene] %s +%.3f s: gs cur 0x%llX req 0x%llX (kind %d %s) bound %d frame %u stop %u guid %s asleep %d visible %d scene_hide %d area %d "
@@ -1351,8 +1442,10 @@ void ProbeTick(const Local& l, double now) {
             const char* rn = mem::RttiName(mem::RttiOf(l.root));
             const char* res = mem::RttiName(mem::RttiOf(l.res));
             const char* cn = storycat::CutName(l.guid);
-            Log("[scene] probe: sequence 0x%llX (%s), root 0x%llX (%s, %d parent steps), resource 0x%llX (%s); cut %s", static_cast<unsigned long long>(l.seq),
-                sn ? sn : "?", static_cast<unsigned long long>(l.root), rn ? rn : "?", l.steps, static_cast<unsigned long long>(l.res), res ? res : "?",
+            char rt[160];
+            storycat::RootText(l.guid, rt, sizeof(rt));
+            Log("[scene] probe: sequence 0x%llX (%s), root 0x%llX (%s, %d parent steps), resource 0x%llX (%s); root %s; cut %s", static_cast<unsigned long long>(l.seq),
+                sn ? sn : "?", static_cast<unsigned long long>(l.root), rn ? rn : "?", l.steps, static_cast<unsigned long long>(l.res), res ? res : "?", rt,
                 cn ? cn : "not in the catalogue");
         }
         g_probe.last = l;
@@ -1820,7 +1913,8 @@ void OnRemoteResume(const R::ResumeMsg& m, double now) {
 // The guest's skip mirror of the host's skip (proven: runs 144915 / 145212): our pause first (kind 3, an echo with no "Paused
 // by" banner), then OnSkip past our refusal 300 ms after it opened and the 3 s check (SkipMirrorTick, WatchTick). The caller
 // checked g_skipctl_ok and that no skip is under way. nullptr: started (`*open`: the pause was already open); else why not.
-const char* StartSkipMirror(double now, bool* open) {
+const char* StartSkipMirror(double now, bool* open, const char* who = "host skipped") {
+    g_mx.skip_who = who;
     g_mx.skip_cut_no = g_lc.cut_no;
     std::memcpy(g_mx.skip_guid, g_lc.guid, 16);
     *open = g_pause_open.load();
@@ -1882,7 +1976,7 @@ bool IntroKeep(const R::SkipMsg& m, double now, const char* why, const char* gt,
 
 void OnRemoteSkip(const R::SkipMsg& m, double now) {
     ++g_mx.rx_skip;
-    char gt[40], gl[40], nm[64];
+    char gt[40], gl[40], nm[192];
     R::GuidText(m.guid, gt, sizeof(gt));
     R::GuidText(g_lc.guid, gl, sizeof(gl));
     CutTag(m.guid, nm, sizeof(nm));
@@ -1980,10 +2074,12 @@ void OnHookEvents(double now) {
                 Log("[scene] local resume (cut #%u): not sent (%s)", g_lc.cut_no, d.why);
             }
         } else if (g_cfg.role == 1 && g_skipctl_ok) {
-            char gt[40], nm[64];
+            char gt[40], nm[192];
             R::GuidText(g_lc.guid, gt, sizeof(gt));
             CutTag(g_lc.guid, nm, sizeof(nm));
-            const char* why = !g_cfg.host_save ? "host_save=0" : g_lc.kind == 0 ? "no cutscene here" : !PeerCan(R::kCapSkip) ? "no partner with the skip" : nullptr;
+            const char* why = !g_cfg.host_save ? "host_save=0" : g_lc.kind == 0 ? "no cutscene here" : !PeerCan(R::kCapSkip) ? "no partner with the skip"
+                              : g_cfg.skip_relay_test ? "cut_skip_relay_test=1 (a hidden-run test: the skip does not reach the guest)"
+                                                      : nullptr;
             if (!why) {
                 SendSkip(g_lc.cut_no, g_lc.guid);
                 Log("[scene] host skip (cut #%u, guid %s%s): SKIP sent", g_lc.cut_no, gt, nm);
@@ -2025,27 +2121,28 @@ void HeldPressTick(double now) {
 void SkipMirrorTick(double now) {
     char gt[40];
     R::GuidText(g_mx.skip_guid, gt, sizeof(gt));
+    const char* who = g_mx.skip_who ? g_mx.skip_who : "host skipped";
     if (g_mx.skip_phase == 1) {
         if (g_pause_open.load()) {
             g_mx.skip_phase = 2;
             g_mx.skip_t = now;
         } else if (now - g_mx.skip_t > R::kSkipOpenWaitMs) {
             g_mx.skip_phase = 0;
-            Log("[scene] host skipped: NOT skipped here (the pause did not open within 2 s; guid %s)", gt);
+            Log("[scene] %s: NOT skipped here (the pause did not open within 2 s; guid %s)", who, gt);
         }
     }
     if (g_mx.skip_phase == 2 && now - g_mx.skip_t >= R::kSkipSettleMs) {
         g_mx.skip_phase = 0;
-        if (!g_pause_open.load()) Log("[scene] host skipped: the pause closed before OnSkip (guid %s): OnSkip not called", gt);
+        if (!g_pause_open.load()) Log("[scene] %s: the pause closed before OnSkip (guid %s): OnSkip not called", who, gt);
         const long seek = g_skip_seek_n;
         const bool ok = g_pause_open.load() && CallSkipOriginal();
         if (ok) {
-            Log("[scene] host skipped: OnSkip called here (guid %s)", gt);
+            Log("[scene] %s: OnSkip called here (guid %s)", who, gt);
             if (const std::uintptr_t dp = DemoPause()) ArmSkipFinish(dp, now);  // CallSkipOriginal skips the detour
-        } else if (g_pause_open.load()) Log("[scene] host skipped: OnSkip FAULTED here (guid %s)", gt);
+        } else if (g_pause_open.load()) Log("[scene] %s: OnSkip FAULTED here (guid %s)", who, gt);
         g_mx.watch = true;
         g_mx.watch_at = now + R::kSkipCheckMs;
-        g_mx.watch_who = "host skipped";
+        g_mx.watch_who = who;
         g_mx.watch_cut_no = g_mx.skip_cut_no;
         std::memcpy(g_mx.watch_guid, g_mx.skip_guid, 16);
         g_mx.watch_seek = seek;
@@ -2055,7 +2152,7 @@ void SkipMirrorTick(double now) {
 void WatchTick(double now) {
     if (!g_mx.watch || now < g_mx.watch_at) return;
     g_mx.watch = false;
-    char gt[40], nm[64];
+    char gt[40], nm[192];
     R::GuidText(g_mx.watch_guid, gt, sizeof(gt));
     CutTag(g_mx.watch_guid, nm, sizeof(nm));
     const bool landed = R::SkipLanded(g_mx.watch_cut_no, g_mx.watch_guid, g_lc.kind, g_lc.cut_no, g_lc.guid);
@@ -2254,6 +2351,12 @@ void AreaFollowTick(double now, const Local& l, const R::AreaMsg& p, bool fresh,
     in.local_loading = loading;  // round 34: landed when out of the load, not at the request
     in.now = now;
     in.frange = g_cfg.frange_follow;  // round 41 (G58): 0 (the default): Frange is not followed
+    // GitHub issue #2 r5 stage 6 (cut_follow_area_s > 0): at his area-change begin where her landing needs no pose of his
+    in.early = g_cfg.area_early;
+    if (in.early) {
+        const int oa = storyjump::FollowOriginArea();
+        in.origin_area = oa >= 0 && oa <= 0xFFFF ? static_cast<std::uint16_t>(oa) : R::kNoArea;
+    }
     const R::FollowOut o = R::FollowDecide(g_af.st, in);
     g_af.stage = o.stage;
     g_af.target = o.target;
@@ -2378,8 +2481,8 @@ void AreaFollowTick(double now, const Local& l, const R::AreaMsg& p, bool fresh,
     g_af.test_stale = false;
     g_arr = Arrival{};  // a new follow: the old snap is over
     if (R::ArrivalSnapAfter(pose)) g_arr.pend = true, g_arr.kind = pose, g_arr.target = to, g_arr.req_ms = now;
-    Log("[scene] section follow: the host is in %s (area %d): this game follows by the same area change (area %d -> %d, %s%s%s): %s", R::AreaLabel(to), to,
-        cur, to, R::FollowPoseText(pose), where[0] ? ": " : "", where, m);
+    Log("[scene] section follow: the host is in %s (area %d): this game follows by the same area change (area %d -> %d, %s%s%s): %s%s", R::AreaLabel(to), to,
+        cur, to, R::FollowPoseText(pose), where[0] ? ": " : "", where, m, o.early ? " (at the host's area-change begin: cut_follow_area_early)" : "");
 }
 
 bool SamPos(game::Entity* local, double (&p)[3]);  // with FaintTick below
@@ -3430,6 +3533,13 @@ void Install(const Config& cfg) noexcept {
     g_cfg.section_hold = cfg.section_hold;
     g_cfg.follow_area = cfg.section_follow_area;
     g_cfg.cut_follow = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.host_save && g_cfg.sync && cfg.cut_follow;
+    g_cfg.resync = g_cfg.cut_follow && cfg.cut_resync;   // GitHub issue #2 r5 stage 3
+    g_cfg.force = g_cfg.cut_follow && cfg.cut_force;     // GitHub issue #2 r5 stage 5
+    // GitHub issue #2 r5 stage 6; review fix (r5 finding 7): its own key, cut_follow_area_early (default 0)
+    g_cfg.area_early = g_cfg.role == 2 && g_cfg.cut_follow && cfg.cut_follow_area_s > 0 && cfg.cut_follow_area_early;
+    g_cfg.skip_relay_test = g_cfg.role == 1 && g_cfg.stage_c && cfg.cut_skip_relay_test && automation::Enabled();
+    if (cfg.cut_skip_relay_test && g_cfg.role == 1)
+        Log("[scene] cut_skip_relay_test=1: %s", g_cfg.skip_relay_test ? "your skip is NOT sent to the guest (a hidden-run test)" : "ignored (not a hidden run)");
     g_cfg.intro_link = g_cfg.role == 2 && g_cfg.host_save && g_cfg.section && cfg.section_intro_link;
     g_cfg.rescue = g_cfg.role == 2 && g_cfg.host_save && g_cfg.section && cfg.section_rescue;
     g_cfg.down_rejoin = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.host_save && g_cfg.sync && cfg.down_rejoin;
@@ -3533,6 +3643,70 @@ void Install(const Config& cfg) noexcept {
             g_cfg.frange_follow ? 1 : 0);
 }
 
+// GitHub issue #2 stage 1 (log only, both roles): every local cut's begin with Sam's place, then each new root it runs named
+// from the root table, with how long after the begin it showed (the root is often zero for a tick at a kind 1 begin, and
+// churns inside one cut). A root that is a demo row's with a Scene GUID logs that Scene's fields once (story_jump's guarded
+// read). The partner's CUT roots are named the same way, once each. Nothing here changes what the cut sync does.
+struct CutRootLog {
+    std::uint32_t cut_no = 0;
+    std::uint8_t seen[8][16] = {};
+    int n = 0;
+    int head = 0;
+    std::uint32_t partner_cut_no = 0;
+    std::uint8_t partner_seen[8][16] = {};
+    int partner_n = 0;
+    int partner_head = 0;
+} g_crl;
+// true when `guid` was not in `seen` yet (and now is). The list is a ring of the last 8 roots, so a ninth distinct root
+// is stored too and logs exactly once while it stays current; returning true for an unstored root would log (and read
+// the Scene fields) on every tick for as long as it ran.
+bool FirstRoot(std::uint8_t (&seen)[8][16], int& n, int& head, const std::uint8_t* guid) {
+    for (int i = 0; i < n; ++i)
+        if (std::memcmp(seen[i], guid, 16) == 0) return false;
+    std::memcpy(seen[head], guid, 16);
+    head = (head + 1) % 8;
+    if (n < 8) ++n;
+    return true;
+}
+void CutRootTick(game::Entity* local, double now) {
+    if (g_lc.kind && g_lc.cut_no != g_crl.cut_no) {
+        g_crl.cut_no = g_lc.cut_no;
+        g_crl.n = 0;
+        g_crl.head = 0;
+        double p[3];
+        if (SamPos(local, p))
+            Log("[scene] cut begin #%u at %.1f %.1f %.1f (kind %d; area %d)", g_lc.cut_no, p[0], p[1], p[2], g_lc.kind,
+                g_lc.area == 0xFFFF ? -1 : static_cast<int>(g_lc.area));
+        else Log("[scene] cut begin #%u at an unknown place (kind %d; area %d)", g_lc.cut_no, g_lc.kind, g_lc.area == 0xFFFF ? -1 : static_cast<int>(g_lc.area));
+    }
+    if (g_lc.kind && !R::GuidZero(g_lc.guid) && FirstRoot(g_crl.seen, g_crl.n, g_crl.head, g_lc.guid)) {
+        char gt[40], rt[160];
+        R::GuidText(g_lc.guid, gt, sizeof(gt));
+        storycat::RootText(g_lc.guid, rt, sizeof(rt));
+        Log("[scene] cut #%u root %s: %s (%.0f ms after its begin; kind %d)", g_lc.cut_no, gt, rt, g_lc.kind_since > 0 ? now - g_lc.kind_since : 0.0, g_lc.kind);
+        const storycat::RootRow* r = storycat::Root(storycat::FindRoot(g_lc.guid));
+        const storycat::DemoRow* d = r ? storycat::Demo(r->row) : nullptr;
+        if (d && !storycat::GuidZero(d->guid)) {
+            char who[32];
+            std::snprintf(who, sizeof(who), "cut #%u", g_lc.cut_no);
+            storyjump::LogSceneFields(r->row, who);
+        }
+    }
+    if (g_pc.have && g_pc.cut.kind && !R::GuidZero(g_pc.cut.guid)) {
+        if (g_pc.cut.cut_no != g_crl.partner_cut_no) {
+            g_crl.partner_cut_no = g_pc.cut.cut_no;
+            g_crl.partner_n = 0;
+            g_crl.partner_head = 0;
+        }
+        if (FirstRoot(g_crl.partner_seen, g_crl.partner_n, g_crl.partner_head, g_pc.cut.guid)) {
+            char gt[40], rt[160];
+            R::GuidText(g_pc.cut.guid, gt, sizeof(gt));
+            storycat::RootText(g_pc.cut.guid, rt, sizeof(rt));
+            Log("[scene] partner cut #%u root %s: %s (kind %d)", g_pc.cut.cut_no, gt, rt, g_pc.cut.kind);
+        }
+    }
+}
+
 void Tick(double now_ms, game::Entity* local) noexcept {
     if (!g_installed) return;
     const bool want_local = g_cfg.sync || g_probe.on;
@@ -3540,6 +3714,7 @@ void Tick(double now_ms, game::Entity* local) noexcept {
     if (want_local) {
         l = ReadLocal(local);
         UpdateLocal(l, now_ms);
+        CutRootTick(local, now_ms);  // GitHub issue #2 stage 1: "[scene] cut begin #N" and the named roots (log only)
         ProbeTick(l, now_ms);
         HostSectionTick(now_ms, l);  // Stage E: the host's area tracker (section_follow=1 needs cutscene_sync=1)
     }
@@ -3628,6 +3803,7 @@ void Tick(double now_ms, game::Entity* local) noexcept {
     if (g_cfg.role == 1 || g_cfg.role == 2) Presence(now_ms);
     SkipRuleTick();
     FollowTick(now_ms);
+    cutmirror::MirrorTick(now_ms);  // GitHub issue #2 r5 stage 4: the fact mirror (before the guest's follow start reads her Scenes)
     if (g_cfg.cut_follow) cutfollow::Tick(now_ms);  // round 33 S3: the host's plan, the guest's start and its drift line
 }
 
@@ -3728,6 +3904,80 @@ bool SendCutAns(const scenerules::CutAnsMsg& m, const char** why) noexcept {
     }
     if (why) *why = w;
     return w == nullptr;
+}
+
+// GitHub issue #2 r5 stage 3: the guest's RESYNC (only to a host whose CAPS3 say kCap3Resync) and the stuck-copy escape's skip.
+bool PeerTakesResync() noexcept {
+    return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3Resync) != 0;
+}
+bool SendResync(const scenerules::ResyncMsg& m, const char** why) noexcept {
+    const char* w = !g_cfg.cut_follow  ? "cut follow is off here"
+                    : !g_cfg.resync    ? "cut_resync=0 here"
+                    : !g_ln.up         ? "no link"
+                    : !g_ln.peer_hello ? "no partner SCN1 hello yet"
+                    : !PeerTakesResync() ? "the host does not take RESYNC (an older build, or its cut_resync is off)"
+                                         : nullptr;
+    if (!w) {
+        std::uint8_t b[R::kScnResyncSize];
+        const std::size_t n = R::EncodeResync(g_ln.seq, m, b, sizeof(b));
+        if (!n) w = "the ask does not encode";
+        else if (!Send(b, n)) w = "the link refused the send";
+        else ++g_ln.tx_resync;
+    }
+    if (why) *why = w;
+    return w == nullptr;
+}
+// GitHub issue #2 r5 stage 4: FACTS / FACTREQ, only to a partner whose CAPS3 say kCap3FactMirror (cut_mirror.cpp sends them).
+bool PeerTakesFacts() noexcept {
+    return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3FactMirror) != 0;
+}
+bool SendFacts(const scenerules::FactsMsg& m, const char** why) noexcept {
+    const char* w = !cutmirror::MirrorTakes() ? "the fact mirror is off here" : !PeerTakesFacts() ? "the partner does not take FACTS" : nullptr;
+    if (!w) {
+        std::uint8_t b[R::kScnFactsSize];
+        const std::size_t n = R::EncodeFacts(g_ln.seq, m, b, sizeof(b));
+        if (!n) w = "the facts do not encode";
+        else if (!Send(b, n)) w = "the link refused the send";
+        else ++g_ln.tx_facts;
+    }
+    if (why) *why = w;
+    return w == nullptr;
+}
+bool SendFactReq(std::uint32_t crc, const char** why) noexcept {
+    const char* w = !cutmirror::MirrorTakes() ? "the fact mirror is off here" : !PeerTakesFacts() ? "the partner does not take FACTREQ" : nullptr;
+    if (!w) {
+        std::uint8_t b[R::kScnFactReqSize];
+        const std::size_t n = R::EncodeFactReq(g_ln.seq, crc, b, sizeof(b));
+        if (!n) w = "the ask does not encode";
+        else if (!Send(b, n)) w = "the link refused the send";
+    }
+    if (why) *why = w;
+    return w == nullptr;
+}
+// GitHub issue #2 extra D3: MOVIE, only to a guest whose CAPS3 say kCap3MovieFollow (movie_follow.cpp sends it).
+bool PeerTakesMovie() noexcept {
+    return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3MovieFollow) != 0;
+}
+bool SendMovie(const moviefollow::MovieMsg& m, const char** why) noexcept {
+    const char* w = !moviefollow::Takes() ? "the flashback follow is off here" : !PeerTakesMovie() ? "the guest does not take MOVIE" : nullptr;
+    if (!w) {
+        std::uint8_t b[R::kScnMovieSize];
+        const std::size_t n = moviefollow::EncodeMovie(g_ln.seq, m, b, sizeof(b));
+        if (!n) w = "the message does not encode";
+        else if (!Send(b, n)) w = "the link refused the send";
+        else ++g_ln.tx_movie;
+    }
+    if (why) *why = w;
+    return w == nullptr;
+}
+const char* LocalSkip(double now) noexcept {
+    if (!g_skipctl_ok) return "the OnSkip detour is off";
+    if (g_lc.kind == 0) return "no cutscene here";
+    if (g_mx.skip_phase) return "a skip is already under way here";
+    bool open = false;
+    if (const char* why = StartSkipMirror(now, &open, "stuck-copy escape")) return why;
+    Log("[scene] stuck-copy escape: skipping here (cut #%u; %s)", g_lc.cut_no, open ? "the pause is open" : "opening the pause first");
+    return nullptr;
 }
 
 SectionEvents GetSectionEvents() noexcept { return g_sev; }

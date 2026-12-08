@@ -1985,6 +1985,19 @@ void TestFollowSaveRules() {
     CHECK(std::strcmp(r::FollowSaveBlock(1ull << 51, true, false, false, false), "MemoriesOfCliff") == 0);
     CHECK(std::strcmp(r::FollowSaveBlock(1ull << 52, true, false, false, false), "EndingStaffRoll") == 0);
     CHECK(std::strcmp(r::SectionArmName(r::SectionArm::postgame), "post-game return") == 0);
+    // GitHub issue #2 r5 stage 3: the guest's RESYNC arms the trigger as a section's: its save is offered at once (no gap)
+    CHECK(std::strcmp(r::SectionArmName(r::SectionArm::cut_resync), "cut resync") == 0 && static_cast<int>(r::SectionArm::cut_resync) == 6);
+    {
+        r::StoryTrigger t;
+        r::StoryObserve(t, 0, 0x1234u, 0x1234u);
+        r::StorySectionArm(t, 1000, 0x1234u, r::SectionArm::cut_resync, 0x1234u);   // whatever the story (unchanged)
+        CHECK(t.armed && t.section == r::SectionArm::cut_resync && !r::StoryLow(t));
+        r::StorySaveStarted(t, 5000, 0x1234u, 0x1234u);
+        CHECK(r::StorySaveFinished(t, true, 4, 2) && t.q_section == r::SectionArm::cut_resync && r::StoryGapMs(t, 120000) == 0);
+        t.last_offer_ms = 4000;   // an offer 1 s ago: the resync's save still goes at once
+        CHECK(r::StoryDue(t, 5000, true));
+    }
+    static_assert(r::kCutResyncQuietMs >= 2000 && r::kCutResyncQuietMs < r::kFollowSaveMaxMs, "the resync's quiet wait after the host's cut");
     CHECK(std::strcmp(r::FollowSaveBlock(1ull << 42, true, false, false, false), "PlayerDied") == 0);
     CHECK(std::strcmp(r::FollowSaveBlock(0, true, true, false, false), "Loading") == 0);
     CHECK(std::strcmp(r::FollowSaveBlock(0, true, false, true, false), "riding") == 0);

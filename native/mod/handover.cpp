@@ -13,6 +13,7 @@
 #include "cargo_rules.hpp"
 #include "cargo_strip.hpp"
 #include "coop_session.hpp"
+#include "cut_diff.hpp"
 #include "game_api.hpp"
 #include "guest_kit.hpp"
 #include "handover_rules.hpp"
@@ -512,6 +513,10 @@ void OnAnswer(const W::Answer& a) noexcept {
 void GuestTick(double now) {
     const std::uint32_t serial = coop::LocalWorldSerial();
     const bool ready = coop::WorldReady(nullptr);
+    // GitHub issue #2 r5 stage 3: a followed cutscene's diverged copy is contained (cut_diff.cpp): her proxies' states (dropped,
+    // picked, gone) are not watched, so none is sent, until its end + 10 s (then read and sent as they are; a load of the host's
+    // save in between takes them with her world as any load does)
+    const bool held = cutdiff::RelaysHeld();
     double sam[3] = {};
     const bool have_sam = ready && LocalSam(sam);
     for (H::Proxy& p : g_px.p) {
@@ -530,6 +535,7 @@ void GuestTick(double now) {
             continue;
         }
         if (!ready) continue;
+        if (held && p.st != H::ProxyState::making) continue;
         if (p.st == H::ProxyState::making) {
             if (now - p.t_make < H::kArriveMs * (p.tries + 1)) continue;
             ++p.tries;

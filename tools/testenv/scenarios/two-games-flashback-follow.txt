@@ -1,0 +1,109 @@
+# GitHub issue #2 extra D3 (docs/coop-session.md "Flashback movies together (D3)"; movie_follow.cpp; cut_movie_follow): P2, the
+# host's private-room flashback plays in the guest's own private room. The host loads the story pack's private room
+# (manualsave12, story_load 12); the guest's story follow brings her into HER own private room (his save, her copy). The host's
+# flashback is made in HIS sandboxed world by the lab op (dev_flashback 6 0: req_sq_cs03_s00400, 1170 frames = 19.5 s; his room's
+# rest cannot be pressed from a hidden run: injected pad input does not reach the room's prompts). His game, read only, sees
+# PrivateRoom + Movie with his GameMovie's MovieResource bddd3a49 and sends MOVIE (CAPS3 kCap3MovieFollow); her game sets the same
+# three facts in HER world and her own sqn_common_flashback plays the same sequence and movie (kind 3, root
+# sq_cs03_s00400_SequenceNode_Sequence on both). Then the host skips (scene 2 / scene 4): the skip reaches her (the host-skip
+# relay by the same root, or the follow's own skip through her cutscene pause 1.5 s after his MOVIE end). Saves unchanged, no
+# OTGC write, 0 game-server writes on both. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-flashback-follow -SeedSaves story-pack -GuestSeed profile-only -NoBuild -Id d3-flashback-follow
+# covers: private-room cut-follow cutscene story movie host-save
+role host
+graphics low
+timeout 480
+launcherini local-test
+ini cut_movie_follow=1
+start control 200
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+waitlog 5 \[config\] cut_pull=1 .*cut_movie_follow=1
+@guest waitlog 5 \[config\] cut_pull=1 .*cut_movie_follow=1
+waitlog 5 \[cut\] flashback follow on \(cut_movie_follow=1: the host's private-room flashbacks are sent to the guest \(MOVIE\)\)
+@guest waitlog 5 \[cut\] flashback follow on \(cut_movie_follow=1: the host's private-room flashbacks play in her own private room\)
+waitlog 60 \[scene\] partner caps3 \(caps3 0x[0-9A-F]*[89A-F]\)
+@guest waitlog 60 \[scene\] partner caps3 \(caps3 0x[0-9A-F]*[89A-F]\)
+log HOST: STORY_LOAD 12 (THE PRIVATE ROOM); THE GUEST FOLLOWS INTO HER OWN
+action story_load 12
+@guest waitnew 150 \[coop\] guest: in the world after
+until 40 500 status: game state: \S+ \[PrivateRoom(\|bit39)?\] requested \S+ \[PrivateRoom(\|bit39)?\] phase 0 => action log_status
+@guest until 40 500 status: game state: \S+ \[PrivateRoom(\|bit39)?\] requested \S+ \[PrivateRoom(\|bit39)?\] phase 0 => action log_status
+wait 4000
+action dev_flashback -1
+waitnew 10 \[cut\] flashback follow: status: checks ok; .*private room yes, movie no\); network sqn_common_flashback [1-9][0-9]* instance.*play_flashback 0,
+@guest action dev_flashback -1
+@guest waitnew 10 \[cut\] flashback follow: status: checks ok; .*private room yes, movie no\); network sqn_common_flashback [1-9][0-9]* instance.*play_flashback 0,
+screenshot 00-host-room
+@guest screenshot 00-guest-room
+log HOST: DEV_FLASHBACK 6 0 (HIS FLASHBACK REQ_SQ_CS03_S00400 IN HIS SANDBOXED WORLD)
+action dev_flashback 6 0
+waitlog 10 \[cut\] flashback follow: dev_flashback: \+[0-9.]+ s her movie began \(game state Movie\); her GameMovie MovieResource bddd3a49-ba77-2147-9695-967ee34dd9a8: the same movie as
+waitlog 5 \[cut\] flashback follow: host: his flashback #1 req_sq_cs03_s00400 began \(movie bddd3a49-ba77-2147-9695-967ee34dd9a8, .*\): MOVIE sent
+@guest waitlog 10 \[cut\] flashback follow: the host's flashback #1 req_sq_cs03_s00400 began \(movie bddd3a49-ba77-2147-9695-967ee34dd9a8
+@guest waitlog 10 \[cut\] flashback follow: the host's flashback #1 req_sq_cs03_s00400 \([0-9.]+ s in\): her private room is up and the flashback network waits: playing it here
+@guest waitlog 10 \[cut\] flashback follow: her follow: ldfp_common_play_flashback_enum .* -> req_sq_cs03_s00400 \(read back\), .*ldfn_common_play_flashback 0 -> 1 \(read back 1\)
+@guest waitlog 10 \[cut\] flashback follow: her follow: \+[0-9.]+ s her movie began \(game state Movie\); her GameMovie MovieResource bddd3a49-ba77-2147-9695-967ee34dd9a8: the same movie as the host's
+waitlog 5 \[scene\] cut #[0-9]+ root ad298577-d68d-b64c-861d-3da5387f8f19: sq_cs03_s00400_SequenceNode_Sequence
+@guest waitlog 5 \[scene\] cut #[0-9]+ root ad298577-d68d-b64c-861d-3da5387f8f19: sq_cs03_s00400_SequenceNode_Sequence
+?waitlog 10 \[scene\] linked \(guid ad298577-d68d-b64c-861d-3da5387f8f19
+?@guest waitlog 10 \[scene\] linked \(guid ad298577-d68d-b64c-861d-3da5387f8f19
+wait 2500
+screenshot 01-host-movie
+@guest screenshot 01-guest-movie
+@guest waitlog 5 \[auto\] \d+:\d+ screenshot 01-guest-movie -> ok
+log HOST: SCENE 2 + SCENE 4 (HIS SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 20 \[cut\] flashback follow: dev_flashback: \+[0-9.]+ s her flashback req_sq_cs03_s00400 ended \(([0-9]|1[0-4])\.[0-9] s of movie\)
+waitlog 5 \[cut\] flashback follow: host: his flashback #1 req_sq_cs03_s00400 ended after [0-9.]+ s \(skipped: before the movie's length\)
+?waitlog 5 \[scene\] host skip \(cut #[0-9]+, guid ad298577-d68d-b64c-861d-3da5387f8f19.*\): SKIP sent
+?@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid ad298577-d68d-b64c-861d-3da5387f8f19.*\): skipping here too
+@guest waitlog 10 \[cut\] flashback follow: the host's flashback #1 req_sq_cs03_s00400 ended after [0-9.]+ s \(skipped\)
+@guest waitlog 20 \[cut\] flashback follow: her follow: \+[0-9.]+ s her flashback req_sq_cs03_s00400 ended \(([0-9]|1[0-6])\.[0-9] s of movie\)
+# D1-D4 review fixes: after a flashback her room runs in PrivateRoom|Cutscene|bit39 (0x8000000048), no cutscene there (RoomBlock);
+# but a second flashback set in the room's after-flashback flow CRASHED both games at its end (run 20261208-111900:
+# ds.exe+0x282D327, host and guest alike). So neither dev_flashback nor the follow sets one for 45 s after a room movie ended
+# (kAfterFlashbackMs): the host's second dev_flashback right now is refused, nothing is sent.
+wait 1500
+@both action log_status
+?@guest waitnew 5 \[debug\] status: game state: 0x8000000048
+log HOST: DEV_FLASHBACK 2 0 RIGHT AFTER THE FIRST (REFUSED: THE AFTER-FLASHBACK WINDOW)
+untilnew 5 500 \[cut\] flashback follow: dev_flashback refused: her room's after-flashback flow still runs => action dev_flashback 2 0
+wait 3000
+screenshot 02-host-after
+@guest screenshot 02-guest-after
+@both action log_status
+action dev_flashback -1
+waitnew 10 \[cut\] flashback follow: status: checks ok
+@guest action dev_flashback -1
+@guest waitnew 10 \[cut\] flashback follow: status: checks ok
+log OBSERVE 25 S (RUN 20261208-102717: THE ROOM LIFTS SAM OUT ~18 S AFTER A FLASHBACK MADE WHILE AWAKE)
+wait 25000
+screenshot 03-host-later
+@guest screenshot 03-guest-later
+@both action log_status
+@both action log_positions
+nolog \[cut\] flashback follow: byte check FAILED
+@guest nolog \[cut\] flashback follow: byte check FAILED
+@guest nolog \[cut\] flashback follow: .*NOT played
+@guest nolog \[cut\] flashback follow: .*not played here
+@guest nolog \[cut\] flashback follow: .*NO movie began
+@guest nolog \[cut\] flashback follow: .*NOT the
+@guest nolog \[cut\] flashback follow: .*NOT skipped here
+nolog \[cut\] flashback follow: .*NOT sent
+nolog \[cut\] flashback follow: host: his flashback #2
+nolog \[crash\] minidump written
+@guest nolog \[crash\] minidump written
+nolog \[cut\] flashback follow: .*FAULTED
+@guest nolog \[cut\] flashback follow: .*FAULTED
+nolog \[story\] movie
+@guest nolog \[story\] movie
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

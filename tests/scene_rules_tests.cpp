@@ -91,7 +91,7 @@ void TestCaps() {
     EncodeCaps(3, kCap2Hey, b, sizeof(b));
     HelloMsg hr;
     CHECK(!DecodeHello(b, kScnCapsSize, hr));
-    CHECK(ScnSizeOf(kScnCaps) == kScnCapsSize && ScnSizeOf(kScnLike) == kScnLikeSize && ScnSizeOf(kScnLook) == kScnLookSize && ScnSizeOf(kScnSets) == kScnSetsSize && ScnSizeOf(17) == 0);
+    CHECK(ScnSizeOf(kScnCaps) == kScnCapsSize && ScnSizeOf(kScnLike) == kScnLikeSize && ScnSizeOf(kScnLook) == kScnLookSize && ScnSizeOf(kScnSets) == kScnSetsSize && ScnSizeOf(22) == 0);
     static_assert(kCap2Known == (kCap2Hey | kCap2WorldCargo | kCap2Handover | kCap2Delivery | kCap2VehicleCargo | kCap2MuleTheft | kCap2Bots |
                                  kCap2Carriers | kCap2VehicleBattery | kCap2Garage | kCap2OnlineVehicles | kCap2WorldPods | kCap2Roads | kCap2EnemyIdtab |
                                  kCap2EnemyCorpse | kCap2EnemyCarry | kCap2EnemyMelee | kCap2EnemyAlert | kCap2TruckRam | kCap2Throw | kCap2BtSense |
@@ -297,7 +297,7 @@ void TestCutRelayWire() {
     a.verdict = kAnsWait;
     a.ask_no = 0;
     CHECK(EncodeCutAns(1, a, b, sizeof(b)) == 0);
-    CHECK(ScnSizeOf(kScnCutAsk) == 60 && ScnSizeOf(kScnCutAns) == 16 && ScnSizeOf(17) == 0);
+    CHECK(ScnSizeOf(kScnCutAsk) == 60 && ScnSizeOf(kScnCutAns) == 16 && ScnSizeOf(22) == 0);
     // the cap: the last free caps2 bit (bit 30 is another fix's), and the CAPS message still carries it
     static_assert(kCap2CutRelay == 0x80000000u && (kCap2Known & kCap2CutRelay) != 0, "the cut relay's caps2 bit");
     std::uint32_t c = 0;
@@ -494,9 +494,11 @@ void TestReserved() {
         CHECK(!DecodeStoryTag(b, n, r));
     }
     // an unknown type
-    std::uint8_t u[12] = {'S', 'C', 'N', '1', 1, 17, 0, 0, 0, 0, 0, 0};
+    std::uint8_t u[12] = {'S', 'C', 'N', '1', 1, 22, 0, 0, 0, 0, 0, 0};
     ScnHeader h;
-    CHECK(!DecodeScnHeader(u, sizeof(u), h) && ScnSizeOf(17) == 0);
+    CHECK(!DecodeScnHeader(u, sizeof(u), h) && ScnSizeOf(22) == 0);
+    u[5] = kScnCaps3;  // type 17 is CAPS3 since issue #2 r5 stage 3: a 12-byte one is not a CAPS3
+    CHECK(!DecodeScnHeader(u, sizeof(u), h));
     u[5] = kScnCutAsk;  // type 15 is CUTASK since GitHub issue #2: a 12-byte one is not a CUTASK
     CHECK(!DecodeScnHeader(u, sizeof(u), h));
     // type 13 is LOOK since round 48: a 12-byte one is not a LOOK
@@ -808,6 +810,23 @@ void TestCutFollow() {
     g.tried = false;
     g.dist_m = -1;  // Sam's position unknown: no teleport
     CHECK(CutFollowNext(g).go == CutGo::wait);
+    // issue #2: the row's mission not in progress here: no teleport to a scene that would never start it (held); in progress
+    // or not known (-1): as before
+    g.dist_m = 5000;
+    g.mission = 0;
+    CHECK(CutFollowNext(g).go == CutGo::hold && std::strstr(CutFollowNext(g).why, "mission is not in progress"));
+    g.mission = 1;
+    CHECK(CutFollowNext(g).go == CutGo::teleport);
+    g.mission = -1;
+    CHECK(CutFollowNext(g).go == CutGo::teleport);
+    g.mission = 0;
+    g.here = CutNetHere::present;  // the network is here: started whatever the summary says
+    CHECK(CutFollowNext(g).go == CutGo::start);
+    g.here = CutNetHere::absent;
+    g.tried = true;  // after a teleport made already: wait for the stream-in as before
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.tried = false;
+    g.mission = -1;
     // the host's frame, extrapolated at 30 a second while it plays, at most kPartnerStaleMs on
     CHECK(HostFrameNow(100, 1000, 1000, false) == 100);
     CHECK(HostFrameNow(100, 1000, 2000, false) == 130);
@@ -1255,6 +1274,7 @@ void TestText() {
     PausedByText(nullptr, b, sizeof(b));
     CHECK(std::strcmp(b, "Paused by your partner") == 0);
 }
+
 }  // namespace
 
 // Stage E: the host's area tracker (StepSection) and its timings.
@@ -2647,6 +2667,13 @@ void TestCutPull() {
     a.released = true;  // her demo began after the ask: she plays it alone
     CHECK(CutPullGate(a).step == PullStep::no && std::strcmp(CutPullGate(a).why, "the partner plays it alone now (its hold ended)") == 0);
     a.released = false;
+    // issue #2 extra D4: the fallback never refused a beat (her CUTASK names a row her relay armed: hand-kept beats since v1.0.3,
+    // rows 189-194 with cut_arm_beats); a kind 1 root's beat flag does not reach it, with or without cut_pull_beats
+    a.root_beat = true;
+    CHECK(CutPullGate(a).step == PullStep::go);
+    a.beats = true;
+    CHECK(CutPullGate(a).step == PullStep::go);
+    a.root_beat = a.beats = false;
     a.give_up_ms = 105000;  // cut_relay_wait_s 120 less 15 s
     a.placement = 1;
     a.age_ms = 60000;
@@ -2722,6 +2749,35 @@ void TestCutPull() {
 
 // issue #2, 3b / 3c / 3d: the host leads a network his own cut runs for; the hold kept while his cut runs; a followed network's
 // later set dropped.
+// GitHub issue #2 stage 2: the guest's armed table (story_jump PublishArmed) takes up to kArmedMax distinct play facts from the
+// watch's up to kPlayWatchMax entries; the rest is counted (logged once when it starts), never dropped silently.
+void TestArmFill() {
+    static_assert(kArmedMax == 64 && kPlayWatchMax == 96 && kArmedMax <= kPlayWatchMax, "the stage 2 table sizes");
+    std::uintptr_t facts[kPlayWatchMax] = {};
+    std::uintptr_t out[kArmedMax] = {};
+    for (int i = 0; i < 70; ++i) facts[i] = 0x1000 + 0x10 * static_cast<std::uintptr_t>(i);
+    ArmFill f = FillArmed(facts, 70, out, kArmedMax);  // 70 eligible: 64 armed, 6 left out
+    CHECK(f.written == 64 && f.dropped == 6 && out[0] == 0x1000 && out[63] == 0x1000 + 0x10 * 63);
+    f = FillArmed(facts, 64, out, kArmedMax);  // exactly full: nothing left out
+    CHECK(f.written == 64 && f.dropped == 0);
+    // the same fact twice (two instances of one network hold the same Global fact) takes one slot; zero is never armed
+    const std::uintptr_t dup[6] = {0x20, 0, 0x30, 0x20, 0x30, 0x40};
+    std::uintptr_t o3[3] = {};
+    f = FillArmed(dup, 6, o3, 3);
+    CHECK(f.written == 3 && f.dropped == 0 && o3[0] == 0x20 && o3[1] == 0x30 && o3[2] == 0x40);
+    std::uintptr_t o2[2] = {};
+    f = FillArmed(dup, 6, o2, 2);
+    CHECK(f.written == 2 && f.dropped == 1 && o2[1] == 0x30);
+    f = FillArmed(nullptr, 5, out, kArmedMax);
+    CHECK(f.written == 0 && f.dropped == 0);
+    f = FillArmed(facts, 0, out, kArmedMax);
+    CHECK(f.written == 0 && f.dropped == 0);
+    // the watch at its 96 entries, every one eligible and distinct: 64 armed, 32 left out
+    for (int i = 0; i < kPlayWatchMax; ++i) facts[i] = 0x9000 + static_cast<std::uintptr_t>(i);
+    f = FillArmed(facts, kPlayWatchMax, out, kArmedMax);
+    CHECK(f.written == kArmedMax && f.dropped == kPlayWatchMax - kArmedMax);
+}
+
 void TestCutRelayLead() {
     // 3b: his copy runs ('never') for his own cut: 'wait (he leads)', never 'refused (his copy runs)'
     CutAskIn a;
@@ -2802,6 +2858,859 @@ void TestCutRelayLead() {
     CHECK(f.n == FollowedNets::kMax && !f.Has(1, 7) && f.Has(19, 7) && f.Has(12, 7) && !f.Has(11, 7));
 }
 
+// GitHub issue #2 stage 3: the kind 1 pull by runtime root (the pure parts; the roots themselves: story_rules_tests.cpp)
+void TestCutPullKind1() {
+    CutPullIn in;
+    in.enabled = in.session = in.link_up = in.place_ok = true;
+    in.partner_kind = 1;
+    in.dist_m = 112;
+    in.partner_area = in.local_area = 0;
+    in.kind1 = true;
+    // the root has not come: wait until cut_pull_root_ms (3 s), then no
+    in.root_zero = true;
+    in.age_ms = 2900;
+    CHECK(CutPullGate(in).step == PullStep::wait && std::strcmp(CutPullGate(in).why, "its root has not come yet") == 0);
+    in.age_ms = 3100;
+    CHECK(CutPullGate(in).step == PullStep::no);
+    in.root_wait_ms = 5000;
+    CHECK(CutPullGate(in).step == PullStep::wait);
+    in.root_wait_ms = 3000;
+    in.age_ms = 200;
+    // a root not in the table
+    in.root_zero = false;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "not in the root table"));
+    // a shared story root of a walk-in row, reviewed, its mission in progress: go (the host for her unheld kind 1)
+    in.root_found = in.root_shared = in.root_story = in.root_positional = in.root_reviewed = true;
+    in.root_cls = 0;
+    in.mission = 1;
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.mission = -1;  // not known (the summary full): no refusal (cut_follow.cpp logs it once)
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.mission = 0;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "mission is not in progress"));
+    in.mission = 1;
+    // cut_pull_kind1=0: v1.0.3 (the first reason, before the root)
+    in.kind1 = false;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "cut_pull_kind1=0"));
+    in.kind1 = true;
+    // a per-player class: no (its own text)
+    in.root_shared = false;
+    in.root_story = false;
+    in.root_cls = 2;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, PullRootClassWhy(2)) == 0);
+    in.root_shared = in.root_story = true;
+    in.root_cls = 0;
+    // a chained or node-started demo: no
+    in.root_positional = false;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "no walk-in or area trigger"));
+    in.root_positional = true;
+    in.root_boss = true;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, "a boss fight's cutscene") == 0);
+    in.root_boss = false;
+    in.root_reviewed = false;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "not reviewed"));
+    in.root_reviewed = true;
+    // played here in this world already: its trigger fires no more
+    in.played_here = true;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "played that cutscene"));
+    in.played_here = false;
+    // the guest and a followable row: the host's plan leads it; the host pulls for it
+    in.root_followable = true;
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.guest = true;
+    in.plan_for_cut = true;  // his CUTPLAN for that cut came: no pull
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, "the host's plan leads it (a followable row)") == 0);
+    in.plan_for_cut = false;  // not yet: waited for up to kCutPlanLateMs + 1 s from his begin
+    in.age_ms = 2900;
+    CHECK(CutPullGate(in).step == PullStep::wait && std::strstr(CutPullGate(in).why, "waiting for his CUTPLAN"));
+    in.age_ms = kCutPlanLateMs + 1001;  // none came (his watch full, his start not seen, his rows or relay off): the pull goes
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.plan_for_cut = true;
+    CHECK(CutPullGate(in).step == PullStep::no);  // a plan that came late still wins at the gate
+    in.plan_for_cut = false;
+    in.age_ms = 200;
+    in.root_followable = false;  // a story row the plan does not bind (cut_rows 0 or 1): the guest pulls
+    CHECK(CutPullGate(in).step == PullStep::go);
+    // a mission beat (cs5x-cs7x): never pulled, on either side, with cut_pull_beats=0 (round 48)
+    in.root_beat = true;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "mission beat") && std::strstr(CutPullGate(in).why, "cut_pull_beats=0"));
+    in.guest = false;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "mission beat"));
+    // issue #2 extra D4 (cut_pull_beats=1): pulled both ways like a main story cut; every other root check still applies
+    in.beats = true;
+    CHECK(CutPullGate(in).step == PullStep::go);  // the host, guest first
+    in.guest = true;
+    CHECK(CutPullGate(in).step == PullStep::go);  // the guest, a beat the plan does not bind
+    in.root_followable = true;  // a followable beat: the host's plan still leads it on the guest
+    in.plan_for_cut = true;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, "the host's plan leads it (a followable row)") == 0);
+    in.plan_for_cut = false;
+    CHECK(CutPullGate(in).step == PullStep::wait && std::strstr(CutPullGate(in).why, "waiting for his CUTPLAN"));
+    in.root_followable = false;
+    in.root_positional = false;  // a node / chained beat: still no place to put Sam at
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "no walk-in or area trigger"));
+    in.root_positional = true;
+    in.root_boss = true;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, "a boss fight's cutscene") == 0);
+    in.root_boss = false;
+    in.mission = 0;  // the Scene / mission rule
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "not in progress"));
+    in.mission = 1;
+    in.played_here = true;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "played that cutscene"));
+    in.played_here = false;
+    in.beats = false;
+    in.root_beat = false;
+    in.beats = true;  // the key alone changes nothing for a root that is not a beat
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.beats = false;
+    // a shared class that is not story (the cut-ins, were their switch flipped): followed or linked, never pulled
+    in.root_story = false;
+    in.root_cls = 4;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "only story demos are pulled"));
+    in.root_story = true;
+    in.root_cls = 0;
+    CHECK(CutPullGate(in).step == PullStep::go);
+    // the shared checks still apply after the root's
+    in.local_cut = true;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, "this game plays a cutscene of its own") == 0);
+    in.local_cut = false;
+    in.partner_follows = true;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, "the partner's cutscene follows this game's own") == 0);
+    in.partner_follows = false;
+    // kind 2 is unchanged by the root fields (a kind 2 cut never reads them)
+    CutPullIn k2 = in;
+    k2.partner_kind = 2;
+    k2.root_zero = true;
+    k2.root_found = k2.root_shared = false;
+    k2.kind1 = false;
+    k2.played_here = true;
+    k2.root_followable = true;
+    CHECK(CutPullGate(k2).step == PullStep::go);
+    // the class texts: one per class, never empty
+    for (int c = -1; c <= 8; ++c) CHECK(PullRootClassWhy(c) && PullRootClassWhy(c)[0]);
+
+    // the root's binding: the first non-zero root of the same cut number
+    std::uint8_t have[16] = {}, a[16] = {0x23, 0x49, 0x5c, 0x0d}, b[16] = {0xf2, 0xe0, 0x66, 0xdc}, z[16] = {};
+    CHECK(!PullRootTake(3, 4, have, a));  // a CUT of another cut number
+    CHECK(!PullRootTake(0, 0, have, a));  // no cut
+    CHECK(!PullRootTake(3, 3, have, z));  // zero (roots go to 0 mid-cut)
+    CHECK(PullRootTake(3, 3, have, a));
+    std::memcpy(have, a, 16);
+    CHECK(!PullRootTake(3, 3, have, b));  // churned (23495c0d, 0, f2e066dc): the first one stays
+    CHECK(!PullRootTake(3, 3, have, z));
+
+    // the played roots: per world serial, the newest 32
+    PlayedRoots pr;
+    pr.Add(7, a);
+    CHECK(pr.Has(7, a) && !pr.Has(7, b) && !pr.Has(8, a) && !pr.Has(7, z));
+    pr.Add(7, a);  // once
+    CHECK(pr.n == 1);
+    pr.Add(7, z);  // zero is no root
+    CHECK(pr.n == 1);
+    pr.Add(8, b);  // another world (a load): the old roots mean nothing
+    CHECK(pr.Has(8, b) && !pr.Has(8, a) && pr.n == 1);
+    for (int i = 0; i < PlayedRoots::kMax; ++i) {
+        std::uint8_t g[16] = {0x55, static_cast<std::uint8_t>(i + 1)};
+        pr.Add(8, g);
+    }
+    CHECK(pr.n == PlayedRoots::kMax && !pr.Has(8, b));  // the oldest went
+    std::uint8_t last[16] = {0x55, static_cast<std::uint8_t>(PlayedRoots::kMax)};
+    CHECK(pr.Has(8, last));
+
+    // the pull against the plan (the guest): a CUTPLAN for the pull's cut while it is placed waits 1 s, then the follow owns Sam
+    CHECK(PullVsPlan(true, 5, 5, 300, false) == PullPlan::wait);
+    CHECK(PullVsPlan(true, 5, 5, 300, true) == PullPlan::wait);
+    CHECK(PullVsPlan(true, 5, 5, kPullPlanWaitMs + 1, true) == PullPlan::owns);
+    // placed, the plan 1.5 s old, its follow not started (it waits on an area change, or was refused and held): the pull is not
+    // ended and does not go back (pending); once the follow is held (its plan off) the pull's own watch runs again
+    CHECK(PullVsPlan(true, 5, 5, 1500, false) == PullPlan::pending);
+    CHECK(PullVsPlan(true, 5, 6, 3000, true) == PullPlan::none);  // a plan for another cut
+    CHECK(PullVsPlan(false, 5, 5, 3000, true) == PullPlan::none);  // not placed (gating: the gate refuses for the plan; fired: lead_in)
+    CHECK(PullVsPlan(true, 0, 0, 3000, true) == PullPlan::none);
+    CutFollowIn fi;
+    fi.local_guest = fi.host_save = fi.session = fi.in_world = true;
+    fi.pull_placed = true;
+    fi.plan_age_ms = 400;
+    CHECK(CutFollowGate(fi).step == CutFollowStep::wait && std::strstr(CutFollowGate(fi).why, "the pull placed Sam"));
+    fi.plan_age_ms = 1200;
+    CHECK(CutFollowGate(fi).step == CutFollowStep::start);
+    fi.pull_placed = false;
+    fi.plan_age_ms = 400;
+    CHECK(CutFollowGate(fi).step == CutFollowStep::start);
+}
+
+// GitHub issue #2 r5 stage 2: the Scene activation gate (cut_active_gate), the put-back (cut_follow_back), the pull's predicate (C7)
+void TestActiveGate() {
+    CutGoIn g;
+    g.here = CutNetHere::absent;
+    g.scene_known = true;
+    g.radius_m = 30;
+    g.dist_m = 3000;
+    // the gate off: exactly the mission rule as before, whatever the activation says
+    g.scene_active = 0;
+    g.mission = 1;
+    CHECK(CutFollowNext(g).go == CutGo::teleport);
+    g.mission = 0;
+    g.scene_active = 1;
+    CHECK(CutFollowNext(g).go == CutGo::hold && std::strstr(CutFollowNext(g).why, "mission is not in progress"));
+    g.room_parent = true;
+    g.mission = -1;
+    CHECK(CutFollowNext(g).go == CutGo::teleport);
+    g.room_parent = false;
+    // the gate on: (absent, inactive) -> held, no teleport, whatever the mission
+    g.active_gate = true;
+    g.scene_active = 0;
+    for (int m = -1; m <= 1; ++m) {
+        g.mission = m;
+        CHECK(CutFollowNext(g).go == CutGo::hold && CutFollowNext(g).why == kWhySceneInactive);
+    }
+    CHECK(std::strcmp(kWhySceneInactive, "its Scene's condition is false here") == 0);
+    g.dist_m = 10;  // within its radius too: an inactive Scene never streams its network in
+    CHECK(CutFollowNext(g).go == CutGo::hold);
+    g.dist_m = 3000;
+    // stage 4: the mirror applies the host's facts: wait, not held
+    g.mirror_pending_ms = 500;
+    CHECK(CutFollowNext(g).go == CutGo::wait && std::strstr(CutFollowNext(g).why, "fact mirror"));
+    g.mirror_pending_ms = 0;
+    // (absent, active, mission 0) -> teleport (critic C7: the activation is the precise predicate)
+    g.scene_active = 1;
+    g.mission = 0;
+    CHECK(CutFollowNext(g).go == CutGo::teleport && std::strstr(CutFollowNext(g).why, "activated here"));
+    g.mission = 1;
+    CHECK(CutFollowNext(g).go == CutGo::teleport);
+    g.dist_m = 20;  // within 40 m: it streams in
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.dist_m = -1;
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.dist_m = 3000;
+    // (unknown) -> today's rule
+    g.scene_active = -1;
+    g.mission = 0;
+    CHECK(CutFollowNext(g).go == CutGo::hold && std::strstr(CutFollowNext(g).why, "mission is not in progress"));
+    g.mission = 1;
+    CHECK(CutFollowNext(g).go == CutGo::teleport && !std::strstr(CutFollowNext(g).why, "activated here"));
+    g.mission = -1;
+    CHECK(CutFollowNext(g).go == CutGo::teleport);
+    // room_parent: never teleported; followed only when active here and Sam within its radius (or the network here)
+    g.room_parent = true;
+    for (int a = -1; a <= 1; ++a) {
+        g.scene_active = a;
+        CHECK(CutFollowNext(g).go == CutGo::hold);
+    }
+    g.scene_active = 1;
+    g.dist_m = 20;
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.scene_active = -1;
+    CHECK(CutFollowNext(g).go == CutGo::hold);
+    g.scene_active = 1;
+    g.here = CutNetHere::present;
+    CHECK(CutFollowNext(g).go == CutGo::start);
+    g.here = CutNetHere::absent;
+    g.room_parent = false;
+    g.dist_m = 3000;
+    // after the follow's own teleport: wait for the stream-in as before (no hold on a transient read)
+    g.tried = true;
+    g.scene_active = 0;
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.tried = false;
+    // the scene not in this world: held as before
+    g.scene_known = false;
+    g.scene_active = 1;
+    CHECK(CutFollowNext(g).go == CutGo::hold && std::strstr(CutFollowNext(g).why, "not in this world"));
+
+    // the put-back: only after an own teleport, never once her copy started, never a chain plan, never while the pull owns Sam
+    CutBackIn b;
+    b.enabled = true;
+    b.saved = true;
+    CHECK(!CutFollowBack(b).back && std::strstr(CutFollowBack(b).why, "did not move"));
+    b.teleported = true;
+    CHECK(CutFollowBack(b).back);
+    b.enabled = false;
+    CHECK(!CutFollowBack(b).back && std::strcmp(CutFollowBack(b).why, "cut_follow_back=0") == 0);
+    b.enabled = true;
+    b.started = true;
+    CHECK(!CutFollowBack(b).back);
+    b.started = false;
+    b.chain = true;
+    CHECK(!CutFollowBack(b).back);
+    b.chain = false;
+    b.pull_owns = true;
+    CHECK(!CutFollowBack(b).back && std::strstr(CutFollowBack(b).why, "pull"));
+    b.pull_owns = false;
+    b.saved = false;  // no pose, or another world (a load)
+    CHECK(!CutFollowBack(b).back);
+    b.saved = true;
+    CHECK(CutFollowBack(b).back);
+    static_assert(kCutBackTries == 6 && kCutBackRetryMs == 1000, "the put-back tries the pull's way back's schedule");
+
+    // the pull (C7): the kind 1 root's Scene activation replaces its mission test
+    CutPullIn in;
+    in.enabled = in.session = in.link_up = in.place_ok = true;
+    in.partner_kind = 1;
+    in.dist_m = 112;
+    in.partner_area = in.local_area = 0;
+    in.kind1 = true;
+    in.root_zero = false;
+    in.root_found = in.root_shared = in.root_story = in.root_positional = in.root_reviewed = true;
+    in.root_cls = 0;
+    in.age_ms = 200;
+    in.mission = 0;
+    in.scene_active = 1;  // the gate off: the mission rule
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "mission is not in progress"));
+    in.active_gate = true;
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.scene_active = 0;
+    in.mission = 1;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "its Scene's condition is false here"));
+    in.scene_active = -1;
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.mission = 0;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "mission is not in progress"));
+    in.mission = 1;
+    in.scene_active = 1;
+    in.room_parent = true;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "private room"));
+    in.room_parent = false;
+    // ... and the host's fallback (her CUTASK's row in his world)
+    in.partner_kind = 0;
+    in.from_ask = true;
+    in.mission = 0;
+    in.scene_active = 1;
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.scene_active = 0;
+    in.mission = 1;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "condition is false"));
+    in.active_gate = false;
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.mission = 0;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strstr(CutPullGate(in).why, "mission is not in progress"));
+}
+
+// GitHub issue #2 r5 stage 3: CAPS3 and RESYNC (exact sizes, pads, reasons), the ask's decision table, the stuck-copy escape.
+void TestResyncWire() {
+    std::uint8_t b[kScnMax];
+    // the four r5 types have one fixed size each (critic C1)
+    CHECK(ScnSizeOf(kScnCaps3) == 16 && ScnSizeOf(kScnFacts) == 60 && ScnSizeOf(kScnFactReq) == 12 && ScnSizeOf(kScnResync) == 16);
+    static_assert(kScnCaps3 == 17 && kScnFacts == 18 && kScnFactReq == 19 && kScnResync == 20 && kScnFactsSize <= kScnMax, "the r5 types");
+    for (std::uint8_t t = 0; t <= kScnResync; ++t) CHECK(ScnSizeOf(t) >= kScnHeader && ScnSizeOf(t) <= kScnMax);
+    // CAPS3: round trip, unknown bits kept, the reserved word
+    std::uint32_t c3 = 0;
+    std::size_t n = EncodeCaps3(9, kCap3Resync | 0x100u, b, sizeof(b));
+    CHECK(n == kScnCaps3Size && DecodeCaps3(b, n, c3) && c3 == (kCap3Resync | 0x100u));
+    CHECK(b[5] == kScnCaps3 && b[8] == kCap3Resync && b[9] == 1);
+    ScnHeader h;
+    CHECK(DecodeScnHeader(b, n, h) && h.type == kScnCaps3 && h.seq == 9);
+    b[12] = 1;
+    CHECK(!DecodeCaps3(b, n, c3));
+    b[12] = 0;
+    CHECK(!DecodeCaps3(b, n - 1, c3) && !DecodeCaps3(b, n + 1, c3));  // truncated / padded: refused by the header's size
+    std::uint32_t c2 = 0;
+    CHECK(!DecodeCaps(b, n, c2));  // a CAPS3 is no CAPS
+    CHECK(EncodeCaps3(1, 0, b, kScnCaps3Size - 1) == 0);
+    static_assert(kCap3Known == 15 && kCap3FactMirror == 1 && kCap3Resync == 2 && kCap3Force == 4 && kCap3MovieFollow == 8, "the caps3 bits");
+    // RESYNC
+    ResyncMsg m;
+    m.cut_no = 0x01020304u;
+    m.reason = ResyncReason::stuck;
+    n = EncodeResync(3, m, b, sizeof(b));
+    ResyncMsg r;
+    CHECK(n == kScnResyncSize && DecodeResync(b, n, r) && r.cut_no == 0x01020304u && r.reason == ResyncReason::stuck);
+    CHECK(b[5] == kScnResync && b[8] == 4 && b[11] == 1 && b[12] == 5 && b[13] == 0 && b[14] == 0 && b[15] == 0);
+    b[14] = 1;
+    CHECK(!DecodeResync(b, n, r));
+    b[14] = 0;
+    b[12] = 0;
+    CHECK(!DecodeResync(b, n, r));  // reason 0
+    b[12] = kResyncReasonMax + 1;
+    CHECK(!DecodeResync(b, n, r));  // an unknown reason
+    b[12] = static_cast<std::uint8_t>(ResyncReason::all);
+    CHECK(DecodeResync(b, n, r) && r.reason == ResyncReason::all);
+    CHECK(!DecodeResync(b, n - 1, r) && !DecodeResync(b, 12, r));
+    m.reason = ResyncReason::none;
+    CHECK(EncodeResync(1, m, b, sizeof(b)) == 0);
+    m.reason = ResyncReason::forced;
+    CHECK(EncodeResync(1, m, b, kScnResyncSize - 1) == 0);
+    for (int k = 1; k <= kResyncReasonMax; ++k) CHECK(std::strcmp(ResyncReasonName(static_cast<ResyncReason>(k)), "?") != 0);
+    // an older build's view of the new types: unknown to its header decoder (simulated: type 21 has no size here either)
+    std::uint8_t u[16] = {'S', 'C', 'N', '1', 1, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(!DecodeScnHeader(u, sizeof(u), h));
+    // FACTS / FACTREQ (stage 4's) have their sizes now: a wrong size is refused
+    u[5] = kScnFacts;
+    CHECK(!DecodeScnHeader(u, sizeof(u), h));
+    u[5] = kScnFactReq;
+    CHECK(!DecodeScnHeader(u, sizeof(u), h) && DecodeScnHeader(u, 12, h) && h.type == kScnFactReq);
+}
+
+// GitHub issue #2 r5 stage 4: FACTS (2 bits per allow-list index, unknowns; the int page) and FACTREQ
+void TestFactsWire() {
+    FactsMsg m;
+    m.crc = 0x9e75c079u;
+    m.kind = 0;
+    for (int i = 0; i < kFactsPageBools; ++i) FactsSetBool(m, i, static_cast<std::uint8_t>(i % 3));
+    std::uint8_t b[kScnFactsSize + 4];
+    const std::size_t n = EncodeFacts(7, m, b, sizeof(b));
+    CHECK(n == kScnFactsSize);
+    FactsMsg r;
+    CHECK(DecodeFacts(b, n, r) && r.crc == m.crc && r.kind == 0 && r.page == 0);
+    bool all = true;
+    for (int i = 0; i < kFactsPageBools; ++i) all = all && FactsBool(r, i) == i % 3;
+    CHECK(all);
+    CHECK(FactsBool(r, -1) == kFactUnknown && FactsBool(r, kFactsPageBools) == kFactUnknown);
+    FactsSetBool(m, 5, kFactTrue);
+    FactsSetBool(m, 5, kFactFalse);  // a set replaces both bits
+    CHECK(FactsBool(m, 5) == kFactFalse && FactsBool(m, 4) == 4 % 3 && FactsBool(m, 6) == 6 % 3);
+    // truncated / wrong type / bad kind
+    CHECK(!DecodeFacts(b, n - 1, r));
+    b[5] = kScnFactReq;
+    CHECK(!DecodeFacts(b, n, r));
+    m.kind = 2;
+    CHECK(EncodeFacts(1, m, b, sizeof(b)) == 0);
+    CHECK(EncodeFacts(1, FactsMsg{}, b, kScnFactsSize - 1) == 0);
+    // the int page: n x (u16 index, i32 value), zero padded
+    FactsMsg im;
+    im.crc = 1;
+    im.kind = 1;
+    im.n = 2;
+    im.idx[0] = 9, im.val[0] = 123456;
+    im.idx[1] = 300, im.val[1] = -5;
+    CHECK(EncodeFacts(1, im, b, sizeof(b)) == kScnFactsSize);
+    CHECK(DecodeFacts(b, kScnFactsSize, r) && r.kind == 1 && r.n == 2 && r.idx[0] == 9 && r.val[0] == 123456 && r.idx[1] == 300 && r.val[1] == -5);
+    b[kScnFactsSize - 1] = 1;  // the padding is zero
+    CHECK(!DecodeFacts(b, kScnFactsSize, r));
+    im.n = kFactsIntsMax + 1;
+    CHECK(EncodeFacts(1, im, b, sizeof(b)) == 0);
+    im.n = kFactsIntsMax;
+    for (int k = 0; k < kFactsIntsMax; ++k) im.idx[k] = static_cast<std::uint16_t>(k), im.val[k] = k * 1000;
+    CHECK(EncodeFacts(1, im, b, sizeof(b)) == kScnFactsSize && DecodeFacts(b, kScnFactsSize, r) && r.n == kFactsIntsMax && r.val[6] == 6000);
+    b[8 + 4 + 2] = kFactsIntsMax + 1;  // a count past the page
+    CHECK(!DecodeFacts(b, kScnFactsSize, r));
+    // FACTREQ
+    std::uint32_t crc = 0;
+    CHECK(EncodeFactReq(3, 0xABCDEF01u, b, sizeof(b)) == kScnFactReqSize && DecodeFactReq(b, kScnFactReqSize, crc) && crc == 0xABCDEF01u);
+    CHECK(EncodeFactReq(3, 1, b, kScnFactReqSize - 1) == 0 && !DecodeFactReq(b, kScnFactReqSize - 1, crc));
+    // an unknown 2-bit value 3 decodes as is (the guest treats anything but false / true as unknown)
+    FactsMsg z;
+    z.bits[0] = 0xFF;
+    CHECK(FactsBool(z, 0) == 3);
+}
+
+void TestResyncDecide() {
+    ResyncIn in;
+    in.enabled = true;
+    in.peer = true;
+    // nothing diverged: no ask; the mirror alone converges (critic C8)
+    CHECK(ResyncDecide(in).reason == ResyncReason::none && !ResyncDecide(in).send);
+    in.mirrored = true;
+    CHECK(ResyncDecide(in).reason == ResyncReason::none && std::strstr(ResyncDecide(in).why, "converges"));
+    in.mirror_hard = true;
+    CHECK(ResyncDecide(in).reason == ResyncReason::mirrored && ResyncDecide(in).send);
+    in.mirror_hard = in.mirrored = false;
+    in.all = true;
+    CHECK(ResyncDecide(in).reason == ResyncReason::all && ResyncDecide(in).send);
+    in.diff_moved = true;
+    CHECK(ResyncDecide(in).reason == ResyncReason::diff);
+    in.teleport_mission_off = true;
+    CHECK(ResyncDecide(in).reason == ResyncReason::teleport);
+    in.mirror_hard = true;
+    CHECK(ResyncDecide(in).reason == ResyncReason::mirrored);
+    in.stuck = true;
+    CHECK(ResyncDecide(in).reason == ResyncReason::stuck);
+    in.forced = true;
+    CHECK(ResyncDecide(in).reason == ResyncReason::forced && ResyncDecide(in).send);
+    // the gates: once per host cut, the key, the host's caps3
+    in.sent = true;
+    CHECK(ResyncDecide(in).reason == ResyncReason::forced && !ResyncDecide(in).send && std::strstr(ResyncDecide(in).why, "already"));
+    in.sent = false;
+    in.enabled = false;
+    CHECK(!ResyncDecide(in).send && std::strstr(ResyncDecide(in).why, "cut_resync=0"));
+    in.enabled = true;
+    in.peer = false;
+    CHECK(!ResyncDecide(in).send && std::strstr(ResyncDecide(in).why, "does not take RESYNC"));
+}
+
+void TestCutStuck() {
+    CutStuckIn in;
+    in.stuck_s = 15;
+    in.her_running = true;
+    in.his_begin_ms = 10000;
+    in.her_start_ms = 12500;   // her copy began 2.5 s after his
+    in.now = 20000;
+    // his cut still on: wait
+    CHECK(CutStuck(in) == CutStuckStep::wait);
+    in.his_end_ms = 19000;     // he skipped after 9 s
+    CHECK(CutStuckDeadline(in) == 19000 + 2500 + 15000);
+    in.now = 36000;
+    CHECK(CutStuck(in) == CutStuckStep::wait);   // 15 s after his end, but her start lag of 2.5 s still runs (critic C13)
+    in.now = 36500;
+    CHECK(CutStuck(in) == CutStuckStep::skip);
+    // a linked copy is never skipped (a chain's next network linked with his)
+    in.linked = true;
+    CHECK(CutStuck(in) == CutStuckStep::wait);
+    in.linked = false;
+    // her copy is over: nothing
+    in.her_running = false;
+    CHECK(CutStuck(in) == CutStuckStep::none);
+    in.her_running = true;
+    // her copy began before his (no lag): his end + stuck_s
+    in.her_start_ms = 9000;
+    CHECK(CutStuckDeadline(in) == 19000 + 15000);
+    // his begin unknown: no lag either
+    in.his_begin_ms = 0;
+    in.her_start_ms = 12500;
+    CHECK(CutStuckDeadline(in) == 34000);
+    // 0: log only, once (the deadline with the default)
+    in.stuck_s = 0;
+    in.now = 34000;
+    CHECK(CutStuck(in) == CutStuckStep::log_only);
+    in.told = true;
+    CHECK(CutStuck(in) == CutStuckStep::none);
+    in.told = false;
+    in.stuck_s = 15;
+    // after the skip: still in a cutscene 5 s later -> unskippable, once; never a second skip
+    in.skipped = true;
+    in.skip_ms = 34000;
+    in.now = 38000;
+    CHECK(CutStuck(in) == CutStuckStep::none);
+    in.now = 39000;
+    CHECK(CutStuck(in) == CutStuckStep::unskippable);
+    in.told = true;
+    CHECK(CutStuck(in) == CutStuckStep::none);
+    in.now = 99000;
+    CHECK(CutStuck(in) == CutStuckStep::none);
+}
+
+// r5 review finding 1: a followed run whose plan was replaced is ended by its own watch (CutOrphan), and a containment whose copy's
+// end never came ends on a world change or at its cap (ContainStale)
+void TestCutOrphan() {
+    CutOrphanIn in;
+    CHECK(CutOrphan(in) == CutOrphanStep::none);  // no run
+    in.on = true;
+    in.her_start_ms = 10000;
+    in.now = 20000;
+    in.watched = true;
+    CHECK(CutOrphan(in) == CutOrphanStep::none);  // GuestPlayTick watches it
+    in.watched = false;
+    in.her_running = true;
+    CHECK(CutOrphan(in) == CutOrphanStep::wait);  // her copy still plays: its end comes later
+    in.her_running = false;
+    in.idle_since_ms = 19000;
+    CHECK(CutOrphan(in) == CutOrphanStep::wait);  // idle 1 s: not yet
+    in.now = 21000;
+    CHECK(CutOrphan(in) == CutOrphanStep::close); // idle 2 s: ended
+    in.idle_since_ms = 0;
+    CHECK(CutOrphan(in) == CutOrphanStep::wait);  // not idle
+    in.her_running = true;
+    in.now = in.her_start_ms + kCutOrphanCapMs;
+    CHECK(CutOrphan(in) == CutOrphanStep::close); // the 10 min watch
+    in.ended = true;
+    CHECK(CutOrphan(in) == CutOrphanStep::none);
+    CHECK(!ContainStale(false, false, 1, 2, 0, 1e9));
+    CHECK(!ContainStale(true, true, 1, 2, 0, 1e9));
+    CHECK(!ContainStale(true, false, 1, 1, 1000, 1000 + kContainCapMs - 1));
+    CHECK(ContainStale(true, false, 1, 2, 1000, 1001));                 // her world was replaced
+    CHECK(ContainStale(true, false, 1, 1, 1000, 1000 + kContainCapMs)); // its cap
+}
+
+// GitHub issue #2 r5 stage 5: route R2 in the follow (cut_force): the route's gate, CutGo::force ordering (teleport -> landed ->
+// force -> stream window), the end of the override (critic C11) and its caches after it
+void TestForceFollow() {
+    CutForceIn f;
+    f.enabled = true;
+    f.calls_ok = true;
+    f.resync = true;
+    f.scene_active = 0;
+    f.force_safe = true;
+    CHECK(CutForceRoute(f) == nullptr);
+    auto why = [](const CutForceIn& x, const char* w) {
+        const char* r = CutForceRoute(x);
+        if (!r || !std::strstr(r, w)) std::printf("  force route: %s (want '%s')\n", r ? r : "(applies)", w);
+        return r && std::strstr(r, w) != nullptr;
+    };
+    CutForceIn t = f;
+    t.enabled = false;
+    CHECK(why(t, "cut_force=0"));
+    t = f;
+    t.scene_active = 1;
+    CHECK(why(t, "activated here"));
+    t.scene_active = -1;
+    CHECK(why(t, "not known"));
+    t = f;
+    t.room_parent = true;
+    CHECK(why(t, "private room"));
+    t = f;
+    t.boss = true;
+    CHECK(why(t, "boss"));
+    t = f;
+    t.force_safe = false;
+    CHECK(why(t, "force_safe"));
+    t = f;
+    t.mirror_pending_ms = 300;  // the mirror goes first (stage 4)
+    CHECK(why(t, "fact mirror"));
+    t = f;
+    t.calls_ok = false;
+    CHECK(why(t, "override is off"));
+    t = f;
+    t.resync = false;  // nothing would replace the override afterwards
+    CHECK(why(t, "resync"));
+    t = f;
+    t.refused = true;
+    CHECK(why(t, "refused"));
+
+    // CutGo::force: an inactive Scene with the route on is forced instead of held
+    CutGoIn g;
+    g.here = CutNetHere::absent;
+    g.scene_known = true;
+    g.radius_m = 30;
+    g.active_gate = true;
+    g.scene_active = 0;
+    g.force = true;
+    g.dist_m = 3000;  // far: the teleport first
+    CHECK(CutFollowNext(g).go == CutGo::teleport && std::strstr(CutFollowNext(g).why, "forced active here"));
+    g.tried = true;  // after it: wait for the landing and the stream state (or 3 s)
+    CHECK(CutFollowNext(g).go == CutGo::wait && std::strstr(CutFollowNext(g).why, "before the override"));
+    g.settled = true;
+    CHECK(CutFollowNext(g).go == CutGo::force && CutFollowNext(g).why == kWhyForce);
+    g.forced = true;  // forced: its network streams in, never a second teleport or override
+    CHECK(CutFollowNext(g).go == CutGo::wait && std::strstr(CutFollowNext(g).why, "forced active"));
+    g.scene_active = 1;  // activated by the override: still the stream wait (not the activated path's teleport)
+    g.tried = false;
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.here = CutNetHere::present;  // the network registered: the existing start
+    CHECK(CutFollowNext(g).go == CutGo::start);
+    g = CutGoIn{};
+    g.here = CutNetHere::absent;
+    g.scene_known = true;
+    g.radius_m = 30;
+    g.active_gate = true;
+    g.scene_active = 0;
+    g.force = true;
+    g.dist_m = 20;  // within its radius: forced at once
+    CHECK(CutFollowNext(g).go == CutGo::force);
+    g.dist_m = -1;
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.dist_m = 20;
+    g.mirror_pending_ms = 100;  // the mirror moves its facts: wait for it, not forced
+    CHECK(CutFollowNext(g).go == CutGo::wait && std::strstr(CutFollowNext(g).why, "fact mirror"));
+    g.mirror_pending_ms = 0;
+    g.room_parent = true;  // never (even if the caller passed force)
+    CHECK(CutFollowNext(g).go == CutGo::hold);
+    g.room_parent = false;
+    g.force = false;  // the route off: stage 2's hold
+    CHECK(CutFollowNext(g).go == CutGo::hold && CutFollowNext(g).why == kWhySceneInactive);
+    g.active_gate = false;  // the gate off: the force never applies (the mission rule)
+    g.force = true;
+    g.mission = 1;
+    CHECK(CutFollowNext(g).go == CutGo::wait);  // within its radius: it streams in
+    g.dist_m = 3000;
+    CHECK(CutFollowNext(g).go == CutGo::teleport && !std::strstr(CutFollowNext(g).why, "forced"));
+    g.active_gate = true;
+    g.scene_active = -1;  // unknown: never forced
+    CHECK(CutFollowNext(g).go == CutGo::teleport && !std::strstr(CutFollowNext(g).why, "forced"));
+    g.scene_active = 1;
+    CHECK(CutFollowNext(g).go == CutGo::teleport && std::strstr(CutFollowNext(g).why, "activated here"));
+
+    // the end (critic C11): only once her chain and his are over, the Scene's other networks idle, her gs 0x40 clear 1 s
+    ForceEndIn e;
+    e.her_quiet_ms = 5000;
+    e.forced_ago_ms = 60000;
+    CHECK(ForceEnd(e) == ForceEndStep::end);
+    e.her_follow = true;
+    CHECK(ForceEnd(e) == ForceEndStep::keep);
+    e.her_follow = false;
+    e.her_cut = true;
+    CHECK(ForceEnd(e) == ForceEndStep::keep);
+    e.her_cut = false;
+    e.his_cut = true;  // his chain for the cut goes on (the next link starts in the same Scene)
+    CHECK(ForceEnd(e) == ForceEndStep::keep);
+    e.his_cut = false;
+    e.scene_busy = true;
+    CHECK(ForceEnd(e) == ForceEndStep::keep);
+    e.scene_busy = false;
+    e.her_quiet_ms = 400;  // gs 0x40 drops between the links of a chain
+    CHECK(ForceEnd(e) == ForceEndStep::keep);
+    e.her_quiet_ms = kForceQuietMs;
+    CHECK(ForceEnd(e) == ForceEndStep::end);
+    e.her_follow = true;
+    e.forced_ago_ms = kForceCapMs;
+    CHECK(ForceEnd(e) == ForceEndStep::cap);
+
+    // the caches after the end: the resync's load replaces them; back only without a resync or when it gave up
+    ForceCachesIn c;
+    CHECK(ForceCaches(c) == ForceCachesStep::wait);  // her ask not decided yet
+    c.decided = true;
+    CHECK(ForceCaches(c) == ForceCachesStep::restore);  // no RESYNC sent
+    c.sent = true;
+    c.pending = true;
+    CHECK(ForceCaches(c) == ForceCachesStep::wait);
+    c.pending = false;
+    CHECK(ForceCaches(c) == ForceCachesStep::restore);  // the window closed without a load
+    c.world_changed = true;
+    CHECK(ForceCaches(c) == ForceCachesStep::forget);
+    c.decided = false;
+    CHECK(ForceCaches(c) == ForceCachesStep::forget);
+    static_assert(kForceNetMs == 30000 && kForceSettleMs == 3000 && kForceCapMs == 240000, "the plan's force timings");
+    static_assert((kCap3Force & kCap3Known) == kCap3Force && kCap3Force != kCap3FactMirror && kCap3Force != kCap3Resync, "kCap3Force is its own bit");
+}
+
+// ---------------------------------------------------------------- GitHub issue #2 r5 stage 6: area-arrival cuts
+void TestAreaArrival() {
+    // the gate marks its two area waits (and only those)
+    CutFollowIn in;
+    in.local_guest = true;
+    in.host_save = true;
+    in.session = true;
+    in.in_world = true;
+    in.area_change = true;
+    CutFollowVerdict v = CutFollowGate(in);
+    CHECK(v.step == CutFollowStep::wait && v.area && std::strcmp(v.why, "an area change is under way") == 0);
+    in.area_change = false;
+    in.host_area = 100;
+    in.local_area = 500;
+    v = CutFollowGate(in);
+    CHECK(v.step == CutFollowStep::wait && v.area && std::strcmp(v.why, "the host is in another area") == 0);
+    in.local_area = 100;
+    in.local_cut = true;
+    v = CutFollowGate(in);
+    CHECK(v.step == CutFollowStep::wait && !v.area);
+    in.local_cut = false;
+    in.in_world = false;
+    CHECK(!CutFollowGate(in).area);
+    // cut_follow_area_s=0: as before (the 3 s from the plan)
+    CutAreaIn a;
+    a.area_s = 0;
+    a.area_wait = true;
+    a.his_cut_on = true;
+    a.rx_ms = 1000;
+    a.now = 30000;
+    CutAreaOut o = CutAreaWindow(a);
+    CHECK(o.step == CutAreaStep::off && o.from_ms == 1000 && o.window_ms == kCutFollowStartMs);
+    // 60 s: an area wait keeps the plan open while his cut runs
+    a.area_s = 60;
+    a.now = 3500;
+    o = CutAreaWindow(a);
+    CHECK(o.step == CutAreaStep::wait && o.window_ms == 60000);
+    a.now = 30000;
+    CHECK(CutAreaWindow(a).step == CutAreaStep::wait);
+    a.now = 61000;
+    CHECK(CutAreaWindow(a).step == CutAreaStep::wait);
+    // expiry at the window
+    a.now = 61001;
+    o = CutAreaWindow(a);
+    CHECK(o.step == CutAreaStep::expired && std::strncmp(o.why, "not in his area", 15) == 0);
+    // his CUT trails his plan: the first 3 s are open without it
+    a.his_cut_on = false;
+    a.now = 4000;
+    CHECK(CutAreaWindow(a).step == CutAreaStep::wait);
+    // closes when his CUT for the plan ends
+    a.now = 4001;
+    o = CutAreaWindow(a);
+    CHECK(o.step == CutAreaStep::ended && o.window_ms == kCutFollowStartMs);
+    a.now = 20000;
+    CHECK(CutAreaWindow(a).step == CutAreaStep::ended);
+    // she arrived while his cut runs: the follow's windows count from her arrival
+    a.area_wait = false;
+    a.area_seen = true;
+    a.his_cut_on = true;
+    a.arrived_ms = 25000;
+    a.now = 26000;
+    o = CutAreaWindow(a);
+    CHECK(o.step == CutAreaStep::arrived && o.from_ms == 25000);
+    CHECK(!CutFollowExpired(o.from_ms, 0, 26000) && CutFollowExpired(1000, 0, 26000));
+    CHECK(!CutFollowExpired(o.from_ms, 0, 28000) && CutFollowExpired(o.from_ms, 0, 28001));
+    // ...and a cut that ended before her arrival is not started
+    a.his_cut_on = false;
+    o = CutAreaWindow(a);
+    CHECK(o.step == CutAreaStep::ended && std::strstr(o.why, "before she arrived") != nullptr);
+    // no area wait for this plan: off (from the plan's arrival)
+    a.area_seen = false;
+    a.arrived_ms = 0;
+    a.his_cut_on = true;
+    o = CutAreaWindow(a);
+    CHECK(o.step == CutAreaStep::off && o.from_ms == 1000);
+    // a window below 3 s is never shorter than today's
+    a.area_s = 1;
+    a.area_wait = true;
+    a.now = 2500;
+    o = CutAreaWindow(a);
+    CHECK(o.step == CutAreaStep::wait && o.window_ms == kCutFollowStartMs);
+    // the key's range and the late link window
+    CHECK(ClampCutAreaS(-5) == 0 && ClampCutAreaS(60) == 60 && ClampCutAreaS(999) == kCutAreaMaxS && kCutAreaMaxS == 180);
+    CHECK(kCutAreaDefaultS == 60 && ClampCutAreaS(kCutAreaDefaultS) == kCutAreaDefaultS);  // the default since its hidden run
+    CHECK(FollowLinkWindowMs(0) == kFollowLinkWindowMs && FollowLinkWindowMs(60) == kFollowLinkWindowMs + 60000);
+    std::uint8_t g[16] = {1, 2, 3};
+    CHECK(!Linked(g, 1000, g, 1000 + kFollowLinkWindowMs + 1, kFollowLinkWindowMs) &&
+          Linked(g, 1000, g, 1000 + kFollowLinkWindowMs + 1, FollowLinkWindowMs(60)));
+
+    // the early section follow: at the host's area-change begin into a section with an arrival point
+    FollowState s;
+    FollowIn f = FollowBase(200, 200, 1000);
+    f.host.phase = kSecEntering;
+    f.host.section = 500;
+    f.host.pending = 500;
+    f.host.gs = kGsAreaChanging;
+    FollowOut fo = FollowDecide(s, f);
+    CHECK(fo.act == FollowAct::none && fo.stage == FollowStage::settling && fo.target == 500 && !fo.early);  // the key off: as before
+    f.early = true;
+    fo = FollowDecide(s, f);
+    CHECK(fo.act == FollowAct::follow && fo.early && fo.target == 500 && fo.stage == FollowStage::running);
+    FollowRequested(s, 1000, 500);
+    CHECK(s.awaiting && s.first_ms == 1000);
+    f.running = true;
+    f.now = 2000;
+    CHECK(FollowDecide(s, f).stage == FollowStage::running);
+    // landed once both are there
+    f = FollowBase(500, 500, 15000);
+    fo = FollowDecide(s, f);
+    CHECK(fo.landed && fo.landed_after_ms == 14000);
+    // Frange and the nightmares (no arrival point) keep the settle
+    s = FollowState{};
+    f = FollowBase(200, 200, 1000);
+    f.host.phase = kSecEntering;
+    f.host.section = 1100;
+    f.host.pending = 1100;
+    f.early = true;
+    fo = FollowDecide(s, f);
+    CHECK(fo.act == FollowAct::none && fo.stage == FollowStage::settling && !fo.early);
+    // an open region keeps the settle (she lands at his position) ...
+    s = FollowState{};
+    f = FollowBase(200, 200, 1000);
+    f.host.gs = kGsAreaChanging;
+    f.host.pending = 100;
+    f.early = true;
+    fo = FollowDecide(s, f);
+    CHECK(fo.act == FollowAct::none && fo.stage == FollowStage::settling);
+    // ... except the way back to the area of her pose before her last follow
+    s = FollowState{};
+    f = FollowBase(500, 500, 1000);
+    f.host.gs = kGsAreaChanging;
+    f.host.pending = 100;
+    f.host.phase = kSecLeaving;
+    f.early = true;
+    f.origin_area = 100;
+    fo = FollowDecide(s, f);
+    CHECK(fo.act == FollowAct::follow && fo.early && fo.target == 100);
+    // the early follow keeps the 10 s landing guard, a host save on its way and the retry after a refusal
+    s = FollowState{};
+    s.local = 500;
+    s.landed_ms = 0;
+    f.now = 5000;
+    fo = FollowDecide(s, f);
+    CHECK(fo.act == FollowAct::none && std::strcmp(fo.why, "this game's area changed less than 10 s ago") == 0);
+    f.now = 10000;
+    f.incoming = true;
+    CHECK(FollowDecide(s, f).act == FollowAct::wait);
+    f.incoming = false;
+    CHECK(FollowDecide(s, f).act == FollowAct::follow);
+    FollowRefused(s, 10000);
+    f.now = 12000;
+    CHECK(FollowDecide(s, f).stage == FollowStage::waiting);
+    f.now = 13000;
+    CHECK(FollowDecide(s, f).act == FollowAct::follow);
+    CHECK(EarlyFollowArea(500) && EarlyFollowArea(510) && EarlyFollowArea(520) && EarlyFollowArea(600) && !EarlyFollowArea(700) &&
+          !EarlyFollowArea(1100) && !EarlyFollowArea(100));
+}
+
 int main() {
     TestKind();
     TestHello();
@@ -2835,7 +3744,17 @@ int main() {
     TestCutRelayWire();
     TestCutRelayRules();
     TestCutPull();
+    TestCutPullKind1();
+    TestActiveGate();
     TestCutRelayLead();
+    TestArmFill();
+    TestResyncWire();
+    TestFactsWire();
+    TestResyncDecide();
+    TestCutStuck();
+    TestCutOrphan();
+    TestForceFollow();
+    TestAreaArrival();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

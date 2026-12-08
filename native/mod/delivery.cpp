@@ -13,6 +13,7 @@
 #include "automation.hpp"
 #include "cargo_rules.hpp"
 #include "coop_session.hpp"
+#include "cut_diff.hpp"
 #include "delivery_rules.hpp"
 #include "dev_tools.hpp"
 #include "handover.hpp"
@@ -902,8 +903,19 @@ void GuestTick(double now) {
         Ask(q[i].sid, q[i].point, q[i].dev, q[i].dev ? "her terminal path (dev op)" : "her terminal", q[i].order);
     }
     const bool peer = scene::PeerTakesDelivery();
+    // GitHub issue #2 r5 stage 3: a followed cutscene's diverged copy is contained (cut_diff.cpp): her requests wait (not sent,
+    // their give-up clock stopped) until its end + 10 s
+    const bool held = cutdiff::RelaysHeld();
+    static bool s_held_told = false;
+    if (held != s_held_told) {
+        s_held_told = held;
+        bool any = false;
+        for (const D::Pending& p : g_pend.p) any = any || p.st != D::PendState::free;
+        if (any || !held)
+            Log("[dlv] guest: her delivery requests %s (cut resync containment)", held ? "wait: a followed cutscene's diverged copy is contained" : "go again");
+    }
     for (D::Pending& p : g_pend.p) {
-        switch (D::StepPending(p, peer, now)) {
+        switch (D::StepPending(p, peer && !held, now)) {
             case D::PendAct::none: break;
             case D::PendAct::send:
                 ++g_pend.sent;

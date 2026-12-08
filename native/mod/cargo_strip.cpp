@@ -624,6 +624,69 @@ bool CarrierDelete(std::uint32_t idx, std::uint32_t code, std::uintptr_t carrier
     return ProxyDelete(idx, code, why);
 }
 
+int OrderPieces(std::uint32_t order, OrderPiece* out, int cap) noexcept {
+    Check();
+    if (!g_bag_ok || !order) return -1;
+    const std::uintptr_t mgr = mem::Q(A(kBagMgrGlobal));
+    if (!mgr) return -1;
+    constexpr unsigned kChunk = 256;
+    static std::uint8_t buf[kChunk * kBagStride];
+    unsigned chunks = 0, chunks_read = 0;
+    int n = 0;
+    for (unsigned base = 0; base < kBagMax; base += kChunk) {
+        const unsigned cnt = kBagMax - base < kChunk ? kBagMax - base : kChunk;
+        ++chunks;
+        if (!mem::Read(mgr + kBagArray + kBagStride * base, buf, kBagStride * cnt)) continue;
+        ++chunks_read;
+        for (unsigned j = 0; j < cnt; ++j) {
+            const std::uint8_t* b = buf + kBagStride * j;
+            if (!b[kBagUse]) continue;
+            std::uint64_t mission = 0;
+            std::memcpy(&mission, b + kBagMissionOff, 8);
+            if (R::OrderIdOf(mission) != order) continue;
+            if (out && n < cap) {
+                OrderPiece& p = out[n];
+                p = OrderPiece{};
+                p.idx = base + j;
+                p.use = b[kBagUse];
+                p.holder = b[kBagHeld];
+                std::uintptr_t li = 0;
+                std::memcpy(&li, b + kBagItem, 8);
+                if (ListItemOk(li)) {
+                    std::uint8_t f[3] = {};
+                    p.item_ok = mem::Read(li + kListAttr, f, sizeof(f)) && mem::Rd(li + kListCode, p.code);
+                    p.attr = f[0];
+                    p.kase = f[1];
+                    p.contents = f[2];
+                }
+            }
+            ++n;
+        }
+    }
+    return R::ChunkedCount(n, chunks_read, chunks);  // D2 review fix: a list with an unread chunk is not whole (nothing is new)
+}
+
+bool MirrorDelete(std::uint32_t idx, std::uint32_t code, const char** why) noexcept {
+    if (why) *why = nullptr;
+    if (handover::IsProxy(idx, code)) {
+        if (why) *why = "a granted proxy of the host's piece (G69)";
+        return false;
+    }
+    const std::uintptr_t mgr = mem::Q(A(kBagMgrGlobal));
+    std::uint8_t held = 0;
+    if (!mgr || idx >= kBagMax || !mem::Rd(mgr + kBagArray + kBagStride * idx + kBagHeld, held)) {
+        if (why) *why = "the piece was not read";
+        return false;
+    }
+    if (held == 1) {
+        if (why) *why = "it is on her Sam (the after-load pass's business)";
+        return false;
+    }
+    return ProxyDelete(idx, code, why);
+}
+
+int StripModeNow() noexcept { return static_cast<int>(g_mode); }
+
 bool PassSettled(std::uint32_t serial) noexcept {
     if (!g_on) return true;
     if (!g_watch.any || g_watch.done != serial) return false;

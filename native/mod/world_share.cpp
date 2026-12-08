@@ -20,6 +20,7 @@
 #include "automation.hpp"
 #include "cargo_strip.hpp"
 #include "coop_session.hpp"
+#include "cut_diff.hpp"
 #include "dev_rules.hpp"
 #include "dev_tools.hpp"
 #include "game_actions.hpp"
@@ -2063,7 +2064,8 @@ void GuestMatsTick() {
             ++it;
         }
     }
-    if (g_hold_sends || !ContribOn() || !g_snap_ok) return;
+    // GitHub issue #2 r5 stage 3: held while a followed cutscene's diverged copy is contained (cut_diff.cpp; sent after it)
+    if (g_hold_sends || cutdiff::RelaysHeld() || !ContribOn() || !g_snap_ok) return;
     for (GMats& g : g_mats_pending) {
         if (g.sent && g.sent_gen == g_gen) continue;
         const std::uint16_t flags = static_cast<std::uint16_t>(g.flags | (g.sent ? wwire::kFlagRetry : 0));
@@ -2493,7 +2495,7 @@ void GuestTick() {
         if (!h.sent || h.sent_gen != g_gen) to_send.push_back(h);
     }
     ReleaseSRWLockExclusive(&g_box);
-    if (!g_hold_sends && g_snap_ok && Peer())
+    if (!g_hold_sends && !cutdiff::RelaysHeld() && g_snap_ok && Peer())   // issue #2 r5 stage 3: held while contained (cut_diff.cpp)
         for (const Hold& h : to_send) {
             wwire::GBuild gb;
             gb.req.nonce = g_nonce;

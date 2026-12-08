@@ -1,0 +1,59 @@
+# GitHub issue #2 extra D1 (docs/coop-session.md "Private room together (D1)"; room_together.cpp): R1, the solo proof that the
+# game's own story command WakeupPrivateRoomStateById (0x1433CA730, byte-checked with its four RIP targets) puts Sam in a
+# private room FROM THE OPEN WORLD without the black stall of the sibling FastTravel flow (PrivateRoom|FastTravel|Setup for 90 /
+# 140 s: runs 20261204-155036 / -160842). Story point 13 (Episode 2, area 100, Orders 5 and 6 in progress), the open world.
+# dev_room -1 (the status: 9/9 byte checks, the room flow idle, the room points of area 100, the story room rows pending), then
+# dev_room 0: the room point of this area nearest Sam. Pass: the flow runs, the room's load or setup comes, the room is drawn
+# (a screenshot mean of 20 or more) within 45 s of the call, the room is playable (StayPrivateRoom, no load or cutscene: the
+# watch's own line), no STALL, the online gate's W3 drops the room's create-road request (no OTGC write), saves unchanged.
+# A stall here means the Wakeup route stays off (cut_room_together=0). FAILED (runs 20261208-093321 and
+# 20261208-094509-room-together-wakeup): the command starts only the room's own state flow, no room load (see
+# room_together.cpp and docs/hidden-testing.md); kept as the evidence and as the check for a future Route L. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios room-together-wakeup -SeedSaves story-pack -NoBuild -Id d1-room-wakeup
+# covers: private-room cut-follow story
+role solo
+graphics low
+timeout 420
+ini dev_tools=1
+start story 13
+waitworld 120
+wait 3000
+action dev_room -1
+waitlog 10 \[room\] together: 9/9 byte checks ok: the room entry \(WakeupPrivateRoomStateById\) on
+waitlog 10 \[room\] room together: checks ok; room flow idle .*: [1-9][0-9]* room point\(s\), nearest [1-9][0-9]*
+action log_status
+action log_positions
+screenshot 00-field
+log DEV_ROOM 0 (THE ROOM POINT OF AREA 100 NEAREST SAM)
+action dev_room 0
+waitlog 5 \[room\] together: dev_room: WakeupPrivateRoomStateById\([0-9]+\) called
+waitlog 12 \[room\] together: \+[0-9.]+ s the private room flow runs
+screenshot g01
+action log_status
+wait 1500
+screenshot g02
+action log_status
+wait 1500
+screenshot g03
+action log_status
+waitlog 40 \[room\] together: \+[0-9.]+ s game state .*(Loading|Setup)
+screenshot g04-black
+action log_status
+until 45 700 \[auto\] \d+:1 screenshot room -> ok: .* mean=([2-9][0-9]|[1-9][0-9][0-9])\. => screenshot room
+log PRIVATE ROOM DRAWN
+action log_status
+waitlog 120 \[room\] together: \+[0-9.]+ s her private room is playable \(StayPrivateRoom
+log PRIVATE ROOM PLAYABLE
+wait 2000
+screenshot r01-room
+action log_status
+action dev_room -1
+waitlog 5 \[room\] room together: checks ok; room flow RUNNING
+wait 5000
+screenshot r02-room
+nolog \[room\] together: STALL
+nolog \[room\] together: .*FAULTED
+nolog \[room\] together: .*no private room flag
+nolog \[room\] together: byte check FAILED
+nolog \[gate\] OTGC WRITE
+quit

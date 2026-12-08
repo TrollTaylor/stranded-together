@@ -14,7 +14,9 @@
 #include <mutex>
 
 #include "automation.hpp"
+#include "coop_session.hpp"
 #include "cut_follow.hpp"
+#include "cut_mirror.hpp"
 #include "debug_actions.hpp"
 #include "dev_tools.hpp"
 #include "game_actions.hpp"
@@ -144,6 +146,17 @@ constexpr std::uintptr_t kVtSceneFact = 0x148, kVtSceneUnload = 0x150, kVtLargeS
 // log reads IsRunning only when that count is already nonzero, so story_scene never runs the fill.
 constexpr std::uintptr_t kSceneEntry = 0x1433A84B0, kSceneListFill = 0x1433A6F30, kMsScenes = 0x8, kSceneList1 = 0x30;
 constexpr std::uint64_t kGsBossBattle = 1ull << 15, kGsHiggsFight = 1ull << 34;
+// GitHub issue #2 r5 stage 1 (cut_mirror.hpp, story_cut 6 / 7, story_fact): the Scene condition walk (by exact vtable: each
+// vtable's +0x68 slot must hold its checked fact collector, each fact vtable's +0x98 its checked listener notify), the
+// IntegerFact get 0x141AFC710 (db, ctx GUID*, IntegerFact*) -> i32 (the fact's DefaultValue +0x30 when the store has none) and
+// set 0x141AFCE50 (db, ctx GUID*, IntegerFact*, i32: the listeners notified synchronously through vt+0x98 under db+0x30), and
+// the Scene condition-cache override's own code (UpdateActivation 0x14241C790: started, enabled, forced != 2, the streaming
+// cache, the relation 0x14240F870, the parent's +0x29C; its recursion into the +0x1F0 children 0x14241C885).
+constexpr std::uintptr_t kIntGet = 0x141AFC710, kIntSet = 0x141AFCE50;
+constexpr std::uintptr_t kVtGraphCond = 0x143BBAB20, kVtBoolCond = 0x143BBA630, kVtIntCond = 0x143BBA958, kVtEnumCond = 0x143BBA718,
+                         kVtAndCond = 0x143BBA360, kVtOrCond = 0x143BBA538, kIntFactVt = 0x143BB97E0;
+constexpr std::uintptr_t kGraphCollect = 0x141AF87E0, kLeafCollect = 0x141AF7590, kListCollect = 0x141AF6800, kBoolNotify = 0x141AF96B0,
+                         kIntNotify = 0x141AF5A00, kUpdateActivation = 0x14241C790;
 
 enum Feature : unsigned {
     kFGate = 1u << 0,      // the world gate: busy predicate, the area manager global
@@ -159,8 +172,13 @@ enum Feature : unsigned {
     kFAccept = 1u << 10,   // the area jump presses the loading screen's Accept
     kFCutFact = 1u << 11,  // story_cut sets an AutoStart network's play fact (the FactDatabase bool setter)
     kFScene = 1u << 12,    // round 35 rematch: story_scene (ActivateMissionLargeScene, IsRunningMissionLargeScene, the bool get)
+    kFSceneFields = 1u << 13,  // GitHub issue #2 stage 1: LogSceneFields (read only: a demo row's Scene fields at a cut's root)
+    kFCond = 1u << 14,      // issue #2 r5 stage 1: the Scene condition walk (cut_mirror.hpp) and the widened scene fields (read only)
+    kFIntFact = 1u << 15,   // issue #2 r5 stage 1: the IntegerFact get / set (story_fact; its own bit: a miss leaves the bool play fact on)
+    kFForce = 1u << 16,     // issue #2 r5 stage 1: story_cut 7, the Scene condition-cache override (route R2's core)
 };
-constexpr unsigned kFWrites = kFSave | kFArea | kFOrder | kFOrderLab | kFOrderFail | kFEpisode | kFCut | kFMovie | kFAccept | kFCutFact | kFScene;
+constexpr unsigned kFWrites =
+    kFSave | kFArea | kFOrder | kFOrderLab | kFOrderFail | kFEpisode | kFCut | kFMovie | kFAccept | kFCutFact | kFScene | kFIntFact | kFForce;
 struct Site {
     std::uintptr_t va;
     const char* sig;
@@ -183,8 +201,60 @@ constexpr Site kSites[] = {
      kFOrderFail},
     {kSetEpisode, "48 89 74 24 10 57 48 83 EC 20 48 8B 05 ?? ?? ?? ?? 33 F6 4C 8B D1 44 8B C6 48 8B 50 28 48 8B BA F0 01 00 00 48 63 47 40",
      "SetEpisode 0x14335F3A0", kFEpisode},
+    // GitHub issue #2 stage 1 (LogSceneFields, read only): the Scene fields it logs, as the game's own code uses them. The
+    // content test (cmp byte [rcx+0x2E8], 1; je) and UpdateActivation 0x14241C790's condition step (cmp qword [rcx+0x258], 0;
+    // je; cmp byte [rcx+0x260], 0; jne; mov byte [rcx+0x29C], 0): the condition object, its cached result, the activated flag.
+    {0x14240F8DE, "80 B9 E8 02 00 00 01 74 6F", "the Scene content test (+0x2E8 == 1) 0x14240F8DE", kFSceneFields},
+    {0x14241C7E7, "48 83 B9 58 02 00 00 00 74 12 80 B9 60 02 00 00 00 75 09 C6 81 9C 02 00 00 00",
+     "Scene UpdateActivation's condition (+0x258), its result (+0x260) and activated (+0x29C) 0x14241C7E7", kFSceneFields | kFForce},
+    // issue #2 r5 stage 1, the condition walk (kFCond, read only): the collectors whose loops the walk repeats, the Scene's three
+    // condition pointers as the game copies them from its resource and registers their listeners, the listener notify that
+    // writes their caches, the relation and the spawn predicate (the +8 == 3 shutdown test), the fact classes' notifies.
+    {kGraphCollect, "40 55 41 56 41 57 48 83 EC 30 45 33 FF 4C 8B F2 4C 89 3A 48 8B E9 4C 89 7A 08 4C 8B 41 30 4D 85 C0 0F 84 FA 00 00 00 49 8B 80 98 00 00 00",
+     "the graph condition's fact collect 0x141AF87E0 (program +0x30, its node +0x98)", kFCond},
+    {kGraphCollect + 0x50, "49 8B 90 98 00 00 00 48 8B 42 48 48 63 0C 30 48 6B C1 68 48 03 42 28 48 8B 58 38 48 85 DB 75 04 48 8B 58 30",
+     "its loop: indices +0x48, parameters +0x28 (0x68 each), the fact +0x38 else +0x30 (0x141AF8830)", kFCond},
+    {kLeafCollect, "40 53 48 83 EC 30 48 8B DA 45 33 C9 33 D2 48 89 54 24 20 48 89 13 48 89 53 08", "the Bool / Int condition's fact collect 0x141AF7590 (fact +0x30)", kFCond},
+    {kListCollect, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 57 48 83 EC 30 33 ED 48 8B FA 48 89 2A 48 89 6A 08 48 8B 59 38 48 63 41 30",
+     "the And / Or condition's collect 0x141AF6800 (array +0x38, count +0x30)", kFCond},
+    {0x142404F09, "48 8B 86 40 01 00 00 48 89 87 58 02 00 00", "the Scene's StreamingCondition copied to +0x258 0x142404F09", kFCond},
+    {0x142404F3E, "48 8B 86 48 01 00 00 48 89 87 68 02 00 00 0F B6 86 3C 01 00 00 88", "the Scene's ActivateCondition to +0x268, the relation to +0x250 0x142404F3E", kFCond},
+    {0x142404FE2, "4C 8B 83 68 02 00 00", "the listener registration reads +0x268 0x142404FE2", kFCond},
+    {0x14240500E, "4C 8B 83 18 01 00 00", "the listener registration reads +0x118 0x14240500E", kFCond},
+    {0x142405045, "4C 8B 83 58 02 00 00", "the listener registration reads +0x258 0x142405045", kFCond},
+    {0x1424062E0, "48 39 91 A0 01 00 00 75 07 44 88 81 A8 01 00 00 48 39 91 B0 01 00 00 75 07 44 88 81 B8 01 00 00 48 3B 51 60 75 07 44 88 81 B9 01 00 00 48 81 C1 48 FF FF FF E9 ?? ?? ?? ??",
+     "the condition listener notify 0x1424062E0 (+0x258 / +0x268 / +0x118 -> +0x260 / +0x270 / +0x271)", kFCond | kFForce},
+    {0x14240F870, "80 B9 9B 02 00 00 00 75 26 0F BE 91 50 02 00 00 85 D2 74 1E 83 EA 01 74 0D 83 FA 01 75 11 0F B6 81 70 02 00 00 C3 80 B9 70 02 00 00 00 74 0C",
+     "the Scene relation 0x14240F870 (+0x29B, +0x250, +0x270 / +0x271)", kFCond | kFForce},
+    {0x14240F7E0, "48 8B 05 ?? ?? ?? ?? 83 78 08 03 74 6E 48 8B 81 E0 01 00 00 48 85 C0 74 09 80 B8 E8 02 00 00 01 75 59 48 83 B9 58 02 00 00 00 74 09 80 B9 60 02 00 00 00 74 46 80 B9 9B 02 00 00 00 75 3A",
+     "the Scene spawn predicate 0x14240F7E0 (the array's +8 == 3, the parent +0x1E0)", kFCond | kFForce},
+    {kBoolNotify, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 60 48 8B 05 ?? ?? ?? ??", "the BooleanFact's listener notify 0x141AF96B0", kFCond},
+    {kIntNotify, "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 60 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 50 49 8B 79 08", "the IntegerFact's listener notify 0x141AF5A00", kFCond},
+    {0x142405B55, "8B B3 40 02 00 00 83 FE 02 75 13 48 8B 8B E0 01 00 00 48 85 C9 74 07 E8", "the Scene's OwnedByParent (+0x240 == 2) 0x142405B55", kFCond | kFForce},
+    {0x142405699, "0F B6 83 20 02 00 00", "the Scene's stream state read (+0x220) 0x142405699", kFCond | kFForce},
+    {0x142405814, "C6 83 20 02 00 00 01", "the Scene's stream state write (+0x220) 0x142405814", kFCond | kFForce},
+    {0x14241C717, "4C 8B 83 70 03 00 00 4D 85 C0 74 15 48 8B 0D ?? ?? ?? ?? 48 8B D7 E8 ?? ?? ?? ?? 88 83 9C 03 00 00 4C 8B 83 78 03 00 00 4D 85 C0 74 15 48 8B 0D ?? ?? ?? ?? 48 8B D7 E8 ?? ?? ?? ?? 88 83 9D 03 00 00",
+     "the force facts +0x370 / +0x378 read into +0x39C / +0x39D 0x14241C717", kFCond | kFForce},
+    {0x14241C885, "48 63 83 E8 01 00 00 48 8B BB F0 01 00 00", "UpdateActivation's children loop (+0x1E8 / +0x1F0) 0x14241C885", kFCond | kFForce},
+    // issue #2 r5 stage 1, the IntegerFact get / set (kFIntFact)
+    {kIntGet, "48 89 5C 24 20 55 56 57 48 83 EC 20 48 8D 59 18 48 8B F9 48 8B CB 49 8B F0 48 8B EA FF 15 ?? ?? ?? ?? 84 C0 75 09 48 8B CB",
+     "FactDatabase int get 0x141AFC710", kFIntFact},
+    {kIntSet, "40 53 55 56 41 56 48 83 EC 58 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 40 48 8D 59 18 44 89 4C 24 38 48 8B E9 C6 44 24 30 00",
+     "FactDatabase int set 0x141AFCE50", kFIntFact},
+    // issue #2 r5 stage 1, story_cut 7's override (kFForce): UpdateActivation and its predicate, the stream gate, the caches'
+    // constructor values (1, 1), the listener register. Scene Start 0x14241DEF0 is never called (critic C18) and not listed.
+    {kUpdateActivation, "48 89 5C 24 10 48 89 74 24 18 57 48 83 EC 50 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 40 80 B9 9A 02 00 00 00 48 8B D9 0F B6 B1 9C 02 00 00 74 17",
+     "Scene UpdateActivation 0x14241C790", kFForce},
+    {0x14241C7AE, "80 B9 9A 02 00 00 00 48 8B D9 0F B6 B1 9C 02 00 00 74 17 80 B9 98 02 00 00 00 74 0E 80 B9 30 03 00 00 02 74 05 40 B7 01 EB 03 40 32 FF 40 88 B9",
+     "UpdateActivation's started / enabled / forced test 0x14241C7AE", kFForce},
+    {0x14240F8C0, "48 89 5C 24 08 57 48 83 EC 30 48 8B 05 ?? ?? ?? ?? 48 8B D9 83 78 08 03 0F 84 85 00 00 00 80 B9 E8 02 00 00 01 74 6F 80 B9 24 02 00 00 00",
+     "the Scene stream gate 0x14240F8C0", kFForce},
+    {0x14240BACD, "66 C7 83 70 02 00 00 01 01", "the Scene constructor's cache init (+0x270 / +0x271 = 1) 0x14240BACD", kFForce},
+    {0x142406320, "48 39 91 A0 01 00 00 75 07 44 88 81 A8 01 00 00 48 39 91 B0 01 00 00 75 07 44 88 81 B8 01 00 00 48 3B 51 60 75 07 44 88 81 B9 01 00 00 C3",
+     "the condition listener register 0x142406320", kFForce},
+    {0x14241C6F0, "48 89 5C 24 08 57 48 83 EC 20 48 8B B9 88 03 00 00 48 8B D9 48 85 FF 75 0A", "the Scene's force-fact read 0x14241C6F0", kFForce},
     {0x14345B3D0, "48 83 EC 28 48 8B 05 ?? ?? ?? ?? 4C 8B D9 4C 8B 40 28 48 63 40 20", "scene lookup 0x14345B3D0 (array +0x20 / +0x28)", kFCensus | kFCut},
-    {kSceneForced, "48 85 C9 74 0B 88 91 30 03 00 00 E9 ?? ?? ?? ?? C3", "Scene SetForcedActivation 0x14241DEC0", kFCut},
+    {kSceneForced, "48 85 C9 74 0B 88 91 30 03 00 00 E9 ?? ?? ?? ?? C3", "Scene SetForcedActivation 0x14241DEC0", kFCut | kFForce},
     {kNetStart, "48 85 C9 74 3B 83 79 68 00 75 35 48 83 B9 D8 00 00 00 00 75 2B 48 83 B9 E0 00 00 00 00 75 21 C6 81 A7 01 00 00 01 C6 81 F1 01 00 00 00",
      "SequenceNetwork Start 0x1424E8520", kFCut},
     {kNetStop, "48 85 C9 74 24 83 79 68 00 75 14 48 83 B9 D8 00 00 00 00 75 0A 48 83 B9 E0 00 00 00 00 74 0A BA 01 00 00 00 E9",
@@ -264,6 +334,11 @@ constexpr Rip kRips[] = {
     {0x1433CFD09, 1, 5, kResByGuid, "IsRunningMissionLargeScene calls the mission-by-GUID lookup", kFScene},
     {0x1433CFD8C, 1, 5, kSceneEntry, "IsRunningMissionLargeScene calls the scene entry lookup 0x1433A84B0", kFScene},
     {kSceneEntry + 0x27, 1, 5, kSceneListFill, "the scene entry lookup calls the list fill 0x1433A6F30", kFScene},
+    // issue #2 r5 stage 1 (critic C4): the scene array global inside the spawn predicate and the stream gate (their +8 == 3
+    // shutdown test), and SetForcedActivation's tail jump to UpdateActivation
+    {0x14240F7E0, 3, 7, kSceneArrayGlobal, "the spawn predicate names the scene array global", kFCond | kFForce},
+    {0x14240F8CA, 3, 7, kSceneArrayGlobal, "the stream gate names the scene array global", kFForce},
+    {kSceneForced + 0xB, 1, 5, kUpdateActivation, "SetForcedActivation jumps to UpdateActivation", kFForce},
 };
 // clang-format on
 
@@ -356,6 +431,9 @@ struct SamPose {
 bool g_cut_restore = false;
 bool g_cut_went = false;
 bool g_cut_as_mission = false;  // story_cut 1 row 1: the play fact set without NoteFactStart (the watch's test)
+// issue #2 r5 stage 7 (critic C22): story_cut 1 row 2, the guest only, lab tier in a hidden run: the play fact set as HER mission
+// does, NOT marked as the mod's (t_mod_set), so her cut relay's bool set detour sees a mission set and may hold it
+bool g_cut_as_her = false;
 bool g_follow_cmd = false;  // FollowArea: the area jump without the tier gate (the caller's)
 bool g_follow_sam = false;  // review fix: the last FollowArea was refused by WorldGate's Sam step (PlacementGate: a ride, a menu)
 bool g_follow_force = false;  // round 35 S0 FollowAreaForced: the world gate without its Sam step (the guest down in a section)
@@ -425,7 +503,7 @@ double Secs(double t0) { return (g_now - t0) / 1000.0; }
 
 void CheckOnce() {
     g_checked = true;
-    unsigned features = kFGate | kFWrites | kFCensus;
+    unsigned features = kFGate | kFWrites | kFCensus | kFSceneFields | kFCond;
     int ok = 0, total = 0;
     auto fail = [&](unsigned f, const char* what) {
         Log("[story] jump byte check FAILED: %s", what);
@@ -447,7 +525,7 @@ void CheckOnce() {
         std::uint8_t got[16] = {};
         ++total;
         if (mem::Read(A(kGlobalCtx), got, sizeof(got)) && std::memcmp(got, kGlobalGuid, sizeof(got)) == 0) ++ok;
-        else fail(kFCutFact, "the Global fact context GUID 0x1448887B0");
+        else fail(kFCutFact | kFIntFact, "the Global fact context GUID 0x1448887B0");
     }
     {  // round 35 rematch: the DSMissionSceneContext GUID (182b9aef-6257-af4d-9840-e1f426c1a1c2) ActivateMissionLargeScene sets in
         static constexpr std::uint8_t kSceneCtxGuid[16] = {0xEF, 0x9A, 0x2B, 0x18, 0x57, 0x62, 0x4D, 0xAF, 0x98, 0x40, 0xE1, 0xF4, 0x26, 0xC1, 0xA1, 0xC2};
@@ -459,12 +537,34 @@ void CheckOnce() {
     ++total;
     if (mem::Q(A(kMgrVtable) + 0x10) == A(kRefRegister)) ++ok;
     else fail(kFMovie, "the streaming manager's vtable +0x10 is not its register 0x141DE3F30");
+    {  // issue #2 r5 stage 1 (data, not code): each vtable constant the walk compares names its checked collector / notify
+        struct Slot {
+            std::uintptr_t vt, off, fn;
+            const char* name;
+        };
+        static constexpr Slot kSlots[] = {
+            {kVtGraphCond, 0x68, kGraphCollect, "the graph condition vtable 0x143BBAB20 +0x68"},
+            {kVtBoolCond, 0x68, kLeafCollect, "the Bool condition vtable 0x143BBA630 +0x68"},
+            {kVtIntCond, 0x68, kLeafCollect, "the Int condition vtable 0x143BBA958 +0x68"},
+            {kVtEnumCond, 0x68, kLeafCollect, "the Enum condition vtable 0x143BBA718 +0x68"},
+            {kVtAndCond, 0x68, kListCollect, "the And condition vtable 0x143BBA360 +0x68"},
+            {kVtOrCond, 0x68, kListCollect, "the Or condition vtable 0x143BBA538 +0x68"},
+            {kBoolFactVt, 0x98, kBoolNotify, "the BooleanFact vtable 0x143BBAF58 +0x98"},
+            {kIntFactVt, 0x98, kIntNotify, "the IntegerFact vtable 0x143BB97E0 +0x98"},
+        };
+        for (const Slot& sl : kSlots) {
+            ++total;
+            if (mem::Q(A(sl.vt) + sl.off) == A(sl.fn)) ++ok;
+            else fail(kFCond | kFForce, sl.name);
+        }
+    }
     if (!(features & kFWrites & ~kFSave)) features &= ~kFGate;
     g_features = features;
-    Log("[story] story jump tools: %d/%d byte checks ok; save %s, area %s, order %s (lab %s, fail %s), episode %s, census %s, cut %s (play fact %s), movie %s, scene %s%s%s",
+    Log("[story] story jump tools: %d/%d byte checks ok; save %s, area %s, order %s (lab %s, fail %s), episode %s, census %s, cut %s (play fact %s), movie %s, scene %s, scene fields %s, conditions %s, int fact %s, force %s%s%s",
         ok, total, (features & kFSave) ? "on" : "OFF", (features & kFArea) ? "on" : "OFF", (features & kFOrder) ? "on" : "OFF", (features & kFOrderLab) ? "on" : "OFF",
         (features & kFOrderFail) ? "on" : "OFF", (features & kFEpisode) ? "on" : "OFF", (features & kFCensus) ? "on" : "OFF", (features & kFCut) ? "on" : "OFF",
-        (features & kFCutFact) ? "on" : "OFF", (features & kFMovie) ? "on" : "OFF", (features & kFScene) ? "on" : "OFF", g_off[0] ? "; " : "", g_off);
+        (features & kFCutFact) ? "on" : "OFF", (features & kFMovie) ? "on" : "OFF", (features & kFScene) ? "on" : "OFF", (features & kFSceneFields) ? "on" : "OFF",
+        (features & kFCond) ? "on" : "OFF", (features & kFIntFact) ? "on" : "OFF", (features & kFForce) ? "on" : "OFF", g_off[0] ? "; " : "", g_off);
 }
 void Check() { std::call_once(g_check_once, CheckOnce); }
 bool Has(unsigned f, char* msg, std::size_t cap) {
@@ -584,6 +684,39 @@ bool CallBoolSet(std::uintptr_t db, std::uintptr_t fact, std::uint8_t v) noexcep
     t_mod_set = true;
     const bool ok = CallBoolSetRaw(db, fact, v);
     t_mod_set = false;
+    return ok;
+}
+// issue #2 r5 stage 4, the fact mirror's sets (cut_mirror.cpp): marked with the fact being set, NOT as a mod set, so the guest's
+// bool set detour (cut_follow.cpp) passes exactly that pointer and still holds a listener's nested set of an armed play fact
+// (critic C16; the blanket t_mod_set would let it through).
+thread_local std::uintptr_t t_mirror_fact = 0;
+bool CallBoolSetMirror(std::uintptr_t db, std::uintptr_t fact, std::uint8_t v) noexcept {
+    t_mirror_fact = fact;
+    const bool ok = CallBoolSetRaw(db, fact, v);
+    t_mirror_fact = 0;
+    return ok;
+}
+// issue #2 r5 stage 1: the IntegerFact get / set with the Global context (story_fact; stage 4's mirror)
+int CallIntGet(std::uintptr_t db, std::uintptr_t fact, std::int32_t* out) noexcept {  // 1 read, -1 fault
+    __try {
+        *out = reinterpret_cast<std::int32_t (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t)>(A(kIntGet))(db, A(kGlobalCtx), fact);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+bool CallIntSet(std::uintptr_t db, std::uintptr_t fact, std::int32_t v) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, std::uintptr_t, std::uintptr_t, std::int32_t)>(A(kIntSet))(db, A(kGlobalCtx), fact, v);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallIntSetMirror(std::uintptr_t db, std::uintptr_t fact, std::int32_t v) noexcept {
+    t_mirror_fact = fact;  // a listener's nested bool set inside it is held as one inside a mirror set (critic C16)
+    const bool ok = CallIntSet(db, fact, v);
+    t_mirror_fact = 0;
     return ok;
 }
 // round 35 rematch (story_scene)
@@ -1337,7 +1470,7 @@ bool ResGetter(std::uintptr_t res, std::uintptr_t off, std::uintptr_t* out) {
 // at db+0x30 around the listeners. The SEH unwind skips their release, so the lock may stay held and the game thread's next
 // fact access may hang. Not a recovery: every fact-writing tool goes off and the log says to restart the game.
 void FactDbFaulted(const char* what) {
-    g_features &= ~(kFScene | kFCutFact);
+    g_features &= ~(kFScene | kFCutFact | kFIntFact);
     Put(g_off, sizeof(g_off), "story jump: %s faulted (the FactDatabase may still be locked: restart the game)", what);
     Log("[story] %s FAULTED: the FactDatabase lock may still be held (the game may hang at its next fact access); story_scene and "
         "story_cut's play fact are off for this run: restart the game",
@@ -1752,13 +1885,16 @@ int ReadScenes(SceneInfo* out, int cap) {
     return k;
 }
 SceneInfo g_scenes[4096];
-// The loaded Scene of demo row `row`, 0 when not in the array.
-std::uintptr_t SceneOfRow(int row, SceneInfo* info) {
+// The loaded Scene of demo row `row`, 0 when not in the array. `rows` (cut_rows): a Scene GUID issue #2 r5 stage 0 added
+// (DemoRow::since 4) counts only from that level (cat::DemoSceneAt); the dev ops pass kRowsMax (every known GUID).
+std::uintptr_t SceneOfRow(int row, SceneInfo* info, int rows = cat::kRowsMax) {
     const cat::DemoRow* d = cat::Demo(row);
-    if (!d || cat::GuidZero(d->guid)) return 0;
+    if (!d) return 0;
+    const std::uint8_t* sg = cat::DemoSceneAt(*d, rows);
+    if (cat::GuidZero(sg)) return 0;
     const int n = ReadScenes(g_scenes, 4096);
     for (int i = 0; i < n; ++i)
-        if (std::memcmp(g_scenes[i].guid, d->guid, 16) == 0) {
+        if (std::memcmp(g_scenes[i].guid, sg, 16) == 0) {
             if (info) *info = g_scenes[i];
             return g_scenes[i].scene;
         }
@@ -1932,16 +2068,20 @@ bool FactStart(const cat::DemoRow* d, std::uintptr_t inst, char* why, std::size_
 // play fact's value; a 0 -> 1 while the network runs its wait loop (started, busy) is the mission's start, reported to the
 // cut follow as a fact start (NoteFactStart: the plan binds it to the cutscene that begins). An instance first seen with its
 // fact already true is only recorded (it has played). Our own story_cut set is reported by FactStart already. Read only.
+// GitHub issue #2 stage 2: one entry per (instance, bound row) (storycat::DemoRowsOfNet with cut_rows): a network holding
+// several rows' play facts (37abf773: cs00_s00200 and cs00_s00220) has each of them watched, armed and planned. At most
+// scenerules::kPlayWatchMax entries; the rest is left out with one log line when it starts.
 struct FactWatch {
     std::uintptr_t inst = 0, fact = 0;
     int row = -1;
     std::uint8_t was = 0;
     bool seen = false;  // this pass
 };
-FactWatch g_fw[32];
+FactWatch g_fw[scenerules::kPlayWatchMax];
 int g_fw_n = 0;
 double g_fw_next = 0;
 bool g_fw_pass_ok = false;  // issue #2: the last pass read the whole registry (g_fw is this world's)
+int g_fw_dropped = 0;       // issue #2 stage 2: rows the last pass could not watch (the table full)
 void WatchPlayFacts(double now_ms) {
     if (now_ms < g_fw_next) return;
     g_fw_next = now_ms + 250;
@@ -1954,47 +2094,67 @@ void WatchPlayFacts(double now_ms) {
     if (!db || !reg || !mem::Rd(reg, n) || n < 0 || n > 4096 || (n && !data)) return;
     static std::uintptr_t ptrs[4096];
     if (n && !mem::Read(data, ptrs, 8ull * static_cast<std::size_t>(n))) return;
+    const int rows_key = cutfollow::CutRows();
+    int dropped = 0;
     for (int k = 0; k < g_fw_n; ++k) g_fw[k].seen = false;
     for (int i = 0; i < n; ++i) {
         std::uintptr_t res = 0;
         std::uint8_t g[16] = {};
         if (!ptrs[i] || !mem::Rd(ptrs[i] + kNetRes, res) || !res || !mem::Read(res + kNetResGuid, g, 16)) continue;
-        const int row = cat::FindDemoNet(g, nullptr);
-        const cat::DemoRow* d = cat::Demo(row);
-        if (!d || cat::GuidZero(d->play)) continue;
-        int k = 0;
-        while (k < g_fw_n && g_fw[k].inst != ptrs[i]) ++k;
-        if (k == g_fw_n) {  // first sight: its fact and its value now (no start)
-            if (g_fw_n == 32) continue;
-            FactWatch w;
-            w.inst = ptrs[i];
-            w.row = row;
-            w.fact = PlayFactOf(ptrs[i], d->play);
-            if (!w.fact) continue;
+        int rows[8];
+        const int nr = cat::DemoRowsOfNet(g, rows_key, rows, 8);
+        for (int r = 0; r < nr && r < 8; ++r) {
+            const int row = rows[r];
+            const cat::DemoRow* d = cat::Demo(row);
+            if (!d || cat::GuidZero(d->play)) continue;
+            int k = 0;
+            while (k < g_fw_n && (g_fw[k].inst != ptrs[i] || g_fw[k].row != row)) ++k;
+            if (k == g_fw_n) {  // first sight: its fact and its value now (no start)
+                if (g_fw_n == scenerules::kPlayWatchMax) {
+                    ++dropped;
+                    continue;
+                }
+                FactWatch w;
+                w.inst = ptrs[i];
+                w.row = row;
+                w.fact = PlayFactOf(ptrs[i], d->play);
+                if (!w.fact) {  // its fact is not in this network: kept with fact 0 (not walked again each pass; dropped with the instance)
+                    w.seen = true;
+                    g_fw[g_fw_n++] = w;
+                    continue;
+                }
+                const int v = CallBoolGet(db, w.fact);
+                if (v < 0) return;
+                w.was = static_cast<std::uint8_t>(v);
+                w.seen = true;
+                g_fw[g_fw_n++] = w;
+                continue;
+            }
+            FactWatch& w = g_fw[k];
+            w.seen = true;
+            if (!w.fact) continue;  // a miss of PlayFactOf (above)
             const int v = CallBoolGet(db, w.fact);
             if (v < 0) return;
+            const bool rose = w.was == 0 && v == 1;
             w.was = static_cast<std::uint8_t>(v);
-            w.seen = true;
-            g_fw[g_fw_n++] = w;
-            continue;
+            if (!rose || (g_cut.fact_set && g_cut.fact == w.fact && !g_cut_as_mission)) continue;  // ours: FactStart reported it
+            if (g_cut.on && g_cut.follow && g_cut.fact == w.fact) continue;  // issue #2: the guest's held set, made at the host's plan
+            NetInfo x;
+            if (!ReadNet(w.inst, &x) || x.Idle() || !x.started) continue;  // not in its wait loop
+            Log("[story] play fact watch: %s (row %d): the mission set its play fact %s (0 -> 1); its network leaves its wait loop", d->name, w.row, d->play_name);
+            cutfollow::NoteFactStart(w.inst, d->play);
         }
-        FactWatch& w = g_fw[k];
-        w.seen = true;
-        const int v = CallBoolGet(db, w.fact);
-        if (v < 0) return;
-        const bool rose = w.was == 0 && v == 1;
-        w.was = static_cast<std::uint8_t>(v);
-        if (!rose || (g_cut.fact_set && g_cut.fact == w.fact && !g_cut_as_mission)) continue;  // ours: FactStart reported it
-        if (g_cut.on && g_cut.follow && g_cut.fact == w.fact) continue;  // issue #2: the guest's held set, made at the host's plan
-        NetInfo x;
-        if (!ReadNet(w.inst, &x) || x.Idle() || !x.started) continue;  // not in its wait loop
-        Log("[story] play fact watch: %s (row %d): the mission set its play fact %s (0 -> 1); its network leaves its wait loop", d->name, w.row, d->play_name);
-        cutfollow::NoteFactStart(w.inst, d->play);
     }
     int m = 0;  // instances gone from the registry
     for (int k = 0; k < g_fw_n; ++k)
         if (g_fw[k].seen) g_fw[m++] = g_fw[k];
     g_fw_n = m;
+    if (dropped && !g_fw_dropped)
+        Log("[story] play fact watch: the watch table is full (%d entries): %d play fact(s) of this world's demo networks are not watched "
+            "(not planned, not armed) while it stays full", scenerules::kPlayWatchMax, dropped);
+    else if (!dropped && g_fw_dropped)
+        Log("[story] play fact watch: every play fact of this world's demo networks is watched again (%d entries)", g_fw_n);
+    g_fw_dropped = dropped;
     g_fw_pass_ok = true;
 }
 // Is `inst` still in the registry? A torn-down network must not be read or stopped.
@@ -2009,26 +2169,38 @@ bool NetRegistered(std::uintptr_t inst) {
         if (ptrs[i] == inst) return true;
     return false;
 }
-// GitHub issue #2, the guest's armed play facts: each watched catalogued play fact that read 0 in the last pass while its
-// network waits in its loop (started, busy), boss-fight rows left out. The bool set detour (cut_follow.cpp, any thread, maybe
-// inside another set's listener) compares a fact pointer against this table and nothing else: atomics only, written here.
-constexpr int kArmedN = 32;
+// GitHub issue #2, the guest's armed play facts: each watched play fact of an armable row (storycat::DemoArmable: not a boss
+// fight's; a scanned row only when its mission graph alone references the fact) that read 0 in the last pass while its network
+// waits in its loop (started, busy). The bool set detour (cut_follow.cpp, any thread, maybe inside another set's listener)
+// compares a fact pointer against this table and nothing else: atomics only, written here. Stage 2: up to
+// scenerules::kArmedMax facts; the rest is left out with one log line when it starts.
+constexpr int kArmedN = scenerules::kArmedMax;
 std::atomic<std::uintptr_t> g_armed[kArmedN];
+int g_armed_dropped = 0;
 void ClearArmed() {
     for (auto& a : g_armed) a.store(0, std::memory_order_release);
 }
 void PublishArmed() {
-    int k = 0;
-    for (int i = 0; i < g_fw_n && k < kArmedN; ++i) {
+    const int rows_key = cutfollow::CutRows();
+    std::uintptr_t eligible[scenerules::kPlayWatchMax];
+    int ne = 0;
+    for (int i = 0; i < g_fw_n && ne < scenerules::kPlayWatchMax; ++i) {
         const FactWatch& w = g_fw[i];
-        const cat::DemoRow* d = cat::Demo(w.row);
-        if (!d || w.was != 0 || !w.fact || scenerules::BossFightCutMission(d->play_name)) continue;
+        if (w.was != 0 || !w.fact || !cat::DemoArmable(w.row, rows_key, cutfollow::ArmScript(), cutfollow::ArmBeats())) continue;
         if (g_cut.on && g_cut.fact == w.fact) continue;  // the mod's own run of it
         NetInfo x;
         if (!ReadNet(w.inst, &x) || x.Idle() || !x.started) continue;  // not in its wait loop
-        g_armed[k++].store(w.fact, std::memory_order_release);
+        eligible[ne++] = w.fact;
     }
-    for (; k < kArmedN; ++k) g_armed[k].store(0, std::memory_order_release);
+    std::uintptr_t out[kArmedN] = {};
+    const scenerules::ArmFill f = scenerules::FillArmed(eligible, ne, out, kArmedN);
+    for (int k = 0; k < kArmedN; ++k) g_armed[k].store(out[k], std::memory_order_release);
+    if (f.dropped && !g_armed_dropped)
+        Log("[story] cut relay: the armed table is full (%d play facts): %d more waiting play fact(s) are not armed (her mission's set of "
+            "them is not held) while it stays full", kArmedN, f.dropped);
+    else if (!f.dropped && g_armed_dropped)
+        Log("[story] cut relay: every waiting play fact of an armable row is armed again (%d)", f.written);
+    g_armed_dropped = f.dropped;
 }
 bool PutU8(std::uintptr_t va, std::uint8_t v) noexcept {
     __try {
@@ -2073,7 +2245,12 @@ bool Census(char* msg, std::size_t cap) {
         if (row >= 0) {
             ++m;
             if (row < 64) g_demo_loaded |= 1ull << row;
-            const int k = std::snprintf(known + p, sizeof(known) - p, "%s%s (row %d, started %u activated %u forced %u)", m > 1 ? " " : "", cat::kDemos[row].name, row,
+            if (p > sizeof(known) - 120) {  // a full line: log it and go on in a new one, so the whole list is in the log
+                Log("[story] cut census: %d scenes, demo scenes known (part): %s", n, known);
+                p = 0;
+                known[0] = 0;
+            }
+            const int k = std::snprintf(known + p, sizeof(known) - p, "%s%s (row %d, started %u activated %u forced %u)", p ? " " : "", cat::kDemos[row].name, row,
                                         s.started, s.activated, s.forced);
             if (k > 0) p = static_cast<std::size_t>(k) < sizeof(known) - p ? p + static_cast<std::size_t>(k) : sizeof(known) - 1;
         } else {
@@ -2136,7 +2313,134 @@ void RowLog(int row) {
         }
 }
 bool ReadSam(std::uint8_t tf[kTransformBytes]) { return mem::Read(Player() + kEntPos, tf, kTransformBytes); }
+// ---------------------------------------------------------------- issue #2 r5 stage 1: story_cut 7's override state
+// The Scene condition-cache override (route R2's core, cut_mirror_rules.hpp SceneForceGate): the bytes story_cut 7 wrote, their
+// values before, re-asserted at 4 Hz while the run is watched, put back at its end (a byte the game set to 0 itself stays).
+// Never written again after a world change (coop::LocalWorldSerial) or once its Scene left the array.
+struct ForceEntry {
+    std::uintptr_t scene = 0;
+    std::uint8_t guid[16] = {};  // review fix (r5 finding 2): its GUID (+0x98), checked again before every write
+    std::uint8_t saved[3] = {};  // +0x260 / +0x270 / +0x271 before
+    bool wrote[3] = {};
+    std::uint8_t saved330 = 0;
+};
+struct ForceRun {
+    bool on = false;
+    int row = -1;
+    std::uint32_t world = 0;
+    int n = 0;          // e[0] the row's Scene, e[1..] its overridden ancestors (nearest first)
+    ForceEntry e[cutmirror::kForceChainMax + 1];
+    int reasserts = 0;
+    // issue #2 r5 stage 5: the guest's follow made it (ForceFollowRow): cut_follow.cpp decides its end (critic C11), not CutEnd;
+    // `ended` +0x330 is back and the re-assert stopped, the caches are left for the resync load
+    bool follow = false;
+    bool ended = false;
+    double next_ms = 0;
+    std::uintptr_t player = 0;  // review fix (r5 finding 2): the local player entity and the current area at the override
+    int area = -1;
+} g_force;
+constexpr std::uintptr_t kCacheOff[3] = {cutmirror::kScStreamCache, cutmirror::kScInstCache, cutmirror::kScResCache};
+std::int32_t ArrayState();
+int CurrentArea();
+// Review fix (r5 finding 2): is the override's world still this one (cut_mirror_rules.hpp ForceLiveDecide)?
+cutmirror::ForceLive ForceLiveNow() {
+    cutmirror::ForceLiveIn in;
+    in.same_serial = coop::LocalWorldSerial() == g_force.world;
+    in.player_was = g_force.player;
+    in.player_now = Player();
+    in.area_was = g_force.area;
+    in.area_now = CurrentArea();
+    std::uint64_t state = 0;
+    std::uint32_t load = 0;
+    in.loading = !game::ReadStopGates(&state, &load) || load != 0;
+    const MgrState m = ReadMgr();
+    in.area_pending = !m.ok || m.pending != sr::kNoArea;
+    in.shutdown = ArrayState() == 3;
+    return cutmirror::ForceLiveDecide(in);
+}
+bool g_force_world_gone = false;  // review fix (r5 finding 2): the last override was forgotten because its world went (ForceFollowWorldGone)
+const char* ForceLiveText(cutmirror::ForceLive l) { return l == cutmirror::ForceLive::forget ? "the world changed" : "the world is busy (loading, an area change)"; }
+// one saved Scene is still the Scene it was: a member of the array with its GUID
+bool EntryLive(const ForceEntry& en) {
+    std::uint8_t g[16] = {};
+    const bool in = cutmirror::InArray(en.scene);
+    return cutmirror::ForceEntryLive(in, in && mem::Read(en.scene + cutmirror::kScGuid, g, 16), en.guid, g);
+}
+// 4 Hz while the run is watched: a cache we wrote that reads 0 again (a condition notify) is written 1 again and the Scene's
+// activation recomputed (SetForcedActivation with its own +0x330). A world change or a Scene out of the array: forgotten.
+void ForceReassert() {
+    if (!g_force.on) return;
+    const cutmirror::ForceLive live = ForceLiveNow();
+    if (live == cutmirror::ForceLive::forget) {
+        Log("[story] cut force row %d: the world changed: the override is forgotten (nothing written again, nothing restored)", g_force.row);
+        g_force = ForceRun{};
+        g_force_world_gone = true;
+        return;
+    }
+    if (live == cutmirror::ForceLive::skip) return;  // review fix (r5 finding 2): never written while the world is busy
+    if (g_force.ended) return;  // issue #2 r5 stage 5: its end was made (+0x330 back): the caches wait for the resync, never re-asserted
+    for (int i = 0; i < g_force.n; ++i) {
+        const ForceEntry& en = g_force.e[i];
+        if (!EntryLive(en)) continue;
+        bool again = false;
+        for (int k = 0; k < 3; ++k) {
+            std::uint8_t now = 1;
+            if (!en.wrote[k] || !mem::Rd(en.scene + kCacheOff[k], now) || now != 0) continue;
+            if (!PutU8(en.scene + kCacheOff[k], 1)) {
+                g_features &= ~kFForce;
+                Log("[story] cut force row %d: a re-assert FAULTED: story_cut 7 is off for this run", g_force.row);
+                return;
+            }
+            again = true;
+            ++g_force.reasserts;
+        }
+        if (again) {
+            std::uint8_t f330 = 0;
+            mem::Rd(en.scene + cutmirror::kScForced, f330);
+            CallForced(en.scene, f330);
+            Log("[story] cut force row %d: a condition cache read 0 again: re-asserted (%d so far)", g_force.row, g_force.reasserts);
+        }
+    }
+}
+// The end: every byte we wrote that still reads 1 back to its value before, then the topmost overridden ancestor's activation
+// recomputed with its own saved +0x330 (CutEnd puts the row's Scene's +0x330 back itself).
+void ForceRelease(const char* when) {
+    if (!g_force.on) return;
+    const cutmirror::ForceLive live = ForceLiveNow();
+    if (live != cutmirror::ForceLive::ok) {  // review fix (r5 finding 2): no write into a world that may not be the override's
+        Log("[story] cut force row %d: %s: nothing restored (%s)", g_force.row, ForceLiveText(live), when);
+        g_force = ForceRun{};
+        g_force_world_gone = live == cutmirror::ForceLive::forget;
+        return;
+    }
+    int put = 0, left = 0, gone = 0, wrote = 0;
+    for (int i = g_force.n - 1; i >= 0; --i) {  // ancestors first (top-down), the Scene last
+        const ForceEntry& en = g_force.e[i];
+        if (!EntryLive(en)) {
+            ++gone;
+            continue;
+        }
+        for (int k = 0; k < 3; ++k) {
+            if (!en.wrote[k]) continue;
+            ++wrote;
+            std::uint8_t now = 0;
+            if (!mem::Rd(en.scene + kCacheOff[k], now)) continue;
+            if (cutmirror::RestoreByte(now, en.saved[k], true)) put += PutU8(en.scene + kCacheOff[k], en.saved[k]) ? 1 : 0;
+            else ++left;
+        }
+    }
+    bool top_ok = true;
+    if (g_force.n > 1 && EntryLive(g_force.e[g_force.n - 1])) top_ok = CallForced(g_force.e[g_force.n - 1].scene, g_force.e[g_force.n - 1].saved330);
+    // issue #2 r5 stage 5: the follow's override puts its Scene's own +0x330 back here (story_cut 7's: CutEnd, from g_cut)
+    bool own_ok = true;
+    if (g_force.follow && EntryLive(g_force.e[0])) own_ok = CallForced(g_force.e[0].scene, g_force.e[0].saved330);
+    Log("[story] cut force row %d: caches restored (%d of %d bytes put back, %d left as the game set them%s); re-asserted %d time(s); %s%s (%s)", g_force.row, put, wrote,
+        left, gone ? ", a Scene left the array" : "", g_force.reasserts, g_force.n > 1 ? (top_ok ? "its parent's forced state back: ok" : "its parent's forced state back: FAULTED") : "no parent overridden",
+        g_force.follow ? (own_ok ? "; its forced state back: ok" : "; its forced state back: FAULTED") : "", when);
+    g_force = ForceRun{};
+}
 void CutEnd(const char* how) {
+    if (!g_force.follow) ForceRelease(how);  // issue #2 r5 stage 5: a follow's override ends by cut_follow.cpp (critic C11)
     FactRestore("the end");
     if (g_cut.forced_set && g_cut.scene) {
         bool present = false;
@@ -2162,6 +2466,517 @@ void CutEnd(const char* how) {
         g_cut_restore ? " (story_cut 3 restores him)" : "");
     g_cut.on = false;
 }
+bool CutCmd(int op, int row, char* msg, std::size_t cap);
+bool g_force_even = false;  // story_cut 7 <row> 1: even if its AlreadyPlaying is set
+// ---------------------------------------------------------------- issue #2 r5 stage 1: story_cut 6 / 7, story_fact
+namespace cm = cutmirror;
+const char* RelName(int rel) { return rel == 0 ? "And" : rel == 1 ? "Or" : rel == 2 ? "Override" : "?"; }
+std::int32_t ArrayState() {
+    const std::uintptr_t holder = mem::Q(A(kSceneArrayGlobal));
+    std::int32_t st = -1;
+    if (holder) mem::Rd(holder + 8, st);
+    return st;
+}
+// A fact the walk found, re-validated (vtable + GUID) right before the get. 1 read (*v), 0 stale, -1 faulted (the fact tools go
+// off: FactDbFaulted), -2 its get is off (a byte check).
+int FactValue(std::uintptr_t fact, const std::uint8_t (&g)[16], int kind, std::int32_t* v) {
+    if (!(g_features & (kind == cm::kFactInt ? kFIntFact : kFCutFact))) return -2;
+    const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
+    if (!db) return -2;
+    if (!cm::FactLive(fact, g, kind)) return 0;
+    if (kind == cm::kFactInt) {
+        std::int32_t x = 0;
+        if (CallIntGet(db, fact, &x) < 0) return FactDbFaulted("the condition fact int get"), -1;
+        *v = x;
+        return 1;
+    }
+    const int b = CallBoolGet(db, fact);
+    if (b < 0) return FactDbFaulted("the condition fact bool get"), -1;
+    *v = b;
+    return 1;
+}
+// The fact's name: the allow-list's (#index), a demo row's play / AlreadyPlaying fact, else its GUID. *listed: its index or -1.
+void FactName(const std::uint8_t (&g)[16], char* out, std::size_t cap, int* listed) {
+    const int idx = cat::FindMFact(g);
+    if (listed) *listed = idx;
+    if (idx >= 0) return Put(out, cap, "%s [#%d %c]", cat::kMirrorFacts[idx].name, idx, "CPFG"[cat::kMirrorFacts[idx].cls & 3]);
+    for (int r = 0; r < cat::kDemoCount; ++r) {
+        if (std::memcmp(cat::kDemos[r].play, g, 16) == 0) return Put(out, cap, "%s [play fact of row %d]", cat::kDemos[r].play_name, r);
+        if (std::memcmp(cat::kDemos[r].already, g, 16) == 0) return Put(out, cap, "AlreadyPlaying of %s [row %d]", cat::kDemos[r].name, r);
+    }
+    char gt[40];
+    std::uint8_t c[16];
+    std::memcpy(c, g, 16);
+    scenerules::GuidText(c, gt, sizeof(gt));
+    Put(out, cap, "%s [not listed]", gt);
+}
+// "name=v, name=v, ...; graph 1 enum 0 unknown 0" for one condition slot; *facts / *listed counted.
+void WalkText(const cm::CondWalk& w, char* out, std::size_t cap, int* facts, int* listed) {
+    std::size_t p = 0;
+    out[0] = 0;
+    for (int i = 0; i < w.n; ++i) {
+        char nm[120];
+        int idx = -1;
+        FactName(w.f[i].guid, nm, sizeof(nm), &idx);
+        std::int32_t v = 0;
+        const int r = FactValue(w.f[i].fact, w.f[i].guid, w.f[i].kind, &v);
+        char vt[24];
+        if (r == 1) Put(vt, sizeof(vt), "%d", v);
+        else Put(vt, sizeof(vt), "%s", r == 0 ? "stale" : r == -1 ? "FAULTED" : "unread");
+        ++*facts;
+        if (idx >= 0) ++*listed;
+        const int k = std::snprintf(out + p, cap - p, "%s%s=%s%s", p ? ", " : "", nm, vt, w.f[i].via == cm::kViaGraph ? " (graph)" : "");
+        if (k <= 0 || static_cast<std::size_t>(k) >= cap - p) break;
+        p += static_cast<std::size_t>(k);
+    }
+    if (p < cap) std::snprintf(out + p, cap - p, "%s(graphs %d, lists %d, enums %d, unknown %d, capped %d, unread %d, other facts %d, dropped %d)", p ? "; " : "",
+                               w.graphs, w.lists, w.enums, w.unknown, w.capped, w.unread, w.other_facts, w.dropped);
+}
+// "act 0 (its activate condition is false ...) stream 2 content 3 ..." of one Scene
+void FieldsText(const cm::SceneFields& f, bool parent_active, char* out, std::size_t cap) {
+    const char* why = cm::InactiveWhy(f, parent_active);
+    std::snprintf(out, cap,
+                  "activated %u (predicted %u%s%s), started %u enabled %u forced %u, relation %s, conditions stream %s / activate %s / res %s, caches %u %u %u "
+                  "(+0x260 / +0x270 / +0x271), +0x29B %u, content %u, res %u, stream %u, ForceUnload %u ForceDeactivate %u, owned %u, radius %.0f m, origin %.1f %.1f %.1f",
+                  f.activated, cm::PredictActive(f, parent_active) ? 1 : 0, why[0] ? ": " : "", why, f.started, f.enabled, f.forced, RelName(f.rel),
+                  f.stream_cond ? "set" : "none", f.inst_cond ? "set" : "none", f.res_cond ? "set" : "none", f.c260, f.c270, f.c271, f.shortc, f.content, f.res, f.stream,
+                  f.unload, f.deact, f.owned, f.radius, f.pos[0], f.pos[1], f.pos[2]);
+}
+// The row's AlreadyPlaying here: -1 none / unknown, 0, 1 (its network's BooleanFact nodes, else the allow-list).
+int AlreadyValue(const cat::DemoRow* d) {
+    if (!d || cat::GuidZero(d->already) || !(g_features & kFCutFact)) return -1;
+    static NetInfo nets[1024];
+    const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
+    const int nn = cat::GuidZero(d->net) ? 0 : ReadNets(nets, 1024);
+    std::uintptr_t fact = 0;
+    for (int i = 0; i < nn && !fact; ++i)
+        if (nets[i].res && std::memcmp(nets[i].guid, d->net, 16) == 0) fact = PlayFactOf(nets[i].inst, d->already);
+    if (!fact) fact = cm::ListedFact(cat::FindMFact(d->already));
+    if (!db || !fact) return -1;
+    const int v = CallBoolGet(db, fact);
+    if (v < 0) return FactDbFaulted("the AlreadyPlaying bool get"), -1;
+    return v;
+}
+// The distinct Scene objects with the row's GUID (the array may name one Scene more than once).
+int RowScenes(const cat::DemoRow* d, std::uintptr_t* out, int cap, int* entries) {
+    std::uintptr_t all[32];
+    const int n = cm::ScenesOfGuid(d->guid, all, 32);
+    if (entries) *entries = n;
+    int k = 0;
+    for (int i = 0; i < n && k < cap; ++i) {
+        bool dup = false;
+        for (int j = 0; j < k && !dup; ++j) dup = out[j] == all[i];
+        if (!dup) out[k++] = all[i];
+    }
+    return k;
+}
+// SceneForceGate's input for one copy of the row's Scene (no game call: memory reads, the bool get of its AlreadyPlaying).
+void BuildForce(const cat::DemoRow* d, const cm::SceneFields& f, bool even, cm::ForceIn* in, bool host_live = false) {
+    *in = cm::ForceIn{};
+    in->manager_shutdown = ArrayState() == 3;
+    in->in_array = cm::InArray(f.scene);
+    in->scene = f;
+    in->chain_n = cm::ReadChain(f, in->chain, cm::kForceChainMax, &in->chain_complete);
+    for (int i = 0; i < in->chain_n; ++i)
+        in->chain[i].allowed = !cat::GuidZero(d->allowed_parent) && std::memcmp(in->chain[i].f.guid, d->allowed_parent, 16) == 0;
+    in->room_parent = d->room_parent != 0;
+    in->boss = cat::DemoBoss(*d);
+    in->force_safe = d->force_safe != 0;
+    in->already = AlreadyValue(d);
+    in->even_if_already = even;
+    in->host_cut_live = host_live;  // issue #2 r5 stage 5: the follow's plan is for the host's cut of this row playing now
+    // what the override would activate with it: its own children (critic C19) and, for each inactive ancestor it overrides, that
+    // ancestor's other children
+    in->flips_n = cm::PredictFlips(f, 0, in->flips, cm::kForceFlipsMax, 3);
+    std::uintptr_t below = f.scene;
+    for (int i = 0; i < in->chain_n && in->flips_n < cm::kForceFlipsMax; ++i) {
+        if (!in->chain[i].in_array || in->chain[i].f.activated) break;
+        in->flips_n += cm::PredictFlips(in->chain[i].f, below, in->flips + in->flips_n, cm::kForceFlipsMax - in->flips_n, 2);
+        below = in->chain[i].f.scene;
+    }
+}
+// The streaming focus of a Scene: its own origin and radius, or for an OwnedByParent one (+0x240 == 2) its first ancestor that is not.
+bool InStreamRange(const cm::SceneFields& f, const cm::ForceIn& in, double* dist, double* reach) {
+    const cm::SceneFields* at = &f;
+    for (int i = 0; i < in.chain_n && at->owned == 2; ++i) at = &in.chain[i].f;
+    double sam[3] = {};
+    *dist = ReadPos(Player(), sam) ? Dist(sam, at->pos) : 1e9;
+    *reach = static_cast<double>(at->radius) + kStreamMargin;
+    return *dist <= *reach;
+}
+
+// story_cut 6 <row>: the probe (read only, both roles). Every distinct Scene of the row, its fields, its ancestor chain, the
+// facts of each condition with this game's values, the predicted flips, and the two verdicts.
+bool ProbeRow(int row, char* msg, std::size_t cap) {
+    const cat::DemoRow* d = cat::Demo(row);
+    if (!d) return Put(msg, cap, "demo-scene row 0..%d", cat::kDemoCount - 1), false;
+    if ((g_features & (kFCond | kFCensus)) != (kFCond | kFCensus)) return Has(kFCond | kFCensus, msg, cap);
+    cm::ListStats ls;
+    if (!cm::ResolveList(&ls)) return Put(msg, cap, "the scene array is not there (not in a world)"), false;
+    Log("[story] cut probe: resolver: %d scenes walked, %d conditions, %d distinct facts, %d of them on the allow-list; %d of %d allow-list facts resolved "
+        "(graphs %d, unknown nodes %d, capped %d, unread %d; world %u)",
+        ls.scenes, ls.conds, ls.facts, ls.listed, ls.resolved, cat::kMFactCount, ls.graphs, ls.unknown, ls.capped, ls.unread, ls.world);
+    if (cat::GuidZero(d->guid)) {
+        Say(g_cut_line, sizeof(g_cut_line), "cut probe row %d %s: no Scene GUID in the data", row, d->name);
+        return Put(msg, cap, "%s", g_cut_line), true;
+    }
+    std::uintptr_t copies[8];
+    int entries = 0;
+    const int nc = RowScenes(d, copies, 8, &entries);
+    if (!nc) {
+        Say(g_cut_line, sizeof(g_cut_line), "cut probe row %d %s: its Scene is not in this world's scene array (area %d)", row, d->name, d->area);
+        return Put(msg, cap, "%s", g_cut_line), true;
+    }
+    Log("[story] cut probe row %d %s: %d Scene entr%s in the array, %d distinct Scene object%s (array state %d); room_parent %d force_safe %d boss %d; "
+        "AlreadyPlaying %d",
+        row, d->name, entries, entries == 1 ? "y" : "ies", nc, nc == 1 ? "" : "s", ArrayState(), d->room_parent, d->force_safe, cat::DemoBoss(*d) ? 1 : 0, AlreadyValue(d));
+    char force_word[220] = {}, mirror_word[160] = {};
+    int ok_copies = 0;
+    for (int c = 0; c < nc; ++c) {
+        cm::SceneFields f;
+        if (!cm::ReadFields(copies[c], &f)) {
+            Log("[story] cut probe row %d copy %d: the Scene 0x%llX did not read", row, c + 1, static_cast<unsigned long long>(copies[c]));
+            continue;
+        }
+        static cm::ForceIn in;
+        BuildForce(d, f, false, &in);
+        bool act[cm::kForceChainMax] = {};
+        cm::ChainActive(in, act, nullptr);
+        char t[700];
+        FieldsText(f, in.chain_n == 0 || act[0], t, sizeof(t));
+        Log("[story] cut probe row %d copy %d/%d: Scene 0x%llX: %s", row, c + 1, nc, static_cast<unsigned long long>(f.scene), t);
+        cm::MirrorIn mi;
+        mi.room_parent = in.room_parent;
+        mi.active = f.activated != 0;
+        auto slots = [&](const cm::SceneFields& s, const char* who) {
+            cm::CondWalk w[3];
+            cm::WalkScene(s, w);
+            const std::uintptr_t ptr[3] = {s.stream_cond, s.inst_cond, s.res_cond};
+            for (int k = 0; k < 3; ++k) {
+                if (!ptr[k]) continue;
+                ++mi.conds;
+                char ft[1500];
+                WalkText(w[k], ft, sizeof(ft), &mi.facts, &mi.listed);
+                mi.evaluable = mi.evaluable && w[k].Evaluable();
+                Log("[story] cut probe row %d copy %d %s %s: %s", row, c + 1, who, cm::kSlotNames[k], ft);
+            }
+        };
+        slots(f, "its Scene");
+        for (int i = 0; i < in.chain_n; ++i) {
+            char gt[40];
+            scenerules::GuidText(in.chain[i].f.guid, gt, sizeof(gt));
+            if (!in.chain[i].in_array) {
+                Log("[story] cut probe row %d copy %d ancestor %d: 0x%llX is not in the scene array (not read)", row, c + 1, i + 1,
+                    static_cast<unsigned long long>(in.chain[i].f.scene));
+                continue;
+            }
+            const bool pa = i + 1 >= in.chain_n || act[i + 1];
+            FieldsText(in.chain[i].f, pa, t, sizeof(t));
+            Log("[story] cut probe row %d copy %d ancestor %d: %s%s%s: %s", row, c + 1, i + 1, gt, in.chain[i].room ? " (the private room's instances)" : "",
+                in.chain[i].allowed ? " (the row's allowed parent)" : "", t);
+            char who[32];
+            std::snprintf(who, sizeof(who), "ancestor %d", i + 1);
+            if (!act[i]) slots(in.chain[i].f, who);
+        }
+        for (int i = 0; i < in.flips_n; ++i) {
+            char gt[40];
+            scenerules::GuidText(in.flips[i].guid, gt, sizeof(gt));
+            if (in.flips[i].row >= 0)
+                Log("[story] cut probe row %d copy %d: predicted flip %d: %s (catalogued row %d %s)", row, c + 1, i + 1, gt, in.flips[i].row, cat::kDemos[in.flips[i].row].name);
+            else Log("[story] cut probe row %d copy %d: predicted flip %d: %s (not catalogued)", row, c + 1, i + 1, gt);
+        }
+        cm::MirrorVerdict(mi, mirror_word, sizeof(mirror_word));
+        const cm::ForceVerdict v = cm::SceneForceGate(in);
+        double dist = 0, reach = 0;
+        const bool in_range = InStreamRange(f, in, &dist, &reach);
+        if (v.ok) ++ok_copies;
+        Put(force_word, sizeof(force_word), "%s%s (Sam %.0f m from its focus: %s; it streams within %.0f m)", v.ok ? "" : "refuse: ", v.why, dist,
+            in_range ? "in range" : "story_cut 5 first", reach);
+        Log("[story] cut probe row %d copy %d: mirror would: %s; force would: %s; predicted flips %d", row, c + 1, mirror_word, force_word, in.flips_n);
+    }
+    Say(g_cut_line, sizeof(g_cut_line), "cut probe row %d %s: %d copies; mirror would: %s; force would: %s%s", row, d->name, nc, mirror_word, force_word,
+        ok_copies > 1 ? " (more than one copy qualifies: story_cut 7 refuses unless only one is in range)" : "");
+    return Put(msg, cap, "%s", g_cut_line), true;
+}
+
+// The override itself (story_cut 7 and, issue #2 r5 stage 5, the guest's follow): the copies of the row's Scene that pass
+// SceneForceGate, of them the one whose streaming focus holds Sam (critic C3: two in range -> refused), its bytes written
+// top-down (the topmost overridden ancestor first, the row's Scene last) only into caches whose condition pointer is non-null,
+// then SetForcedActivation (the topmost ancestor with its own +0x330, the Scene with 1). g_force holds the bytes before.
+// 1 forced (*scene, *was330 its Scene and its +0x330 before; `line` the log text), 0 already activated (nothing written),
+// -1 refused, -2 Sam out of its streaming range (a wait for the follow), -3 a write or call FAULTED (kFForce off, restored).
+int ForceScene(const cat::DemoRow* d, int row, bool even, bool host_live, bool follow, char* line, std::size_t cap, std::uintptr_t* scene, std::uint8_t* was330,
+               std::uint8_t* act_after) {
+    if (cat::GuidZero(d->guid)) return Put(line, cap, "no Scene GUID in the data"), -1;
+    std::uintptr_t copies[8];
+    int entries = 0;
+    const int nc = RowScenes(d, copies, 8, &entries);
+    if (!nc) return Put(line, cap, "its Scene is not in this world's scene array"), -1;
+    // the copies that pass the gate; of them the ones whose streaming focus holds Sam (critic C3: two in range -> refused)
+    static cm::ForceIn ins[8];
+    static cm::SceneFields fs[8];
+    int pick = -1, near_n = 0, ok_n = 0;
+    char last_why[200] = "no copy read", range_why[200] = {};
+    for (int c = 0; c < nc; ++c) {
+        if (!cm::ReadFields(copies[c], &fs[c])) continue;
+        BuildForce(d, fs[c], even, &ins[c], host_live);
+        const cm::ForceVerdict v = cm::SceneForceGate(ins[c]);
+        if (!v.ok) {
+            Put(last_why, sizeof(last_why), "%s", v.why);
+            continue;
+        }
+        ++ok_n;
+        double dist = 0, reach = 0;
+        if (!InStreamRange(fs[c], ins[c], &dist, &reach)) {
+            Put(range_why, sizeof(range_why), "Sam is %.0f m from its streaming focus (it streams within %.0f m)%s", dist, reach, follow ? "" : ": story_cut 5 first");
+            continue;
+        }
+        ++near_n;
+        if (pick < 0) pick = c;
+    }
+    if (near_n > 1) return Put(line, cap, "%d copies of its Scene qualify within streaming range (which one is live is not known)", near_n), -1;
+    if (pick < 0) return ok_n > 0 ? (Put(line, cap, "%s", range_why), -2) : (Put(line, cap, "%s", last_why), -1);
+    cm::ForceIn& in = ins[pick];
+    in.copies = nc;
+    in.copies_ok = 1;
+    const cm::ForceVerdict v = cm::SceneForceGate(in);
+    if (!v.ok) return Put(line, cap, "%s", v.why), -1;
+    if (v.nothing) return Put(line, cap, "its Scene is already activated: nothing to write"), 0;
+    ForceRun fr;
+    fr.row = row;
+    fr.world = coop::LocalWorldSerial();
+    fr.follow = follow;
+    fr.n = 1 + (v.top + 1);
+    fr.e[0].scene = in.scene.scene;
+    fr.e[0].saved330 = in.scene.forced;
+    std::memcpy(fr.e[0].guid, in.scene.guid, 16);
+    for (int i = 0; i <= v.top; ++i) {
+        fr.e[1 + i].scene = in.chain[i].f.scene;
+        fr.e[1 + i].saved330 = in.chain[i].f.forced;
+        std::memcpy(fr.e[1 + i].guid, in.chain[i].f.guid, 16);
+    }
+    fr.player = Player();
+    fr.area = CurrentArea();
+    char wt[400] = {};
+    std::size_t wp = 0;
+    bool fault = false;
+    for (int i = fr.n - 1; i >= 0 && !fault; --i) {
+        const cm::SceneFields& f = i == 0 ? in.scene : in.chain[i - 1].f;
+        const cm::CacheWrites w = cm::PlanWrites(f);
+        const bool want[3] = {w.c260, w.c270, w.c271};
+        const std::uint8_t had[3] = {f.c260, f.c270, f.c271};
+        for (int k = 0; k < 3 && !fault; ++k) {
+            fr.e[i].saved[k] = had[k];
+            if (!want[k]) continue;
+            if (!PutU8(f.scene + kCacheOff[k], 1)) {
+                fault = true;
+                break;
+            }
+            fr.e[i].wrote[k] = true;
+            const int n = std::snprintf(wt + wp, sizeof(wt) - wp, "%s%s+0x%X 0->1", wp ? ", " : "", i ? "parent " : "", static_cast<unsigned>(kCacheOff[k]));
+            if (n > 0 && static_cast<std::size_t>(n) < sizeof(wt) - wp) wp += static_cast<std::size_t>(n);
+        }
+    }
+    g_force = fr;
+    g_force.on = true;
+    g_force_world_gone = false;
+    if (fault) {
+        g_features &= ~kFForce;
+        ForceRelease("a cache write FAULTED");
+        return Put(line, cap, "a cache write FAULTED (the override is off for this run)"), -3;
+    }
+    bool ok = true;
+    if (v.top >= 0) ok = CallForced(in.chain[v.top].f.scene, in.chain[v.top].f.forced);
+    ok = ok && CallForced(in.scene.scene, 1);
+    if (!ok) {
+        g_features &= ~kFForce;
+        ForceRelease("SetForcedActivation FAULTED");
+        CallForced(in.scene.scene, in.scene.forced);
+        return Put(line, cap, "SetForcedActivation FAULTED (the override is off for this run)"), -3;
+    }
+    cm::SceneFields after;
+    cm::ReadFields(in.scene.scene, &after);
+    Put(line, cap, "%s; SetForcedActivation ok; activated %u -> %u, content %u, caches %u %u %u (Scene 0x%llX, 1 of %d copies; %s)",
+        wp ? wt : "no cache to write (every condition pointer null or its cache 1)", in.scene.activated, after.activated, after.content, after.c260, after.c270, after.c271,
+        static_cast<unsigned long long>(in.scene.scene), nc, v.why);
+    if (scene) *scene = in.scene.scene;
+    if (was330) *was330 = in.scene.forced;
+    if (act_after) *act_after = after.activated;
+    return 1;
+}
+
+// story_cut 7 <row> [1]: force the row's Scene active by the condition-cache override, then story_cut 1's watch. [1]: even if its
+// AlreadyPlaying is set. Sandbox tier (the guest: lab tier in a hidden run, as story_order 2's guest-lock test).
+bool ForceRow(int row, bool even, char* msg, std::size_t cap) {
+    const cat::DemoRow* d = cat::Demo(row);
+    if (!d) return Put(msg, cap, "demo-scene row 0..%d", cat::kDemoCount - 1), false;
+    if (g_cut.on) return Put(msg, cap, "a play (row %d) is still being watched: story_cut 2 stops it", g_cut.row), false;
+    if (g_force.on) return Put(msg, cap, "row %d's Scene is still forced (%s)", g_force.row, g_force.follow ? "the cut follow's override" : "story_cut 7"), false;
+    char line[600];
+    std::uintptr_t scene = 0;
+    std::uint8_t was = 0, act = 0;
+    const int r = ForceScene(d, row, even, false, false, line, sizeof(line), &scene, &was, &act);
+    if (r < 0) {
+        Say(g_cut_line, sizeof(g_cut_line), "cut force %s (row %d) refused: %s; no byte written", d->name, row, line);
+        return Put(msg, cap, "%s", g_cut_line), false;
+    }
+    if (r == 0) {
+        Log("[story] cut force %s (row %d): its Scene is already activated: nothing to write; story_cut 1's play instead", d->name, row);
+        return CutCmd(1, row, msg, cap);
+    }
+    Log("[story] cut force %s (row %d): %s", d->name, row, line);
+    // story_cut 1's watch: the network spawns (spawning), then its start or its play fact (waiting), then its end (CutEnd restores)
+    HostNote();
+    if (!g_cut_went || g_cut_pose.area != CurrentArea()) {
+        g_cut_pose.held = ReadSam(g_cut_pose.tf);
+        g_cut_pose.area = CurrentArea();
+        g_cut_went = false;
+    }
+    g_cut_restore = false;
+    g_cut = CutRun{};
+    g_cut.on = true;
+    g_cut.row = row;
+    g_cut.scene = scene;
+    g_cut.t0 = g_cut.phase_t0 = g_now;
+    g_cut.phase = CutRun::spawning;
+    g_cut.forced_set = true;
+    g_cut.forced_was = was;
+    Say(g_cut_line, sizeof(g_cut_line), "cut force %s (row %d): its Scene forced active (activated %u); waiting for its network", d->name, row, act);
+    return Put(msg, cap, "%s", g_cut_line), true;
+}
+
+// ---------------------------------------------------------------- story_fact (issue #2 r5 stage 1)
+// 0 the allow-list with this game's values (read only); 1 <index> <value> set one (host / solo: sandbox tier; the guest: lab tier
+// in a hidden run only); 2 <index> one fact, its value and the loaded Scenes that read it. The index is the allow-list's
+// (tools/testenv/mirror-facts.txt order, 0-based: the debug actions take numbers only); the log names the fact.
+struct FactWatchRun {
+    bool on = false;
+    int idx = -1, step = 0;
+    double t0 = 0;
+} g_fact_watch;
+void FactRowsLog(int idx, const char* when) {
+    int rows[16], n = 0;
+    for (int i = 0; i < cat::kMFactReaderCount && n < 16; ++i)
+        if (cat::kMFactReaders[i].fact == idx) rows[n++] = cat::kMFactReaders[i].row;
+    for (int i = 0; i < cat::kMFactOwnerCount && n < 16; ++i) {
+        if (cat::kMFactOwners[i].fact != idx) continue;
+        bool dup = false;
+        for (int j = 0; j < n && !dup; ++j) dup = rows[j] == cat::kMFactOwners[i].row;
+        if (!dup) rows[n++] = cat::kMFactOwners[i].row;
+    }
+    for (int i = 0; i < n; ++i) LogSceneFields(rows[i], when);
+}
+void FactWatchTick() {
+    if (!g_fact_watch.on) return;
+    static constexpr double kAt[3] = {100, 500, 2000};
+    static constexpr const char* kWhen[3] = {"fact +0.1 s", "fact +0.5 s", "fact +2 s"};
+    if (g_now - g_fact_watch.t0 < kAt[g_fact_watch.step]) return;
+    FactRowsLog(g_fact_watch.idx, kWhen[g_fact_watch.step]);
+    if (++g_fact_watch.step >= 3) g_fact_watch.on = false;
+}
+bool FactCmd(int op, int idx, double value, char* msg, std::size_t cap) {
+    if (op != 0 && op != 1 && op != 2) return Put(msg, cap, "story_fact: 0 the allow-list's values, 1 <index> <value> set, 2 <index> one fact"), false;
+    if (!Has(kFCond | kFCensus, msg, cap)) return false;
+    cm::ListStats ls;
+    if (!cm::ResolveList(&ls, op == 0)) return Put(msg, cap, "the scene array is not there (not in a world)"), false;
+    if (op == 0) {
+        char line[1800];
+        std::size_t p = 0;
+        int part = 0, have = 0;
+        for (int i = 0; i < cat::kMFactCount; ++i) {
+            const cat::MFactRow& m = cat::kMirrorFacts[i];
+            const std::uintptr_t f = cm::ListedFact(i);
+            char vt[24] = "-";
+            if (f) {
+                std::int32_t v = 0;
+                const int r = FactValue(f, m.guid, m.kind, &v);
+                if (r == 1) Put(vt, sizeof(vt), "%d", v), ++have;
+                else Put(vt, sizeof(vt), "%s", r == 0 ? "stale" : r == -1 ? "FAULTED" : "unread");
+            }
+            if (p > sizeof(line) - 120) {
+                Log("[story] story fact list (part %d): %s", ++part, line);
+                p = 0;
+            }
+            const int k = std::snprintf(line + p, sizeof(line) - p, "%s#%d %s=%s", p ? " " : "", i, m.name, vt);
+            if (k > 0) p = static_cast<std::size_t>(k) < sizeof(line) - p ? p + static_cast<std::size_t>(k) : sizeof(line) - 1;
+        }
+        if (p) Log("[story] story fact list (part %d): %s", ++part, line);
+        Say(g_cut_line, sizeof(g_cut_line), "story fact list: %d facts on the allow-list (crc 0x%08X), %d resolved here, %d read (%d scenes, %d conditions, %d distinct facts, %d listed)",
+            cat::kMFactCount, cat::kMirrorListCrc, ls.resolved, have, ls.scenes, ls.conds, ls.facts, ls.listed);
+        return Put(msg, cap, "%s", g_cut_line), true;
+    }
+    const cat::MFactRow* m = cat::MFact(idx);
+    if (!m) return Put(msg, cap, "allow-list index 0..%d (story_fact 0 lists them)", cat::kMFactCount - 1), false;
+    const std::uintptr_t f = cm::ListedFact(idx);
+    const char* kind = m->kind == cat::kMFactInt ? "int" : "bool";
+    if (!f) {
+        Say(g_cut_line, sizeof(g_cut_line), "story fact #%d %s (%s, %s): not resolved here (no loaded Scene's condition reads it)", idx, m->name, kind, cat::MFactClassName(m->cls));
+        return Put(msg, cap, "%s", g_cut_line), op == 2;
+    }
+    std::int32_t before = 0;
+    const int r0 = FactValue(f, m->guid, m->kind, &before);
+    if (r0 != 1) return Put(msg, cap, "story fact #%d %s: %s", idx, m->name, r0 == 0 ? "stale pointer" : r0 == -1 ? "the get FAULTED" : "its get is off (a byte check)"), false;
+    if (op == 2) {
+        Say(g_cut_line, sizeof(g_cut_line), "story fact #%d %s (%s, %s): %d; %d loaded Scene(s) read it", idx, m->name, kind, cat::MFactClassName(m->cls), before, cm::ListedReaders(idx));
+        return Put(msg, cap, "%s", g_cut_line), true;
+    }
+    // op 1: the set. Host / solo: sandbox tier; the guest: lab tier, only in a hidden run (her copy is sandboxed and replaced by
+    // the host's next save: the guest_lock_test pattern of story_order 2)
+    const bool guest = g_session.role == 2;
+    char b[200];
+    if (const char* w = Gate(guest ? sr::JumpTier::lab : sr::JumpTier::sandbox, false, b, sizeof(b), true, guest && automation::Enabled())) {
+        Say(g_cut_line, sizeof(g_cut_line), "story fact #%d %s set refused: %s", idx, m->name, w);
+        return Put(msg, cap, "%s", g_cut_line), false;
+    }
+    const std::int32_t want = static_cast<std::int32_t>(value);
+    if (m->kind == cat::kMFactBool && want != 0 && want != 1) return Put(msg, cap, "a bool fact takes 0 or 1"), false;
+    if (!(g_features & (m->kind == cat::kMFactInt ? kFIntFact : kFCutFact))) return Has(m->kind == cat::kMFactInt ? kFIntFact : kFCutFact, msg, cap);
+    const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
+    if (!db || !cm::FactLive(f, m->guid, m->kind)) return Put(msg, cap, "story fact #%d %s: no FactDatabase or a stale pointer", idx, m->name), false;
+    const bool set_ok = m->kind == cat::kMFactInt ? CallIntSet(db, f, want) : CallBoolSet(db, f, static_cast<std::uint8_t>(want));
+    if (!set_ok) {
+        FactDbFaulted(m->kind == cat::kMFactInt ? "story_fact's int set" : "story_fact's bool set");
+        return Put(msg, cap, "story fact #%d %s: the set FAULTED (the fact tools are off: restart the game)", idx, m->name), false;
+    }
+    std::int32_t after = -1;
+    FactValue(f, m->guid, m->kind, &after);
+    Say(g_cut_line, sizeof(g_cut_line), "story fact #%d %s (%s, %s) set: %d -> %d (read back %d); %d loaded Scene(s) read it; their rows' scene fields at 0.1, 0.5 and 2 s",
+        idx, m->name, kind, cat::MFactClassName(m->cls), before, want, after, cm::ListedReaders(idx));
+    FactRowsLog(idx, "fact +0 s");
+    g_fact_watch = FactWatchRun{true, idx, 0, g_now};
+    return Put(msg, cap, "%s", g_cut_line), true;
+}
+// issue #2 r5 stage 7 (critic C22), story_cut 1 <row> 2: the row's play fact set as HER mission does (the guest of a hidden run
+// only, lab tier): through the bool set itself, NOT marked as the mod's (t_mod_set), so her cut relay's detour sees a mission set
+// (a script-set row is held only with cut_arm_script=1). No watch of the mod's (g_cut stays off): the relay, the host's plan or
+// her own network own what follows. Read back after it: 0 means the detour held it.
+bool HerMissionSet(const cat::DemoRow* d, int row, const NetInfo& net, char* msg, std::size_t cap) {
+    if (cat::GuidZero(d->play)) return Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s has no play fact in the data", d->name), Put(msg, cap, "%s", g_cut_line), false;
+    if (!(g_features & kFCutFact)) return Say(g_cut_line, sizeof(g_cut_line), "cut refused: the play fact step is off (a byte check)"), Put(msg, cap, "%s", g_cut_line), false;
+    const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
+    const std::uintptr_t fact = db ? PlayFactOf(net.inst, d->play) : 0;
+    if (!fact) {
+        Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s", db ? "its play fact is not among the network's BooleanFact nodes" : "no FactDatabase");
+        return Put(msg, cap, "%s", g_cut_line), false;
+    }
+    const int was = CallBoolGet(db, fact);
+    if (was < 0) {
+        g_features &= ~kFCutFact;
+        return Say(g_cut_line, sizeof(g_cut_line), "cut refused: the bool get FAULTED (the play fact step off for this run)"), Put(msg, cap, "%s", g_cut_line), false;
+    }
+    if (was != 0) return Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s's play fact reads 1 already", d->name), Put(msg, cap, "%s", g_cut_line), false;
+    if (!CallBoolSetRaw(db, fact, 1)) {  // not CallBoolSet: unmarked, as her mission's own set
+        g_features &= ~kFCutFact;
+        return Say(g_cut_line, sizeof(g_cut_line), "cut refused: the bool set FAULTED (the play fact step off for this run)"), Put(msg, cap, "%s", g_cut_line), false;
+    }
+    const int now_v = CallBoolGet(db, fact);
+    char t[200];
+    NetText(net, t, sizeof(t));
+    Say(g_cut_line, sizeof(g_cut_line), "cut play %s (row %d): the play fact %s set as her mission does (not the mod's set; network %s): %d -> %d%s", d->name, row,
+        d->play_name, t, was, now_v, now_v == 0 ? " (held back: her cut relay holds it)" : " (made: not held)");
+    Log("[story] %s", g_cut_line);
+    return Put(msg, cap, "%s", g_cut_line), true;
+}
 bool CutCmd(int op, int row, char* msg, std::size_t cap) {
     if (op == 0) return Has(kFCensus, msg, cap) && Census(msg, cap);
     if (op == 4) {
@@ -2170,10 +2985,28 @@ bool CutCmd(int op, int row, char* msg, std::size_t cap) {
         RowLog(row);
         return Put(msg, cap, "%s", g_cut_line), true;
     }
-    if (op != 1 && op != 2 && op != 3 && op != 5) return Put(msg, cap, "story_cut: 0 census, 1 row play, 2 stop, 3 restore Sam, 4 row log, 5 row go"), false;
+    if (op == 6) {  // issue #2 r5 stage 1: the probe (read only, both roles)
+        if (!Has(kFCensus | kFCond, msg, cap)) return false;
+        return ProbeRow(row, msg, cap);
+    }
+    if (op == 7) {  // issue #2 r5 stage 1: the override (sandbox tier; the guest: lab tier in a hidden run only)
+        if (!Has(kFCut | kFGate | kFCensus | kFCond | kFForce, msg, cap)) return false;
+        const bool guest = g_session.role == 2;
+        char b7[200];
+        if (const char* w = Gate(guest ? sr::JumpTier::lab : sr::JumpTier::sandbox, false, b7, sizeof(b7), false, guest && automation::Enabled()))
+            return Say(g_cut_line, sizeof(g_cut_line), "cut force refused: %s; no byte written", w), Put(msg, cap, "%s", w), false;
+        return ForceRow(row, g_force_even, msg, cap);
+    }
+    if (op != 1 && op != 2 && op != 3 && op != 5)
+        return Put(msg, cap, "story_cut: 0 census, 1 row play [1 as the mission, 2 as her mission], 2 stop, 3 restore Sam, 4 row log, 5 row go, 6 row probe, 7 row force [1]"), false;
     if (!Has(kFCut | kFGate, msg, cap)) return false;
     char b[200];
-    if (const char* w = Gate(sr::JumpTier::sandbox, op == 2, b, sizeof(b))) return Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s", w), Put(msg, cap, "%s", w), false;
+    // issue #2 r5 stage 7 (critic C22): story_cut 1 <row> 2 is the guest's (lab tier, a hidden run with redirected saves only)
+    const bool as_her = op == 1 && g_cut_as_her;
+    if (as_her && g_session.role != 2)
+        return Say(g_cut_line, sizeof(g_cut_line), "cut refused: story_cut 1 <row> 2 is the guest's (her mission's set, for her cut relay)"), Put(msg, cap, "%s", g_cut_line), false;
+    if (const char* w = as_her ? Gate(sr::JumpTier::lab, false, b, sizeof(b), false, automation::Enabled()) : Gate(sr::JumpTier::sandbox, op == 2, b, sizeof(b)))
+        return Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s", w), Put(msg, cap, "%s", w), false;
     if (op == 1) {
         const cat::DemoRow* d = cat::Demo(row);
         if (!d) return Put(msg, cap, "demo-scene row 0..%d", cat::kDemoCount - 1), false;
@@ -2218,6 +3051,14 @@ bool CutCmd(int op, int row, char* msg, std::size_t cap) {
         if (!si.started) {
             Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s is not started (its mission has not started it)", d->name);
             return Put(msg, cap, "%s", g_cut_line), false;
+        }
+        // issue #2 r5 stage 7: her mission's set needs its network in its wait loop (a mission sets the fact only there)
+        if (as_her) {
+            if (waiting < 0) {
+                Say(g_cut_line, sizeof(g_cut_line), "cut refused: %s's network is not in its wait loop here (story_cut 1 <row> 2 sets its play fact as her mission does)", d->name);
+                return Put(msg, cap, "%s", g_cut_line), false;
+            }
+            return HerMissionSet(d, row, g_nets[waiting], msg, cap);
         }
         const int can = CallCanStartCut();
         if (can < 0) {
@@ -2321,7 +3162,13 @@ bool CutCmd(int op, int row, char* msg, std::size_t cap) {
         return Put(msg, cap, "%s", g_cut_line), true;
     }
     if (op == 2) {
-        if (!g_cut.on || !g_cut.net) return Put(msg, cap, "no play of ours is running"), false;
+        // issue #2 r5 stage 1: nothing to stop is not a failure (a scripted stop after a play that may have ended by itself); a
+        // run still waiting for its network (story_cut 7's force) ends here, its bytes restored
+        if (!g_cut.on) return Put(msg, cap, "nothing to stop: no play of ours is running"), true;
+        if (!g_cut.net) {
+            CutEnd("stopped by request (before its network spawned)");
+            return Put(msg, cap, "%s", g_cut_line), true;
+        }
         if (!NetRegistered(g_cut.net)) {
             g_cut.net = 0;
             CutEnd("stopped by request (the network had left the registry)");
@@ -2399,6 +3246,7 @@ void CutTick() {
         CutEnd("the scene left the array");
         return;
     }
+    ForceReassert();  // issue #2 r5 stage 1: story_cut 7's caches held while its run is watched
     if (g_cut.phase == CutRun::spawning) {
         const int nn = ReadNets(g_nets, 1024);
         int idx[4];
@@ -2717,7 +3565,7 @@ void MovieTick() {
 // game took runs on (its arrival transform with it).
 void AbandonRuns() {
     const bool movie = g_movie.phase != MovieRun::idle;
-    if (!g_save.on && !g_area.on && g_order.kind == OrderRun::none && !g_cut.on && !movie) return;
+    if (!g_save.on && !g_area.on && g_order.kind == OrderRun::none && !g_cut.on && !movie && !g_force.follow) return;
     if (g_cut.on && g_cut.notified) CallPtr1(A(kNotifyEndSeq), 0);  // our gs 0x40 request must not outlive the run
     if (g_cut.on) FactRestore("the world gate is off");
     if (g_cut.on && g_cut.net && !g_cut.fact && NetRegistered(g_cut.net)) {  // a play fact run's network is the mission's own
@@ -2726,6 +3574,7 @@ void AbandonRuns() {
         else WithdrawStart(g_cut.net);
     }
     if (g_area.on && g_area.placed && ReadMgr().arrival) CallArrivalClear(AreaMgr());
+    if (g_cut.on || g_force.follow) ForceRelease("the world gate is off");
     if (g_cut.on && g_cut.forced_set && g_cut.scene) {
         bool present = false;
         SceneNow(g_cut.scene, &present);
@@ -2809,7 +3658,7 @@ void Tick(double now_ms, const devrules::Session& session) noexcept {
     g_now = now_ms;
     g_tick_ms = now_ms;
     g_session = session;
-    const bool busy = g_save.on || g_area.on || g_order.kind != OrderRun::none || g_cut.on || g_movie.phase != MovieRun::idle || g_scene_watch.on;
+    const bool busy = g_save.on || g_area.on || g_order.kind != OrderRun::none || g_cut.on || g_movie.phase != MovieRun::idle || g_scene_watch.on || g_fact_watch.on;
     if (!busy && !debug::MenuOpen() && now_ms < g_next_view) return;  // idle and the page closed: nothing to do (no reads)
     Check();
     // a load that is not ours (story_load, a death, a retry): the Return's origin and the cut pose belong to the old world
@@ -2830,6 +3679,7 @@ void Tick(double now_ms, const devrules::Session& session) noexcept {
     AreaTick();
     OrderTick();
     CutTick();
+    FactWatchTick();
     MovieTick();
     SceneWatchTick();
     if (now_ms >= g_next_view) {
@@ -2854,8 +3704,11 @@ bool Command(Op op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
         case Op::episode: ok = EpisodeCmd(a, msg, cap); break;
         case Op::cut:
             if (a == 1) g_cut_as_mission = static_cast<int>(v[2]) == 1;
+            if (a == 1) g_cut_as_her = static_cast<int>(v[2]) == 2;
+            if (a == 7) g_force_even = static_cast<int>(v[2]) == 1;
             ok = CutCmd(a, b, msg, cap);
             break;
+        case Op::fact: ok = FactCmd(a, b, v[2], msg, cap); break;
         case Op::movie: ok = MovieCmd(a, msg, cap); break;
     }
     FillView();
@@ -2950,13 +3803,20 @@ bool PlayFactArmed(std::uintptr_t fact) noexcept {
     return false;
 }
 bool ArmedFactOf(std::uintptr_t fact, std::uintptr_t* inst, int* row) noexcept {
-    for (int i = 0; fact && i < g_fw_n; ++i)
-        if (g_fw[i].fact == fact) {
-            if (inst) *inst = g_fw[i].inst;
-            if (row) *row = g_fw[i].row;
-            return true;
+    // issue #2 stage 2: one fact may be watched under more than one row (one entry per instance and row): the armable row's entry
+    int any = -1;
+    for (int i = 0; fact && i < g_fw_n; ++i) {
+        if (g_fw[i].fact != fact) continue;
+        if (any < 0) any = i;
+        if (cat::DemoArmable(g_fw[i].row, cutfollow::CutRows(), cutfollow::ArmScript(), cutfollow::ArmBeats())) {
+            any = i;
+            break;
         }
-    return false;
+    }
+    if (any < 0) return false;
+    if (inst) *inst = g_fw[any].inst;
+    if (row) *row = g_fw[any].row;
+    return true;
 }
 void DisarmFact(std::uintptr_t fact) noexcept {
     for (auto& a : g_armed) {
@@ -2970,6 +3830,166 @@ bool PlayFactStepOk() noexcept {
     return (g_features & (kFCut | kFCutFact)) == (kFCut | kFCutFact);
 }
 bool NetInRegistry(std::uintptr_t inst) noexcept { return NetRegistered(inst); }
+
+// ---------------------------------------------------------------- issue #2 r5 stage 4: the fact mirror's game calls
+std::uintptr_t MirrorSetting() noexcept { return t_mirror_fact; }
+bool MirrorCallsOk(bool ints) noexcept {
+    Check();
+    const unsigned need = kFCond | kFCensus | kFCutFact | (ints ? kFIntFact : 0u);
+    return (g_features & need) == need;
+}
+const char* MirrorWorldGate() noexcept {
+    Check();
+    static char b[200];
+    return WorldGate(true, b, sizeof(b), true);
+}
+int MirrorGet(int idx, std::int32_t* v) noexcept {
+    const cat::MFactRow* m = cat::MFact(idx);
+    if (!m || !v) return 0;
+    if (!MirrorCallsOk(m->kind == cat::kMFactInt)) return -2;
+    const std::uintptr_t f = cm::ListedFact(idx);  // re-validated (vtable + GUID) right before the get (critic C2)
+    if (!f) return 0;
+    return FactValue(f, m->guid, m->kind, v);
+}
+int MirrorSet(int idx, std::int32_t v) noexcept {
+    const cat::MFactRow* m = cat::MFact(idx);
+    if (!m) return 0;
+    const bool is_int = m->kind == cat::kMFactInt;
+    if (!MirrorCallsOk(is_int)) return -2;
+    if (!is_int && v != 0 && v != 1) return 0;
+    const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
+    const std::uintptr_t f = cm::ListedFact(idx);  // re-validated right before the set: a stale pointer never reaches the setter
+    if (!db || !f) return 0;
+    const bool ok = is_int ? CallIntSetMirror(db, f, v) : CallBoolSetMirror(db, f, static_cast<std::uint8_t>(v));
+    if (!ok) {
+        FactDbFaulted(is_int ? "the fact mirror's int set" : "the fact mirror's bool set");
+        return -1;
+    }
+    return 1;
+}
+// GitHub issue #2 extra D1 (room_together.cpp): the row's AlreadyPlaying here (AlreadyValue: its network's BooleanFact node, else
+// the mirror's allow-list), -1 none / unknown. Read only, game thread.
+int RowAlreadyPlaying(int row) noexcept { return AlreadyValue(cat::Demo(row)); }
+int RowNetState(int row) noexcept {
+    const cat::DemoRow* d = cat::Demo(row);
+    if (!d || cat::GuidZero(d->net)) return 0;
+    static NetInfo nets[1024];  // its own array: g_nets belongs to the jump runs
+    const int nn = ReadNets(nets, 1024);
+    if (nn < 0) return -1;
+    int st = 0;
+    for (int i = 0; i < nn; ++i) {
+        const NetInfo& x = nets[i];
+        if (!x.res || std::memcmp(x.guid, d->net, 16) != 0 || x.Idle()) continue;
+        // an AutoStart network started and busy waits in its loop (its play fact not set) unless this game plays a cutscene
+        bool bound = false;
+        game::LocalBoundToSequence(&bound);
+        const bool waiting = x.started && x.autos && !bound && !roomoutfit::CutsceneState(Gs());
+        st = waiting ? (st > 1 ? st : 1) : 2;
+    }
+    return st;
+}
+
+// GitHub issue #2 stage 1 (log only): the demo row's Scene, read in ONE guarded structural read of [+0x20, +0x338) after the
+// two byte checks above (kFSceneFields; the scene array through the census' checked lookup), and the row's play fact and
+// AlreadyPlaying fact values through the FactDatabase bool get (kFCut | kFCutFact, the same reads as the play fact watch).
+// Nothing is written. Only those two facts are resolvable here: the Scene's other condition facts are not in the catalogue.
+void LogSceneFields(int row, const char* who) noexcept {
+    const cat::DemoRow* d = cat::Demo(row);
+    if (!d || cat::GuidZero(d->guid)) return;
+    if (!who) who = "cut";
+    Check();
+    if ((g_features & (kFSceneFields | kFCensus)) != (kFSceneFields | kFCensus)) {
+        Log("[scene] %s scene fields of %s (row %d): not read (a byte check failed: %s)", who, d->name, row, g_off[0] ? g_off : "story jump");
+        return;
+    }
+    // its own arrays: g_scenes / g_nets belong to the jump runs (a run may hold indices into them between ticks)
+    static SceneInfo scenes[4096];
+    static NetInfo nets[1024];
+    std::uintptr_t sc = 0;
+    const int ns = ReadScenes(scenes, 4096);
+    // issue #2 r5 stage 1 (critic C3): one GUID may name several array entries; the distinct Scene objects are logged below
+    std::uintptr_t copies[4] = {};
+    int entries = 0, distinct = 0;
+    for (int i = 0; i < ns; ++i) {
+        if (std::memcmp(scenes[i].guid, d->guid, 16) != 0) continue;
+        ++entries;
+        if (!sc) sc = scenes[i].scene;
+        bool dup = false;
+        for (int j = 0; j < distinct && j < 4 && !dup; ++j) dup = copies[j] == scenes[i].scene;
+        if (!dup) {
+            if (distinct < 4) copies[distinct] = scenes[i].scene;
+            ++distinct;
+        }
+    }
+    if (!sc) {
+        Log("[scene] %s scene fields of %s (row %d): its Scene is not in this world's scene array", who, d->name, row);
+        return;
+    }
+    constexpr std::uintptr_t kFrom = 0x20, kTo = 0x338;
+    static std::uint8_t raw[kTo - kFrom];
+    if (!mem::Read(sc + kFrom, raw, sizeof(raw))) {
+        Log("[scene] %s scene fields of %s (row %d): the Scene 0x%llX did not read", who, d->name, row, static_cast<unsigned long long>(sc));
+        return;
+    }
+    double pos[3];
+    float radius = 0;
+    std::uint64_t cond = 0;
+    std::memcpy(pos, raw + (kScenePos - kFrom), sizeof(pos));
+    std::memcpy(&radius, raw + (kSceneRadius - kFrom), sizeof(radius));
+    std::memcpy(&cond, raw + (0x258 - kFrom), sizeof(cond));
+    const unsigned cached = raw[0x260 - kFrom], activated = raw[kSceneActivated - kFrom], content = raw[kSceneContent - kFrom],
+                   forced = raw[kSceneForcedFlag - kFrom];
+    const char* cw = content == 1 ? "spawned" : content == 0 ? "spawning" : content == 2 ? "destroying" : content == 3 ? "idle" : "?";
+    char facts[160] = "the play facts are not read (a byte check failed)";
+    if ((g_features & (kFCut | kFCutFact)) == (kFCut | kFCutFact)) {
+        const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
+        const int nn = cat::GuidZero(d->net) ? 0 : ReadNets(nets, 1024);
+        int k = 0;
+        std::uintptr_t play = 0, already = 0;
+        for (int i = 0; i < nn; ++i) {
+            if (!nets[i].res || std::memcmp(nets[i].guid, d->net, 16) != 0) continue;  // NetsOfRow's test
+            ++k;
+            if (!play && !cat::GuidZero(d->play)) play = PlayFactOf(nets[i].inst, d->play);
+            if (!already && !cat::GuidZero(d->already)) already = PlayFactOf(nets[i].inst, d->already);
+        }
+        const int pv = db && play ? CallBoolGet(db, play) : -2;
+        const int av = db && already ? CallBoolGet(db, already) : -2;
+        auto word = [](int v) { return v == -2 ? "not in its network" : v < 0 ? "FAULTED" : v ? "1" : "0"; };
+        std::snprintf(facts, sizeof(facts), "play fact %s %s, AlreadyPlaying %s (%d network instance%s)", d->play_name, word(pv), word(av), k, k == 1 ? "" : "s");
+    }
+    double sam[3] = {};
+    const bool have = ReadPos(Player(), sam);
+    Log("[scene] %s scene fields of %s (row %d): origin %.1f %.1f %.1f (%s%.0f m from Sam), radius %.0f m, condition %s (+0x258), its result %u (+0x260), "
+        "activated %u (+0x29C), content %u (%s, +0x2E8), forced %u (+0x330); %s; %d Scene entr%s, %d distinct",
+        who, d->name, row, pos[0], pos[1], pos[2], have ? "" : "? ", have ? Dist(sam, pos) : 0.0, radius, cond ? "set" : "none", cached, activated, content, cw,
+        forced, facts, entries, entries == 1 ? "y" : "ies", distinct);
+    // issue #2 r5 stage 1: the widened fields of each distinct Scene (one guarded read of [+0x20, +0x3A0) each) and its ancestor
+    // chain (each parent read only once it is a member of the array), behind the condition walk's byte checks
+    if (!(g_features & kFCond)) return;
+    for (int c = 0; c < distinct && c < 4; ++c) {
+        cm::SceneFields f;
+        if (!cm::ReadFields(copies[c], &f)) continue;
+        cm::ForceAncestor chain[cm::kForceChainMax];
+        bool complete = false;
+        const int nch = cm::ReadChain(f, chain, cm::kForceChainMax, &complete);
+        char t[700], pt[600] = {};
+        FieldsText(f, nch == 0 || (chain[0].in_array && chain[0].f.activated), t, sizeof(t));
+        std::size_t p = 0;
+        for (int i = 0; i < nch && i < 4; ++i) {
+            char gt[40];
+            scenerules::GuidText(chain[i].f.guid, gt, sizeof(gt));
+            const int k = chain[i].in_array
+                              ? std::snprintf(pt + p, sizeof(pt) - p, "%s%s%s act %u started %u enabled %u forced %u caches %u %u %u%s", p ? " < " : "", gt,
+                                              chain[i].room ? " (private room)" : "", chain[i].f.activated, chain[i].f.started, chain[i].f.enabled, chain[i].f.forced,
+                                              chain[i].f.c260, chain[i].f.c270, chain[i].f.c271, chain[i].f.unload || chain[i].f.deact ? " (ForceUnload / Deactivate)" : "")
+                              : std::snprintf(pt + p, sizeof(pt) - p, "%s0x%llX (not in the array)", p ? " < " : "", static_cast<unsigned long long>(chain[i].f.scene));
+            if (k <= 0 || static_cast<std::size_t>(k) >= sizeof(pt) - p) break;
+            p += static_cast<std::size_t>(k);
+        }
+        Log("[scene] %s scene chain of %s (row %d) copy %d/%d: Scene 0x%llX: %s; parents%s: %s", who, d->name, row, c + 1, distinct,
+            static_cast<unsigned long long>(f.scene), t, complete ? "" : " (incomplete)", nch ? pt : "none");
+    }
+}
 std::uintptr_t GlobalFactCtx() noexcept { return A(kGlobalCtx); }
 
 int PressLoadingAccept() noexcept {
@@ -3034,14 +4054,89 @@ CutHere FollowCutsceneHere(const std::uint8_t (&net)[16], const std::uint8_t (&p
     return Put(msg, cap, "network %s already runs here (busy, or it has already played): %s", gt, t), CutHere::never;
 }
 
-bool FollowCutsceneScene(const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], double (&pos)[3], double* radius, char* msg, std::size_t cap) noexcept {
-    const int row = cat::FindDemoNet(net, play);
+namespace {
+// GitHub issue #2 r5 stage 2 (read only): the activation of demo row `row`'s Scene copies in this world. +0x29C is read in the
+// stage 1 structural read of each copy (cutmirror::ReadFields; ReadProcessMemory, cannot fault), only with the scene fields'
+// byte checks (kFSceneFields: UpdateActivation's +0x260 / +0x29C step 0x14241C7E7) and the census' checked scene array lookup
+// (kFCensus); the ancestor's name also needs the condition walk's checks (kFCond: +0x1E0 parent, each ancestor a member of the
+// array before it is read). Any check off: unknown (-1), and the follow keeps the mission rule.
+SceneActivity ActivityOfRow(int row, int rows) noexcept {
+    SceneActivity a;
+    const cat::DemoRow* d = cat::Demo(row);
+    if (!d) return Put(a.why, sizeof(a.why), "not a catalogued row"), a;
+    const std::uint8_t* sg = cat::DemoSceneAt(*d, rows);
+    if (cat::GuidZero(sg)) return Put(a.why, sizeof(a.why), "no Scene GUID"), a;
+    Check();
+    if ((g_features & (kFSceneFields | kFCensus)) != (kFSceneFields | kFCensus)) return Put(a.why, sizeof(a.why), "not read (a byte check failed)"), a;
+    std::uint8_t g[16];
+    std::memcpy(g, sg, 16);
+    std::uintptr_t copies[8] = {};
+    const int n = cutmirror::ScenesOfGuid(g, copies, 8);
+    a.copies = n;
+    if (n <= 0) return Put(a.why, sizeof(a.why), "its Scene is not in the scene array"), a;
+    int read = 0, on = -1;
+    cutmirror::SceneFields first;
+    for (int i = 0; i < n; ++i) {
+        cutmirror::SceneFields f;
+        if (!cutmirror::ReadFields(copies[i], &f)) continue;
+        a.streams |= static_cast<std::uint32_t>(f.stream & 0xF) << (4 * (i & 7));  // issue #2 r5 stage 5: +0x220 of each copy
+        if (read++ == 0) first = f;
+        if (f.activated && on < 0) {
+            on = i;
+            for (int k = 0; k < 3; ++k) a.pos[k] = f.pos[k];
+            a.radius = f.radius;
+        }
+    }
+    if (!read) return Put(a.why, sizeof(a.why), "its Scene did not read"), a;
+    if (on >= 0) return a.active = 1, a;
+    a.active = 0;
+    for (int k = 0; k < 3; ++k) a.pos[k] = first.pos[k];
+    a.radius = first.radius;
+    if (!(g_features & kFCond)) return a;
+    cutmirror::ForceAncestor chain[cutmirror::kForceChainMax];
+    bool complete = false;
+    const int nch = cutmirror::ReadChain(first, chain, cutmirror::kForceChainMax, &complete);
+    for (int i = 0; i < nch; ++i) {
+        if (!chain[i].in_array) break;
+        if (chain[i].f.activated) continue;
+        if (chain[i].room) {
+            Put(a.parent, sizeof(a.parent), "the private room's instances");
+        } else if (const cat::DemoRow* pd = cat::Demo(cat::FindDemo(chain[i].f.guid))) {
+            Put(a.parent, sizeof(a.parent), "%s", pd->name);
+        } else {
+            scenerules::GuidText(chain[i].f.guid, a.parent, sizeof(a.parent));
+        }
+        break;
+    }
+    return a;
+}
+}  // namespace
+
+SceneActivity RowSceneActivity(int row, int rows) noexcept { return ActivityOfRow(row, rows); }
+
+bool FollowCutsceneScene(const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], double (&pos)[3], double* radius, char* msg, std::size_t cap,
+                         SceneActivity* act) noexcept {
+    const int row = cat::FindDemoNet(net, play, cutfollow::CutRows());
     const cat::DemoRow* d = cat::Demo(row);
     if (!d) return Put(msg, cap, "no demo scene of the catalogue has this network"), false;
     SceneInfo si;
-    if (!SceneOfRow(row, &si)) return Put(msg, cap, "%s (row %d) is not in this world's scene array (its mission's area is %d)", d->name, row, d->area), false;
+    if (!SceneOfRow(row, &si, cutfollow::CutRows()))
+        return Put(msg, cap, "%s (row %d) is not in this world's scene array (its mission's area is %d)", d->name, row, d->area), false;
     for (int i = 0; i < 3; ++i) pos[i] = si.pos[i];
     if (radius) *radius = si.radius;
+    if (act) {
+        *act = ActivityOfRow(row, cutfollow::CutRows());
+        if (act->active >= 0) {  // the copy chosen (an activated one first): its origin and radius
+            for (int i = 0; i < 3; ++i) pos[i] = act->pos[i];
+            if (radius) *radius = act->radius;
+        }
+        char at[200];
+        if (act->active < 0) Put(at, sizeof(at), "activation unknown: %s", act->why);
+        else if (act->active == 1) Put(at, sizeof(at), "activated 1 (%d cop%s)", act->copies, act->copies == 1 ? "y" : "ies");
+        else Put(at, sizeof(at), "activated 0 (%d cop%s)%s%s%s", act->copies, act->copies == 1 ? "y" : "ies", act->parent[0] ? ", parent " : "", act->parent,
+                 act->parent[0] ? " inactive" : "");
+        return Put(msg, cap, "%s (row %d), origin %.1f %.1f, radius %.0f m, %s", d->name, row, pos[0], pos[1], radius ? *radius : si.radius, at), true;
+    }
     return Put(msg, cap, "%s (row %d), origin %.1f %.1f, radius %.0f m", d->name, row, si.pos[0], si.pos[1], si.radius), true;
 }
 
@@ -3076,11 +4171,12 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
     g_now = now_ms;
     Put(how, how_cap, "%s", "-");
     // round 35 puppet phase 2 (design-final 4.2): a boss-fight mission's cutscene (615 / 20615 / 20610) is never followed (cut_follow
-    // holds it first; this is the second guard): no fact set, no network started
-    if (const cat::DemoRow* d = cat::Demo(cat::FindDemoNet(net, play))) {
-        if (const int mission = scenerules::BossFightCutMission(d->play_name)) {
+    // holds it first; this is the second guard): no fact set, no network started. Issue #2 stage 2: the row's boss column.
+    const int row = cat::FindDemoNet(net, play, cutfollow::CutRows());
+    if (const cat::DemoRow* d = cat::Demo(row)) {
+        if (cat::DemoBoss(*d)) {
             char t[200];
-            scenerules::BossFightCutText(d->name, mission, t, sizeof(t));
+            scenerules::BossFightCutText(d->name, d->mission, t, sizeof(t));
             Log("[story] cut follow refused: %s", t);
             return Put(msg, cap, "refused: %s", t), CutStart::refused;
         }
@@ -3114,7 +4210,7 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
         g_cut.on = true;
         g_cut.follow = true;
         g_cut.net = live;
-        g_cut.row = cat::FindDemoNet(net, play);
+        g_cut.row = row;
         g_cut.t0 = g_cut.phase_t0 = g_now;
         g_cut.cur0 = NetCur(live);
         int before = -1, after = -1;
@@ -3156,6 +4252,18 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
         g_cut.net_started = true;
         Put(how, how_cap, "play fact %s", pt);
         return Put(msg, cap, "the play fact set; watching"), CutStart::started;
+    }
+    // GitHub issue #2 r5 stage 2 (cut_active_gate; run 20261208-011106): an AutoStart network the follow's teleport has just
+    // streamed in is idle for a tick or two before it starts itself into its wait loop (its gate shut during the load). Its idle
+    // start then only ran that wait loop (gs 0x40 raised, no root, never linked): with the host's play fact given, wait up to
+    // kAutoWaitMs for the wait loop and set the fact there; after it, the idle start as before.
+    if (pick >= 0 && fact && g_nets[pick].autos && cutfollow::ActiveGate()) {
+        constexpr double kAutoWaitMs = 3000;
+        static std::uintptr_t s_inst = 0;
+        static double s_since = 0;
+        if (s_inst != g_nets[pick].inst) s_inst = g_nets[pick].inst, s_since = g_now;
+        if (g_now - s_since < kAutoWaitMs)
+            return Put(msg, cap, "network %s is here, idle, and starts itself into its wait loop (AutoStart): the play fact is set there", gt), CutStart::wait;
     }
     if (pick >= 0) {
         // an idle network: the mission's own order (the host's too), the gs 0x40 request, then the network's Start
@@ -3201,13 +4309,194 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
     return Put(msg, cap, "network %s already runs here (busy, or it has already played): %s", gt, t), CutStart::refused;
 }
 bool FollowCutsceneRunning() noexcept { return g_cut.on && g_cut.follow; }
+
+// ---------------------------------------------------------------- issue #2 r5 stage 5: route R2 in the guest's follow
+bool ForceFollowCallsOk() noexcept {
+    Check();
+    const unsigned need = kFCut | kFGate | kFCensus | kFCond | kFForce | kFSceneFields;
+    return (g_features & need) == need;
+}
+ForceStep ForceFollowRow(double now_ms, int row, bool host_live, char* msg, std::size_t cap) noexcept {
+    g_now = now_ms;
+    const cat::DemoRow* d = cat::Demo(row);
+    if (!d) return Put(msg, cap, "not a catalogued row"), ForceStep::refused;
+    if (!ForceFollowCallsOk()) return Put(msg, cap, "the override is off (a byte check, or a fault this session)"), ForceStep::refused;
+    if (!(coop::Active() && coop::SessionRole() == 2)) return Put(msg, cap, "not the guest of a co-op save session (the host's world is never written)"), ForceStep::refused;
+    if (g_force.on) {
+        if (!g_force.follow) return Put(msg, cap, "story_cut 7's override of row %d is held", g_force.row), ForceStep::wait;
+        if (!g_force.ended) return Put(msg, cap, "the override of row %d is still held", g_force.row), ForceStep::wait;
+        ForceRelease("a new override: the last one's caches put back (its resync load did not come yet)");
+    }
+    if (g_cut.on) return Put(msg, cap, "%s", g_cut.follow ? "the last followed cutscene is still being watched" : "a story_cut play is being watched here"), ForceStep::wait;
+    char b[200];
+    if (const char* w = WorldGate(false, b, sizeof(b), true)) return Put(msg, cap, "%s", w), ForceStep::wait;
+    char line[600];
+    std::uintptr_t scene = 0;
+    std::uint8_t was = 0, act = 0;
+    const int r = ForceScene(d, row, false, host_live, true, line, sizeof(line), &scene, &was, &act);
+    switch (r) {
+        case 1:
+            Log("[story] cut force follow %s (row %d): %s", d->name, row, line);
+            return Put(msg, cap, "activated %u (forced; was +0x330 %u)", act, was), ForceStep::forced;
+        case 0: return Put(msg, cap, "%s", line), ForceStep::active;
+        case -2: return Put(msg, cap, "%s", line), ForceStep::wait;
+        default: break;
+    }
+    Log("[story] cut force follow %s (row %d) refused: %s; no byte written", d->name, row, line);
+    return Put(msg, cap, "%s", line), ForceStep::refused;
+}
+bool ForceFollowTick(double now_ms) noexcept {
+    if (!g_force.on || !g_force.follow) return false;
+    if (now_ms < g_force.next_ms) return true;
+    g_force.next_ms = now_ms + 250;
+    if (!(g_features & kFForce)) {  // a fault elsewhere turned the override off: nothing is written again
+        ForceRelease("the override went off");
+        return false;
+    }
+    ForceReassert();
+    return g_force.on;
+}
+bool ForceFollowHeld() noexcept { return g_force.on && g_force.follow; }
+bool ForceFollowWorldGone() noexcept { return !g_force.on && g_force_world_gone; }
+bool ForceFollowEnded() noexcept { return g_force.on && g_force.follow && g_force.ended; }
+int ForceFollowReasserts() noexcept { return g_force.on && g_force.follow ? g_force.reasserts : 0; }
+void ForceFollowEnd(const char* why) noexcept {
+    if (!g_force.on || !g_force.follow || g_force.ended) return;
+    const cutmirror::ForceLive live = ForceLiveNow();
+    if (live == cutmirror::ForceLive::forget) {
+        Log("[story] cut force row %d: the world changed: nothing to end (%s)", g_force.row, why);
+        g_force = ForceRun{};
+        g_force_world_gone = true;
+        return;
+    }
+    if (live == cutmirror::ForceLive::skip) {  // review fix (r5 finding 2): nothing written now; its restore (or the resync load) puts it back
+        g_force.ended = true;
+        Log("[story] cut force row %d: ended (%s): the world is busy (loading, an area change): its forced state is left for its restore or the "
+            "resync load",
+            g_force.row, why);
+        return;
+    }
+    bool top_ok = true, own_ok = true, own_in = EntryLive(g_force.e[0]);
+    if (g_force.n > 1 && EntryLive(g_force.e[g_force.n - 1])) top_ok = CallForced(g_force.e[g_force.n - 1].scene, g_force.e[g_force.n - 1].saved330);
+    if (own_in) own_ok = CallForced(g_force.e[0].scene, g_force.e[0].saved330);
+    g_force.ended = true;
+    if (!top_ok || !own_ok) g_features &= ~kFForce;
+    Log("[story] cut force row %d: ended (%s): its forced state back to %u: %s%s; re-asserted %d time(s); its condition caches are left for the resync load",
+        g_force.row, why, g_force.e[0].saved330, own_in ? (own_ok ? "ok" : "FAULTED") : "its Scene left the array",
+        g_force.n > 1 ? (top_ok ? ", its parent's: ok" : ", its parent's: FAULTED") : "", g_force.reasserts);
+}
+void ForceFollowRestore(const char* why) noexcept {
+    if (g_force.on && g_force.follow) ForceRelease(why);
+}
+int ForceSceneBusy(int row, char* msg, std::size_t cap) noexcept {
+    Put(msg, cap, "%s", "");
+    const cat::DemoRow* d = cat::Demo(row);
+    const int rows = cutfollow::CutRows();
+    if (!d) return 0;
+    const std::uint8_t* sg = cat::DemoSceneAt(*d, rows);
+    if (cat::GuidZero(sg)) return 0;
+    int busy = 0;
+    std::size_t p = 0;
+    for (int r = 0; r < cat::kDemoCount; ++r) {
+        const std::uint8_t* og = cat::DemoSceneAt(cat::kDemos[r], rows);
+        if (cat::GuidZero(og) || std::memcmp(og, sg, 16) != 0) continue;
+        const int st = RowNetState(r);
+        if (st < 0) {
+            ++busy;
+            Put(msg, cap, "the network registry is unreadable");
+            return busy;
+        }
+        if (st == 2 || (st == 1 && r != row)) {
+            ++busy;
+            const int k = std::snprintf(msg + p, cap - p, "%s%s (row %d) %s", p ? ", " : "", cat::kDemos[r].name, r, st == 2 ? "runs" : "waits in its loop");
+            if (k > 0 && static_cast<std::size_t>(k) < cap - p) p += static_cast<std::size_t>(k);
+        }
+    }
+    return busy;
+}
 int FollowOriginArea() noexcept { return g_origin.held ? g_origin.area : -1; }
+
+// GitHub issue #2 extra D2 (story_lock.cpp, the order mirror): her copy of order `id` and her world's gate, read on the game thread
+// with story_order_id's lookup (FindById: the main / sub list, then the game's own info lookup).
+bool MirrorOrderOf(std::uint64_t id, MirrorOrder* out) noexcept {
+    *out = MirrorOrder{};
+    char why[200] = {};
+    if (!Has(kFOrder | kFGate, why, sizeof(why))) {
+        Put(out->why, sizeof(out->why), "%s", why);
+        return false;
+    }
+    OrderRes o;
+    if (!FindById(id, &o, why, sizeof(why))) {
+        Put(out->why, sizeof(out->why), "%s", why);
+        return false;
+    }
+    out->read = true;
+    out->listed = o.order >= 0 && o.res != 0;
+    out->info = o.info != 0;
+    out->order = o.order;
+    out->main = o.main;
+    out->episode = o.episode;
+    out->point_area = o.point ? o.point_area : -1;
+    out->order_state = o.ostate;
+    out->attempt = o.attempt;
+    out->her_area = CurrentArea();
+    out->her_episode = CurrentEpisode();
+    char b[200];
+    const char* g = WorldGate(false, b, sizeof(b), true);
+    if (g) Put(out->gate, sizeof(out->gate), "%s", g);
+    return true;
+}
 
 View GetView() noexcept {
     AcquireSRWLockShared(&g_view_lock);
     View v = g_view;
     ReleaseSRWLockShared(&g_view_lock);
     return v;
+}
+
+// ---------------------------------------------------------------- GitHub issue #2 extra D3 (movie_follow.cpp)
+int FindNet(const std::uint8_t (&net)[16], NetWords* first) noexcept {
+    Check();
+    if ((g_features & (kFCut | kFCutFact)) != (kFCut | kFCutFact)) return -1;
+    static NetInfo nets[1024];  // its own array: g_nets belongs to the jump runs
+    const int nn = ReadNets(nets, 1024);
+    if (nn < 0) return -1;
+    int n = 0;
+    for (int i = 0; i < nn; ++i) {
+        const NetInfo& x = nets[i];
+        if (!x.res || std::memcmp(x.guid, net, 16) != 0) continue;
+        if (n++ == 0 && first) {
+            *first = NetWords{};
+            first->inst = x.inst;
+            first->idle = x.Idle();
+            first->started = x.started != 0;
+            first->autos = x.autos != 0;
+            first->req = x.req;
+            first->cur = NetCur(x.inst);
+        }
+    }
+    return n;
+}
+std::uintptr_t NetBoolFact(std::uintptr_t inst, const std::uint8_t (&fact)[16]) noexcept {
+    Check();
+    if ((g_features & (kFCut | kFCutFact)) != (kFCut | kFCutFact) || !NetRegistered(inst)) return 0;
+    return PlayFactOf(inst, fact);
+}
+int BoolFactGet(std::uintptr_t fact) noexcept {
+    Check();
+    const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
+    if (!(g_features & kFCutFact) || !db || !fact) return -1;
+    std::uintptr_t vt = 0;
+    if (!mem::Rd(fact, vt) || vt != A(kBoolFactVt)) return -1;  // re-validated right before the call
+    return CallBoolGet(db, fact);
+}
+bool BoolFactSet(std::uintptr_t fact, std::uint8_t v) noexcept {
+    Check();
+    const std::uintptr_t db = mem::Q(A(kFactDbGlobal));
+    if (!(g_features & kFCutFact) || !db || !fact) return false;
+    std::uintptr_t vt = 0;
+    if (!mem::Rd(fact, vt) || vt != A(kBoolFactVt)) return false;
+    return CallBoolSet(db, fact, v ? 1 : 0);
 }
 
 }  // namespace st::storyjump

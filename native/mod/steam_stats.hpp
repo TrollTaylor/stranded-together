@@ -48,4 +48,15 @@ Counts GetCounts() noexcept;
 // "[stats] counts (<when>): ..." (any thread).
 void LogCounts(const char* when) noexcept;
 
+// GitHub issue #2 r5 stage 3 (critic C10; docs/coop-session.md "Containment and resync"): the resync window. g_block is set once
+// at Install; this is a window of its own, opened by cut_diff.cpp while a followed cutscene's diverged copy (and its resync)
+// runs: until `until_tick` (GetTickCount64; 0 ends it) every SetAchievement / SetStat / IndicateAchievementProgress / StoreStats
+// is blocked whatever guest_stats says (blocked, not deferred: her diverged world must not unlock the host's achievements on
+// her account). Counted on its own (a hidden run blocks every stat already: its line is the check). One line when it opens and
+// one when it ends ("[stats] resync window on (<why>) ..." / "[stats] resync window over (<how>): N call(s) blocked in it").
+// Any thread; a guard that is not installed (a host, a solo game) logs it as not available and blocks nothing.
+void SetResyncWindow(unsigned long long until_tick, const char* why) noexcept;
+bool ResyncWindowOn() noexcept;
+std::uint32_t ResyncWindowBlocked() noexcept;   // calls blocked by the window, all windows so far
+
 }  // namespace st::steamstats

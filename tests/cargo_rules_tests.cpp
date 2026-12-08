@@ -417,6 +417,14 @@ void TestCond() {
     life[1] = 10;
     CHECK(w.Step(0x9999, 3, cargo, model, life, coat, ch, 4, &fresh) == 0 && fresh);
 }
+// GitHub issue #2 extra D2 review fix: the order mirror's piece list counts only when every chunk was read
+void TestChunkedCount() {
+    CHECK(ChunkedCount(3, 2, 2) == 3);
+    CHECK(ChunkedCount(0, 2, 2) == 0);
+    CHECK(ChunkedCount(3, 1, 2) == -1);  // one chunk unread: not whole, so no piece counts as new (none deleted)
+    CHECK(ChunkedCount(0, 0, 2) == -1);
+    CHECK(ChunkedCount(0, 0, 0) == -1);
+}
 }  // namespace
 
 int main() {
@@ -429,6 +437,7 @@ int main() {
     TestFallback();
     TestStrip();
     TestCond();
+    TestChunkedCount();
     std::printf("cargo_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

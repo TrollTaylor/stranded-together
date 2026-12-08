@@ -42,7 +42,9 @@ waitlog 10 \[story\] area jump [0-9]+ -> 500 requested
 waitlog 90 \[story\] area jump: in area 500 after
 waitlog 10 \[scene\] host area [0-9]+ -> 500: section start \(WW1, section #1(, changing)?\)
 waitlog 10 \[coop\] host: story follow: section start \(WW1, area 500\): the game never saves there: the guest follows by the same area change
-@guest waitlog 10 \[scene\] host area [0-9]+ -> 500: banner only \(WW1, section #1: the follow runs\)
+# issue #2 r5 stage 6 (cut_follow_area_s=60, the default): her follow starts at his area-change begin, so she may be in WW1
+# already when his section start is decided (run 20261208-050840: "not held (WW1, section #1: this game is in the same section)")
+@guest waitlog 10 \[scene\] host area [0-9]+ -> 500: (banner only \(WW1, section #1: the follow runs\)|not held \(WW1, section #1: this game is in the same section\))
 @guest screenshot 01-guest-follows
 screenshot 01-host-ww1
 # ---- 2. no save in WW1: the guest follows in by the same area change
@@ -60,7 +62,7 @@ action story_area -1
 waitlog 90 \[story\] area jump: in area [0-9]+ after .*back at the origin
 waitlog 10 \[scene\] host area 500 -> [0-9]+: section end \(WW1, [0-9.]+ s\)
 waitlog 10 \[coop\] host: story follow: section end \(the open world, area [0-9]+\): the game's next save out of it is offered at once
-@guest waitlog 10 \[scene\] host area 500 -> [0-9]+: section over \(WW1\): this game follows by the same area change
+@guest waitlog 10 \[scene\] host area 500 -> [0-9]+: section over \(WW1\): (this game follows by the same area change|nothing held)
 @guest waitlog 30 \[scene\] section follow: the host is in Central \(area 200\): this game follows by the same area change \(area 500 -> 200, at the (host's position|pose before)\)
 @guest waitlog 90 \[story\] area jump: in area 200 after
 @guest waitlog 10 \[scene\] section follow: in area 200 with the host after

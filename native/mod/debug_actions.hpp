@@ -116,7 +116,8 @@ enum class Action : std::uint8_t {
     story_area,           // v[0] = area (0 100 200 400 500 510 520 600 700 1100 1200 1400): jump there; -1 back to the origin; -2 log
     story_order,          // v[0] = op, v[1] = Order No.: 0 log, 5 go to its order point, 1 start; lab: 2 [N] complete, 4 N fail
     story_episode,        // v[0] = episode 0..15: SetEpisode (the story facts only)
-    story_cut,            // v[0] = op, v[1] = demo-scene row: 0 census (read only), 1 play, 2 stop, 3 restore Sam, 4 row log (read only)
+    story_cut,            // v[0] = op, v[1] = demo-scene row: 0 census (read only), 1 play, 2 stop, 3 restore Sam, 4 row log (read only),
+                          // 5 row go, 6 row probe (read only), 7 row force [v[2] 1: even if AlreadyPlaying]
     story_movie,          // v[0] = movie row (tools/testenv/movies.txt, 0-based): play it
     // Hidden-test world tools (docs/dev-tools.md "Go anywhere", "Boots"; dev_tools.cpp)
     dev_goto,             // v[0] x, v[1] y, v[2] z (0 = the ground under x, y): Sam there, then the ground streams in (sandboxed saves only)
@@ -318,6 +319,17 @@ enum class Action : std::uint8_t {
     // Steam path on their own thread (an in-process socket pair with two of our transports; Messages to our own SteamID).
     // Hidden runs, or dev tools on a sandboxed save
     steam_selftest,
+    // GitHub issue #2 r5 stage 1 (story_jump.hpp; docs/dev-tools.md "Scene conditions"): v[0] = op: 0 the mirror allow-list with this
+    // game's values (read only), 1 <index> <value> set one (sandbox tier; the guest: lab tier in a hidden run), 2 <index> one fact
+    story_fact,
+    // GitHub issue #2 extra D1 (room_together.cpp; docs/dev-tools.md "Dev room"): v[0] = a construction point id (0: the room point of
+    // this area nearest Sam): the game's own WakeupPrivateRoomStateById puts Sam in that point's private room (dev tools, sandboxed
+    // saves only); -1: the status (byte checks, the room flow, the nearest room point, the story room rows pending) to the log
+    dev_room,
+    // GitHub issue #2 extra D3 (movie_follow.cpp; docs/dev-tools.md "Dev flashback"): v[0] 1..25 a flashback table row played in this
+    // game's own private room through the room's flashback network (its three facts set; dev tools, sandboxed saves only), v[1] the
+    // cliff bool; -1 / 0: the status to the log
+    dev_flashback,
     count
 
 };

@@ -459,4 +459,11 @@ struct CondWatch {
     void Reset() noexcept { have = false, n = 0; }
 };
 
+// GitHub issue #2 extra D2 review fix (cargostrip::OrderPieces, the order mirror's list of an order's pieces): a list read in
+// chunks counts only when every chunk was read; one unreadable chunk could hide a piece her world already had, which a later
+// read would then take for the mirrored start's new copy (and delete). -1: not read whole.
+inline int ChunkedCount(int n, unsigned chunks_read, unsigned chunks_total) noexcept {
+    return chunks_total > 0 && chunks_read == chunks_total ? n : -1;
+}
+
 }  // namespace st::cargorules

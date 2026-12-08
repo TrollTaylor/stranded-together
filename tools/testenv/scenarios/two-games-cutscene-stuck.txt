@@ -1,0 +1,110 @@
+# GitHub issue #2 r5 stage 3, hidden run 2 (docs/coop-session.md "Containment and resync"): the stuck-copy escape. Story point
+# 13, row 16 cs02_s00850 followed as in two-games-cutscene-resync (no cut_resync_all), but the host's skip does not reach the
+# guest (cut_skip_relay_test=1, hidden runs only: his SKIP is not sent). His cut ends ~8 s in; her copy (1771 frames, ~59 s)
+# runs on. By her timeline (his cut's length + her start lag + cut_resync_stuck_s=15) it is stuck: she makes the host-skip
+# relay's own local skip ("skipped here (stuck-copy escape)": the pause opened, OnSkip; no network Stop, no Scene teardown),
+# is contained (relays held, stats blocked), asks for a resync (reason 5) and loads the host's own autosave. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-stuck -SeedSaves story-pack -GuestSeed profile-only -Id i2-s3-stuck
+# covers: cut-follow cutscene story host-save story-follow
+role host
+graphics low
+timeout 480
+launcherini local-test
+ini cut_resync=1
+ini cut_skip_relay_test=1
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_pull=1 .*cut_resync=1 cut_resync_lock_s=300 cut_resync_stuck_s=15 cut_resync_all=0 cut_skip_relay_test=1
+@guest waitlog 5 \[config\] cut_pull=1 .*cut_resync=1 cut_resync_lock_s=300 cut_resync_stuck_s=15 cut_resync_all=0 cut_skip_relay_test=1
+waitlog 10 \[scene\] cut_skip_relay_test=1: your skip is NOT sent to the guest \(a hidden-run test\)
+waitlog 5 \[scene\] cut resync on \(host, cut_resync=1
+@guest waitlog 5 \[scene\] cut resync on \(guest, cut_resync=1: .*stuck-copy escape on\)
+waitlog 30 \[coop\] host: story follow on: .*story_follow_quicksave=1
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+waitlog 30 \[scene\] partner caps3 \(caps3 0x[2367]\)
+@guest waitlog 30 \[scene\] partner caps3 \(caps3 0x[2367]\)
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+# ---- 1. both near the scene
+log HOST: STORY_CUT 5 16 (TO THE SCENE)
+action story_cut 5 16
+waitlog 5 \[story\] cut go cs02_s00850 \(row 16\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+log GUEST: TELEPORT TO THE HOST
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+wait 10000
+action story_cut 4 16
+waitlog 5 \[story\] cut row 16: cs02_s00850, .*network 2a5c9947-c960-9948-bbfa-4797e798a102: [1-9][0-9]* of the
+# ---- 2. the host plays it; the guest starts the same network (not contained: nothing known to diverge yet)
+log HOST: STORY_CUT 1 16 1 (THE PLAY FACT, AS THE MISSION SETS IT)
+action story_cut 1 16 1
+waitlog 15 \[scene\] cut follow: host started network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: this game starts the same network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\): the play fact set; watching
+waitlog 30 \[scene\] linked \(guid
+@guest waitlog 30 \[scene\] linked \(guid
+wait 6000
+screenshot 01-host-playing
+@guest screenshot 01-guest-playing
+# ---- 3. the host skips; his SKIP does not reach her (the test key): her copy runs on
+log HOST: SCENE 2 + SCENE 4 (THE SKIP, NOT RELAYED)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 5 \[scene\] host skip \(cut #[0-9]+, guid [0-9a-f-]+.*\): not sent \(cut_skip_relay_test=1
+waitlog 10 \[scene\] host skip: the cutscene ended here within 3 s
+log HOST: HIS CUT IS OVER; HERS RUNS ON
+wait 4000
+@guest screenshot 02-guest-still-playing
+# ---- 4. her stuck-copy escape ~15 s (+ her start lag) after his end
+@guest waitlog 45 \[scene\] cut follow: her copy of host cut #[0-9]+ still runs [0-9.]+ s after his ended \(his cut [0-9.]+ s, her start -?[0-9.]+ s after his, not linked\): skipped here \(stuck-copy escape\)
+log GUEST: STUCK-COPY ESCAPE
+@guest waitlog 5 \[story\] cut resync: containment on \(host cut #[0-9]+: her copy stuck \(the stuck-copy escape\)\)
+@guest waitlog 5 \[stats\] resync window on \(her copy stuck
+@guest waitlog 5 \[scene\] stuck-copy escape: skipping here \(cut #[0-9]+;
+@guest waitlog 5 \[scene\] cut resync: asked \(host cut #[0-9]+\): reason 5, her copy was stuck and skipped here
+@guest waitlog 10 \[scene\] stuck-copy escape: OnSkip called here
+@guest waitlog 10 \[scene\] stuck-copy escape: (the cutscene ended here within 3 s|the cutscene still plays here after 3 s .*but the skip ran)
+@guest waitlog 60 \[scene\] cut follow: the followed cutscene is over here \(host cut #[0-9]+; .*0 OTGC write requests while it ran\)
+@guest screenshot 03-guest-skipped
+waitlog 10 \[scene\] cut resync: the guest asks for a resync \(your cut #[0-9]+: her copy was stuck and skipped here
+waitlog 20 \[coop\] host: story follow: cut resync: armed \(the guest's copy of your cut #[0-9]+: .*\): your game's next save is offered to her at once \(none is forced\); follow save: the game is asked for its own autosave
+waitlog 60 \[coop\] host: story follow offer \(autosave[0-9]+, cut resync\): load #[0-9]+, world #1
+@guest waitlog 120 \[coop\] guest: story follow verified
+log GUEST: RESYNC LOADED
+@guest waitlog 30 \[story\] cut resync: the resync window is over \(host cut #[0-9]+\): the host's save loaded here
+@guest waitlog 5 \[stats\] resync window over \(the host's save loaded here .*\): [0-9]+ call\(s\) blocked in it
+wait 5000
+screenshot 04-host-after
+@guest screenshot 04-guest-after
+@both action story_follow 0
+action story_cut 3
+wait 3000
+@both action scene 1 0
+@guest nolog \[scene\] host skipped \(cut
+@guest nolog \[scene\] cut follow: still in a cutscene 5 s after the stuck-copy escape
+@guest nolog \[scene\] cut resync: NOT sent
+@guest nolog \[scene\] stuck-copy escape: NOT skipped here
+nolog \[coop\] host: follow save OFF
+nolog \[coop\] host: follow save: given up
+nolog \[coop\] host: story follow: a new world
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[coop\] guest: story follow not verified
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest quit
+wait 3000
+quit

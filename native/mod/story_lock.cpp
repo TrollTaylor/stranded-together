@@ -2,18 +2,22 @@
 #include "story_lock.hpp"
 
 #include <windows.h>
+#include <intrin.h>
 
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 
 #include "MinHook.h"
+#include "cargo_strip.hpp"
 #include "coop_session.hpp"
 #include "game_actions.hpp"
 #include "log.hpp"
 #include "newgame_together.hpp"
 #include "order_relay.hpp"
+#include "order_rules.hpp"
 #include "partner_source.hpp"
+#include "story_jump.hpp"
 #include "story_state.hpp"
 
 namespace st::storylock {
@@ -46,6 +50,34 @@ constexpr Site kSites[] = {
 };
 // clang-format on
 
+// GitHub issue #2 extra D2 (the order mirror): B (her game's thread starts the host's main order) reads the DSMissionSystem global
+// GetMainMissionIdArray names, and waits while the start's own terminal branch would take the start (flow manager +0x58 bit 1:
+// the first test of that branch, 0x1433B8173); A (her own start of his order passes the lock) tells the three terminal callers
+// by their return addresses, so their call sites are checked. A miss turns off only its part.
+constexpr std::uintptr_t kMsGlobal = 0x147C0AFF8, kFlowGlobal = 0x147C0D6C0, kCpMgrGlobal = 0x147BF4960;
+constexpr std::uintptr_t kFlowTerminal = 0x58;
+struct Rip {
+    std::uintptr_t insn;
+    unsigned rel_off, len;
+    std::uintptr_t want;
+    const char* name;
+};
+constexpr Rip kMirrorRips[] = {
+    {0x1433CD998, 3, 7, kMsGlobal, "GetMainMissionIdArray names the DSMissionSystem global"},
+    {0x1433B8173, 3, 7, kFlowGlobal, "the order start's terminal branch names the flow manager"},
+    {0x1433B8184, 3, 7, kCpMgrGlobal, "the order start's terminal branch names the construction point manager"},
+};
+constexpr Site kMirrorSites[] = {
+    {0x1433B8164, "48 B8 00 00 00 00 00 00 00 60 48 85 D8 75 39 48 8B 05 ?? ?? ?? ?? 0F B6 78 58 40 80 E7 01 74 28 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? "
+                  "48 85 C0 74 17",
+     "the order start's terminal branch 0x1433B8164 (flow +0x58 bit 1, the cp in use)"},
+};
+constexpr Site kTerminalSites[] = {
+    {0x142DD2FB0, "E8 EB 50 5E 00", "the terminal's order start call 0x142DD2FB0 (returns to 0x142DD2FB5)"},
+    {0x142DD06D1, "E8 0A 1E 00 00", "the terminal's call 0x142DD06D1 of 0x142DD24E0 (returns to 0x142DD06D6)"},
+    {0x142DE0054, "E8 07 09 00 00", "the terminal's call 0x142DE0054 of 0x142DE0960 (returns to 0x142DE0059)"},
+};
+
 constexpr ULONGLONG kNoteMs = 8000;      // the banner after a refusal / at a terminal
 constexpr double kCheckAfterMs = 5000;   // the story re-read after a delivery's refusal
 constexpr double kTerminalPollMs = 250;
@@ -76,6 +108,20 @@ constexpr unsigned kQueue = 8;
 Refusal g_q[kQueue];
 unsigned g_q_n = 0;
 unsigned g_q_lost = 0;
+
+// GitHub issue #2 extra D2: the order mirror. The mode and its parts' checks (Install), A's allow-list (written by the game
+// thread from the host's fresh ORD1, read by H_Start on any thread) and A's passes (any thread).
+std::atomic<int> g_mirror_mode{0};
+std::atomic<bool> g_mirror_b{false}, g_mirror_a{false};
+constexpr int kAllow = 8;
+std::atomic<std::uint64_t> g_allow[kAllow] = {};
+std::atomic<ULONGLONG> g_allow_until{0};
+std::atomic<std::uint64_t> g_passed[kAllow] = {};
+std::atomic<std::uint32_t> g_passed_world[kAllow] = {};
+std::atomic<unsigned> g_passed_n{0};
+std::atomic<unsigned> g_mirror_starts{0}, g_mirror_passes{0};
+std::atomic<ULONGLONG> g_pass_log{0};
+std::atomic<std::uint64_t> g_pass_log_id{0};
 
 // Tick's state (game thread).
 struct Check {
@@ -168,7 +214,38 @@ bool Refuse(std::uintptr_t ms, std::uint64_t id, bool success) noexcept {
     return true;
 }
 
+// D2 option A (story_guest_order_mirror=3), any thread: her own game's start of a main order the host has in progress passes,
+// unless a terminal made it. Atomics and mem reads only (never orders::*: its state is the game thread's).
+bool PassHostOrder(std::uintptr_t ms, std::uint64_t id, std::uintptr_t ret) noexcept {
+    const int mode = g_mirror_mode.load();
+    if (mode < sr::kOrderMirrorPass || !g_mirror_a.load() || !g_on.load() || !coop::Active() || !id) return false;
+    const ULONGLONG t = GetTickCount64();
+    bool listed = false;
+    if (t < g_allow_until.load())
+        for (int i = 0; i < kAllow && !listed; ++i) listed = g_allow[i].load() == id;
+    if (!listed) return false;
+    int order = 0;
+    const sr::LockKind kind = Classify(ms, id, &order);
+    const std::uint64_t ret_va = ret ? static_cast<std::uint64_t>(ret - mem::Base() + kImage) : 0;
+    std::uint64_t cur = 0, req = 0;
+    const bool gs_ok = game::ReadGameState(&cur, &req);
+    const bool terminal_gs = !gs_ok || ((cur | req) & 0x3ull) != 0;  // unread: as a terminal (refused, as before)
+    if (!sr::LockPassesHostOrder(mode, kind, listed, sr::TerminalStartReturn(ret_va), terminal_gs)) return false;
+    g_mirror_passes.fetch_add(1);
+    const unsigned slot = g_passed_n.fetch_add(1) % kAllow;
+    g_passed[slot].store(id);
+    g_passed_world[slot].store(coop::LocalWorldSerial());
+    if (g_pass_log_id.exchange(id) != id || t - g_pass_log.load() > 10000) {
+        g_pass_log.store(t);
+        Log("[story] guest lock: her game's own start of main Order %d (id %llu) runs: the host's order in progress (D2, "
+            "story_guest_order_mirror=%d; caller 0x%llX)",
+            order, static_cast<unsigned long long>(id), mode, static_cast<unsigned long long>(ret_va));
+    }
+    return true;
+}
+
 std::uint8_t H_Start(std::uintptr_t ms, std::uint64_t id, std::uint8_t a, std::uint8_t b) {
+    if (PassHostOrder(ms, id, reinterpret_cast<std::uintptr_t>(_ReturnAddress()))) return o_start(ms, id, a, b);
     if (Refuse(ms, id, false)) return 0;
     return o_start(ms, id, a, b);
 }
@@ -250,6 +327,382 @@ void TerminalTick(double now) noexcept {
         static_cast<unsigned long long>(cur & 0x3ull), sr::LockBitsText(g_bits.load()));
 }
 
+// ---------------------------------------------------------------- D2: the host's main order start mirrored (game thread)
+// B: her game's thread starts the host's in-progress main order in HER world through the lock's trampoline (the game's own start
+// 0x1433B80A0(MS, id, 0, 0), as the story graph's RequestDSMissionStart calls it). 1 queued, 0 the game refused it (CanStart),
+// -1 a fault (the mirror off for the run), -2 her list does not say main Order `order` for it (not called).
+int CallStart(std::uintptr_t ms, std::uint64_t id) noexcept {
+    __try {
+        return o_start(ms, id, 0, 0) ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+int MirrorStart(std::uint64_t id, int order) noexcept {
+    std::uintptr_t ms = 0;
+    if (!mem::Rd(A(kMsGlobal), ms) || !ms) return -2;
+    int here = 0;
+    if (Classify(ms, id, &here) != sr::LockKind::main || here != order) return -2;  // the pointer re-validated right before the call
+    return CallStart(ms, id);
+}
+
+struct Track {
+    std::uint64_t id = 0;
+    int order = 0;
+    int seqs = 0;
+    std::uint16_t last_seq = 0;
+    double seen_ms = 0;
+    int tries = 0;
+    double last_try_ms = -1;
+    sr::MirrorGo go = sr::MirrorGo::no;
+    const char* why = nullptr;
+    char why_buf[160] = {};
+    double logged_ms = -1e18;
+    bool listed = false;  // in the newest ORD1
+};
+constexpr int kTracks = 8;
+Track g_tr[kTracks];
+std::uint32_t g_tr_world = 0;
+std::uint64_t g_started[kTracks] = {};
+int g_started_n = 0;
+struct MirrorWatch {
+    bool on = false;
+    std::uint64_t id = 0;
+    int order = 0;
+    double t0 = 0, next = 0;
+    bool started = false, at3 = false, at8 = false, at15 = false;
+    std::uint16_t attempt = 0;
+    int n0 = -1;                       // her pieces of the order at the start request (-1 not read)
+    std::uint32_t before[16] = {};     // their baggage indices
+    int deleted = 0;
+    std::uint32_t world = 0;           // coop::LocalWorldSerial at the start request (a delete pass needs the same world)
+    const char* held_why = nullptr;    // the delete pass's last logged hold (D2 review fix)
+} g_mw;
+double g_mirror_next = 0;
+double g_ready_since = 0;
+std::uint32_t g_ready_world = 0;
+bool g_b_off_logged = false;
+
+bool WasBefore(std::uint32_t idx) noexcept { return !sr::MirrorPieceNew(idx, g_mw.before, g_mw.n0 < 16 ? g_mw.n0 : 16); }
+// Her pieces of the mirrored order: the new ones (not there at the start request) are her world's copy of the host's order
+// cargo (the order's start made it in both worlds). `strip`: strip_order_cargo=1 deletes them through the game's own
+// DeleteBaggage (cargo_strip.cpp's checked path; never a piece on her Sam, never a G69 proxy). Returns the new pieces left.
+int MirrorPieces(const char* when, bool strip, bool final_check) noexcept {
+    cargostrip::OrderPiece p[16];
+    const int n = cargostrip::OrderPieces(static_cast<std::uint32_t>(g_mw.id), p, 16);
+    if (n < 0) {
+        Log("[story] order mirror: Order %d (id %llu) %s: its pieces in her world not read", g_mw.order, static_cast<unsigned long long>(g_mw.id), when);
+        return 0;
+    }
+    // the start request's list must be whole (read, at most 16): else nothing is new and nothing is deleted
+    const bool known = g_mw.n0 >= 0 && g_mw.n0 <= 16;
+    int fresh = 0, held = 0;
+    for (int i = 0; i < n && i < 16; ++i) {
+        if (p[i].holder == 1) ++held;
+        if (known && !WasBefore(p[i].idx)) ++fresh;
+    }
+    const int mode = cargostrip::StripModeNow();
+    char tail[160] = "";
+    if (!known) {
+        std::snprintf(tail, sizeof(tail), ": not compared (the start request's list was not read whole)");
+        strip = false;
+    } else if (final_check) {
+        const int dup = fresh;
+        if (dup > 0)
+            std::snprintf(tail, sizeof(tail), ": DUPLICATE: %d piece(s) her world made for the host's order are still there (strip_order_cargo=%d)", dup, mode);
+        else std::snprintf(tail, sizeof(tail), ": no duplicate (%d copy(ies) of the host's order cargo deleted here)", g_mw.deleted);
+    } else if (fresh > 0) {
+        std::snprintf(tail, sizeof(tail), ": %d new: her world's copy of the host's order cargo", fresh);
+    }
+    Log("[story] order mirror: Order %d (id %llu) %s: its pieces in her world: %d (held by her Sam %d), %d at the start request%s", g_mw.order,
+        static_cast<unsigned long long>(g_mw.id), when, n, held, g_mw.n0, tail);
+    if (final_check || !known) return fresh;
+    for (int i = 0; i < n && i < 16; ++i) {
+        if (WasBefore(p[i].idx)) continue;
+        const char* act = "kept (strip_order_cargo is not 1)";
+        const char* why = nullptr;
+        const bool proven = sr::MirrorDeleteProven(g_mw.order);
+        if (strip && mode == 1 && !proven) act = "kept (the copy's delete is proven for Order 3 only: a cargo loss could fail her copy of this order)";
+        if (strip && mode == 1 && proven) {
+            if (cargostrip::MirrorDelete(p[i].idx, p[i].code, &why)) {
+                ++g_mw.deleted;
+                act = "deleted (DeleteBaggage)";
+            } else {
+                act = "NOT deleted";
+            }
+        }
+        Log("[story] order mirror:   #%u: 0x%08X attr %u case %u order %llu state %u holder %u: %s%s%s", p[i].idx, p[i].code, p[i].attr, p[i].kase,
+            static_cast<unsigned long long>(g_mw.id), p[i].use, p[i].holder, act, why ? ": " : "", why ? why : "");
+    }
+    return fresh;
+}
+
+void MirrorWatchTick(double now) noexcept {
+    if (!g_mw.on || now < g_mw.next) return;
+    g_mw.next = now + 500;
+    const double t = (now - g_mw.t0) / 1000.0;
+    storyjump::MirrorOrder mo;
+    const bool read = storyjump::MirrorOrderOf(g_mw.id, &mo) && mo.info;
+    if (read) {
+        if (mo.attempt != g_mw.attempt) {
+            Log("[story] order mirror: Order %d (id %llu) attempt %u -> %u here (%.1f s)", g_mw.order, static_cast<unsigned long long>(g_mw.id), g_mw.attempt,
+                mo.attempt, t);
+            g_mw.attempt = mo.attempt;
+        }
+        if (!g_mw.started && mo.attempt == sr::kStateProgress) {
+            g_mw.started = true;
+            Log("[story] order mirror: the host's Order %d (id %llu) started here: attempt 4 after %.1f s", g_mw.order, static_cast<unsigned long long>(g_mw.id), t);
+        }
+    }
+    // the delete passes (+3 s, and +8 s for a copy not deletable then): each only while her world is clean and settled, checked
+    // right before it (D2 review fix: a load of the host's save moves the world serial only at its end); postponed while blocked,
+    // dropped after +13 s (her copy kept: the +15 s check logs DUPLICATE)
+    const bool due3 = !g_mw.at3 && t >= 3, due8 = g_mw.at3 && !g_mw.at8 && t >= 8;
+    if (due3 || due8) {
+        sr::MirrorDeleteIn di;
+        di.t_s = t;
+        std::uint32_t counter = 0;
+        di.world_ready = coop::WorldReady(&counter);
+        di.same_world = coop::LocalWorldSerial() == g_mw.world;
+        di.incoming = coop::HostSaveIncoming();
+        di.clean = coop::StoryCleanBlock();
+        std::uint64_t cur = 0, req = 0;
+        di.gs_ok = game::ReadGameState(&cur, &req);
+        di.gs = cur | req;
+        const sr::MirrorDeleteOut dd = sr::MirrorDeleteDecide(di);
+        char when[24];
+        std::snprintf(when, sizeof(when), "+%.1f s", t);
+        if (dd.go == sr::MirrorDelGo::go) {
+            if (g_mw.held_why) Log("[story] order mirror: Order %d (id %llu) %s: her world is clean again: the delete pass runs", g_mw.order,
+                                   static_cast<unsigned long long>(g_mw.id), when);
+            g_mw.held_why = nullptr;
+            if (due3) {
+                g_mw.at3 = true;
+                MirrorPieces(when, true, false);
+            } else {
+                g_mw.at8 = true;
+                cargostrip::OrderPiece p[16];
+                const int n = cargostrip::OrderPieces(static_cast<std::uint32_t>(g_mw.id), p, 16);
+                bool left = false;
+                for (int i = 0; i < n && i < 16 && !left && g_mw.n0 >= 0 && g_mw.n0 <= 16; ++i) left = !WasBefore(p[i].idx);
+                if (left) MirrorPieces(when, true, false);
+            }
+        } else if (dd.go == sr::MirrorDelGo::drop) {
+            Log("[story] order mirror: Order %d (id %llu) %s: the delete pass is DROPPED (%s for %.0f s): her copy of the order cargo is kept",
+                g_mw.order, static_cast<unsigned long long>(g_mw.id), when, dd.why, sr::kMirrorDeleteLastS);
+            g_mw.at3 = g_mw.at8 = true;
+        } else if (g_mw.held_why != dd.why) {
+            Log("[story] order mirror: Order %d (id %llu) %s: the delete pass waits: %s", g_mw.order, static_cast<unsigned long long>(g_mw.id), when, dd.why);
+            g_mw.held_why = dd.why;
+        }
+    }
+    if (!g_mw.at15 && t >= 15) {
+        g_mw.at15 = true;
+        MirrorPieces("+15 s", false, true);
+        std::uint64_t cur = 0, req = 0;
+        game::ReadGameState(&cur, &req);
+        const bool over = ((cur | req) & ((1ull << 13) | (1ull << 14) | (1ull << 17))) != 0;  // GameOver, Faint, Annihilation
+        if (g_mw.started)
+            Log("[story] order mirror: Order %d (id %llu) +15 s: her copy attempt %u (%s)%s", g_mw.order, static_cast<unsigned long long>(g_mw.id),
+                read ? mo.attempt : 0, read && mo.attempt == sr::kStateProgress ? "still running" : "BROKE: no longer running here",
+                over ? "; her game is in a Game Over / faint state" : "");
+    }
+    if (!g_mw.started && now - g_mw.t0 >= sr::kMirrorWatchMs) {
+        Log("[story] order mirror: Order %d (id %llu) stalled at attempt %u after 30 s here", g_mw.order, static_cast<unsigned long long>(g_mw.id), g_mw.attempt);
+        g_mw.on = false;
+        return;
+    }
+    if (g_mw.started && g_mw.at15) g_mw.on = false;
+}
+
+Track* TrackOf(std::uint64_t id, bool make) noexcept {
+    for (Track& t : g_tr)
+        if (t.id == id) return &t;
+    if (!make) return nullptr;
+    for (Track& t : g_tr)
+        if (!t.id || !t.listed) {
+            t = Track{};
+            t.id = id;
+            return &t;
+        }
+    return nullptr;
+}
+
+void MirrorTick(double now) noexcept {
+    const int mode = g_mirror_mode.load();
+    if (mode <= 0 || !g_on.load()) return;
+    if (now < g_mirror_next) return;
+    g_mirror_next = now + 250;
+    const std::uint32_t world = coop::LocalWorldSerial();
+    if (world != g_tr_world) {  // a load of the host's save: his state is hers again, every id counts from 0
+        if (g_mw.on) Log("[story] order mirror: Order %d (id %llu): her world was reloaded; the watch ends", g_mw.order, static_cast<unsigned long long>(g_mw.id));
+        for (Track& t : g_tr) t = Track{};
+        g_started_n = 0;
+        g_mw = MirrorWatch{};
+        g_tr_world = world;
+    }
+    orderrules::Msg h;
+    double age = 0;
+    const bool fresh = orders::HostOrders(now, &h, &age);
+    // A's allow-list: the host's main orders in progress, not in his done list (H_Start reads it until 2 s from now)
+    if (fresh && g_mirror_a.load()) {
+        int k = 0;
+        for (int i = 0; i < h.n_orders && i < orderrules::kMaxOrders && k < kAllow; ++i) {
+            if (!h.orders[i].main) continue;
+            bool done = false;
+            for (int j = 0; j < h.n_done && j < orderrules::kMaxDone && !done; ++j) done = h.done[j] == h.orders[i].id;
+            if (!done) g_allow[k++].store(h.orders[i].id);
+        }
+        for (; k < kAllow; ++k) g_allow[k].store(0);
+        g_allow_until.store(GetTickCount64() + 2000);
+    } else {
+        g_allow_until.store(0);
+    }
+    MirrorWatchTick(now);
+    std::uint32_t counter = 0;
+    const bool ready = coop::WorldReady(&counter);
+    if (!ready) g_ready_since = 0;
+    else if (g_ready_since <= 0 || g_ready_world != world) {
+        g_ready_since = now;
+        g_ready_world = world;
+    }
+    for (Track& t : g_tr) {  // the ids still in his list keep their track (a new id takes a free or an unlisted one)
+        t.listed = false;
+        for (int i = 0; fresh && t.id && i < h.n_orders && i < orderrules::kMaxOrders && !t.listed; ++i) t.listed = h.orders[i].id == t.id;
+    }
+    if (!fresh || g_mw.on) return;  // one start watched at a time
+    for (int i = 0; i < h.n_orders && i < orderrules::kMaxOrders; ++i) {
+        const orderrules::Order& o = h.orders[i];
+        Track* tr = TrackOf(o.id, true);
+        if (!tr) continue;
+        tr->listed = true;
+        if (tr->seqs == 0 || tr->last_seq != h.seq) {
+            if (tr->seqs == 0) tr->seen_ms = now;
+            ++tr->seqs;
+            tr->last_seq = h.seq;
+        }
+        tr->order = o.order_no;
+        sr::OrderMirrorIn in;
+        in.mode = mode;
+        in.guest = in.host_save = in.lock_on = true;  // Install: the lock is on only for the guest of a host-held save
+        in.new_game_together = ngt::GuestCoStarted();
+        in.now_ms = now;
+        in.ord1_fresh = true;
+        in.his_main = o.main;
+        for (int j = 0; j < h.n_done && j < orderrules::kMaxDone; ++j)
+            if (h.done[j] == o.id) in.his_done = true;
+        in.his_order = o.order_no;
+        in.seen_seqs = tr->seqs;
+        in.seen_ms = tr->seen_ms;
+        in.world_ready = ready;
+        in.ready_ms = g_ready_since;
+        in.tries = tr->tries;
+        in.last_try_ms = tr->last_try_ms;
+        storyjump::MirrorOrder mo;
+        const char* busy = nullptr;
+        char busy_buf[160] = {};
+        if (o.main && !in.his_done && ready) {  // the reads only when his side and her world could go
+            busy = coop::StoryCleanBlock();
+            if (!busy) busy = coop::HostSaveIncoming();
+            if (!busy && storyjump::FollowCutsceneRunning()) busy = "her followed cutscene runs";
+            if (storyjump::MirrorOrderOf(o.id, &mo)) {
+                in.story_read = true;
+                in.listed_here = mo.listed;
+                in.main_here = mo.main;
+                in.info_here = mo.info;
+                in.order_here = mo.order;
+                in.order_state = mo.order_state;
+                in.attempt = mo.attempt;
+                in.order_episode = mo.episode;
+                in.her_episode = mo.her_episode;
+                in.point_area = mo.point_area;
+                in.her_area = mo.her_area;
+                in.in_progress_here = sr::AttemptRunning(mo.attempt);
+                if (!busy && mo.gate[0]) {
+                    std::snprintf(busy_buf, sizeof(busy_buf), "%s", mo.gate);
+                    busy = busy_buf;
+                }
+            } else if (!busy) {
+                std::snprintf(busy_buf, sizeof(busy_buf), "%s", mo.why[0] ? mo.why : "her order list is not read");
+                busy = busy_buf;
+            }
+            std::uintptr_t flow = 0;
+            std::uint8_t fb = 0;
+            if (!mem::Rd(A(kFlowGlobal), flow) || !flow || !mem::Rd(flow + kFlowTerminal, fb)) {
+                if (!busy) busy = "the flow manager is not read";
+            } else {
+                in.terminal_flag = (fb & 1) != 0;
+            }
+        }
+        in.busy = busy;
+        const sr::OrderMirrorOut d = sr::OrderMirrorDecide(in);
+        const bool same = d.go == tr->go && tr->why && std::strcmp(tr->why, d.why) == 0;
+        if (d.go != sr::MirrorGo::go) {
+            if (!same && (d.go == sr::MirrorGo::no || tr->go != sr::MirrorGo::wait || now - tr->logged_ms >= 3000)) {
+                Log("[story] order mirror: the host's Order %d (%s, id %llu): %s: %s", o.order_no, o.main ? "main" : "sub", static_cast<unsigned long long>(o.id),
+                    d.go == sr::MirrorGo::no ? "not mirrored" : "waits", d.why);
+                tr->logged_ms = now;
+                tr->go = d.go;
+                std::snprintf(tr->why_buf, sizeof(tr->why_buf), "%s", d.why);
+                tr->why = tr->why_buf;
+            }
+            continue;
+        }
+        tr->go = d.go;
+        tr->why = "";
+        ++tr->tries;
+        tr->last_try_ms = now;
+        if (mode == sr::kOrderMirrorLog) {
+            tr->tries = sr::kMirrorTries;  // once
+            Log("[story] order mirror: the host's Order %d (main, id %llu) in progress (ORD1 #%u, %.1f s old): would start here (log only, "
+                "story_guest_order_mirror=1)",
+                o.order_no, static_cast<unsigned long long>(o.id), static_cast<unsigned>(h.seq), age / 1000.0);
+            continue;
+        }
+        if (!g_mirror_b.load()) {
+            if (!g_b_off_logged) Log("[story] order mirror: the host's Order %d (id %llu): not started here: the mirror's start is off (a byte check)", o.order_no,
+                                     static_cast<unsigned long long>(o.id));
+            g_b_off_logged = true;
+            tr->tries = sr::kMirrorTries;
+            continue;
+        }
+        cargostrip::OrderPiece before[16];
+        const int n0 = cargostrip::OrderPieces(o.id, before, 16);
+        const int r = MirrorStart(o.id, o.order_no);
+        if (r == -1) {
+            g_mirror_b.store(false);
+            Log("[story] order mirror OFF for this run: the start of Order %d (id %llu) FAULTED", o.order_no, static_cast<unsigned long long>(o.id));
+            return;
+        }
+        if (r == -2) {
+            Log("[story] order mirror: the host's Order %d (id %llu): not started here: her mission system does not say main Order %d for it (try %d)",
+                o.order_no, static_cast<unsigned long long>(o.id), o.order_no, tr->tries);
+            continue;
+        }
+        if (r == 0) {
+            Log("[story] order mirror: the host's Order %d (id %llu): the game refused the start here (CanStart: its conditions or a pending op; try %d)",
+                o.order_no, static_cast<unsigned long long>(o.id), tr->tries);
+            continue;
+        }
+        g_mirror_starts.fetch_add(1);
+        if (g_started_n < kTracks) g_started[g_started_n++] = o.id;
+        g_mw = MirrorWatch{};
+        g_mw.on = true;
+        g_mw.id = o.id;
+        g_mw.order = o.order_no;
+        g_mw.t0 = now;
+        g_mw.next = now + 500;
+        g_mw.attempt = in.attempt;
+        g_mw.n0 = n0;
+        g_mw.world = world;
+        for (int k = 0; k < n0 && k < 16; ++k) g_mw.before[k] = before[k].idx;
+        Log("[story] order mirror: the host's Order %d (main, id %llu) in progress (ORD1 #%u, %.1f s old): start requested here (her attempt %u, "
+            "episode %d / hers %d; her pieces of it: %d)",
+            o.order_no, static_cast<unsigned long long>(o.id), static_cast<unsigned>(h.seq), age / 1000.0, in.attempt, in.order_episode, in.her_episode, n0);
+        return;
+    }
+}
+
 }  // namespace
 
 void Install(const Config& cfg) noexcept {
@@ -279,6 +732,41 @@ void Install(const Config& cfg) noexcept {
         "game while the host-held session runs; the host leads the story",
         bits, sr::LockBitsText(bits), static_cast<unsigned long long>(kOrderSuccess), sr::LockBitsText(bits),
         static_cast<unsigned long long>(kOrderStart), (bits & sr::kLockMain) ? "main orders" : "nothing");
+    // GitHub issue #2 extra D2: the order mirror (its parts' checks; the lock itself stays as above whatever they say)
+    const int mode = cfg.story_guest_order_mirror;
+    if (mode <= 0) {
+        Log("[story] order mirror off (story_guest_order_mirror=0): the host's main order starts reach her world with his follow save");
+        return;
+    }
+    bool b_ok = true, a_ok = mode >= sr::kOrderMirrorPass;
+    for (const Rip& r : kMirrorRips) {
+        if (mem::RipTarget(A(r.insn), r.rel_off, r.len) == A(r.want)) continue;
+        Log("[story] order mirror: byte check FAILED: %s (0x%llX): its start is off", r.name, static_cast<unsigned long long>(r.insn));
+        b_ok = false;
+    }
+    for (const Site& s : kMirrorSites) {
+        if (mem::CodeMatches(A(s.va), s.sig)) continue;
+        Log("[story] order mirror: byte check FAILED: %s: its start is off", s.name);
+        b_ok = false;
+    }
+    if (a_ok)
+        for (const Site& s : kTerminalSites) {
+            if (mem::CodeMatches(A(s.va), s.sig)) continue;
+            Log("[story] order mirror: byte check FAILED: %s: her own start of his order stays refused", s.name);
+            a_ok = false;
+        }
+    g_mirror_b.store(b_ok);
+    g_mirror_a.store(a_ok);
+    g_mirror_mode.store(mode);
+    Log("[story] order mirror on (story_guest_order_mirror=%d: %s): %s; %s; her success (delivery) of it stays refused, the host's world is never "
+        "written",
+        mode, sr::OrderMirrorText(mode),
+        mode == sr::kOrderMirrorLog ? "log only (no start)"
+        : b_ok                      ? "her game starts the host's main order in progress (his ORD1) in her world"
+                                    : "her game's start is OFF (a byte check)",
+        mode < sr::kOrderMirrorPass ? "her own start of it stays refused (3 lets it pass)"
+        : a_ok                      ? "her own non-terminal start of it passes the lock"
+                                    : "her own start of it stays refused (a byte check)");
 }
 
 bool Active() noexcept { return g_on.load(); }
@@ -298,6 +786,21 @@ sr::LockNote CurrentNote() noexcept {
     return static_cast<sr::LockNote>(g_note.load());
 }
 
+int MirroredIds(std::uint64_t* out, int cap) noexcept {
+    if (!out || cap <= 0) return 0;
+    int n = 0;
+    if (coop::LocalWorldSerial() == g_tr_world)
+        for (int i = 0; i < g_started_n && n < cap; ++i) out[n++] = g_started[i];
+    const std::uint32_t world = coop::LocalWorldSerial();
+    for (int i = 0; i < kAllow && n < cap; ++i) {
+        const std::uint64_t id = g_passed[i].load();
+        if (id && g_passed_world[i].load() == world) out[n++] = id;
+    }
+    return n;
+}
+unsigned MirrorStartCount() noexcept { return g_mirror_starts.load(); }
+unsigned MirrorPassCount() noexcept { return g_mirror_passes.load(); }
+
 void Tick(double now_ms) noexcept {
     if (!g_on.load()) return;
     Refusal q[kQueue];
@@ -312,6 +815,7 @@ void Tick(double now_ms) noexcept {
     for (unsigned i = 0; i < n; ++i) Relay(q[i], now_ms);
     CheckTick(now_ms);
     TerminalTick(now_ms);
+    MirrorTick(now_ms);
 }
 
 }  // namespace st::storylock

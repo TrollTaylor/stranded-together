@@ -1,0 +1,124 @@
+# GitHub issue #2, the cut_rows=3 proof (docs/coop-session.md "More followable demo rows"): a scanned followable row whose play
+# fact the game sets from a SCRIPT (setter script: bound at cut_rows=3 only), planned by the host and followed by the guest, whose
+# follow sets that play fact itself (CallBoolSet) in her world. The row: cs02_s01910 (row 59, mission 60, story point 13, its own
+# network 3cde4883; scene 290a9c00, which it shares with hand-kept row 19 cs02_s01900; trigger node: no walk-in). The host is taken
+# to its scene (story_cut 5 59), the guest teleports to him, and the host's story_cut 1 59 1 sets the play fact as the mission
+# does (not reported to the cut follow): his play fact watch sees 0 -> 1 and sends the CUTPLAN; her follow starts the same
+# network here by its play fact (the fact set, then put back past the wait loop); linked; his skip reaches her; her cut diff
+# shows her story unchanged at the end and 30 s after. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-follow-rows3 -SeedSaves story-pack -GuestSeed profile-only -Id i2-rows3
+# covers: cut-follow cutscene story host-save
+role host
+graphics low
+timeout 480
+launcherini local-test
+ini cut_rows=3
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=0 cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15 cut_rows=3 cut_pull_kind1=1 cut_pull_root_ms=3000
+@guest waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=0 cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15 cut_rows=3 cut_pull_kind1=1 cut_pull_root_ms=3000
+waitlog 5 \[scene\] cut follow on \(host: the DSNotifyStartSequence / network Start detours in
+@guest waitlog 5 \[scene\] cut follow on \(guest: the host's CUTPLAN starts the same network here\)
+@guest waitlog 5 \[config\] cut_diff=1 cut_diff_lock_s=30
+@guest waitlog 5 \[story\] cut diff on \(guest: 
+waitlog 5 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+@guest action story 0
+# ---- 1. both at the row's scene
+log HOST: STORY_CUT 4 59 + 5 59 (TO THE SCENE)
+action story_cut 4 59
+waitlog 5 \[story\] cut row 59: cs02_s01910, 
+action story_cut 5 59
+waitlog 5 \[story\] cut go cs02_s01910 \(row 59\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+log GUEST: TELEPORT TO THE HOST
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+wait 10000
+action story_cut 4 59
+waitlog 5 \[story\] cut row 59 scene: 
+waitlog 5 \[story\] cut row 59: cs02_s01910, .*network 3cde4883-03e8-a04f-8e2c-005164576359: [1-9][0-9]* of the
+@guest action story_cut 4 59
+@guest waitlog 5 \[story\] cut row 59: cs02_s01910, 
+screenshot 01-host-near
+@guest screenshot 01-guest-near
+# ---- 2. the host plays it as the mission does; his watch plans it; the guest's follow sets her play fact
+log HOST: STORY_CUT 1 59 1 (THE PLAY FACT, AS THE MISSION SETS IT)
+action story_cut 1 59 1
+waitlog 5 \[story\] cut play cs02_s01910 \(row 59\): the play fact ldfn_00060_Cs02S01910_play \(Global, persistent 0, default 0\) set: 0 -> 1
+waitlog 5 \[story\] cut play cs02_s01910 \(row 59\): the play fact set as the mission does \(not reported to the cut follow\)
+waitlog 5 \[story\] play fact watch: cs02_s01910 \(row 59\): the mission set its play fact ldfn_00060_Cs02S01910_play \(0 -> 1\)
+waitlog 15 \[scene\] cut follow: host started network 3cde4883-03e8-a04f-8e2c-005164576359 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: the host plays network 3cde4883-03e8-a04f-8e2c-005164576359 \(play fact
+@guest waitlog 15 \[scene\] cut follow: this game starts the same network 3cde4883-03e8-a04f-8e2c-005164576359 \(play fact [0-9a-f-]+\): the play fact set; watching
+@guest waitlog 5 \[story\] cut diff: before the followed cutscene \(host cut #[0-9]+, cs02_s01910; #[0-9]+ here\)
+@guest waitlog 25 \[story\] cut follow: the host's play fact back to 0 \(past the wait loop\): ok
+# run 20261207-220443: cs02_s01910's network runs about 14 s with no root (guid 0, frames 0..2 on both), then the mission (on
+# both games, by itself) sets the play fact of hand-kept row 48 cs67_s00100: the host plans it as the next network of the cut,
+# her own copy of it begins, and both link by its root sqCs67S00100 (180 frames, about 3 s left after the link): skip at once
+waitlog 30 \[scene\] linked \(guid 7d83f914-3578-ed47-ac12-c898341c1b4b\); root sqCs67S00100
+@guest waitlog 30 \[scene\] linked \(guid 7d83f914-3578-ed47-ac12-c898341c1b4b\); root sqCs67S00100
+# ---- 3. the host skips: both end
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 5 \[scene\] host skip \(cut #[0-9]+, guid [0-9a-f-]+.*\): SKIP sent
+@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid [0-9a-f-]+.*\): skipping here too
+@guest waitlog 30 \[scene\] host skipped: skipped here too
+waitlog 5 \[scene\] cut follow: host started network e8bc3ead-acf3-9948-b23c-f1703f86bab2 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent; demo scene cs67_s00100 \(row 48\)
+@guest waitlog 5 \[scene\] cut follow: the host plays network e8bc3ead-acf3-9948-b23c-f1703f86bab2 \(play fact [0-9a-f-]+\) as its cut #[0-9]+ in area 100 \(the next network of the cut this game follows\)
+@guest waitlog 5 \[story\] play fact watch: cs67_s00100 \(row 48\): the mission set its play fact ldfn_00060_Cs67S00100_play \(0 -> 1\)
+@guest waitlog 10 \[scene\] cut follow: the host's plan for his cut #[0-9]+ names cs67_s00100, which this game already plays (linked with his )?\(its own copy\): nothing to start
+waitlog 60 \[story\] cut play cs02_s01910 \(row 59\): network started yes, ran yes
+@guest waitlog 60 \[story\] cut play \(cut follow\) \(row -?[0-9]+\): network started yes
+@guest waitlog 30 \[scene\] cut follow: the followed cutscene is over here
+@guest waitlog 5 \[story\] cut diff: the followed cutscene is over \(host cut #[0-9]+, [a-z0-9_]+; [0-9.]+ s\): at its end: 
+wait 3000
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+# ---- 4. after it: her story (the 30 s diff), both games' rows again (a stuck network or a replay shows here), the scenes
+@guest waitlog 45 \[story\] cut diff: 30 s after the followed cutscene \(host cut #[0-9]+, [a-z0-9_]+\): 
+action story_cut 4 59
+waitlog 5 \[story\] cut row 59: cs02_s01910, 
+@guest action story_cut 4 59
+@guest waitlog 5 \[story\] cut row 59: cs02_s01910, 
+@guest action story 0
+action story 0
+action log_positions
+@guest action log_positions
+wait 3000
+screenshot 04-host-later
+@guest screenshot 04-guest-later
+action story_cut 3
+wait 5000
+@both action scene 1 0
+nolog \[scene\] cut follow: held:
+@guest nolog \[scene\] cut follow: held:
+nolog \[scene\] cut follow off
+@guest nolog \[scene\] cut follow off
+@guest nolog \[scene\] host skipped: NOT skipped here
+@guest nolog \[scene\] cut follow: teleported
+@guest nolog \[story\] cut diff: .*MOVED \(her story\)
+@guest nolog \[story\] cut diff: byte check FAILED
+nolog \[story\] jump byte check FAILED
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest quit
+wait 3000
+quit

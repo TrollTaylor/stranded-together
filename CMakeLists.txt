@@ -254,6 +254,9 @@ add_library(st_mod SHARED
   native/mod/order_timers.cpp
   native/mod/sub_relay.cpp
   native/mod/cut_follow.cpp
+  native/mod/cut_mirror.cpp
+  native/mod/room_together.cpp
+  native/mod/movie_follow.cpp
   native/mod/cut_diff.cpp
   native/mod/automation.cpp
 
@@ -495,6 +498,24 @@ target_include_directories(st_scene_rules_tests PRIVATE native/mod)
 target_compile_options(st_scene_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_scene_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_scene_rules_tests COMMAND st_scene_rules_tests)
+
+add_executable(st_cut_mirror_rules_tests tests/cut_mirror_rules_tests.cpp)
+target_include_directories(st_cut_mirror_rules_tests PRIVATE native/mod)
+target_compile_options(st_cut_mirror_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_cut_mirror_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_cut_mirror_rules_tests COMMAND st_cut_mirror_rules_tests)
+# GitHub issue #2 extra D1 (native/mod/room_together_rules.hpp): the private room together's entry, watch, way back, link window
+add_executable(st_room_together_rules_tests tests/room_together_rules_tests.cpp)
+target_include_directories(st_room_together_rules_tests PRIVATE native/mod)
+target_compile_options(st_room_together_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_room_together_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_room_together_rules_tests COMMAND st_room_together_rules_tests)
+# GitHub issue #2 extra D3 (native/mod/movie_follow_rules.hpp): the flashback follow's table, MOVIE, the host's track, the guest's decision, the watch
+add_executable(st_movie_follow_rules_tests tests/movie_follow_rules_tests.cpp)
+target_include_directories(st_movie_follow_rules_tests PRIVATE native/mod)
+target_compile_options(st_movie_follow_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_movie_follow_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_movie_follow_rules_tests COMMAND st_movie_follow_rules_tests)
 add_executable(st_enemy_census_tests tests/enemy_census_tests.cpp)
 target_include_directories(st_enemy_census_tests PRIVATE native/mod)
 target_compile_options(st_enemy_census_tests PRIVATE ${ST_WARNINGS})

@@ -38,5 +38,12 @@ bool WideNow() noexcept;
 // Refusals made because of the wide lock alone (the bits would have let them run), and all refusals in a wide window (any thread).
 unsigned WideOnlyCount() noexcept;
 unsigned WideRefusedCount() noexcept;
+// GitHub issue #2 extra D2 (story_guest_order_mirror; docs/coop-session.md "The host's order start mirrored (D2)"): Tick also
+// starts the host's in-progress main order (his ORD1) in her world through the start's trampoline (B), and with value 3 H_Start
+// lets her own non-terminal start of such an order through (A). Game thread: the ids B started and A let through in her current
+// world (cut_diff.cpp: those starts are the host's state, not her graph running ahead). Returns the count written.
+int MirroredIds(std::uint64_t* out, int cap) noexcept;
+unsigned MirrorStartCount() noexcept;  // B's starts requested so far
+unsigned MirrorPassCount() noexcept;   // A's passes so far (any thread)
 
 }  // namespace st::storylock

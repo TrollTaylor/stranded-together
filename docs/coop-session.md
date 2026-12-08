@@ -564,6 +564,14 @@ save carries the story.
     not wait on it. Her delivered cargo is probably consumed by the delivery itself (`0x1433B28E0` marks the baggage):
     not proven. Proven with the lab stand-in (`story_order 2`, the same success call), not with a real terminal walk.
   * Proof: `two-games-guest-lock` (docs/hidden-testing.md), run `20261204-045759-two-games-guest-lock` PASS.
+  * A gap of the lock found by the D2 study (static RE, not run): her terminal's acceptance of a main order calls
+    `0x142DD38D0` before the start (entity event 0x60 to the terminal construction point's +0x300 with the accepted ids, the
+    likely source of terminal order cargo), so that event fires even when the lock then refuses the start. D2's pass-through
+    (`story_guest_order_mirror=3`) refuses every terminal caller and so does not widen it.
+  * The host's main order START reaches her world before his follow save since GitHub issue #2 extra D2
+    (`story_guest_order_mirror`, default 2: "The host's order start mirrored" under "Cutscenes together"): her game's thread
+    starts his in-progress main order in her world through the start's trampoline (not refused by this detour); its
+    success stays refused here.
 * **Off**: `[coop] host: story follow OFF: the story probe's byte check failed|the save watch's byte check failed`; the
   status `action story_follow 0` (`[coop] story follow: host: story follow on; world #W; ...` / `guest: story follow gate
   idle|WAITING for save #L (<reason>); loaded world #W; last verify: ...`). `story_follow 9` (hidden runs, host) fakes a
@@ -1142,9 +1150,8 @@ banner, the round 32 hold). Details, the wire and every log line: docs/real-part
   plan at once (no CUTASK)`; when the pull put her into his running cut, `held here for the host's plan (the pull put her
   into his cut #N: he leads; no CUTASK)`). The host sends at most one plan per network per cut (3e: a later play fact
   start of a planned network does not re-open the decision). The gate (`scenerules::CutPullGate`): not when the partner's
-  cut follows this game's own (the pulled game's copy begins a moment later and must not pull back), not for kind 1 (a
-  cutscene with no lead-in: a death's is one, and a story demo's runtime root GUID names no catalogue row, so kind 1 is
-  never pulled; the demo is linked by the plan), a movie, either player down, in a boss fight or a private room, the two in
+  cut follows this game's own (the pulled game's copy begins a moment later and must not pull back), a kind 1 cut (no
+  lead-in) only by its runtime root (stage 3, "The kind 1 pull" below), a movie, either player down, in a boss fight or a private room, the two in
   different areas, this game in its own cut or holding a relayed set, carried, or the placement gate closed; it waits
   (up to 10 s from the partner's begin) for a known position, an area change, getting up or a placement gate, and ends when
   this game's world changes meanwhile (a load: `not for ...: this game's world changed while it waited`). A pull from
@@ -1201,6 +1208,921 @@ banner, the round 32 hold). Details, the wire and every log line: docs/real-part
   kind 2 begin, his own trigger fired after 0.1 s, linked; saves unchanged, 0 game server writes. That proves the same-area
   pull still passes the gate; the refusal in another area, the new-link reset and the release alone are unit-tested or
   traced only, not run.
+
+#### The cut roots (GitHub issue #2, stages 0 and 1: data and logs only)
+
+Nothing in the sync changes yet. Stage 0 scanned the game's sequence networks (`tools/re/gen_story_catalogue.py --scan`,
+[dev-tools.md](dev-tools.md) "The catalogue"): `tools/testenv/cut-roots.txt` names every runtime root a cut can carry (4,697,
+with its class: story roots, mission helpers, deaths, private room, cut-ins, BB / radio, Knot Space / nightmare) and
+`demo-scenes.txt` grew from 51 to 195 demo rows with their trigger kind, lead-in, chain and play-fact setter. Which classes
+may ever be shared is one table rule (`storycat::RootClassShared`): story roots only; the generic terminal / delivery cut-ins
+are the single switch `kCutinsShared` (false: per player, the main session's decision), deaths, Game Over, the Seam, Knot
+Space, the private room and BB / codec stay per player. `tools/testenv/demo-review.txt` is the boss / private-room review.
+Stage 1 logs, on both roles, `[scene] cut begin #N at x y z (kind K; area A)` and each root by name with its delay after the
+begin, and a demo's Scene fields at its root (dev-tools.md). Proven (run `20261207-201510-cut-walkin-probe`, solo, story point
+13): cs02_s00850 began by itself as kind 1 (no in-game kind 2 first) when Sam was placed over its trigger 692092d9 (by a
+goto, not a walk), and its root `sqCs02S00850` was named 0 ms after the begin; the play fact read 1 at that tick and the
+Scene was activated with no condition object. The generator found no strict H1 row (a walk-in with no lead-in whose play
+fact only the mission graph sets, in points 10-15): cs02_s00850's play fact is set by the graph and its walk script
+(`mixed`), so it is the fallback row. The begin's position (-273.6 441.4) was not the goto target (-200.3 355.4) but near the
+network's entity (-276 425): it looks like the cutscene's start pose (Sam moved by the cut before its first tick).
+
+#### The kind 1 pull (GitHub issue #2, stage 3: keys `cut_pull_kind1`, `cut_pull_root_ms`)
+
+A story demo with no in-game lead-in begins as a kind 1 cut, and so does a death, the private room or a terminal cut-in.
+v1.0.3 never pulled kind 1; a guest-first demo the hold did not catch then played on her side alone, and the host got only
+the 5 s link window if he happened to trigger it too (no plan, no hold). Stage 3 pulls kind 1 by the cut's runtime root
+(`[scene] cut #N root ...` above), looked up in the root table (`storycat::RootPull`). The gate
+(`scenerules::CutPullGate`, kind 1 branch), in order:
+
+1. `cut_pull_kind1=0`: no (v1.0.3).
+2. No root yet: wait until `cut_pull_root_ms` (3000) after the partner's begin, then no. The root is the first non-zero root
+   of that same partner cut number (`scenerules::PullRootTake`: roots go to 0 and change mid-cut), and the gate runs at once
+   when it comes (`[scene] cut pull: the guest's cut #N (kind 1) has its root <guid>: <root text> (T ms after its begin)`).
+3. Not in the root table: no.
+4. A per-player class (`storycat::RootClassShared`): no. Deaths, Game Over, the Seam and Knot Space, the private room,
+   BB / radio, a mission's helper sequences, and the generic terminal / delivery cut-ins (one switch, `kCutinsShared`). A
+   story root whose demo row is reviewed `room` counts as the private room's (`storycat::RootClassOf`). A shared class that
+   is not story (the cut-ins, should the switch be flipped) is never pulled either: `a shared cutscene that no trigger starts
+   (only story demos are pulled)`; the switch then only lets them be followed or linked.
+5. A story root whose demo row no walk-in volume or Scene activation starts, or a chained demo (it begins where the previous
+   demo left Sam): no.
+6. A mission beat (`storycat::DemoBeat`: a cs5x-cs7x demo of a mission folder with its own play fact, for example
+   cs50_s01010, cs56_s50110-s50150, cs53_s12010, cs53_s00300-s00410, cs50_s56000-56020): with `cut_pull_beats=0`, no, on
+   both sides (round 48's decision: the host's plan follows them, host first). With `cut_pull_beats=1` (the default since
+   issue #2 extra D4, "Mission beats both ways" below) a beat goes on through the checks below like a main story cut. The
+   host's fallback pull for her held CUTASK (v1.0.3) never refused a beat.
+7. A boss-reviewed row: no. An unreviewed row: no.
+8. Its mission not in progress here: no (unknown, for example a full summary, passes with one line).
+9. This game played that root in this world already: no (its AlreadyPlaying fact is set; the pull would fire nothing). Known
+   from `scenerules::PlayedRoots` (the newest 32 roots of its own cuts per world serial) and, after a load, from the follow's
+   read-only registry probe on the row's network (`never`: it runs or has played here; logged once per cut as `...: this
+   game's own copy of its network has run here already (...)`).
+10. The guest, and the row is bound and followable (`cut_rows`): the host's plan leads it. His CUTPLAN for that cut came: no,
+   `the host's plan leads it (a followable row)`. Not yet: wait up to `kCutPlanLateMs` + 1 s (3 s) after his begin,
+   `the host's plan leads it (waiting for his CUTPLAN)`; none by then (his watch full, his start not seen, his relay or rows
+   off): the pull goes on, and a plan that comes later meets it as below. The host pulls for her unheld kind 1 of any shared
+   story row (a beat too with `cut_pull_beats=1`).
+
+Then the shared checks as for kind 2. The place is the partner's pose strictly before the begin. The pull against the plan
+(the guest, `scenerules::PullVsPlan`): a CUTPLAN for the very cut her pull placed her for waits up to 1 s (`kPullPlanWaitMs`)
+for her own trigger (`CutFollowGate` waits meanwhile). After that the pull ends with no way back only once the follow has
+taken Sam (it started her copy for that cut, or its run goes on): `...: the host's CUTPLAN for it came T s ago and no
+trigger of her own fired: the follow owns Sam (the pull ends here, no way back)`. Until then (the follow still waits, for
+example on an area change) the pull neither ends nor goes back; if the follow is then held (a boss row, not startable in
+time), the pull's own watch runs again and puts her back when nothing of her own began. The landing check still runs while
+the plan waits, but not after the follow's own teleport. A plan for a cut her own copy already plays linked, for the same
+network her linked root belongs to, is dropped quietly: `the host's plan for his cut #N names <row>, which this game already
+plays linked with his (its own copy): nothing to start` (before stage 3 that ended as `held: not startable within 3 s: this
+game plays a cutscene of its own`); a plan for another network of that cut takes the normal path.
+
+The kind 2 pull (an in-game lead-in) is still made at once, before its root is known. When a root of that cut then comes and
+its class is per player (a death's, the private room's, a generic cut-in's, BB / radio, Knot Space:
+`storycat::RootVetoesKind2`), the pull is not for it: one still gating ends (`not for ...: <class reason> (its root)`), one
+that placed Sam goes back (`...: its root is <class reason>: back where she was`). A story, mission or unknown root, or none,
+keeps the pull.
+
+The follow's teleport to a scene that is not streamed in also needs the row's mission in progress here
+(`scenerules::CutFollowNext`, `mission`): otherwise `held: the network is not here and its mission is not in progress here
+(no teleport)`, and she is not moved (the Scene would never start its network). Unknown (a full summary) teleports as
+before.
+
+Runs (cs02_s00850, row 16, story point 13; a `dev_goto` from the spawn to its walk-in place -215.7 375.1 begins it once
+the scene has streamed in, about 1.4 s later):
+
+* H2 `20261207-210835-two-games-cutscene-pull-kind1` (`ini cut_rows=0`, guest first): her kind 1 began, its root reached
+  the host 45 ms after her begin and he was teleported in the same tick (942 m), his own trigger fired 1.2 s later, linked
+  on both (his begin 1.3 s after hers), and his skip reached her. Earlier tries: `205935` (the guest's game never started,
+  an environment stall) and `210510` (the scenario's own goto began the demo; the pull itself worked the same).
+* H3 (a) `20261207-211309-two-games-cutscene-relay-kind1` (default keys, guest first): her trigger was NOT held although the
+  row is armed. Her kind 1 began 30 ms before her play fact watch saw the set and the bool set detour never saw it (the
+  row's setter is `mixed`: the graph and its walk script). So the host pulled for her unheld kind 1, linked, and his CUTPLAN
+  found her copy linked (`already plays linked`). Run `211007` was the same, before that line existed (`held: ...`).
+* H3 (b) `20261207-211632-two-games-cutscene-follow-kind1` (default keys, host first, the guest 942 m away): her kind 1
+  pull deferred (`the host's plan leads it`), his CUTPLAN 0.17 s after his begin, her follow's teleport 4 m behind his
+  trigger place, her own trigger there began her copy 1.4 s later, linked, no way back. Run `211444` failed only on the
+  scenario's expectation of the follow's own start.
+* H4 `20261207-211757-two-games-cutscene-pull-guest-first` (the prologue, run `20261207-180955`'s scenario): passes as before.
+
+The pull against the plan is unit-tested only: with no lead-in the guest pulls for a followable row only when no CUTPLAN
+of the host's came within 3 s of his begin, and for a lead-in demo her own trigger fired within 0.1-1.3 s of every pull so
+far.
+
+#### More followable demo rows (GitHub issue #2, stage 2: key `cut_rows`)
+
+The cut follow (the host's plan, the guest's follow, her held trigger and the host's CUTASK answer) binds the rows the key
+`cut_rows` names (both roles; not written by the launcher). A row is followable when it is a story row of a mission folder
+with its Scene GUID and its play fact, reviewed not a boss fight's nor the private room's (126 of the 195; 44 of them are
+hand-kept). `3` (default): every followable row whatever its setter (142 rows bound). `2`: the hand-kept story rows as v1.0.3 bound them (46: the 44 and the two without a Scene GUID,
+cs02_s03610 and cs03_s00150, which the follow starts when her network is here and holds otherwise, as in v1.0.3), the
+scanned followable rows whose play fact only the mission's own graph references (setter `graph`: the corrected plan's rule,
+because the follow sets that play fact itself), plus the 14 rows reviewed a boss fight's, which are bound only so that the
+guest's refusal names them (3 binds them too). The default became 3 after run `20261207-220921-two-games-cutscene-follow-rows3`
+(docs/hidden-testing.md): her follow set the script-set play fact of cs02_s01910 (row 59) in her world, the network played,
+her own mission went on to row 48 by itself and both linked, her story was unchanged after it. Her world is a throwaway copy
+of the host's save (wiped at each session start, her own saves refused), so a fact the follow sets there is not kept; only
+breakage in the session would count, and none was seen. A plan for the next network of a cut she follows that starts nothing
+(her own copy plays it) keeps watching the followed run's end (its end diff and wide lock). `1`: the 51 hand-kept rows, as v1.0.3.
+`0`: none (no cutscene is planned or held). A scanned row the default does not bind is still shared by the kind 1 pull when
+a trigger starts it. The boss refusal now reads the review's boss column instead of the play fact's name (the two agree on
+every hand-kept row). The host's play fact watch keeps one entry per network
+instance and row, so a network that holds two rows (37abf773: cs00_s00200 and then cs00_s00220 in the same cut, with
+`cut_rows=3`) has both play facts watched and planned (one plan per row per cut; the guest ignores the second plan of a
+network she already follows, so no second row of a network may be armable: `tests/story_rules_tests.cpp` checks it). A row
+whose play fact is not found in its network instance is remembered as such (not walked again each pass) until the instance
+goes.
+Her armed table only takes a scanned row whose play fact is referenced by nothing but its mission's graph (the hold is proven
+only there); the hand-kept rows are armed as in v1.0.3. The watch holds up to 96 entries and the armed table 64 facts; a
+full table is logged once. Proven for a script-set row (above); not yet in a run: a network-set or persistent (`ldfp_`)
+scanned row.
+
+#### Stage 0 catalogue columns (GitHub issue #2 r5, stage 0: `cut_rows=4`)
+
+Data only: no new behaviour runs from it at the default `cut_rows=3`. `python -I tools/re/gen_story_catalogue.py --scan`
+(scan cache version 2: the Scene condition fields, the condition resources, the graph constants' facts and the pause events)
+writes four new columns into `tools/testenv/demo-scenes.txt` (20 columns now), pairs more roots in `cut-roots.txt` and writes
+`tools/testenv/mirror-facts.txt`; `--check` holds every expected value below (`STAGE 0 CHECK PASSED`).
+
+* **room_parent** (`DemoRow::room_parent`): the row's Scene sits under the private room's `scn_private_room_instances`
+  (822c90bd-3048-b843-9196-d5807b6c5ca8). 12 rows: 6, 14, 15, 17, 18, 25, 26, 28, 101, 119, 126, 187.
+* **force_safe** (`DemoRow::force_safe`, 80 rows): a story row of a mission, not a boss fight's, not death / knot space, not
+  room_parent, no `DSDispResultGraphServiceFromSequenceEventResource` / `KJPFactPauseSequenceEventResource` in its own network,
+  no other catalogued network with a trigger area (or a walk-in of another cut) in its Scene, and no ancestor Scene condition
+  that reads a T fact (private room, terminal, `is_in_` / `is_near`, `check_mission_scene_active`) unless that ancestor is the
+  allowed parent. The terminal rows 87-89 and the rows in the sensor-effect Scene (103-106, 109, 110) are not force-safe.
+* **allowed_parent** (`DemoRow::allowed_parent`): only `sq_cs03_s00100_parent` (9d94444c-a5a5-4343-be5f-b1b9dcc36c13), for
+  rows 22 and 23.
+* **since** (`DemoRow::since`): the `cut_rows` level a row's stage 0 data counts from. 4 for the rows whose Scene GUID came
+  from the stage 0 scan (20 cs02_s03610, 24 cs03_s00150, 64 cs76_s00420, 110 cs06_s00900 (the Scene it shares with row 109),
+  133 cs08_s01000), the review class I rows reviewed `ok4` / `boss4` in `demo-review.txt` (110, 112, 113, 118, 120, 126,
+  149-151, 164-166, 187) and the two X2 rows appended at the end: 195 cs76_s02450 (network cca2f852, a result screen, ok4)
+  and 196 cs07_s00500 (network 38a5b1eb, boss4: it spawns the Titan catcher). `storycat::DemoSceneAt(d, rows)` gives no
+  Scene below `since`, so `cut_rows` 1-3 bind and arm exactly the rows they did before stage 0 (`tests/story_rules_tests.cpp`
+  compares them with the pre-stage-0 sets). Row 63 (cs53_s12010) has no Scene in the data; the scan leaves it at zero.
+* **X1 sub-roots**: a root network whose core has catalogued rows but no row of its own now maps to that core's first row in
+  `kRoots` (e.g. `sqCs07S00490` -> cs07_s00500, `sqCs76S02450_Sequence` -> cs76_s02450).
+* **The mirror allow-list** (`tools/testenv/mirror-facts.txt`, `storycat::kMirrorFacts` / `kMFactOwners` / `kMFactReaders`,
+  `kMirrorListCrc` 0x4917CE1B; the crc is zlib crc32 over each fact's 16 GUID bytes and its kind byte): 153 Global bool / int
+  facts read by a story row's Scene or network, class C (a condition: 21), P (progress: 40), F (a done / played flag: 91), G
+  (an int gate: 1), each with its owner rows and `rising` (every class but C mirrors only upward). Left out: the play facts
+  (21), the facts a network's own BooleanFactNode writes (12, among them the prologue `ldf_00010_Cs00S00110..400_AlreadyPlaying`),
+  the T facts (12), debug (1) and difficulty facts (0), facts no story row reads (32) and the facts a boss row's Scene reads (6:
+  `ldfp_00130_success`, `ldfp_00640_progress`, `ldfp_00650_progress`, `ldfp_00650_demo_play_count`, `ldfp_00640_cleared_bt150`
+  and an `ldfp_00610_` fact). Nothing reads the list yet (stage 4 does, behind its own key).
+* **`cut_rows=4`** (`storycat::CutRows::kRowsReviewed`; config clamps to 0..4, the default stays 3: stage 8 could not prove the rows, see "Stage 8: the cut_rows=4 rows"): binds the
+  `since` 4 rows as well, and a story X2 row reviewed ok with its own network and a trigger area starts by itself
+  (`DemoSelfStart`).
+
+Hidden run: `20261207-233910-story-cut-census` (docs/hidden-testing.md): at points 11-13 82 of the 83 known scenes are rows
+whose Scene GUID did not change, and the new row 195's Scene resolves (loaded; activated at point 13).
+
+#### Scene conditions: the stage 1 probe (GitHub issue #2 r5, stage 1: dev ops only, no ini key)
+
+Read-only resolver and dev ops that decide between the two routes for a cutscene whose Scene is not active in the guest's
+world: R1, the fact mirror (her game sets the Global facts the Scene's conditions read, and the game re-evaluates them
+itself), and R2, the override (the Scene's condition-cache bytes written and `SetForcedActivation`, restored at the cut's end).
+Nothing runs on its own: `story_cut 6` / `7` and `story_fact` are dev ops (docs/dev-tools.md "Scene conditions and the force").
+The pure part is `native/mod/cut_mirror_rules.hpp` (`st::cutmirror`: the Scene field parse, the relation, UpdateActivation's
+prediction, the condition walk, `SceneForceGate`, the write plan, `MirrorVerdict`; `tests/cut_mirror_rules_tests.cpp`, 121
+checks), the game side `native/mod/cut_mirror.{hpp,cpp}` (the scene array read, the condition walk through `mem::Read`, the
+allow-list's fact pointers by GUID, ancestors that must be array members, the predicted flips of the forced Scene's
+descendants).
+
+* **The Scene's activation** (decompiled, UpdateActivation `0x14241C790`): started (`+0x29A`) and enabled (`+0x298`) and
+  forced (`+0x330`) not 2 and (no streaming condition `+0x258`, or its cache `+0x260`) and the relation (`+0x250`: And `+0x270`
+  && `+0x271`, Or `+0x270 || +0x271`, Override `+0x270`; `+0x29B` short-circuits it true) and the parent's `+0x29C`; then the
+  children. `+0x270` caches the instance condition `+0x268`, `+0x271` the resource's ActivateCondition (`+0x118`). The force
+  facts `+0x370` / `+0x378` set ForceUnload / ForceDeactivate (`+0x39C` / `+0x39D`).
+* **Conditions** are walked by exact vtable: a graph (its program's nodes, up to 64), bool / int leaves, And / Or lists (up to
+  16, depth 4); an enum node is skipped (`not evaluable here`). Facts are Global BooleanFact / IntegerFact objects, named and
+  indexed through `mirror-facts.txt`.
+* **R1 holds** (run `20261208-001502-two-games-cut-conditions-probe`): at point 13 the guest's `story_fact 1 33 1`
+  (`ldfp_00060_Cs02S01300_end`, row 40 cs50_s01010's gate, its streaming and resource conditions) moved all three of her
+  row 40 Scene copies from caches `0 1 0` and activated 0 to caches `1 1 1` and activated 1 within 0.1 s, by the game's own
+  path; the prediction matched. Her row 18 cs02_s01250's `+0x271` went 0 -> 1 as well (it stays inactive: its parent is the
+  private room's Scene). Both worlds resolved the same: 877 scenes, 949 conditions, 283 distinct facts, 63 of the 153
+  allow-list facts. So R1 is the main route (stage 4) and R2 covers the rest (stage 5).
+* **R2 holds** (run `20261208-003446-story-cut-force`, solo, point 13): row 44 cs56_s50120 and row 40 cs50_s01010, both
+  present and inactive, were forced active (`+0x260 0->1, +0x271 0->1; SetForcedActivation ok`), their network spawned 0.3 s
+  later, story_cut 1's play fact path played them (row 40 a real cutscene, gs `0x40`, frames 0..1054) and both ended by
+  AutoDestroy; then `caches restored (2 of 2 bytes put back, 0 left as the game set them)` and the forced state back to 0.
+  No re-assert was needed.
+* **Copies (critic C3)**: a GUID can have several real Scene objects (row 40: three distinct copies at three places, all
+  moved by the one fact). The force writes only the one copy within streaming reach and refuses when more than one is.
+* **Refusals**: rows 17 and 18 sit under the private room (`room_parent`): the mirror never, the force refuses. Row 62
+  cs02_s03600 is present and inactive at point 13 (4 of its 5 condition facts on the allow-list: `partly`), but its place cannot
+  be stood on there (story_cut 5 lands 536 m above its origin, out of reach, and the force refused with no byte written; a goto
+  to the ground over its origin dropped Sam to his death twice): R2 on row 62 is not verified.
+* Not answered by stage 1: the X2 rows' `_after` networks are not rows, so `story_cut 6` cannot probe them.
+
+#### The activation gate and the put-back (GitHub issue #2 r5, stage 2: keys `cut_active_gate`, `cut_follow_back`)
+
+Read-only safety gates on the follow and the pull (`scenerules::CutFollowNext`, `CutPullGate` / `PullSceneWhy`,
+`CutFollowBack`; `tests/scene_rules_tests.cpp` `TestActiveGate`). No game address is new: the Scene's `+0x29C` is read in the
+stage 1 structural read of each copy (`cutmirror::ScenesOfGuid` + `ReadFields`, ReadProcessMemory), only while the scene
+fields' and the census' byte checks hold (`kFSceneFields`, `kFCensus`); the first inactive ancestor's name needs the condition
+walk's checks too (`kFCond`). `storyjump::FollowCutsceneScene(..., &act)` / `RowSceneActivity(row, rows)` return it: 1 some
+copy activated (its origin is then the one the distance is taken from), 0 every copy read and none, -1 unknown.
+
+* **cut_active_gate=1** (default since the runs below; both roles): when the planned network is not in her registry and its
+  Scene is known, the follow tests the Scene's activation in her world instead of the mission-in-progress rule (critic C7:
+  her orders in progress are those of the host's last loaded save, so mission 0 only means "between his order start and her
+  next load"). Activated 0: `held: its Scene's condition is false here (activated 0[, parent X inactive]): no teleport; ...`
+  (before: a teleport, then a 15 s strand at the Scene's origin; stage 4's mirror will make this a wait, `mirror_pending_ms`).
+  Activated 1: teleported whatever the mission (`...; Sam is outside its scene's radius (its Scene is activated here)`).
+  Unknown: the mission rule as before. A row under the private room (`room_parent`) is never teleported: followed only when its
+  network is here, or its Scene is activated and Sam within its radius. The pull applies the same predicate to its root's row
+  (kind 1) and to the host's CUTASK fallback row: activated 1 pulls whatever the mission, 0 refuses (`its Scene's condition is
+  false here (activated 0): its trigger cannot fire`), a room_parent row is never pulled; one line per pull logs the read. With
+  the gate on, `FollowCutscene` also waits up to 3 s for an AutoStart network that the teleport just streamed in to start itself
+  into its wait loop (the host's play fact is then set there) instead of idle-starting it: run `20261208-011106` idle-started
+  row 40's network 1.8 s after the teleport, which only ran its wait loop (gs `0x40`, no root, never linked). 0: the v1.0.3 /
+  stage 3 rules.
+* **cut_follow_back=1** (default 0; the guest): a follow held after its own teleport (or after the teleport of the plan it
+  replaced) puts Sam back where she stood before it: `cut follow: put-back armed (host cut #N): ...`, `put back at x y z
+  (where Sam stood before the follow's teleport; ...)`, `put back: landed` (place mode, retried every 1 s up to 6 times, a
+  landing more than the pull's `LandedOk` off placed again once). Never once her copy started, for a chain plan, while the
+  pull owns Sam (placed, or its own way back), after a load, or into a cutscene that began meanwhile. **Not proven in a run**:
+  the only way found to hold a follow after its own teleport (clear her gate fact right after it) is refused while her game
+  loads the teleport's stream (`story fact #33 ... set refused: the game is loading`, runs `20261208-010646` /
+  `20261208-010823`), and her copy starts 50 ms after that load. So the default stays 0 (unit tests only); stage 5's
+  "no network in 30 s" path is the next chance to prove it.
+* Runs (story pack point 13, launcher ini local-test, `-GuestSeed profile-only`): `20261208-010301-two-games-cutscene-follow-inactive`
+  (her row 40 copies inactive: held with `activated 0`, no teleport, Sam at the spawn before and after, presence held as before,
+  0 OTGC writes); `20261208-011424-two-games-cutscene-follow-active` (her gate fact set in her throwaway world, mission 75 not
+  in progress: teleported 2815 m, her copy started by the play fact 1.8 s later, linked, his skip reached her); regressions
+  with the new default: `20261208-012033-two-games-cutscene-follow-kind1` (row 16: teleported, linked) and
+  `20261208-012204-two-games-cutscene-follow-rows3` (row 59: followed, linked).
+
+#### Containment and resync (GitHub issue #2 r5, stage 3: keys `cut_resync`, `cut_resync_lock_s`, `cut_resync_stuck_s`)
+
+When the guest's copy of a followed cutscene may have left her world off the host's, her game's own mission graph has run
+on her side and nothing in the mod can undo it. Stage 3 contains such a copy and then replaces her world with the host's
+own next autosave (one load screen for her). Nothing is written in the host's world: he only answers with his game's own
+autosave, as the story follow does. Pure parts: `scenerules::ResyncDecide`, `CutStuck` / `CutStuckDeadline`, the RESYNC and
+CAPS3 codecs (`tests/scene_rules_tests.cpp` `TestResyncWire`, `TestResyncDecide`, `TestCutStuck`); `storyrules::ResyncWindow*`
+(`tests/story_rules_tests.cpp` `TestResyncWindow`); `SectionArm::cut_resync` and `kCutResyncQuietMs`
+(`tests/save_xfer_tests.cpp`). No game address is new.
+
+* **cut_resync=1** (default since the runs below; both roles). The wire: CAPS3 (SCN1 type 17, 16 B; bit 2 `kCap3Resync`: this
+  build takes RESYNC; bits 1 / 4 are for stages 4 / 5) after CAPS, and RESYNC (type 20, 16 B: the host's cut number, a reason
+  1..6). Reasons, in priority order: 2 her Scene forced (stage 5), 5 her copy stuck and skipped here, 1 a mirrored fact her
+  copy cannot undo (stage 4), 3 teleported to a scene of a mission not in progress here, 4 her end diff moved (the cut diff's
+  order / fact diff at the copy's end, not the 30 s one: fewer load screens), 6 every followed cutscene (`cut_resync_all`,
+  hidden runs only). One ask per host cut; none when nothing diverged (`[scene] cut resync: none for host cut #N (nothing of
+  her copy diverged: no resync)`); none to a host without the bit (logged only).
+* **Containment** (the guest; `cutdiff::Contain`): from the start of a copy already known to diverge (reasons 2, 1, 3, 6), or
+  from the moment it is known (the stuck escape), to its end + 10 s (`kResyncRelayTailMs`): her delivery requests, GBUILD /
+  MATS sends and hand-over proxy watch are held (`cutdiff::RelaysHeld()`, any thread), and a separate Steam stats window
+  blocks every achievement and stat call (`steamstats::SetResyncWindow`, its own count and log; the install-time guard is
+  unchanged). `[story] cut resync: containment on (host cut #N: why): ...`, `... her copy is over: relays held and stats blocked
+  10 s more`, `[story] cut resync: her relays go again ...`.
+* **The resync window** (the guest; `cutdiff::ResyncAsked`): from the ask, her wide lock (every order start and success
+  refused) and the stats block stay on until her loaded world changes (`LocalWorldSerial`: the host's save loaded) or the cap
+  `cut_resync_lock_s` (300..900, default 300, counted from the host's cut end) runs out: `[story] cut resync: the resync window
+  is over (host cut #N): the host's save loaded here (world #a -> #b): ...`. The cap covers a host whose follow save is given
+  up (the guest cannot see it). A followed cutscene inside the window suspends the wide lock while it plays; its end re-opens
+  it (critic C9).
+* **The host** (`coop::HostCutResync`): a RESYNC arms `SectionArm::cut_resync` (`StorySectionArm`: the next save is offered
+  at once, with no gap) 3 s (`kCutResyncQuietMs`) after his own cutscene is over, whatever the story, and the follow save asks
+  his game for its own autosave at his next safe point (`story_follow_quicksave=1`, which the launcher writes; 0: `... not
+  honoured`). The offer reads `story follow offer (autosaveN, cut resync)`; her story gate loads it as any story follow.
+  Given up as the follow save after 300 s (`kFollowSaveMaxMs`).
+* **The stuck-copy escape** (`cut_resync_stuck_s`, default 15, 0..300, 0 logs only; critic C13): her copy, not linked, still
+  running `his cut's length + max(0, her start - his start) + cut_resync_stuck_s` after the host's cut began by her clock:
+  skipped here by the host-skip relay's local skip (pause open + OnSkip; no network Stop), then RESYNC reason 5. A linked copy
+  is never skipped (the host's SKIP does it). Still in a cutscene 5 s after: logged once, no retry.
+* UX cost: one load screen for her per resync, and any achievement or stat her game earns in the window is lost (blocked).
+* Test keys (hidden runs only, `automation::Enabled()`): `cut_resync_all=1` (the guest asks after every followed cutscene),
+  `cut_skip_relay_test=1` (the host's skip is not sent: `[scene] cut_skip_relay_test=1: your skip is NOT sent to the guest`).
+* Runs (story pack point 13, launcher ini local-test, `-GuestSeed profile-only`, row 16 cs02_s00850):
+  `20261208-015736-two-games-cutscene-resync` (`cut_resync_all=1`: contained from her copy's start, reason 6 at its end, the
+  host armed 3.0 s after and his autosave0 offered `(autosave0, cut resync)`, her window over at the load (world #1 -> #2),
+  `story follow verified`); `20261208-015950-two-games-cutscene-stuck` (`cut_skip_relay_test=1`: his skip not sent, her copy
+  skipped 15.1 s after his ended (`his cut 8.9 s, her start 0.1 s after his, not linked`), reason 5, the load, verified);
+  regression with the new default: `20261208-020442-two-games-cutscene-follow-mission` (`cut resync: none for host cut #1`).
+
+#### The fact mirror (GitHub issue #2 r5, stage 4: keys `cut_mirror`, `cut_mirror_hz`, `cut_mirror_flags`, `cut_mirror_int`, `cut_mirror_success`)
+
+The guest's world is a throwaway copy of the host's save, and her Scenes activate from her own story facts. Without the
+mirror a Scene the host's world has activated (his order moved on, he played an earlier demo) stays inactive in hers and his
+CUTPLAN is held there. The mirror reads an allow-list of story facts in the host's world and sets the ones that differ in
+hers with the game's own setters, so her ConditionManager re-evaluates her Scenes the way his did. Nothing is ever written in
+the host's world. Game side: `native/mod/cut_mirror.cpp` (the runtime: `MirrorTick`, `OnFacts`, `OnFactReq`, `MirrorFlush`,
+`RowPendingMs`, `HostRowFlag`), `story_jump.cpp` (`MirrorGet` / `MirrorSet` / `RowNetState` / `MirrorWorldGate`: the get and
+set behind the existing byte checks kFCond / kFCensus / kFCutFact / kFIntFact; no new address). Pure parts:
+`cut_mirror_rules.hpp` (`MirrorGate`, `MirrorFactDecide`, `MirrorPick`, `MirrorRowWaitMs`, `MirrorHeldDrop`,
+`MirrorSetPasses` / `MirrorNested`, `MirrorSuccessFact`, `MirrorFactMission`; `tests/cut_mirror_rules_tests.cpp`) and the
+FACTS / FACTREQ codecs in `scene_rules.hpp` (`tests/scene_rules_tests.cpp` `TestFactsWire`).
+
+* **The allow-list** is stage 0's `tools/testenv/mirror-facts.txt` (generated by `tools/re/gen_story_catalogue.py --scan`
+  into `story_catalogue.inc`; `storycat::kMirrorFacts`). It has 158 facts: 96 F, 1 G, 21 C and 40 P. Its crc is `0x9e75c079`
+  and a partner with another crc is ignored. Stage 4 added a row's own `AlreadyPlaying` facts, which stage 0 had dropped as
+  network fact-node facts. Examples are `ldf_00010_Cs00S00200_AlreadyPlaying` (owner row 1, read by rows 1 and 51) and the
+  `ldf_00010_Cs00S00100/00220/00300/00400_AlreadyPlaying` facts. The F class sets them only once that demo is over on both
+  sides. Indices moved with them: `ldfp_00060_Cs02S01300_end` is now #38 (it was #33) and `ldfp_00820_progress` is #136. The
+  scenarios use the new numbers.
+* **The host (read only)** resolves the list in his world through the stage 1 condition walk, at most once a second
+  (`cutmirror::ResolveList`). The scene array read is cached by its raw pointers and each vtable's Scene test, so the
+  877-Scene array is cheap at 4 Hz. At `cut_mirror_hz` (1..10, default 4) he reads every resolved fact with the game's own
+  get. He sends FACTS on a change, every 2 s, when the guest's CAPS3 first carry `kCap3FactMirror`, on her FACTREQ, and right
+  before each CUTPLAN (`MirrorFlush`, from `cut_follow.cpp` HostTick). His changes are logged:
+  `[scene] cut mirror: your <fact> a -> b`.
+* **The wire.** CAPS3 bit 1 is `kCap3FactMirror`. FACTS is SCN1 type 18, 60 B: the u32 list crc, u8 kind, u8 page and 46
+  bytes. Kind 0 carries 2 bits per list index (unknown / false / true), and one page holds 184, so every send is a full
+  snapshot. Kind 1 carries u8 n (at most 7) followed by n pairs of u16 index and i32 value, zero padded. FACTREQ is type 19,
+  12 B, and carries the guest's crc. She sends it when the host first takes it, after a new world (a load) and after an area
+  change. An older build counts both types as reserved.
+* **The guest.** She resolves the same list in her world. A fact whose Scene is not loaded here stays unresolved, and the
+  list is retried after every scene array change. The gate (`MirrorGate`) applies nothing unless all of these hold: she is
+  the guest of a host_save session, the get / set byte checks pass, his FACTS came, the crcs match, she is in the world, the
+  world gate is free (nothing loading, no save / load, area manager idle; a cutscene is allowed), no area follow is under way
+  and the host's save is not coming. At most 8 sets go per tick (`MirrorPick`). The class rules, in `MirrorFactDecide`
+  order:
+  * **C** scene conditions are mirrored both ways.
+  * **P** order state is rising only. **G** ints (`ldf_story_progression_int`) are rising only (`cut_mirror_int`).
+  * **F** demo flags are rising only (`cut_mirror_flags`). An F fact also waits while any of these holds: an owner row's
+    network runs here (RowNetState 2; an AutoStart network in its wait loop does not count), the host's cut of an owner row
+    runs, or that cut ended less than 2 s ago. The host's cut of a row is tracked from his CUTPLAN and from his CUT's runtime
+    root, so a cut that runs on into the next demo ends the first row's part. An F fact is set at once when he never played
+    that row this session.
+  * **Never a play fact** (the CUTPLAN owns them; they are not listed).
+  * **Owner-row suppression.** A row's own facts wait while that row is followed here, from its CUTPLAN to her end + 5 s
+    (`cutfollow::RowFollowBusy`).
+  * **C15.** With `cut_mirror_success=0` (the default), a success-class fact (`_success`, `_cleared`, `mission_success`,
+    `porter_rescued`) is never set while its mission is in progress here or unknown, because her order is in progress after
+    a load of his save. The resync brings it instead.
+  * **C14.** Every falling edge of a fact that a busy demo row's Scene chain reads (its own conditions or an ancestor's) is
+    deferred, and so is a rising F fact that is such a Scene's ForceUnload / ForceDeactivate fact (+0x370 / +0x378). A
+    Scene is busy while its network runs here, its follow is pending or running, or its content is spawned (+0x2E8 == 1),
+    and for 5 s after. These deferrals are hard.
+  * A set that does not read back is tried again after 3 s, 3 times at most.
+* **Logs.** `[scene] cut mirror: applied <fact> a -> b [<class>] (read by row N name, ...; owner row M name (the host's cut
+  ended x s ago))`. Every deferral and refusal is logged once per change: `cut mirror: deferred <fact> (hers a, the host's
+  b): <why> (...)` or `cut mirror: not set ...`. With `cut_mirror=1` the guest only logs `would set` lines. The applying
+  gate's changes are logged too. Each set is bracketed by `LogSceneFields` of its reader rows: `cut mirror before scene
+  fields ...`, then `cut mirror after ...` 0.5 s later.
+* **C16: the bool set detour.** `CallBoolSetMirror` / `CallIntSetMirror` mark the fact being set on their thread
+  (`storyjump::MirrorSetting`). `cut_follow.cpp` `H_boolset` passes exactly that fact (not the blanket mod-set flag), so a
+  listener's nested set of an armed play fact inside a mirror set is still held. Such a hold (`from_mirror`) never sends
+  CUTASK and never pulls: `cut relay: her mission set the play fact of X (row N) inside a fact mirror set: held here for the
+  host's plan ...`. It waits for his CUTPLAN (MergeHeldIntoPlan) for `cut_relay_wait_s`. At that wait's end it is dropped
+  when his facts say he played that row (an owner fact true: `HostRowFlag`), and released as any hold otherwise.
+* **The CUTPLAN wait (C17).** When the planned row's Scene is condition-false here and a fact its chain reads will still
+  move, the follow waits up to `cut_follow_stream_s` instead of being held. "Will still move" means a set is pending, a
+  deferral other than its own row's will pass, or a set came less than 2 s ago (`RowPendingMs`, `CutGoIn.mirror_pending_ms`):
+  `cut follow: the fact mirror moves facts that X (row N) reads: its start waits up to cut_follow_stream_s`. A row whose
+  facts are only refused (rising only, success) is held at once.
+* **Resync (C8).** The mirror alone converges, so a mirrored set does not ask for a resync. RESYNC reason 1 is sent only for
+  a hard event (a success fact set, a falling edge or force fact deferred) from 30 s before her copy's start to its end.
+* **A fault** in a get or set (`FactDbFaulted`; the FactDatabase lock may be held) turns the mirror off for the session:
+  `cut mirror: ... FAULTED: the mirror is off for this session`.
+* **Keys.** All need host_save=1 and cutscene_sync=1; the guest's mirror also needs cut_follow (r5 review). `cut_mirror` is 0 off, 1 log only ("would set")
+  or 2 apply; it defaults to 2 since the runs below, and was 1 until then. The others are `cut_mirror_hz=4`,
+  `cut_mirror_flags=1`, `cut_mirror_int=1` and `cut_mirror_success=0` (flip it only after a dedicated run on one A1 row).
+  The launcher writes none of them. The `[config] cut_pull=` line ends with `cut_mirror=... cut_mirror_success=...`.
+* **Runs** (story pack, launcher ini local-test, `-GuestSeed profile-only`):
+  * `20261208-025751-two-games-cutscene-mirror` (point 13, row 40 cs50_s01010; the guest sets nothing herself). The host's
+    `story_fact 1 38 1` reached her 0.5 s later: `applied ldfp_00060_Cs02S01300_end 0 -> 1 [F demo flag] (read by row 18
+    cs02_s01250, row 40 cs50_s01010; owner row 17 ... (not played by the host this session), row 58 ...)`. Her three row 40
+    copies went from `activated 0` to `activated 1` within 0.5 s. His CUTPLAN 14 s later teleported her (`activated 1 (3
+    copies)`), the same network started, the two linked and his skip reached her. RESYNC reason 3 (teleported to mission 75,
+    not in progress here), his autosave loaded and `story follow verified`.
+  * `20261208-030936-two-games-cutscene-mirror-missed` (point 15, the prologue rain; guest `cut_rows=0`, both `cut_pull=0`).
+    He played cs00_s00200 alone, and his cut ran on into cs00_s00220 as the same cut. `deferred
+    ldf_00010_Cs00S00200_AlreadyPlaying (hers 0, the host's 1): the host's cut of its row ended less than 2 s ago`, then
+    `applied ... (the host's cut ended 2.2 s ago)`. Her row 1 Scene went to `activated 0` (its streaming condition false;
+    story_cut 6 1: `AlreadyPlaying 1`). Row 51's own flag followed 2.0 s after his second skip. She walked about 11 m into
+    the shelter and no cutscene began on her side, with no resync.
+  * Regressions with the new default: `20261208-031631-two-games-cutscene-follow-rows3` and
+    `20261208-031847-two-games-cutscene-follow-prologue` (the mirror on, nothing applied or deferred, both PASS).
+
+#### The Scene override (GitHub issue #2 r5, stage 5: key `cut_force`)
+
+The fact mirror cannot reach every row: some Scenes read a per-player fact (a terminal, the Beach), a success fact the mirror
+refuses while her order is in progress (C15), a fact that is not on the allow-list, or a parent program. Route R2 forces such a
+row's Scene active in the guest's world for the host's CUTPLAN, so his cutscene is followed there too. Her world is a throwaway
+copy of the host's save, the resync replaces it right after, and nothing is ever written in the host's world. Game side:
+`cut_follow.cpp` (the force step in `GuestStartTick`, `ForceTick`, `g_fs`), `story_jump.cpp` (`ForceFollowRow`,
+`ForceFollowTick`, `ForceFollowEnd`, `ForceFollowRestore`, `ForceSceneBusy`, all on stage 1's `ForceScene` core that
+`story_cut 7` uses too). No new game address: the override is stage 1's kFForce byte checks (UpdateActivation and its
+started / enabled / forced test, the children loop, the stream gate, the cache init, the listener register, the force-fact
+read, SetForcedActivation and its jump, the scene array RIPs) plus kFCond / kFCensus / kFSceneFields / kFCut / kFGate. Every
+pointer is read with `mem::Read`, every Scene and ancestor must be a member of the scene array, and condition pointers are
+only tested for zero. A miss in any check turns the route off (`ForceFollowCallsOk`) and the row is held as in stage 2. Pure
+parts: `scene_rules.hpp` (`CutForceRoute`, `CutGo::force` in `CutFollowNext`, `ForceEnd`, `ForceCaches`, `kForce*`;
+`tests/scene_rules_tests.cpp` `TestForceFollow`) and `cut_mirror_rules.hpp` `SceneForceGate` (`TestForceFollowGate`).
+
+* **When it applies** (`CutForceRoute`). All of these hold: `cut_force=1`, the activation gate says her Scene is inactive
+  (stage 2, `scene_active 0`), the row is `force_safe` (demo-scenes.txt), it is not `room_parent` and not a boss row, the
+  fact mirror will not move any fact the row's Scene chain reads (`RowPendingMs` is 0: the mirror always goes first), the
+  override's byte checks pass, the resync is on with a host that takes RESYNC (`cut_resync=1`, CAPS3 `kCap3Resync`), and
+  the override did not already refuse this plan. Otherwise the plan is held as stage 2 holds it, and the hold line ends with
+  `; not forced: <why>`.
+* **The order** (`CutFollowNext`): if Sam is outside the Scene's radius, the follow's teleport goes first
+  (`teleported ...: ok; Sam is outside its scene's radius (its Scene is to be forced active here)`). Then the landing is
+  checked, and the follow waits until a copy's stream state (+0x220) moves or 3 s pass (`kForceSettleMs`). Then the force
+  step runs, then the stream window for its network.
+* **The force step** (`storyjump::ForceFollowRow`). It runs only on the guest of a co-op save session, with the world gate
+  free (no load, no cutscene) and no other override held. Of the row's Scene copies (C3: row 40 has three), it takes those
+  that pass `SceneForceGate`, and of them the one whose streaming focus holds Sam (radius + 160 m; two in range: refused).
+  The gate refuses a shutting-down scene manager, a Scene or ancestor outside the array, room_parent / private room, boss,
+  not force_safe, not started (C18: never started by us), not enabled, forced inactive, ForceUnload / ForceDeactivate set,
+  her `AlreadyPlaying` set (unless the host's cut of this row is live now, which a CUTPLAN means), an inactive ancestor that
+  is not the row's `allowed_parent`, and any sibling or descendant (C19) that would activate with it and is a catalogued row
+  or holds a self-started network. It writes 1 only into caches whose condition pointer is non-null, top-down, then
+  `SetForcedActivation` (the topmost overridden ancestor with its own +0x330, the Scene with 1). Every byte's value before is
+  kept. `[story] cut force follow <row name> (row N): +0x260 0->1, ...; SetForcedActivation ok; activated 0 -> 1 ...` and
+  `[scene] cut follow: forced its Scene active (<name>, row N; activated 1 ...): its Scene's condition is false here: the
+  override forces it active; its network has 30 s to stream in (host cut #n)`. A refusal holds the plan with no byte
+  written: `held: force refused: <why>; no byte written (its Scene's condition is false here)`.
+* **Its network.** The forced Scene spawns its network, and the follow starts it the usual way (the host's play fact on its
+  wait loop, or the idle start). If no network starts within 30 s (`kForceNetMs`), every byte goes back and the plan is held
+  (with `cut_follow_back=1`, the stage 2 put-back then moves Sam back). A cache that reads 0 again is written 1 again at 4 Hz
+  (`re-asserted`).
+* **Containment and resync.** A forced copy is contained from its start (stage 3: her relays held, stats blocked), and its end
+  sends RESYNC reason 2. The host arms his story follow, his own autosave is offered, and her world is replaced.
+* **The end (critic C11).** Chained demos start in the same Scene by the previous network's SetFact, and gs 0x40 drops
+  between the links. So the override stays until all of these hold: her follow of that host cut is over (a chain plan
+  included), his CUT for it is over, no other catalogued network of the Scene is registered and busy (`ForceSceneBusy`), and
+  her gs 0x40 has been clear for 1 s (`ForceEnd`; 240 s at the latest). Then only +0x330 goes back
+  (`[story] cut force row N: ended (her chain and his are over ...): its forced state back to 0: ok; ...; its condition caches
+  are left for the resync load`). The caches stay for the resync load, whose world change forgets them (`the world changed:
+  the override is forgotten` and `[scene] cut force: the override of <name> (row N) is gone (this world was replaced ...)`).
+  They are put back only when no resync was asked for that cut or the resync window closed without a load (`ForceCaches`).
+  A world change at any point forgets every byte (nothing is written again). A plan replaced before its copy started puts
+  everything back.
+* **Wire.** CAPS3 bit 4 is `kCap3Force` (informational; both roles send it with `cut_force=1`). A partner's
+  `partner caps3` line is now `0x7` with the mirror on, or `0x6` with `cut_mirror=0`.
+* **Key.** `cut_force` (default 1 since the run below; the guest acts on it, the host only sends the CAPS3 bit). It needs
+  cut_follow, `cut_active_gate=1` and `cut_resync=1`. The launcher does not write it. The `[config] cut_pull=` line ends with
+  `cut_force=...`.
+* **Rows.** Only row 40 cs50_s01010 has been forced through the follow in a run. Row 62 cs02_s03600 has no place to stand
+  within its streaming reach at point 13 (stage 1). Row 44 cs56_s50120 forces and plays, but it raises no gs 0x40 (frames
+  0..0, stage 1 run `20261208-003446`), so the host sends no CUTPLAN for it. The terminal rows (critic C12: may expect Sam
+  in a terminal) and 164 are not force_safe and are never forced.
+* **Runs** (story pack, launcher ini local-test, `-GuestSeed profile-only`):
+  * `20261208-035444-two-games-cutscene-force-follow` (point 13, row 40, `cut_mirror=0`, `cut_force=1`; PASS, 110 steps).
+    Her probe of row 17 said `force would: refuse: parent private room` (the C20 negative case; read only). The host set
+    row 40's gate fact in his world only and played it. Her follow teleported her 2815 m (`activated 0 (3 copies)`, `its
+    Scene is to be forced active here`). 3.1 s later: `+0x260 0->1, +0x271 0->1; SetForcedActivation ok; activated 0 -> 1,
+    content 3, caches 1 1 1 (1 of 3 copies)`. Her copy started on his play fact 0.6 s after that and linked. His skip
+    reached her (at most 220 frames behind, 0 OTGC writes). RESYNC reason 2 was sent. The end came 7.3 s after the override
+    (+0x330 back, 0 re-asserts). His autosave loaded 20 s later (world #1 -> #2), the override was forgotten, and
+    `story follow verified`. She then went 2.8 km away and back to his place, and no second cut began in 60 s.
+  * Regressions with `cut_force=1` as the default: `20261208-040512-two-games-cutscene-mirror` (the mirror activated her
+    Scene first: the follow took the activated path, no override; caps3 0x7) and
+    `20261208-040703-two-games-cutscene-follow-kind1` (row 16), both PASS.
+
+#### Area-arrival cuts (GitHub issue #2 r5, stage 6: key `cut_follow_area_s`)
+
+A cutscene that plays as the host arrives in an area (a section's arrival demo, a chapter end that moves him) used to be
+held on the guest after 3 s: her CUTPLAN gate said `an area change is under way` or `the host is in another area`, and by
+the time her section follow landed her, the plan was gone. Stage 6 keeps such a plan open while his cut still runs, and
+lets her follow at the host's area-change begin where the area has an arrival point. Game side: `cut_follow.cpp`
+(`GuestStartTick`'s area step, `g_area_late_cut`, `LinkWindowMs`), `scene_sync.cpp` (`AreaFollowTick`: the early follow;
+the plan placed this in coop_session.cpp, but the section follow lives here) and `cut_mirror.cpp` (`GuestReq`: FACTREQ on
+growth). No new game address. Pure parts: `scene_rules.hpp` (`CutFollowVerdict::area`, `CutAreaWindow`, `ClampCutAreaS`,
+`FollowLinkWindowMs`, `EarlyFollowArea`, `FollowIn::early` / `origin_area` in `FollowDecide`;
+`tests/scene_rules_tests.cpp` `TestAreaArrival`).
+
+* **The area window** (`CutAreaWindow`). When the gate's wait is an area one (`CutFollowVerdict::area`, or her world is
+  out and she is in the middle of an area change), the plan stays open up to `cut_follow_area_s` from its arrival, but only
+  while his CUT for that plan is still on (`partner_cut` with the plan's cut number). The first 3 s are the old wait. His
+  cut over before she arrives: `ended` (`his cut for this plan is over: it is not started here`); the plan is held with
+  `(cut_follow_area_s: the fact mirror and the resync bring its outcome)`. Past the window: `expired`
+  (`not in his area within cut_follow_area_s`). Log: `[scene] cut follow (area): the host's plan for his cut #n (<name>,
+  area A) is waiting for her area (<why>; this game in area B): open up to N s while his cut runs (cut_follow_area_s)`.
+* **Her arrival.** Once she is in his area the follow goes on with its windows counted from her arrival
+  (`CutFollowExpired` uses it): `[scene] cut follow (area): this game is in his area (area A) X s after his plan for cut #n
+  (<name>): his cut still runs: the follow goes on (a late link, no frame seek)`. A cut that ended before she arrived is
+  not started. The usual route then runs (mirror, R1 / R2, the stream window, the start).
+* **The late link.** A cut started after an area arrival (`g_area_late_cut`) and the host's planned cuts use
+  `FollowLinkWindowMs` = 30 s (`kFollowLinkWindowMs`) + `cut_follow_area_s`, so her late copy still links with his.
+  There is no frame seek: she sees the cut from its start, behind his (948 frames in the run below); his skip still ends
+  hers.
+* **The early section follow** (`FollowDecide`, `in.early`; its own key `cut_follow_area_early` since the r5 review,
+  default 0). The guest of a `cut_follow` session with `cut_follow_area_s` > 0 and `cut_follow_area_early=1` follows
+  at the host's area-change begin (no 2 s settle) when his destination is an area with an arrival point
+  (`EarlyFollowArea`: 500, 510, 520, 600) or her `origin_area` (the way back). The landed guard (10 s), the incoming wait
+  and the retry apply as before. Open regions keep the settle. Log: `... (at the host's area-change begin:
+  cut_follow_area_early)`. In WW1 she landed 5.8-5.9 s after the host (8-14 s before). It is off by default: its only
+  run with a host skip of an early-linked section intro (`20261208-044046`) left her in a guid-0 cutscene state with her
+  area jump timed out, and the run the `cut_follow_area_s` default rests on (`045656`) never used it.
+* **FACTREQ on growth.** With the key on, the guest's mirror asks the host again (`her scene array grew: a -> b Scenes`)
+  when her scene array grows in the same world and area, so the facts of a newly streamed area's Scenes come at once.
+* **Keys.** `cut_follow_area_s` (default 60 since the run below, 0..180, 0 off; clamped by `ClampCutAreaS`). The guest
+  acts on it; the host uses it only for the link window. It needs cut_follow. `cut_follow_area_early` (default 0) adds
+  the early section follow. The launcher writes neither. The `[config] cut_pull=` line carries both
+  (`cut_follow_area_s=...`, and `cut_follow_area_early=...` at its end).
+* **Test hold.** `scene 11 <s>` (hidden runs only) delays her area follow by s seconds, so a run can make the plan arrive
+  while she is still in another area; `scene 11 0` releases it.
+* **Runs** (story pack, launcher ini local-test, `-GuestSeed profile-only`):
+  * `20261208-045656-two-games-cutscene-force-area` (point 13, row 40; PASS). The host went to Central (200), she followed,
+    then her follow was held (`scene 11 120`). The host went back to area 100, set fact #38 and played row 40. Her plan
+    waited (`the host is in another area; this game in area 200`), the mirror applied #38 while she was still in Central.
+    5 s later the hold was released: she landed at Port Knot City, `in area 100 with the host after 31.1 s`, `this game is
+    in his area 16.0 s after his plan ... his cut still runs`. Her network started and linked 948 frames behind; his skip
+    ended hers (0 OTGC writes). The resync had nothing to do (`none for host cut #1 (the fact mirror alone moved her
+    facts...)`).
+  * Not reached: a cut that plays on arrival in a section with no intro of its own. WW1 at point 13 plays its intro and
+    then cs04_s00310 with episode changes and story-follow loads (runs `043440`, `044046`, `044631`, see
+    hidden-testing.md), and the point-14 row 34 Scene activates with no network (`045341`).
+  * Regressions with the default 60: `20261208-051104-two-games-section-follow` (the early follow into WW1) and
+    `20261208-051301-two-games-cutscene-follow-kind1`, both PASS.
+
+#### Script-set rows, guest first (GitHub issue #2 r5, stage 7: keys `cut_arm_script`, `cut_relay_script_s`)
+
+Her own trigger is held for the host only for an armed row (the cut relay, "Her own trigger waits for the host"). Until stage 7
+that meant a hand-kept row or a scanned row whose play fact only its mission graph sets: a hold of a fact that a scene script
+or a network sets could stall that script for cut_relay_wait_s (120 s). So the four class D rows of the r5 inventory, whose
+play fact a scene script sets and which a node starts (no walk-in volume, no chain, no Scene condition of their own), were
+host first only: she played them alone at once. Stage 7 arms them too, with a short hold. Game side: `cut_follow.cpp`
+(`NewHold` / `RelayTick`: the hold's length, `PullFromAsk`: the host's give-up, `g_alone`: the alone-run gate),
+`story_jump.cpp` (`PublishArmed` / `ArmedFactOf` pass the key; the lab op `story_cut 1 <row> 2`). No new game address.
+Pure parts: `story_catalogue.hpp` (`kScriptArmRows`, `DemoScriptArm`, `DemoArmable`'s `script`), `scene_rules.hpp`
+(`RelayHoldS`, `RelayExtraS`, `AskPullGiveUpMs`, `ClampRelayScriptS`, `CutRelayReleaseIn::script`, `AloneRunStep`,
+`CutRelayHoldIn::alone_run`); `tests/story_rules_tests.cpp` `TestScriptArm`.
+
+* **The rows** (`kScriptArmRows`, kept by name; `DemoScriptArm` checks each row's columns): 59 cs02_s01910 (mission 60),
+  102 cs06_s00200 (510), 109 cs06_s00500 (590), 180 cs10_s00360 (660). Armed only where cut_rows binds them (3 and 4; 2
+  binds graph-set rows only). Never a boss row, a private room row, a pause row or a chain. The cs50 NXT beats 189-194 are
+  armed by decision D4's `cut_arm_beats` ("Mission beats both ways" below; default 0), not by this list.
+* **The hold.** Her mission's set of one of them is held as any armed set (the bool set detour, CUTASK, the host's answer and
+  his pull to her position), but only for `cut_relay_script_s` (default 20, 5..60, never longer than cut_relay_wait_s). Log:
+  `... held here; CUTASK #n sent to the host; a script-set row: held up to 20 s (cut_relay_script_s)`. The host's pull for
+  such a CUTASK gives up 5 s before her hold ends (`AskPullGiveUpMs`; `... (a script-set row: tried for her short hold only,
+  cut_relay_script_s)`). If his own set of the row fires while he stands there (the fact mirror keeps his mission state and
+  hers the same), his CUTPLAN comes and her held set is made at it: both play it linked, as for a graph-set row. Otherwise
+  her set is made after the hold: `released: the host did not reach it within cut_relay_script_s (a script-set row's short
+  hold); she plays <row> alone`. While his cutscene runs, the hold is kept up to its own length once more (`RelayExtraS`).
+* **The alone-run gate.** A hold she was released to play alone (any row, key on) runs alone to its end: while that
+  cutscene runs (`AloneRunStep`; its begin waited for up to 10 s) the hold gate is shut (`her released cutscene runs alone
+  (its chain plays alone too)`), so the chain its network sets (cs02_s01910 sets cs67_s00100's play fact 14 s in) is not
+  held again mid-run with a second CUTASK. Its end, no begin in time or a load opens the gate again (`the run of <row> she
+  played alone is over (...)`).
+* **The lab op** (critic C22). Row 59 has no walk-in, and a goto alone starts nothing, so a hidden run cannot make her
+  mission set its play fact. `story_cut 1 <row> 2` (the guest of a hidden run only, lab tier with redirected saves) sets the
+  play fact as HER mission does: through the bool set itself, not marked as the mod's set, so the detour sees a mission set.
+  It needs the row's network in its wait loop, starts no watch of its own and reads the fact back (`0 -> 0 (held back: her
+  cut relay holds it)`).
+* **Keys.** `cut_arm_script` (default 1 since the runs below; 0: she plays those rows alone at once, and no alone-run gate)
+  and `cut_relay_script_s` (default 20, 5..60, clamped by `ClampRelayScriptS`). The guest arms and holds; the host uses
+  `cut_relay_script_s` for his pull's give-up. Both need cut_follow and cut_relay. The launcher writes neither; the
+  `[config] cut_pull=` line ends with `cut_arm_script=... cut_relay_script_s=...`.
+* **Runs** (story pack, launcher ini local-test, `-GuestSeed profile-only`, `ini cut_arm_script=1`, point 13, row 59; the
+  guest at the row's scene origin, the host at the spawn 299 m off, inside the scene's 380 m radius):
+  * `20261208-054416-two-games-cutscene-relay-script` (PASS, 94 steps). Her `story_cut 1 59 2` was held (`0 -> 0`),
+    CUTASK #1, the host answered wait (his copy present) and his pull put him at her position at once. His
+    `story_cut 1 59 1` (as his mission does) fired his own copy 2.4 s later (`this game's own trigger fired at its place`),
+    his CUTPLAN came and her held set was made at it 2.5 s after the hold (`her held play fact set released at the host's
+    plan`). Both linked on sqCs67S00100 (the chain); his skip ended hers, 0 frames behind, 0 OTGC writes, `cut resync: none`.
+  * `20261208-054620-two-games-cutscene-relay-script-alone` (PASS, 66 steps). The same hold and pull, but the host fired
+    nothing: his pull went back after 5 s (`she waits as before`). Her hold was released 20.0 s after it (not 120 s), she
+    played row 59 alone, its network left its wait loop at once, and the chain's set of cs67_s00100 (14.3 s in) was not
+    held (the alone-run gate); `the run ... is over (its cutscene ended)` 17.7 s after the release.
+  * Regressions with the default 1: `20261208-055236-two-games-cutscene-follow-rows3` (row 59 host first, now armed on her
+    side: her follow's own set passes) and `20261208-055459-two-games-cutscene-relay-guest-first` (a graph-set row's hold),
+    both PASS.
+  * Not run: rows 102, 109 and 180 (no seed reaches missions 510, 590, 660 in their state), and a real script set of row
+    59 (the lab op stands in for her mission, `story_cut 1 59 1` for his).
+
+#### Stage 8: the cut_rows=4 rows (GitHub issue #2 r5, stage 8: key `cut_rows`, default stays 3)
+
+Stage 8 was to prove in game the rows whose data stage 0 added (`DemoRow::since` 4, the class I `ok4` / `boss4` reviews, the
+X2 rows) and then move the `cut_rows` default from 3 to 4. Nothing was built: the work is the runs. Only one of the three
+planned runs could be made to pass, and its proof covers one row's data; the other two cannot reach their cutscene with
+the seeds and tools there are. **`cut_rows` stays 3 by default**; `cut_rows=4` remains an opt-in.
+
+* **Run 1, the point-14 force** (`story-cut-force-14`, solo, `dev_tools=1`; critic C23: the point-14 census, run
+  `20261208-045120-story-cut-census-14`, picked the rows). Of the since-4 rows only row 24 cs03_s00150 is present and
+  forceable at point 14 (post-game, area 200). `20261208-061101-story-cut-force-14` (PASS, 57 steps):
+  * Row 24: `story_cut 5 24` (4078 m), the probe `force would: ok` in range, `story_cut 7 24`: `+0x271 0->1;
+    SetForcedActivation ok; activated 0 -> 1` on stage 0's Scene b892690c, and 0.3 s later its network a99afbc5 (the row's
+    network) spawned and ran its wait loop: **the Scene GUID stage 0 found is that network's Scene**. The play fact
+    (ldfp_00140_play_cs03S00150) was taken and the network left its wait node 0.26 s later, but **no cutscene began** (gs
+    0x40 never in 29.5 s, the network busy all along): past its wait node the network runs node graphs that read mission
+    140's script `lds_00140` and its ldf_00140 facts (the archive: `sqn_00140_demo_cs03_s00150.core`, `NodeGraphNode`s
+    with `DSStringHashResource lds_00140`), and mission 140 (Episode 3, Order 18) is long finished at point 14. `story_cut 2`
+    stopped it; `caches restored (1 of 1 bytes put back)`, forced state back to 0.
+  * After the restore the Scene still reads `activated 1 (predicted 1)` with caches 0 1 0: `+0x29B` (set by the spawn)
+    short-circuits the relation (critic B's note on F870). A restored override therefore leaves the Scene active until
+    the world reloads; the follow's override (stage 5) leaves that to the resync load anyway.
+  * Refused as the data says (`story_cut 6`): row 64 cs76_s00420 and row 110 cs06_s00900 `not force_safe`, row 126
+    cs08_s00100 `parent private room`. Rows 20, 133, 195 and 196 are not in the area-200 world (`story_cut 4`: not loaded).
+  * The first try, `20261208-060600-story-cut-force-14` (FAIL), waited for row 24's cutscene root and found the above.
+* **Run 2, row 24 followed (`two-games-cutscene-row24`): not run.** The host's CUTPLAN is decided at his cutscene's begin
+  (`cut_follow.cpp` HostTick, `PickPlanStart` at the cut's `begin_ms`), and run 1 shows his row 24 network does not begin a
+  cutscene at point 14. No story-pack point has mission 140 in progress; it needs an Episode 3 seed (docs/playthrough-plan.md
+  "Seeds to capture").
+* **Run 3, the X2 row 195 cs76_s02450 (`two-games-cutscene-x2-76s02450`): not run; the idle start cannot work for it.** The
+  probe `20261208-061304-story-cut-x2-probe` (solo, point 13, PASS as a read): its Scene abbb0936 is activated at point 13
+  (`ldfp_00065_progress`=1), and with Sam at its origin the Scene's content spawned (content 1, `+0x29B` 1) but **no
+  network** came in 36 s (`network cca2f852...: 0 of the 0 in the registry`). The archive shows why: the network entity is
+  spawned by the Scene's script (`scn_m00065_sqcs76s02450_script.core`: `MsgMissionSceneFromSequence`, `MsgDSSceneCustom`,
+  a `BuildingPostId`) when mission 65 (Order 6) delivers at its post, and the sequence ends on a result screen
+  (`DSDispResultGraphServiceFromSequenceEventResource`, `KJPMenuPauseSequenceEventResource`, a message back to
+  `lds_00065`). So `DemoSelfStart`'s premise (it starts itself once its Scene is active) does not hold for row 195: the
+  guest's world never gets that message, so a CUTPLAN idle start finds no network there; with cut_rows=4 her follow would
+  teleport her to the host's delivery post (her Scene is active) and then hold. Row 195 needs a new review (not
+  followable; `per player` like the other result screens) before `cut_rows=4` becomes a default.
+* **What a later flip to 4 needs:** row 195 re-reviewed, an Episode 3 seed for the row 24 follow (and seeds for the
+  class I rows, Episodes 8-14), then runs 2 and 3 (or their replacements).
+
+#### Review fixes (GitHub issue #2 r5, after stage 8)
+
+Two review lenses read stages 0-8; the fixes below are in the guest's code only (the host's world is still never written).
+
+* **A replaced plan's run is still ended** (`scenerules::CutOrphan`, `cut_follow.cpp` `ResyncTick` / `CloseOrphanRun`).
+  A CUTPLAN for the host's next cut that comes while her followed copy still plays replaces `g_guest`, so `GuestPlayTick`
+  no longer watched the old run: its end diff, its containment's end (`cutdiff::RelaysHeld` stayed true: deliveries,
+  MATS / GBUILD and the hand-over held for good, Steam stats blocked), its resync ask and a forced Scene's restore were lost,
+  and the stuck-copy escape could later skip an unrelated cutscene of hers. Now the run's own watch ends it once her copy
+  and every cutscene here have been gone `kCutOrphanIdleMs` (2 s), or at the 10 min watch cap; a new follow's start ends an
+  older open run first. Log: `cut follow: the followed cutscene of host cut #n is over here (its plan was replaced by the
+  host's next): its end is made now`. Fallback in `cut_diff.cpp`: a containment its copy's end never reached ends when her
+  world is replaced (`coop::LocalWorldSerial`) or after `kContainCapMs` (11 min) (`ContainStale`).
+* **The override writes only the Scenes it saved** (`cutmirror::ForceLiveDecide`, `ForceEntryLive`; `story_jump.cpp`
+  `ForceLiveNow`, `EntryLive`). `LocalWorldSerial` moves only on the mod's own loads; a section follow, a death retry or a
+  Knot Space return rebuild her world without it, and a pooled Scene can come back at the same address. The override now
+  keeps each Scene's GUID (+0x98) and the local player entity and current area at its start. Before every re-assert,
+  restore or +0x330 call it re-reads the GUID (ReadProcessMemory) and requires the same player and area: another world
+  forgets the override (nothing written, nothing restored); loading, an area change under way, no player or the scene
+  manager shutting down skip the write (an end made then leaves +0x330 for the restore or the resync load). The follow's
+  `cut force: ... is gone (this world was replaced ...)` line now also covers a forget seen before the serial moved.
+* **AutoStart flips refuse** (`cut_mirror.cpp` `FlipsIn`). An uncatalogued child or sibling Scene the override would
+  activate with it (critic C19) and whose +0x208 AutoStart is set now sets `ForceFlip::self_net`, so `SceneForceGate`
+  refuses (`... a self-started network`). The rows proven so far (40, 24) predict no flip; of the force-ok rows in the
+  censuses only row 128 predicted one.
+* **No registry walk for a decision it cannot change** (`MirrorBusyNeeded`). `reader_busy` / `force_busy` are filled only
+  when `MirrorFactDecide` without them is a set; a rising-only fact she has and he lacks no longer walks the network
+  registry 4 times a second.
+* **The follow waits for a stale mirror** (`MirrorGateStale`, `MirrorRowIn::stale`). While the mirror's gate is shut for a
+  passing reason (not in the world, loading, an area follow, the host's save coming) its decisions are cleared; until one
+  evaluation after it opens (with the allow-list resolved again) `RowPendingMs` answers `kMirrorPendingMs`, so the follow
+  waits instead of the inactive hold or the override. The shut gate is looked at every 100 ms (`kMirrorStaleRetryMs`).
+* **The guest's mirror needs `cut_follow`** (`MirrorInstall`): without the follow there is no hold of a nested play-fact
+  set (C16) and no resync. Log: `cut mirror off (cut_follow=0: the guest's mirror needs the cut follow's hold and resync)`.
+* **The host reads his facts only for a partner that takes them** (`HostTick`): no game fact get at 4 Hz with a v1.0.4
+  guest, a guest with `cut_mirror=0` or no partner.
+* **The early section follow has its own key**, `cut_follow_area_early` (default 0): see "Area-arrival cuts".
+* **Run:** `20261208-070304-two-games-cutscene-force-follow` PASS (110 steps), the stage 5 proof again with the override's
+  new checks: forced, linked, `ended ... its forced state back to 0: ok`, reason 2, the host's autosave loaded, `the
+  override ... is gone (this world was replaced ...)`. `20261208-070006` failed only on that last line (the forget came at
+  the load's start, before the serial moved); the follow's line was fixed.
+
+#### Mission beats both ways (GitHub issue #2 extra D4: key `cut_pull_beats`)
+
+Round 48 decided that a mission beat (`storycat::DemoBeat`: a cs5x-cs7x demo of a mission folder with its own play fact) is
+followed host first only: the host's plan follows it, the kind 1 pull refused it on both sides (`a mission beat (cs5x-cs7x):
+the host's plan follows it, never a pull`). The user's decision D4 (issue #2, the extras round) pulls them both ways like a
+main story cut. Pure parts: `scene_rules.hpp` (`CutPullIn::beats`; `CutPullGate`'s beat check now `root_beat && !beats`),
+`story_catalogue.hpp` (`kBeatArmRows`, `DemoBeatArm`, `DemoShortHold`, `DemoArmable`'s `beats`); game side: `cut_follow.cpp`
+(`PullGateTick` feeds the key; the played-here probe and the activation gate now also run for a beat; `NewHold` /
+`PullFromAsk` give an armed beat the script rows' short hold; `ArmBeats`), `story_jump.cpp` (the armed table passes
+`ArmBeats`). No game address, no new write: the pull only places Sam, as for any story cut.
+
+* **The pull.** With the key, the partner's kind 1 cut whose root is a beat's goes through the rest of the kind 1 gate:
+  positional (walk-in or area: 40 cs50_s01010, 43-47 cs56_s50110-s50150, 63 cs53_s12010, 65-68 cs53_s00300-s00410,
+  189 / 191 / 193 cs50_s56000-s56020), reviewed, not a boss row, its Scene activated here (or its mission in progress), not
+  played here. The host pulls for her beat (guest first). The guest pulls for his only where the plan does not lead it: a
+  followable beat waits for his CUTPLAN and defers to it as any followable row (`the host's plan leads it`), so host first
+  stays the plan's. Node and chained beats (41, 42, 49, 190 / 192 / 194) have no place to put Sam at and are never pulled.
+* **The fallback.** The host's pull for her held CUTASK never refused a beat: her relay arms the hand-kept beats 40-49 since
+  v1.0.3, and their CUTASK pulled him then as now. The key does not touch it: with `cut_pull_beats=0` her held set of rows
+  40-49 still sends CUTASK and still pulls the host to her place (as in v1.0.3). `cut_pull_beats=0` stops only the kind 1
+  pull of beats (and leaves rows 189-194 unarmed); for no beat pull at all, turn her `cut_relay` off.
+* **Rows 189-194 armed.** The cs50 NXT beats of missions 1010 / 1020 / 1030 (cs50_s56000 / cs50_s56010 / cs50_s56020, walk-
+  ins whose play fact the walk-in script and the mission graph set, and the three cs50_s56100 copies after them, script-set,
+  node) were never armed: a scanned row is armed only when its mission graph alone sets the play fact. With
+  `cut_arm_beats=1`, `cut_pull_beats=1` and `cut_arm_script=1` (`cutfollow::ArmBeats`) her set of one of them is held like a
+  script-set row's (`cut_arm_beats` defaults to 0: see "Review fixes (D1-D4)" below; unheld, the kind 1 pull still takes
+  189 / 191 / 193 both ways):
+  CUTASK, the host's answer and his pull to her position, his own set sends his plan and both link; else she plays it alone
+  after `cut_relay_script_s` (20 s). Logs: `... held here; CUTASK #n sent to the host; a mission beat (cut_pull_beats=1):
+  held up to 20 s (cut_relay_script_s)`, the host's `... (a mission beat: tried for her short hold only,
+  cut_relay_script_s)`, and at install `cut relay for mission beats on (...)` / `off (...)`. Kept by name (`kBeatArmRows`;
+  `DemoBeatArm` checks each row's columns: a beat, reviewed ok, not boss / room / chained, a play fact, walk-in or node).
+* **Keys.** `cut_pull_beats` (both roles; default 1 since the run below, 0 until then; 0 is round 48's rule for the kind 1
+  pull and leaves rows 189-194 unarmed; the CUTASK fallback is unchanged). `cut_arm_beats` (the guest; default 0; split off by
+  the review fixes: rows 189-194's hold has no run). The launcher writes neither; the `[config] cut_pull=` line has
+  `cut_pull_beats=...` and ends with `cut_arm_beats=...`; both on both testenv
+  allow-lists. The run's own switch `cut_relay` was added to the launcherini test switches.
+* **Run** (story pack point 13, launcher ini local-test, `-GuestSeed profile-only`, `ini cut_pull_beats=1`,
+  `@guest ini cut_relay=0`): `20261208-080230-two-games-cutscene-pull-beat` PASS (101 steps, 90 s). Row 40 cs50_s01010
+  (a beat, area trigger, mission 75). The host set its gate fact #38 in his world (a hidden-run dev op), the mirror applied
+  it in hers; the host stood at the row's scene origin, the guest 15 m east, both networks in their wait loops. Row 40 is
+  hand-kept and armed, so her relay is off in this run: her set is not held, as a walk-in script's set that never reaches
+  the detour (run 20261207-211309), and the kind 1 pull is what is tested. Her `story_cut 1 40 2` (`0 -> 1 (made: not
+  held)`) began her copy (kind 1, root sqCs50S01010); the host's pull took the root at once (`its Scene ... is activated 1
+  here`), placed him 14 m on at her place, his `story_cut 1 40` (the stand-in for his mission's set: row 40's area trigger
+  does not set its play fact at point 13) began his copy 1.3 s later (`this game's own trigger fired at its place`); his
+  CUTPLAN found hers `already plays linked with his`; linked on both; his skip ended hers (`skipped here too`). No mission
+  beat refusal on either side; saves unchanged, 0 game-server write requests. `20261208-080027` was the same run and passed
+  every functional step; it failed only on a `Sam is in the air` check that the host's own 2.8 km `story_cut 5` goto from the
+  spawn trips (it snaps to z 500 and lands at +2 s), which the scenario no longer checks.
+* **Regression** with the default 1: `20261208-080735-two-games-cutscene-force-follow` PASS (110 steps; row 40 host first:
+  her pull now reaches the activation gate, `not for the host's cut #1: its Scene's condition is false here (activated 0)`,
+  and the follow forces her Scene and links as before).
+* **Not run:** rows 189-194 in a game (no story pack point reaches missions 1010-1030: unit tests only,
+  `tests/story_rules_tests.cpp` `TestBeatArm`), a beat's real walk-in (41-47's Scenes are inactive at points 10-13), a
+  guest-side pull for a beat the plan does not bind (unit tests).
+
+#### The host's order start mirrored (GitHub issue #2 extra D2: key `story_guest_order_mirror`)
+
+Before D2 the host's order start reached her world only with his follow save (seconds to minutes later; "Order changes and
+the host's follow save"), so a cut of that order that needs it in progress could not be pulled or followed on her side in the
+meantime. The user's decision D2 (issue #2, the extras round): her world mirrors the host's main order START; its success
+stays his only. Writing mission state into her world is allowed (a throwaway copy of his save); his world, any real save and
+the game server are never written. Pure parts: `story_rules.hpp` (`OrderMirrorIn` / `OrderMirrorDecide`,
+`LockPassesHostOrder`, `TerminalStartReturn`, `MirrorDiscount`, `MirrorPieceNew`, `ParseOrderMirror`), unit-tested in
+`tests/story_rules_tests.cpp` `TestOrderMirror`; game side: `story_lock.cpp` (`MirrorTick` in the lock's Tick, `MirrorStart`,
+`PassHostOrder` in `H_Start`), `story_jump.cpp` (`MirrorOrderOf`: her copy of the order by story_order_id's lookup, the story
+tools' world gate), `cargo_strip.cpp` (`OrderPieces`, `MirrorDelete`), `coop_session.cpp` (`StoryCleanBlock`), `cut_diff.cpp`
+(the discount).
+
+* **The id.** Nothing new on the wire and nothing from her to him: the host's ORD1 (his orders in progress, main / sub, his
+  done list; sent at once on a change and every second) already names it. The guest reads it on her game thread at 4 Hz.
+* **The gate** (`OrderMirrorDecide`: go / wait / no, each with its reason, logged when it changes): the key; the guest of a
+  host-held save with the guest lock on; not her own New Game opening; a fresh ORD1 that lists the id as a main order in
+  progress, not in his done list, in two ORD1 sequences or for 2 s; her world ready for 5 s with the same world serial; her
+  game clean (`coop::StoryCleanBlock`: no cutscene, load, terminal, pause or cuff menu, private room, ride, fight...; no save
+  of his arriving or waiting; no followed cutscene running; the story tools' world gate); the start's own terminal flag
+  clear (flow manager `[0x147C0D6C0]` +0x58 bit 1, the first test of the start's terminal branch at `0x1433B8173`); her copy
+  read: in her main / sub list as main with the same Order No., mission info present, not in progress, not completed, its
+  attempt state below 2 (the drain's start acts only then); its episode not later than hers (an episode is never set: his
+  follow save brings it; point 13's Order 39 needs episode 4 and waits for his save); its order point, if any, in her area;
+  at most 3 tries per id per world, 10 s apart. A load of his save (her world serial) starts every count again.
+* **The start (B, value 2 and 3).** Her game thread reads the DSMissionSystem global `[0x147C0AFF8]` (the rip at
+  `0x1433CD998` checked), re-classifies the id in its main / sub list (main, the same Order No.) right before the call, and
+  calls the game's own order start `0x1433B80A0(MS, id, 0, 0)` (as the story graph's RequestDSMissionStart does) through the
+  guest lock's MinHook trampoline, so the lock's refusal is not in the way, under `__try`. 1 queued, 0 refused by the game's
+  CanStart (logged, retried), a fault turns the mirror off for the run. The start makes no network call, save or fact write
+  itself; the order's graph program then runs in her world. A watch reads her copy at 2 Hz: `started here: attempt 4`, or
+  `stalled` after 30 s.
+* **Her copy of the host's order cargo.** The start makes the order's cargo in both worlds (Order 3's body bag: run
+  `20261208-083410` logged `DUPLICATE`). The pieces of the order in her whole baggage array (held or not) are listed at the
+  start request; 3 s after it every new one (not there before, by baggage index) is her world's copy of his cargo and, with
+  `strip_order_cargo=1` (the launcher's, "Order cargo is the host's" G50), goes through the game's own DeleteBaggage
+  (cargo_strip's checked path: never a piece on her Sam, never a granted proxy G69, only a state the request takes); once
+  more at 8 s if one is left. At 15 s: `no duplicate (N copy(ies) of the host's order cargo deleted here)` or `DUPLICATE`, and
+  her copy's attempt (`still running` or `BROKE`, with a Game Over / faint state named). `strip_order_cargo` 0 or 2 keeps the
+  copy (logged, and `DUPLICATE` at 15 s). Review fixes: the delete is made only for a proven order
+  (`storyrules::kMirrorDeleteOrders`: Order 3; any other order's copy is `kept (the copy's delete is proven for Order 3
+  only: ...)`, `DUPLICATE` at 15 s, as a cargo loss could fail her copy of it); each pass runs only if her world is still
+  clean right then (`MirrorDeleteDecide`: the same world serial, her world ready, no save of his on its way or loading, the
+  story clean gate, no Loading / Setup / AreaChanging, terminal, menu, cutscene or Game Over bit), else `the delete pass
+  waits: <why>`, and a pass still blocked at +13 s is `DROPPED` (her copy kept); a piece list with an unreadable chunk is not
+  whole (`cargorules::ChunkedCount`: nothing counts as new, nothing is deleted).
+* **Her own start of it (A, value 3, opt-in).** `H_Start` lets her own game's start of a main order the host has in progress
+  through the lock (an atomic allow-list the game thread writes from his fresh ORD1, read off the game thread with atomics
+  and mem reads only), unless a terminal made it: its return address is one of the terminal's call sites (`0x142DD2FB5`,
+  `0x142DD06D6`, `0x142DE0059`; the three calls byte-checked, a miss turns off only A) or her game state says
+  TerminalOperation / Simple. `[story] guest lock: her game's own start of main Order N (id I) runs: the host's order in
+  progress (D2, ...; caller 0x...)`. No run has her graph start his order (needs an order-start cut seed): unit tests only.
+* **Success, failure, cancel.** Success (`0x1433B82D0`) stays refused by the unchanged detour, also for a mirrored order. Fail
+  (`0x1433B75E0`) and cancel (kind 2, standard orders only) are not hooked: as for an order loaded from his save, her world
+  only, her saves redirected and refused, the timer hold applies, his follow save puts her back.
+* **Containment.** `cut_diff` discounts the starts the mirror made (or let through) in her current world
+  (`storylock::MirroredIds`, `storyrules::MirrorDiscount`): a mirrored start in the 30 s after a followed cutscene neither
+  extends the wide lock nor asks a resync (`[story] cut diff: <when>: N order start(s) the order mirror made from the host's
+  not counted (moved 0x.. -> 0x..)`). Unit-tested only (no run had a followed cutscene and a mirrored start together).
+* **Lines** (guest): `[config] story_follow=... story_guest_order_mirror=N` (appended last); `[story] order mirror on
+  (story_guest_order_mirror=N: <text>): <B>; <A>; ...` / `[story] order mirror off (story_guest_order_mirror=0): ...`;
+  `[story] order mirror: byte check FAILED: <site>: its start is off|her own start of his order stays refused`; `[story]
+  order mirror: the host's Order N (main|sub, id I): waits|not mirrored: <why>`; `... in progress (ORD1 #s, T s old): start
+  requested here (her attempt A, episode E / hers H; her pieces of it: P)` / `would start here (log only, ...)`; `[story]
+  order mirror: the host's Order N (id I) started here: attempt 4 after T s`; `... +T.t s|+15 s: its pieces in her world:
+  ...`; `[story] order mirror:   #idx: 0x<NameCode> attr a case c order I state s holder h: deleted (DeleteBaggage)|NOT
+  deleted: <why>|kept (strip_order_cargo is not 1)|kept (the copy's delete is proven for Order 3 only: ...)`; `... +T s: the
+  delete pass waits: <why>` / `her world is clean again: the delete pass runs` / `the delete pass is DROPPED (<why> for 13
+  s): her copy of the order cargo is kept`; `[story] order mirror OFF for this run: the start of Order N (id I)
+  FAULTED`. The host logs none of these. Nothing is drawn: her info log already shows the ORD1 notice `Order undertaken`.
+* **Key.** `story_guest_order_mirror` (the guest of a host-held save; 0 off, 1 log only, 2 start, 3 start and pass-through):
+  default 2 since the runs below, 0 until then; 3 stays opt-in. The launcher writes none; on both testenv allow-lists, and
+  `story_follow_quicksave` became a launcherini test switch for the run.
+* **Run** (story pack point 11, launcherini local-test, `-GuestSeed profile-only`, `ini story_follow_quicksave=0`,
+  `@guest ini story_guest_order_mirror=3`): **`20261208-084511-two-games-order-mirror` PASS** (86 steps, 109 s). The host
+  completed his Order 2 by request and started Order 3 (id 30); her ORD1 took it, `start requested here` 1.1 s after his ORD1
+  listed it (ORD1 #26, 0.1 s old), attempt 1 -> 4 in her world 0.5 s later; +3 s: one new piece of order 30 (`#34:
+  0x770C1626 attr 0 case 6 order 30 state 1 holder 0`, the President's body bag) deleted; +15 s: 0 pieces left, `no
+  duplicate`, her Order 3 still running; her `story 0` lists Order 3 (main, id 30); her lab complete of Order 3 refused by the
+  lock, still in progress and her done crc unchanged 5 s later; then his own save (story_save 1) was offered, she loaded it,
+  `story follow verified ... Order 3 (main, id 30)`, her mirror `not mirrored: already in progress here`, no MISMATCH, no
+  cut resync. 0 game-server write requests, saves unchanged, Steam stats guard on (both), no crash. `20261208-083410` (the
+  same run before the copy's delete was built) failed on its `DUPLICATE`; `20261208-084219` passed the run without the
+  follow-save phase.
+* **Regressions** with the default 2: `20261208-085336-two-games-follow-save` PASS (point 13: his Order 39 `not mirrored: it
+  needs a later episode than hers`; his follow save unchanged), `20261208-085501-two-games-guest-lock` PASS (unchanged).
+* **Not run:** option A (value 3) on a real start of her own graph; a walk-in cut of a mirrored order firing for her or the
+  kind 1 pull linking on it (Order 3 has no start cut at point 11; an order-start cut seed such as ep2-order130 / row 62 is
+  not in the story pack); the cut_diff discount; an order whose start area or episode differs (unit tests); a fail of a
+  mirrored order in her world.
+
+#### Private room together (D1) (GitHub issue #2 extra D1: keys `cut_room_together`, `cut_room_return`)
+
+Goal: when the host's story room row is planned, the guest's game enters her own private room (only when her Sam is free: no
+vehicle, not carried, no fight, cut, terminal or menu), the row plays in both rooms and links, and she goes back where she
+stood. Route W (the RE report): the game's story command WakeupPrivateRoomStateById 0x1433CA730 on her game thread.
+
+* Pure parts: `room_together_rules.hpp` (`EntryDecide`, `PickPoint`, `WatchStart` / `WatchStep` with the 45 s black stall and
+  the 30 s no-progress stall, `ReturnDecide`, `LinkWindowMs` (120 s for a story room row while a room visit is recent),
+  `OwnerHeld`, `RowPendingWhy`), unit-tested in `tests/room_together_rules_tests.cpp`; the bound rows are
+  `storycat::DemoRoomSync`: the reviewed room_parent story rows plus the 13 class G true story cuts (`kRoomStoryRows`); the
+  feature intros 54-57 and every idle beat stay per player (`tests/story_rules_tests.cpp` `TestRoomStoryRows`).
+* Game side: `room_together.cpp` (4 sites + 5 RIP targets, a miss turns only this off; every pointer read with mem::Read;
+  the call under SEH), the link window in `scene_sync.cpp`, the fact mirror's owner hold in `cut_mirror.cpp`, the dev op
+  `dev_room` (dev-tools.md).
+* **R1 failed** (runs `20261208-093321-room-together-wakeup`, `20261208-094509-room-together-wakeup`, hidden-testing.md): from
+  the open world the command starts record 1 of the flow manager, and the game shows PrivateRoom with the HUD gone, but no
+  load, setup or room follows. Its vtable 0x143ED5140 is the room's own 3-state flow (state table 0x144DE87F0: enter, idle,
+  leave); nothing in it loads the room or moves Sam: the lift's area change (DirectIntoPrivateRoom, then the room load)
+  does that before the flow starts, and the story scripts call the command only when Sam is already there. So
+  `cut_room_together` stays 0, R2 was not run and both roles keep round 48's own room each. What is left is Route L (the
+  lift's area change into the room), not built: its entry point and the safe way back still need RE.
+
+#### Flashback movies together (D3) (GitHub issue #2 extra D3: key `cut_movie_follow`)
+
+Goal: a private-room flashback movie the host watches plays in the guest's own private room too, through the game's own path,
+and his skip skips hers.
+
+* **The old hang, explained.** Run `20261128-121454` (story_movie, pruned) called the script export PlayMovie 0x143634F70;
+  that opens the UI movie menu page, which the private room never uses, and no frame came for 53 s. The room's flashbacks
+  are played by its resident network `sqn_common_flashback` (f9c98f94, registered only in the private room, never in the
+  open world), driven by three Global facts of `ldf_privateroom`: the EnumFact `ldfp_common_play_flashback_enum` (06f50e4a,
+  definition 839c02be, 29 entries; 25 are movies: 18 of the X3 standalone movies and the 7 DC movies),
+  `ldfp_common_is_memory_of_cliff` (4311f476) and `ldfn_common_play_flashback` (53ee1807). Setting them is all the mod does;
+  the network then plays the movie through the game's own movie event (game state Movie 0x40000, GameMovie
+  `[0x147BE6318]+0x880`, its +0x10 MovieResource GUID). No movie, movie-player or menu function is called.
+* **Wire**: SCN1 type 21 MOVIE, 52 bytes (`moviefollow` rules: op begin / end, the table index, the cliff flag, the skipped
+  flag, a serial, the host's elapsed ms, the entry and movie GUIDs), CAPS3 `kCap3MovieFollow` (8). The host's game is only
+  read: his GameMovie's MovieResource while his game state has PrivateRoom and Movie; begin is resent every 2 s, end says
+  whether it was skipped (it ended over 2 s before the movie's length; frames are 60 per second).
+* **The guest** (`GuestDecide`, `RoomBlock`): plays it only when her own private room is up and playable (PrivateRoom 0x8 and
+  StayPrivateRoom bit 39; the Cutscene bit counts only without bit 39: the playable room runs in 0x8000000048 after a lift
+  entry, a room cutscene or a flashback), no Movie, in-game cutscene, menu or terminal bit, no private-room movie ended here
+  in the last 45 s (the after-flashback window, below) (TerminalOperation 0/1, PauseMenu 2, BaggageSelect 4,
+  HandcuffDevice 5, RelocateBaggage 21, CallingRadio 27, SystemPause 28: she waits), the flashback network is registered in
+  her world, and the begin is under 20 s late. She resolves the EnumFact by its StreamingRef (the `ldf_privateroom` path, like
+  story_jump's MovieRef), sets the entry, the cliff bool and then the play bool in HER world (each read back), and watches
+  her GameMovie for the same movie GUID. A host skip her copy still shows 1.5 s later is skipped through her own cutscene
+  pause (`scene::LocalSkip`); the existing cutscene relays link the flashback by its root
+  (`sq_csXX_sYYYYY_SequenceNode_Sequence`, kind 3) and relay his PAUSE and SKIP too.
+* Pure parts: `movie_follow_rules.hpp` (the 25-row table, the wire, `HostStep`, `GuestDecide`, `WatchStep`), unit-tested in
+  `tests/movie_follow_rules_tests.cpp` (505 checks). Game side: `movie_follow.cpp` (22 byte checks, a miss turns only this
+  off; every pointer read with mem::Read and re-validated), the SCN1 branch in `scene_sync.cpp`, the dev op `dev_flashback`
+  (dev-tools.md).
+* **Runs** (hidden-testing.md): P1 `20261208-102717-flashback-lab` PASS (two flashbacks, one skipped by the pause); P2
+  `20261208-103230-two-games-flashback-follow` and `20261208-104318-two-games-flashback-follow` PASS (the host's
+  req_sq_cs03_s00400 in her room 0.0 s in, the same movie, linked, his pause and skip relayed; saves unchanged, 0
+  game-server writes); after the review fixes `20261208-112746-two-games-flashback-follow` PASS. **`cut_movie_follow`
+  defaults to 0** (it was 1 after P2; the D1-D4 review put it back, "Review fixes (D1-D4)" below).
+* **Known, and why it is off**: about 18 s after a flashback whose play fact was set while Sam is awake the room's graph lifts
+  him out (cut-in sqCs50S00911, Loading, an area change). The vanilla room keeps an idle Sam 44 s+ (run `20261204-103147`)
+  and vanilla sets the fact only in its rest flow, so for the guest this is a MOD-CAUSED room exit: her follow always sets
+  it while she is awake (runs 104318 and 112746: she left her room 17.9 s after her followed flashback ended). A second
+  flashback set in that after-flashback flow crashed BOTH games at its end (run `20261208-111900`, ds.exe+0x282D327 on a
+  worker thread, the host's lab path and her follow alike), so neither the follow nor `dev_flashback` sets one for 45 s
+  after a room movie ended (`kAfterFlashbackMs`). What the rest flow sets after its flashback is not RE'd, and no run saw
+  the host's real rest flashback (only the lab op). The guest must also already be in her own private room: D1 (Route L) is
+  what would bring her there from the field; until then the host's flashback while she is out is dropped once 20 s late.
+
+#### Review fixes (D1-D4) (GitHub issue #2 extras, after the D1-D4 review)
+
+A review of the four extras found twelve points; ten were real and are fixed, every fix in the guest's world or read only on
+the host (his world is still never written).
+
+* **D2, the copy's delete re-checks her world** (`storyrules::MirrorDeleteDecide`, `story_lock.cpp` `MirrorWatchTick`): the
+  +3 s / +8 s passes ran on the start request's checks alone, and her world serial moves only at the END of a load, so a
+  delete could land in a load of his follow save or under an open terminal over the order's shelf. Each pass now needs the
+  same world, her world ready, no save of his on its way or loading, the story clean gate and no load, terminal, menu,
+  cutscene or Game Over bit right then; it waits, and is dropped at +13 s (her copy kept, `DUPLICATE` at +15 s).
+* **D2, the delete only for a proven order** (`kMirrorDeleteOrders`, `MirrorDeleteProven`): only Order 3's body bag was ever
+  deleted in a run; for any other main order a cargo loss could fail her copy of the order, so its copy is kept and logged.
+* **D2, a partly read piece list is not whole** (`cargorules::ChunkedCount` in `cargostrip::OrderPieces`): one unread chunk
+  of her baggage array at the start request could hide a piece she already had, which a later read would delete as new.
+* **D3, the playable room is no cutscene** (`moviefollow::RoomBlock`): the raw Cutscene bit made her wait in the room's
+  usual state 0x8000000048 until 20 s late; now Cutscene counts only without StayPrivateRoom (roomoutfit's rule), an in-game
+  cutscene always. Run `20261208-111900`: she played the host's second flashback 0.0 s in at 0x8000000048.
+* **D3, the fact sets re-read the whole gate** (`Sets`): the EnumFact may load up to 3 s after the go; the sets now re-check
+  `RoomBlock`, her world ready and no host save coming, as `GuestDecide` did.
+* **D3, the host runs the byte checks** (`HostTick`): once his private room is up, before any GameMovie or session read; a
+  miss turns his side off (no MOVIE; `Takes` false).
+* **D3, a new link session forgets the host's flashback** (`Rx`, `RxNewLink`, `moviefollow::OnNewLink` from scene_sync's
+  `NewGeneration`): his serials restart at 1 with his game, so the handled serial is cleared.
+* **D3, the after-flashback window** (`kAfterFlashbackMs`, 45 s): found by the review's own run `20261208-111900`, where a
+  second lab flashback set 2.5 s after the first ended crashed both games at its end; neither the follow nor
+  `dev_flashback` sets one for 45 s after a room movie ended here.
+* **D3 off by default** (`cut_movie_follow=0`): its follow causes a room exit the player did not choose (the lift-out, above)
+  and the host's real rest flashback was never run; the key stays for testing.
+* **D4, rows 189-194's hold has its own key** (`cut_arm_beats`, default 0): it had been switched on by `cut_pull_beats=1`
+  with no run of it. And the docs now say that `cut_pull_beats=0` does not stop the CUTASK pulls of rows 40-49.
+* **Not changed**: none of the twelve was wrong; the D4 CUTASK fallback keeps its v1.0.3 behaviour by design (documented
+  instead of changed).
+* **Runs** (hidden-testing.md "GitHub issue #2 D1-D4 review fixes"): `20261208-112746-two-games-flashback-follow` and
+  `20261208-112935-two-games-order-mirror` PASS, and the final regressions `-113129-two-games-cutscene-follow-kind1`,
+  `-113248-two-games-cutscene-pull-guest-first`, `-113419-two-games-story-follow`, `-113553-two-games-cutscene-mirror` and
+  `-113749-two-games-cutscene-force-follow` PASS; all with saves unchanged and 0 game-server writes.
 
 ### After a followed cutscene (round 39, M5 G47)
 

@@ -11,10 +11,12 @@
 #include "bt_rules.hpp"
 #include "bt_catlink_rules.hpp"
 #include "config_values.hpp"
+#include "cut_mirror_rules.hpp"
 #include "give_rules.hpp"
 #include "loc_rules.hpp"
 #include "log.hpp"
 #include "room_outfit_rules.hpp"
+#include "room_together_rules.hpp"
 #include "sandbox.hpp"
 #include "scene_rules.hpp"
 #include "story_rules.hpp"
@@ -312,6 +314,12 @@ Config LoadConfig(const std::wstring& dir) {
             else c.story_guest_lock = b;
             continue;
         }
+        if (k == "story_guest_order_mirror") {  // GitHub issue #2 extra D2: the host's main order start mirrored in her world
+            const int m = storyrules::ParseOrderMirror(v.c_str());
+            if (m < 0) Log("[config] story_guest_order_mirror=%s is not 0..3: %d", v.c_str(), c.story_guest_order_mirror);
+            else c.story_guest_order_mirror = m;
+            continue;
+        }
         if (k == "story_warn") {
             c.story_warn = ParseBool(v);
             continue;
@@ -374,6 +382,125 @@ Config LoadConfig(const std::wstring& dir) {
             c.cut_follow_stream_s = std::atoi(v.c_str());
             if (c.cut_follow_stream_s < 3) c.cut_follow_stream_s = 3;
             if (c.cut_follow_stream_s > 60) c.cut_follow_stream_s = 60;
+            continue;
+        }
+        if (k == "cut_rows") {  // GitHub issue #2 stage 2: storycat::DemoInRows
+            c.cut_rows = std::atoi(v.c_str());
+            if (c.cut_rows < 0) c.cut_rows = 0;
+            if (c.cut_rows > 4) c.cut_rows = 4;  // 4: issue #2 r5 stage 0 i, storycat::kRowsReviewed
+            continue;
+        }
+        if (k == "cut_pull_kind1") {  // GitHub issue #2 stage 3: the kind 1 pull by runtime root (cut_follow.cpp)
+            c.cut_pull_kind1 = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_pull_root_ms") {
+            c.cut_pull_root_ms = std::atoi(v.c_str());
+            if (c.cut_pull_root_ms < 500) c.cut_pull_root_ms = 500;
+            if (c.cut_pull_root_ms > 10000) c.cut_pull_root_ms = 10000;
+            continue;
+        }
+        if (k == "cut_active_gate") {  // GitHub issue #2 r5 stage 2: CutFollowNext / CutPullGate's Scene activation predicate
+            c.cut_active_gate = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_follow_back") {  // GitHub issue #2 r5 stage 2: the put-back after a held follow's own teleport
+            c.cut_follow_back = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_resync") {  // GitHub issue #2 r5 stage 3: RESYNC after a diverged followed cutscene (cut_follow.cpp, coop_session.cpp)
+            c.cut_resync = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_resync_lock_s") {  // the resync window's cap (cut_diff.cpp): never less than the host's follow save wait
+            const int s = std::atoi(v.c_str());
+            c.cut_resync_lock_s = storyrules::ClampResyncLockS(s);
+            if (s != c.cut_resync_lock_s) Log("[config] cut_resync_lock_s=%s is not %d..%d: %d", v.c_str(), storyrules::kResyncLockMinS, storyrules::kResyncLockMaxS, c.cut_resync_lock_s);
+            continue;
+        }
+        if (k == "cut_resync_stuck_s") {  // the stuck-copy escape (cut_follow.cpp; 0 log only)
+            c.cut_resync_stuck_s = std::atoi(v.c_str());
+            if (c.cut_resync_stuck_s < 0) c.cut_resync_stuck_s = 0;
+            if (c.cut_resync_stuck_s > scenerules::kCutStuckMaxS) c.cut_resync_stuck_s = scenerules::kCutStuckMaxS;
+            continue;
+        }
+        if (k == "cut_resync_all") {  // test only (hidden runs): every followed cutscene asks for a resync
+            c.cut_resync_all = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_mirror") {  // GitHub issue #2 r5 stage 4: the fact mirror (cut_mirror.cpp): 0 off, 1 log only, 2 apply
+            const int m = std::atoi(v.c_str());
+            c.cut_mirror = m < 0 ? 0 : m > 2 ? 2 : m;
+            if (m != c.cut_mirror) Log("[config] cut_mirror=%s is not 0..2: %d", v.c_str(), c.cut_mirror);
+            continue;
+        }
+        if (k == "cut_mirror_hz") {  // the host's fact poll and the guest's apply rate
+            const int h = std::atoi(v.c_str());
+            c.cut_mirror_hz = h < st::cutmirror::kMirrorHzMin ? st::cutmirror::kMirrorHzMin : h > st::cutmirror::kMirrorHzMax ? st::cutmirror::kMirrorHzMax : h;
+            if (h != c.cut_mirror_hz) Log("[config] cut_mirror_hz=%s is not %d..%d: %d", v.c_str(), st::cutmirror::kMirrorHzMin, st::cutmirror::kMirrorHzMax, c.cut_mirror_hz);
+            continue;
+        }
+        if (k == "cut_mirror_flags") {  // the mirror's F class (an earlier demo's flags)
+            c.cut_mirror_flags = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_mirror_int") {  // the mirror's G class (ldf_story_progression_int)
+            c.cut_mirror_int = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_mirror_success") {  // critic C15: success facts while their mission may be in progress here
+            c.cut_mirror_success = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_force") {  // GitHub issue #2 r5 stage 5: route R2, the Scene condition-cache override in the guest's follow
+            c.cut_force = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_follow_area_s") {  // GitHub issue #2 r5 stage 6: the area-arrival window (0 = as before)
+            const int a = std::atoi(v.c_str());
+            c.cut_follow_area_s = st::scenerules::ClampCutAreaS(a);
+            if (a != c.cut_follow_area_s) Log("[config] cut_follow_area_s=%s is not %d..%d: %d", v.c_str(), st::scenerules::kCutAreaMinS, st::scenerules::kCutAreaMaxS, c.cut_follow_area_s);
+            continue;
+        }
+        if (k == "cut_follow_area_early") {  // review fix (r5 finding 7): the early section follow, its own key (default 0)
+            c.cut_follow_area_early = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_arm_script") {  // GitHub issue #2 r5 stage 7: her script-set rows' sets held too (short hold)
+            c.cut_arm_script = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_room_together") {  // GitHub issue #2 extra D1: her own private room with the host's
+            const int m = st::roomtogether::ClampMode(std::atoi(v.c_str()));
+            if (m < 0) Log("[config] cut_room_together=%s is not 0..1: %d", v.c_str(), c.cut_room_together);
+            else c.cut_room_together = m;
+            continue;
+        }
+        if (k == "cut_room_return") {  // GitHub issue #2 extra D1: her Sam back after her room
+            c.cut_room_return = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_movie_follow") {  // GitHub issue #2 extra D3: the host's private-room flashbacks in her own room
+            c.cut_movie_follow = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_pull_beats") {  // GitHub issue #2 extra D4: the cs5x-cs7x beats pulled both ways
+            c.cut_pull_beats = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_arm_beats") {  // GitHub issue #2 extra D4 review fix: rows 189-194 armed for guest-first (own key, default 0)
+            c.cut_arm_beats = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_relay_script_s") {  // GitHub issue #2 r5 stage 7: that hold's length
+            const int s = std::atoi(v.c_str());
+            c.cut_relay_script_s = st::scenerules::ClampRelayScriptS(s);
+            if (s != c.cut_relay_script_s)
+                Log("[config] cut_relay_script_s=%s is not %d..%d: %d", v.c_str(), st::scenerules::kRelayScriptMinS, st::scenerules::kRelayScriptMaxS, c.cut_relay_script_s);
+            continue;
+        }
+        if (k == "cut_skip_relay_test") {  // test only (hidden runs): the host's skip does not reach the guest
+            c.cut_skip_relay_test = ParseBool(v);
             continue;
         }
         if (k == "newgame_together") {  // GitHub issue #3: newgame_together.cpp
@@ -1177,16 +1304,26 @@ Config LoadConfig(const std::wstring& dir) {
         c.cutscene_pause_sync ? 1 : 0, scenerules::GuestSkipName(c.cutscene_guest_skip));
     Log("[config] cutscene_hold_max_s=%d", c.cutscene_hold_max_s);
     // (story_follow_quicksave last: the older scenarios match the line's start)
-    Log("[config] story_follow=%d story_follow_wait_s=%d story_guest_lock=%d story_warn=%d story_follow_quicksave=%d story_progress_gap_s=%d",
+    Log("[config] story_follow=%d story_follow_wait_s=%d story_guest_lock=%d story_warn=%d story_follow_quicksave=%d story_progress_gap_s=%d "
+        "story_guest_order_mirror=%d",
         c.story_follow ? 1 : 0, c.story_follow_wait_s, c.story_guest_lock, c.story_warn ? 1 : 0, c.story_follow_quicksave ? 1 : 0,
-        c.story_progress_gap_s);
+        c.story_progress_gap_s, c.story_guest_order_mirror);
     Log("[config] road_follow=%d road_contrib=%d", c.road_follow ? 1 : 0, c.road_contrib ? 1 : 0);
     Log("[config] section_follow=%d section_hold=%d section_follow_area=%d", c.section_follow ? 1 : 0, c.section_hold ? 1 : 0,
         c.section_follow_area ? 1 : 0);
     Log("[config] cut_follow=%d", c.cut_follow ? 1 : 0);
     Log("[config] cut_relay=%d cut_relay_wait_s=%d", c.cut_relay ? 1 : 0, c.cut_relay_wait_s);
-    Log("[config] cut_pull=%d cut_pull_max_m=%.0f cut_pull_fire_s=%d cut_pull_lead_m=%.2f cut_follow_stream_s=%d", c.cut_pull ? 1 : 0, c.cut_pull_max_m,
-        c.cut_pull_fire_s, c.cut_pull_lead_m, c.cut_follow_stream_s);
+    // (issue #2 r5: its later keys are appended at the end: the scenarios match the line's start)
+    Log("[config] cut_pull=%d cut_pull_max_m=%.0f cut_pull_fire_s=%d cut_pull_lead_m=%.2f cut_follow_stream_s=%d cut_rows=%d cut_pull_kind1=%d cut_pull_root_ms=%d "
+        "cut_active_gate=%d cut_follow_back=%d cut_resync=%d cut_resync_lock_s=%d cut_resync_stuck_s=%d cut_resync_all=%d cut_skip_relay_test=%d "
+        "cut_mirror=%d cut_mirror_hz=%d cut_mirror_flags=%d cut_mirror_int=%d cut_mirror_success=%d cut_force=%d cut_follow_area_s=%d cut_arm_script=%d "
+        "cut_relay_script_s=%d cut_follow_area_early=%d cut_pull_beats=%d cut_room_together=%d cut_room_return=%d cut_movie_follow=%d cut_arm_beats=%d",
+        c.cut_pull ? 1 : 0, c.cut_pull_max_m, c.cut_pull_fire_s, c.cut_pull_lead_m, c.cut_follow_stream_s, c.cut_rows, c.cut_pull_kind1 ? 1 : 0,
+        c.cut_pull_root_ms, c.cut_active_gate ? 1 : 0, c.cut_follow_back ? 1 : 0, c.cut_resync ? 1 : 0, c.cut_resync_lock_s, c.cut_resync_stuck_s,
+        c.cut_resync_all ? 1 : 0, c.cut_skip_relay_test ? 1 : 0, c.cut_mirror, c.cut_mirror_hz, c.cut_mirror_flags ? 1 : 0, c.cut_mirror_int ? 1 : 0,
+        c.cut_mirror_success ? 1 : 0, c.cut_force ? 1 : 0, c.cut_follow_area_s, c.cut_arm_script ? 1 : 0, c.cut_relay_script_s,
+        c.cut_follow_area_early ? 1 : 0, c.cut_pull_beats ? 1 : 0, c.cut_room_together, c.cut_room_return ? 1 : 0,
+        c.cut_movie_follow ? 1 : 0, c.cut_arm_beats ? 1 : 0);
     Log("[config] newgame_together=%d newgame_together_wait_s=%d newgame_together_adopt=%d newgame_together_auto=%d", c.newgame_together ? 1 : 0,
         c.newgame_together_wait_s, c.newgame_together_adopt ? 1 : 0, c.newgame_together_auto ? 1 : 0);
     Log("[config] cut_diff=%d cut_diff_lock_s=%d", c.cut_diff ? 1 : 0, c.cut_diff_lock_s);

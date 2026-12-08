@@ -362,8 +362,19 @@ struct StoryHost {
     std::vector<std::uint32_t> road_new;
     bool road_unread_told = false;
     std::uint32_t postgame_seen = 0;  // round 47 (M13 G112): g_postgame_req as taken
+    // GitHub issue #2 r5 stage 3: the guest's RESYNC (g_resync_req as taken), armed at the end of the host's own cutscene
+    std::uint32_t resync_seen = 0;
+    bool resync_pending = false, resync_told_wait = false;
+    std::uint32_t resync_cut = 0;
+    int resync_reason = 0;
+    double resync_rx_ms = 0, resync_quiet_since = 0;
 };
 StoryHost g_sh;
+// GitHub issue #2 r5 stage 3: the guest's RESYNC asks (HostCutResync, game thread; a counter so none is lost) and the newest one's
+// host cut and reason
+std::atomic<std::uint32_t> g_resync_req{0};
+std::atomic<std::uint32_t> g_resync_cut{0};
+std::atomic<int> g_resync_reason{0};
 // Round 47 (M13 G112): section_content's post-game returns (HostPostGameReturn, game thread; a counter so none is lost) and the
 // seconds since the staff roll's end of the newest.
 std::atomic<std::uint32_t> g_postgame_req{0};
@@ -2582,6 +2593,73 @@ void HostRoadEdge(StoryHost& h, double now, rules::StoryEvent e, bool connected)
     }
 }
 
+// GitHub issue #2 r5 stage 3 (docs/coop-session.md "Containment and resync"): the guest's RESYNC after a followed cutscene her
+// copy may have diverged in. Armed whatever the story at the end of your own cutscene (kCutResyncQuietMs after it: a RESYNC that
+// came while your chain runs waits for its last link), with the follow save (story_follow_quicksave=1, a partner linked): your
+// game's own autosave is then offered to her at once and replaces her world. Game thread.
+void HostResyncTick(StoryHost& h, double now, bool connected) {
+    namespace SR = st::scenerules;
+    if (const std::uint32_t rq = g_resync_req.load(); rq != h.resync_seen) {
+        h.resync_seen = rq;
+        const std::uint32_t cut = g_resync_cut.load();
+        const int why = g_resync_reason.load();
+        const char* name = SR::ResyncReasonName(static_cast<SR::ResyncReason>(why));
+        if (!g_cfg.story_follow_quicksave) {
+            Log("[coop] host: story follow: cut resync asked by the guest (her copy of your cut #%u: %s): not honoured: story_follow_quicksave=0 (her "
+                "world follows at your next own save)",
+                cut, name);
+        } else if (h.fs_off) {
+            Log("[coop] host: story follow: cut resync asked by the guest (her copy of your cut #%u: %s): not honoured: the follow save is off this run",
+                cut, name);
+        } else {
+            if (h.resync_pending) Log("[coop] host: story follow: cut resync: the guest asks again (cut #%u): coalesced with the one waiting (cut #%u)", cut, h.resync_cut);
+            else Log("[coop] host: story follow: cut resync asked by the guest (her copy of your cut #%u: %s): armed at the end of your cutscene", cut, name);
+            h.resync_pending = true;
+            h.resync_cut = cut;
+            h.resync_reason = why;
+            h.resync_rx_ms = now;
+            h.resync_quiet_since = 0;
+            h.resync_told_wait = false;
+        }
+    }
+    if (!h.resync_pending) return;
+    if (now - h.resync_rx_ms > rules::kFollowSaveMaxMs) {
+        h.resync_pending = false;
+        Log("[coop] host: story follow: cut resync (cut #%u): your cutscene did not end within %.0f s of her ask: given up (your next own save carries it)",
+            h.resync_cut, rules::kFollowSaveMaxMs / 1000.0);
+        return;
+    }
+    const scene::CutSync cs = scene::GetCutSync();
+    if (cs.kind != 0) {
+        h.resync_quiet_since = 0;
+        if (!h.resync_told_wait) {
+            h.resync_told_wait = true;
+            Log("[coop] host: story follow: cut resync (cut #%u): waits for the end of your cutscene (cut #%u)", h.resync_cut, cs.cut_no);
+        }
+        return;
+    }
+    if (h.resync_quiet_since <= 0) h.resync_quiet_since = now;
+    if (now - h.resync_quiet_since < rules::kCutResyncQuietMs) return;
+    sr::Summary s;
+    if (!story::ReadNow(&s) || !s.valid) return;   // the next tick again (the 300 s cap ends it)
+    h.resync_pending = false;
+    const StoryKeys k = KeysOf(s);
+    rules::StorySectionArm(h.trig, now, k.full, rules::SectionArm::cut_resync, k.major);
+    h.rearms = 0;
+    const char* fsw = nullptr;
+    if (!connected) fsw = "no partner linked: no save is asked for";
+    if (!fsw) {
+        const bool running = h.fs.pending;
+        rules::FollowSaveEdge(h.fs, now);
+        if (!running) h.fs_told[0] = 0;
+        fsw = running ? "the follow save already waiting takes it (coalesced)"
+                      : "follow save: the game is asked for its own autosave at your next safe point (story_follow_quicksave=1)";
+    }
+    Log("[coop] host: story follow: cut resync: armed (the guest's copy of your cut #%u: %s; %.1f s after her ask): your game's next save is offered "
+        "to her at once (none is forced); %s",
+        h.resync_cut, SR::ResyncReasonName(static_cast<SR::ResyncReason>(h.resync_reason)), (now - h.resync_rx_ms) / 1000.0, fsw);
+}
+
 void FollowSaveNote(StoryHost& h, const char* text) {
     if (std::strcmp(text, h.fs_told) == 0) return;
     std::snprintf(h.fs_told, sizeof(h.fs_told), "%s", text);
@@ -2747,6 +2825,8 @@ void HostStoryTick(double now) {
         h.road_new.clear();
         h.road_unread_told = false;
         h.low_told = false;
+        if (h.resync_pending) Log("[coop] host: story follow: cut resync: a new world (#%u): dropped (the partner gets that world anyway)", world);
+        h.resync_pending = false;   // GitHub issue #2 r5 stage 3
     }
     if (phase != stx::HostPhase::world) return;   // the state stays (a cutscene's player swap is no new world)
     // Round 38 (G34): back in the world after your Retry (its checkpoint has no file: the partner got your newest autosave): the
@@ -2829,6 +2909,7 @@ void HostStoryTick(double now) {
                 after, s.episode, s.completed_count, fsw);
         }
     }
+    HostResyncTick(h, now, connected);   // GitHub issue #2 r5 stage 3
     if (rearm) {
         sr::Summary s;
         if (h.rearms < 2 && story::ReadNow(&s) && s.valid) {
@@ -3581,6 +3662,8 @@ const char* HostSaveIncoming() noexcept {
     return nullptr;
 }
 
+const char* StoryCleanBlock() noexcept { return ReadStoryGs().block; }
+
 void RefreshView() noexcept {
     g_ts.next_view_ms = 0;
     g_pn.next_ms = 0;
@@ -3992,6 +4075,12 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
 void HostPostGameReturn(double after_s) noexcept {
     g_postgame_after.store(after_s);
     g_postgame_req.fetch_add(1);
+}
+
+void HostCutResync(std::uint32_t cut_no, int reason) noexcept {
+    g_resync_cut.store(cut_no);
+    g_resync_reason.store(reason);
+    g_resync_req.fetch_add(1);
 }
 
 bool StoryFollowCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept {

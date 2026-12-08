@@ -391,6 +391,22 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "newgame_together_auto",  // GitHub issue #5
                                            "partner_sam_variant", "fragile_start_colour",  // GitHub issue #6
                                            "cut_pull", "cut_pull_fire_s", "cut_pull_lead_m", "cut_pull_max_m", "cut_follow_stream_s",  // GitHub issue #2: the pull
+                                           "cut_rows",  // GitHub issue #2 stage 2: the demo rows the cut follow binds
+                                           "cut_pull_kind1", "cut_pull_root_ms",  // GitHub issue #2 stage 3: the kind 1 pull by runtime root
+                                           "cut_active_gate", "cut_follow_back",  // GitHub issue #2 r5 stage 2: the activation gate, the put-back
+                                           "cut_resync", "cut_resync_lock_s", "cut_resync_stuck_s", "cut_resync_all", "cut_skip_relay_test",  // GitHub issue #2 r5 stage 3
+                                           "cut_mirror", "cut_mirror_hz", "cut_mirror_flags", "cut_mirror_int", "cut_mirror_success",  // GitHub issue #2 r5 stage 4
+                                           "cut_force",  // GitHub issue #2 r5 stage 5: route R2 (the Scene override)
+                                           "cut_follow_area_s",  // GitHub issue #2 r5 stage 6: the area-arrival window
+                                           "cut_follow_area_early",  // review fix (r5 finding 7): the early section follow
+                                           "cut_arm_script", "cut_relay_script_s",  // GitHub issue #2 r5 stage 7: script-set rows, guest first
+                                           "cut_pull_beats",  // GitHub issue #2 extra D4: the cs5x-cs7x beats pulled both ways
+                                           "cut_arm_beats",  // issue #2 extra D4 review fix: rows 189-194 armed (own key)
+                                           "cut_room_together", "cut_room_return",  // GitHub issue #2 extra D1: her own private room with the host's
+                                           "story_guest_order_mirror",  // GitHub issue #2 extra D2: the host's main order start mirrored
+                                           "cut_movie_follow",  // GitHub issue #2 extra D3: the host's private-room flashbacks in her own room
+                                           "story_follow_quicksave",  // issue #2 extra D2's run: the host's follow save off (her world stays hers)
+                                           "cut_relay",  // issue #2 extra D4's run: her relay off (her set unheld: the kind 1 pull)
                                            // the character choice: the Local test's pickers live in the launcher's settings (test_save.host_character /
                                            // guest_character), which a hidden run only reads, so a scenario names the picks here (either game; the
                                            // launcher writes self_character=1 for any pick that is not Sam)
@@ -431,6 +447,20 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "cutscene_pause_sync", "cutscene_guest_skip",
                                            "story_follow", "story_follow_wait_s", "story_follow_quicksave", "story_guest_lock", "story_warn", "section_follow", "section_hold", "section_follow_area", "cut_follow", "cut_relay", "cut_relay_wait_s", "cut_diff", "cut_diff_lock_s",
                                            "cut_pull", "cut_pull_fire_s", "cut_pull_lead_m", "cut_pull_max_m", "cut_follow_stream_s",  // GitHub issue #2: the pull
+                                           "cut_rows",  // GitHub issue #2 stage 2: the demo rows the cut follow binds
+                                           "cut_pull_kind1", "cut_pull_root_ms",  // GitHub issue #2 stage 3: the kind 1 pull by runtime root
+                                           "cut_active_gate", "cut_follow_back",  // GitHub issue #2 r5 stage 2: the activation gate, the put-back
+                                           "cut_resync", "cut_resync_lock_s", "cut_resync_stuck_s", "cut_resync_all", "cut_skip_relay_test",  // GitHub issue #2 r5 stage 3
+                                           "cut_mirror", "cut_mirror_hz", "cut_mirror_flags", "cut_mirror_int", "cut_mirror_success",  // GitHub issue #2 r5 stage 4
+                                           "cut_force",  // GitHub issue #2 r5 stage 5: route R2 (the Scene override)
+                                           "cut_follow_area_s",  // GitHub issue #2 r5 stage 6: the area-arrival window
+                                           "cut_follow_area_early",  // review fix (r5 finding 7): the early section follow
+                                           "cut_arm_script", "cut_relay_script_s",  // GitHub issue #2 r5 stage 7: script-set rows, guest first
+                                           "cut_pull_beats",  // GitHub issue #2 extra D4: the cs5x-cs7x beats pulled both ways
+                                           "cut_arm_beats",  // issue #2 extra D4 review fix: rows 189-194 armed (own key)
+                                           "cut_room_together", "cut_room_return",  // GitHub issue #2 extra D1: her own private room with the host's
+                                           "story_guest_order_mirror",  // GitHub issue #2 extra D2: the host's main order start mirrored
+                                           "cut_movie_follow",  // GitHub issue #2 extra D3: the host's private-room flashbacks in her own room
                                            "enemy_partner_melee", "enemy_melee_face", "odradek_gear", "odradek_pose", "odradek_scan_sync",
                                            "bt_sync", "bt_trouble", "bt_markers", "bt_kill",
                                            "bt_weather", "bt_rain", "bt_tar", "bt_gazer_mirror", "bt_void", "bt_void_flash_m",

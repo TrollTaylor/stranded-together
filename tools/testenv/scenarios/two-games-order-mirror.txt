@@ -1,0 +1,117 @@
+# GitHub issue #2 extra D2 (docs/coop-session.md "The host's order start mirrored (D2)"; story_guest_order_mirror): the host's
+# main order START reaches her world within seconds, before (and without) his follow save. Story point 11 (Order 2 "Morphine
+# Delivery" main id 20 in progress, episode 1). Point 13's Order 39 cannot be the test order: it needs episode 4 (her world is
+# in episode 2 there, and the mirror never sets an episode; the host's story_order 1 39 sets his). The host (sandbox) completes
+# his Order 2 by request (story_order 2 2: story_order 1 refuses a second running main order) and starts Order 3 (id 30;
+# no order point, episode 1; its start makes the President's body bag in the world, see below). His ORD1 lists Order 3 (main, id 30)
+# and Order 2 in his done list. Her game (story_guest_order_mirror=3 by the scenario's ini line) starts it in HER world through
+# the game's own order start (the lock's trampoline): "start requested here", then "started here: attempt 4" (her own
+# info read). The start makes the order's cargo in both worlds (run 20261208-083410: one new piece of order 30 in hers at +3 s:
+# DUPLICATE): her copy goes through the game's own DeleteBaggage (strip_order_cargo=1, the launcher's: "order cargo is the
+# host's", G50) and at +15 s no new piece of order 30 is left and her Order 3 still runs; her 'story 0' lists Order 3 (main, id
+# 30) in progress. Her copy of Order 2 stays in progress (its success is refused, his follow save brings his done list).
+# Then her lab complete of Order 3 (story_order 2 3: the success call a terminal delivery makes) is refused by the guest lock,
+# and 5 s later Order 3 is still in progress here: success stays the host's. The host's automatic follow save is off for this
+# run (story_follow_quicksave=0) so her world is not reloaded meanwhile: what is read is what her own game did. Last, his own
+# save (story_save 1) is offered by his armed story follow: she loads it, verifies Order 3 in progress, her mirror says
+# "already in progress here" (no second start), no MISMATCH, no cut resync. Nothing is sent to the host,
+# his world and the game server are untouched (the supervisor: real saves unchanged, 0 game-server writes). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-order-mirror -SeedSaves story-pack -GuestSeed profile-only -NoBuild -Id d2-order-mirror
+# covers: story-follow orders host-save
+role host
+graphics low
+timeout 480
+launcherini local-test
+ini story_follow_quicksave=0
+@guest ini story_guest_order_mirror=3
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 10 \[config\] story_follow=1 story_follow_wait_s=[0-9]+ story_guest_lock=[0-9] story_warn=[01] story_follow_quicksave=0
+@guest waitlog 30 \[config\] story_follow=1 story_follow_wait_s=[0-9]+ story_guest_lock=3 .*story_guest_order_mirror=3
+@guest waitlog 30 \[story\] guest lock on \(story_guest_lock=3: main and sub orders\)
+@guest waitlog 5 \[story\] order mirror on \(story_guest_order_mirror=3: .*\): her game starts the host's main order in progress \(his ORD1\) in her world; her own non-terminal start of it passes the lock
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 10 \[orders\] host: .*Order 2 \(main, id 20\)
+waitlog 10 \[orders\] host: the guest takes ORD1
+wait 3000
+screenshot 01-host-point11
+@guest screenshot 01-guest-point11
+@guest action story 0
+@guest waitnew 10 \[story\] .*Episode [0-9]+ .*in progress: .*Order 2 \(main, id 20\)
+@guest action story_order 0 3
+@guest waitnew 10 \[story\] order 3: id 30 main 
+# ---- the host: Order 2 completed by request, then Order 3 started (sandbox, his redirected saves)
+action story_order 0 2
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+until 90 5000 \[story\] order 2: id 20 .*attempt 0x2C=4 .*; start gate free => action story_order 0 2
+log HOST: ORDER 2 COMPLETE (lab), THEN ORDER 3 START
+action story_order 2 2
+waitlog 20 \[story\] order 2 completed by request after
+until 60 5000 \[story\] order 3: id 30 .*; start gate free => action story_order 0 3
+action story_order 1 3
+waitlog 10 \[story\] order 3 start requested
+waitlog 40 \[story\] order 3 started: attempt 4 after
+log HOST: ORDER 3 STARTED (her mirror now)
+waitlog 10 \[orders\] host's own: .*Order 3 \(main, id 30\)
+@guest waitlog 10 \[orders\] host: .*Order 3 \(main, id 30\)
+@guest waitlog 20 \[story\] order mirror: the host's Order 3 \(main, id 30\) in progress \(ORD1 #[0-9]+, [0-9.]+ s old\): start requested here
+@guest waitlog 30 \[story\] order mirror: the host's Order 3 \(id 30\) started here: attempt 4 after [0-9.]+ s
+log GUEST: ORDER 3 STARTED IN HER WORLD
+@guest waitlog 10 \[story\] order mirror: Order 3 \(id 30\) \+[3-9]\.[0-9] s: its pieces in her world: [0-9]+ \(held by her Sam 0\), [0-9]+ at the start request
+?@guest waitlog 3 \[story\] order mirror:   #[0-9]+: 0x[0-9A-F]{8} attr [0-9]+ case [0-9]+ order 30 state [0-9]+ holder [0-9]+: deleted \(DeleteBaggage\)$
+@guest action story 0
+@guest waitnew 10 \[story\] .*in progress: .*Order 3 \(main, id 30\)
+@guest action story_order 0 2
+@guest waitnew 10 \[story\] order 2: id 20 main .*attempt 0x2C=4
+wait 2000
+screenshot 02-host-order3
+@guest screenshot 02-guest-order3
+@guest waitlog 20 \[story\] order mirror: Order 3 \(id 30\) \+15 s: its pieces in her world: [0-9]+ \(held by her Sam 0\), [0-9]+ at the start request: no duplicate
+@guest waitlog 5 \[story\] order mirror: Order 3 \(id 30\) \+15 s: her copy attempt 4 \(still running\)$
+# ---- her delivery of Order 3 (the lab stand-in: the success call 0x1433B82D0) is still refused: success stays the host's
+@guest action story_order 0 3
+@guest waitnew 10 \[story\] order 3: id 30 main .*attempt 0x2C=4
+log GUEST: MAIN ORDER 3 COMPLETE (lab stand-in): REFUSED
+@guest until 60 5000 \[story\] order 3 complete: refused by the guest lock \(id 30, attempt 4\) => action story_order 2 3
+@guest waitlog 5 \[story\] guest lock: the game's completion of main Order 3 \(id 30\) refused: it counts on the host's game \(story_guest_lock=3\)
+@guest waitlog 15 \[story\] guest lock: 5 s after the refusal of Order 3 \(id 30\): still in progress here, done crc 0x[0-9A-F]{8} unchanged
+@guest action story 0
+@guest waitnew 10 \[story\] .*in progress: .*Order 3 \(main, id 30\)
+# ---- then his own save (sandbox story_save 1): his story follow (armed by his order changes) offers it, she loads it and
+# verifies with Order 3 in progress: the mirror's start and his follow save agree; her mirror then has nothing to do
+log HOST: HIS OWN SAVE: THE GUEST FOLLOWS IT (AFTER THE MIRROR)
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #[0-9]+, world #1
+@guest waitlog 120 \[coop\] guest: story follow verified \(episode .*orders in progress here: .*Order 3 \(main, id 30\)
+@guest waitlog 30 \[coop\] guest: story follow: teleport to the host
+@guest waitlog 30 \[story\] order mirror: the host's Order 3 \(main, id 30\): not mirrored: already in progress here
+@guest waitplayer 60
+wait 3000
+screenshot 03-host-after-follow
+@guest screenshot 03-guest-after-follow
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[coop\] guest: story follow not verified
+@guest nolog \[scene\] cut resync: asked
+@guest nolog \[story\] order mirror OFF
+@guest nolog \[story\] order mirror: byte check FAILED
+@guest nolog \[story\] order mirror: .*DUPLICATE
+@guest nolog \[story\] order mirror: .*NOT deleted
+@guest nolog \[story\] order mirror: .*the delete pass is DROPPED
+@guest nolog \[story\] order mirror: .*kept \(the copy's delete is proven for Order 3 only
+@guest nolog \[story\] order mirror: .*BROKE
+@guest nolog \[story\] order mirror: .*Game Over
+@guest nolog \[story\] order mirror: .*stalled
+@guest nolog \[story\] order mirror: .*the game refused the start
+@guest nolog \[story\] cut diff: her game moved
+@guest nolog \[story\] guest lock: .*CHANGED
+nolog \[story\] order mirror
+nolog \[story\] byte check FAILED
+@guest nolog \[story\] byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+@guest quit
+wait 3000
+quit

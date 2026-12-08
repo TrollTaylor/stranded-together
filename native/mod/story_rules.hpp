@@ -755,6 +755,44 @@ inline SceneDiff DiffScenes(const SceneSnap& a, const SceneSnap& b) noexcept {
 // moved, once more lock_s from then (lock_s 0: no wide lock).
 inline double SceneLockUntil(double end_ms, int lock_s) noexcept { return lock_s > 0 ? end_ms + 1000.0 * lock_s : 0; }
 inline bool SceneLockExtends(const SceneDiff& d, bool extended_already) noexcept { return d.compared && d.moved != 0 && !extended_already; }
+// GitHub issue #2 r5 stage 3 (docs/coop-session.md "Containment and resync"): the resync window. A followed cutscene she asked
+// a resync for keeps the wide lock (and the Steam stats block) on from the ask until the next load of the host's save here
+// (coop::LocalWorldSerial moves: his save replaced her diverged world), at most cut_resync_lock_s, never less than the host's
+// follow save wait (coop_rules kFollowSaveMaxMs, 300 s: his game may take that long to write the save; then it is given up and
+// her window ends with its cap). Counted from the ask, and again from the host's cut end when that comes later (his follow
+// save starts at his chain's end). A next followed cutscene suspends the wide lock while it plays (nothing beyond the bits is
+// refused in it) and the window re-opens at its end: only the load or the cap ends it. Her own relays (delivery, GBUILD,
+// hand-over) are held only from the diverged copy's start to its end + kResyncRelayTailMs (critic C10: her real co-op actions
+// are not held for the whole window).
+inline constexpr int kResyncLockMinS = 300, kResyncLockMaxS = 900, kResyncLockDefaultS = 300;
+inline constexpr double kResyncRelayTailMs = 10000;
+inline int ClampResyncLockS(int s) noexcept { return s < kResyncLockMinS ? kResyncLockMinS : s > kResyncLockMaxS ? kResyncLockMaxS : s; }
+struct ResyncWindow {
+    bool on = false;
+    std::uint32_t cut_no = 0;      // the host cut the ask was for
+    std::uint32_t world = 0;       // her world serial at the ask
+    double from_ms = 0;            // the cap counts from here (the ask, or his cut's end when later)
+    int lock_s = kResyncLockDefaultS;
+};
+inline void ResyncWindowOpen(ResyncWindow& w, double now_ms, std::uint32_t cut_no, std::uint32_t world, int lock_s) noexcept {
+    w.on = true;
+    w.cut_no = cut_no;
+    w.world = world;
+    w.from_ms = now_ms;
+    w.lock_s = ClampResyncLockS(lock_s);
+}
+// His cut (of the ask) ended at end_ms: the cap counts from then if that is later.
+inline void ResyncWindowHostEnd(ResyncWindow& w, double end_ms) noexcept {
+    if (w.on && end_ms > w.from_ms) w.from_ms = end_ms;
+}
+inline double ResyncWindowUntil(const ResyncWindow& w) noexcept { return w.on ? w.from_ms + 1000.0 * w.lock_s : 0; }
+enum class ResyncWindowEnd : std::uint8_t { none, loaded, cap };
+inline ResyncWindowEnd ResyncWindowTick(const ResyncWindow& w, double now_ms, std::uint32_t world) noexcept {
+    if (!w.on) return ResyncWindowEnd::none;
+    if (world != w.world) return ResyncWindowEnd::loaded;
+    if (now_ms >= ResyncWindowUntil(w)) return ResyncWindowEnd::cap;
+    return ResyncWindowEnd::none;
+}
 // "Episode 2, done crc 0x... (12 completed), in progress: Order 5 (main, id 60), 1 main started, 3 available, state crc 0x...;
 // Sam holds 14 (2 order pieces, crc 0x...); chiral crystals 120"
 inline std::size_t FormatSceneSnap(const SceneSnap& s, char* out, std::size_t cap) noexcept {
@@ -945,6 +983,196 @@ inline int PickRaise(const int* levels, int n, int want, const char** why) noexc
     }
     if (why) *why = w;
     return pick;
+}
+
+// ---------------------------------------------------------------- the host's order start mirrored (GitHub issue #2 extra D2)
+// docs/coop-session.md "The host's order start mirrored (D2)". story_guest_order_mirror (the guest of a host-held save, with the
+// guest lock on): 0 off, 1 log only ("would start"), 2 (the default) her game's thread starts the host's
+// in-progress main order in HER world through the game's own order start 0x1433B80A0(MS, id, 0, 0) (the lock's trampoline, so
+// the lock does not refuse it), 3 also lets her own game's non-terminal start of such an order through the lock. The success
+// (her delivery) stays refused, the host's world is never written: the id comes from his ORD1. Pure: tests/story_rules_tests.cpp.
+inline constexpr int kOrderMirrorOff = 0, kOrderMirrorLog = 1, kOrderMirrorStart = 2, kOrderMirrorPass = 3;
+inline constexpr int kOrderMirrorDefault = kOrderMirrorStart;  // config.hpp cites the runs
+inline constexpr double kMirrorSeenMs = 2000;     // listed in 2 ORD1 sequences, or for 2 s (a start / fail flicker)
+inline constexpr int kMirrorSeenSeqs = 2;
+inline constexpr double kMirrorWorldMs = 5000;    // her world ready (the same serial) for 5 s
+inline constexpr double kMirrorRetryMs = 10000;   // tries of one id at least 10 s apart
+inline constexpr int kMirrorTries = 3;            // per id per world
+inline constexpr double kMirrorWatchMs = 30000;   // the start's watch (attempt 4 or "stalled")
+// session.ini's value: "0".."3"; -1 malformed.
+inline int ParseOrderMirror(const char* v) noexcept {
+    if (!v || v[0] < '0' || v[0] > '3' || v[1] != 0) return -1;
+    return v[0] - '0';
+}
+inline const char* OrderMirrorText(int mode) noexcept {
+    switch (mode) {
+        case kOrderMirrorLog: return "log only";
+        case kOrderMirrorStart: return "her game starts the host's main order";
+        case kOrderMirrorPass: return "her game starts the host's main order, and her own start of it passes the lock";
+        default: return "off";
+    }
+}
+enum class MirrorGo : std::uint8_t { go, wait, no };
+inline const char* MirrorGoName(MirrorGo g) noexcept { return g == MirrorGo::go ? "go" : g == MirrorGo::wait ? "wait" : "no"; }
+struct OrderMirrorIn {
+    int mode = 0;                       // story_guest_order_mirror
+    bool guest = false, host_save = false, lock_on = false;
+    bool new_game_together = false;     // ngt::GuestCoStarted: her own New Game opening
+    double now_ms = 0;
+    // the host's side (his newest fresh ORD1)
+    bool ord1_fresh = false;
+    bool his_main = false;              // listed in his orders in progress, main
+    bool his_done = false;              // in his recent completions
+    int his_order = 0;                  // its Order No. in ORD1
+    int seen_seqs = 0;                  // ORD1 sequences that listed it
+    double seen_ms = 0;                 // first listed (now_ms clock)
+    // her world
+    bool world_ready = false;           // coop::WorldReady
+    double ready_ms = 0;                // ready since (the same world serial)
+    const char* busy = nullptr;         // her game is not clean now (a cutscene, a load, a terminal, a menu, the private room, ...)
+    bool terminal_flag = false;         // the start's own terminal branch (flow manager +0x58 bit 1) is set
+    // her copy of the order
+    bool story_read = false;            // her order list and the order's info were read
+    bool listed_here = false, main_here = false, info_here = false;
+    int order_here = 0;                 // its Order No. in her list
+    bool in_progress_here = false;
+    std::uint8_t order_state = 0;       // info +0x2A (4 completed)
+    std::uint16_t attempt = 0;          // info +0x2C (the drain's start acts only below 2)
+    int order_episode = -1, her_episode = -1;  // -1 unknown / none
+    int point_area = -1, her_area = -1;        // -1 no order point / unknown
+    int tries = 0;
+    double last_try_ms = -1;            // -1 never
+};
+struct OrderMirrorOut {
+    MirrorGo go = MirrorGo::no;
+    const char* why = "";
+};
+// go: start it now (mode 1: log "would start"); wait: not now, asked again (the reason may change); no: not in this world (a
+// load of the host's save starts the id's count again).
+inline OrderMirrorOut OrderMirrorDecide(const OrderMirrorIn& in) noexcept {
+    auto r = [](MirrorGo g, const char* w) { return OrderMirrorOut{g, w}; };
+    if (in.mode <= kOrderMirrorOff) return r(MirrorGo::no, "off (story_guest_order_mirror=0)");
+    if (!in.guest) return r(MirrorGo::no, "not a guest: the host leads the story");
+    if (!in.host_save) return r(MirrorGo::no, "host_save=0: no host-held save");
+    if (!in.lock_on) return r(MirrorGo::no, "the guest lock is off: her game starts orders itself");
+    if (in.new_game_together) return r(MirrorGo::wait, "her own New Game opening (New Game together) runs");
+    if (!in.ord1_fresh) return r(MirrorGo::wait, "no fresh ORD1 from the host");
+    if (!in.his_main) return r(MirrorGo::no, "not a main order in progress on the host's side");
+    if (in.his_done) return r(MirrorGo::no, "the host has completed it");
+    if (in.seen_seqs < kMirrorSeenSeqs && in.now_ms - in.seen_ms < kMirrorSeenMs) return r(MirrorGo::wait, "seen in one ORD1 only");
+    if (!in.world_ready) return r(MirrorGo::wait, "her world is not ready");
+    if (in.now_ms - in.ready_ms < kMirrorWorldMs) return r(MirrorGo::wait, "her world is ready for less than 5 s");
+    if (in.busy && *in.busy) return r(MirrorGo::wait, in.busy);
+    if (in.terminal_flag) return r(MirrorGo::wait, "the game's terminal flag is set (the start would wait in the terminal's list)");
+    if (!in.story_read) return r(MirrorGo::wait, "her order list is not read");
+    if (!in.listed_here) return r(MirrorGo::no, "not in her main / sub list");
+    if (!in.main_here) return r(MirrorGo::no, "not a main order in her world");
+    if (in.order_here != in.his_order) return r(MirrorGo::no, "another Order No. in her world");
+    if (in.in_progress_here) return r(MirrorGo::no, "already in progress here");
+    if (!in.info_here) return r(MirrorGo::no, "no mission info in her world");
+    if (in.order_state == kOrderCompleted) return r(MirrorGo::no, "completed in her world");
+    if (in.attempt >= 2) return r(MirrorGo::no, "its state here is not startable (attempt 2 or more)");
+    if (in.order_episode >= 0 && in.her_episode < 0) return r(MirrorGo::wait, "her episode is not read");
+    if (in.order_episode >= 0 && in.order_episode > in.her_episode)
+        return r(MirrorGo::no, "it needs a later episode than hers (never set here: his follow save brings it)");
+    if (in.point_area >= 0 && in.point_area != in.her_area) return r(MirrorGo::wait, "it starts in another area than hers");
+    if (in.tries >= kMirrorTries) return r(MirrorGo::no, "3 tries made in this world");
+    if (in.last_try_ms >= 0 && in.now_ms - in.last_try_ms < kMirrorRetryMs) return r(MirrorGo::wait, "the last try was less than 10 s ago");
+    return r(MirrorGo::go, in.mode == kOrderMirrorLog ? "log only" : "");
+}
+// Option A (mode 3): her own game's start of a main order the host has in progress (the allow-list the game thread writes from
+// his fresh ORD1) passes the lock, unless a terminal made it (its return address is one of the three terminal call sites, or
+// her game state says TerminalOperation / TerminalOperationSimple: the terminal's acceptance event fires before the start).
+inline constexpr std::uint64_t kTerminalStartReturns[] = {0x142DD2FB5ull, 0x142DD06D6ull, 0x142DE0059ull};
+inline bool TerminalStartReturn(std::uint64_t ret_va) noexcept {
+    for (std::uint64_t t : kTerminalStartReturns)
+        if (ret_va == t) return true;
+    return false;
+}
+inline bool LockPassesHostOrder(int mode, LockKind kind, bool allow_listed, bool terminal_caller, bool terminal_gs) noexcept {
+    return mode >= kOrderMirrorPass && kind == LockKind::main && allow_listed && !terminal_caller && !terminal_gs;
+}
+// cut_diff: the starts the mirror made (or let through) in this world are the host's state, not her graph running ahead: they
+// neither extend the wide lock nor ask a resync. Drops those ids from `d.started`; when nothing else of the story moved, clears
+// kMoveProgress, and with it the start's own side effects (its state in the state crc, one order fewer available) unless an
+// episode, a done crc, Sam's baggage or the crystals moved too. Returns the number of starts discounted.
+inline int MirrorDiscount(SceneDiff& d, const SceneSnap& a, const SceneSnap& b, const std::uint64_t* ids, int n) noexcept {
+    if (!d.compared || !ids || n <= 0 || d.started_n <= 0) return 0;
+    int kept = 0, gone = 0, gone_main = 0;
+    for (int i = 0; i < d.started_n; ++i) {
+        bool m = false;
+        for (int j = 0; j < n && !m; ++j) m = ids[j] != 0 && ids[j] == d.started[i];
+        if (!m) {
+            d.started[kept++] = d.started[i];
+            continue;
+        }
+        ++gone;
+        for (int k = 0; k < b.progress_count; ++k)
+            if (b.progress_id[k] == d.started[i] && b.progress_main[k]) ++gone_main;
+    }
+    if (!gone) return 0;
+    for (int i = kept; i < d.started_n; ++i) d.started[i] = 0;
+    d.started_n = kept;
+    const int dm = b.main_started - a.main_started;
+    if (kept == 0 && d.ended_n == 0 && dm >= 0 && dm <= gone_main) {
+        d.moved &= ~kMoveProgress;
+        if (!(d.moved & (kMoveEpisode | kMoveDone | kMoveHeld | kMoveCrystals))) d.moved &= ~(kMoveState | kMoveAvailable);
+    }
+    return gone;
+}
+// A piece of the mirrored order in her world that was not there at the start request (by baggage index; `n0` < 0: not read
+// then, nothing counts as new): her world's copy of the host's order cargo, made by the order's start in both worlds.
+inline bool MirrorPieceNew(std::uint32_t idx, const std::uint32_t* before, int n0) noexcept {
+    if (n0 < 0) return false;
+    for (int i = 0; i < n0; ++i)
+        if (before && before[i] == idx) return false;
+    return true;
+}
+// D2 review fixes (the copy's delete). The orders whose copy-cargo delete a hidden run proved: Order 3 (the President's body
+// bag; runs 20261208-084219 / 084511). For any other main order her world's copy is kept and the +15 s check logs DUPLICATE:
+// a cargo-lost rule of an unproven order could fail her copy of the order (Game Over / retry in her sandbox world).
+inline constexpr int kMirrorDeleteOrders[] = {3};
+inline bool MirrorDeleteProven(int order_no) noexcept {
+    for (int o : kMirrorDeleteOrders)
+        if (o == order_no) return true;
+    return false;
+}
+// A delete pass runs only while her world is clean and settled, checked right before each pass (not only at the start
+// request): a load of the host's save (its serial moves only at the load's END), a terminal or menu over the order's shelf, a
+// cutscene, a Game Over. Postponed while blocked; a pass still blocked kMirrorDeleteLastS after the start request is dropped
+// (her copy is kept, the +15 s check logs DUPLICATE).
+inline constexpr double kMirrorDeleteLastS = 13;
+// DSGameState bits: TerminalOperation 0 / 1, PauseMenu 2, BaggageSelect 4, HandcuffDevice 5, Cutscene 6, GameOver 13, Faint 14,
+// Annihilation 17, Movie 18, InGameCutscene 19, RelocateBaggage 21, Loading 22, Setup 26, CallingRadio 27, SystemPause 28,
+// AreaChanging 29.
+inline constexpr std::uint64_t kMirrorDeleteGsBlock = (1ull << 0) | (1ull << 1) | (1ull << 2) | (1ull << 4) | (1ull << 5) | (1ull << 6) |
+                                                      (1ull << 13) | (1ull << 14) | (1ull << 17) | (1ull << 18) | (1ull << 19) |
+                                                      (1ull << 21) | (1ull << 22) | (1ull << 26) | (1ull << 27) | (1ull << 28) | (1ull << 29);
+struct MirrorDeleteIn {
+    double t_s = 0;                    // since the start request
+    const char* clean = nullptr;       // coop::StoryCleanBlock (nullptr: clean)
+    const char* incoming = nullptr;    // coop::HostSaveIncoming (nullptr: none)
+    bool world_ready = false;          // coop::WorldReady
+    bool same_world = false;           // coop::LocalWorldSerial still the start request's
+    bool gs_ok = false;
+    std::uint64_t gs = 0;              // current | requested
+};
+enum class MirrorDelGo : std::uint8_t { go, wait, drop };
+struct MirrorDeleteOut {
+    MirrorDelGo go = MirrorDelGo::wait;
+    const char* why = "";
+};
+inline MirrorDeleteOut MirrorDeleteDecide(const MirrorDeleteIn& in) noexcept {
+    const char* block = nullptr;
+    if (!in.same_world) block = "her world was replaced since the start request";
+    else if (!in.world_ready) block = "her world is not ready (a load)";
+    else if (in.incoming) block = in.incoming;
+    else if (in.clean) block = in.clean;
+    else if (!in.gs_ok) block = "her game state is unreadable";
+    else if (in.gs & ((1ull << 22) | (1ull << 26) | (1ull << 29))) block = "her game loads (Loading / Setup / AreaChanging)";
+    else if (in.gs & kMirrorDeleteGsBlock) block = "a terminal, menu, cutscene or Game Over is up in her game";
+    if (!block) return {MirrorDelGo::go, "her world is clean"};
+    return {in.t_s >= kMirrorDeleteLastS ? MirrorDelGo::drop : MirrorDelGo::wait, block};
 }
 
 }  // namespace st::storyrules

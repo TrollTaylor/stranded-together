@@ -84,6 +84,8 @@
 #include "order_timers.hpp"
 #include "scene_sync.hpp"
 #include "cut_follow.hpp"
+#include "movie_follow.hpp"
+#include "room_together.hpp"
 #include "boss_probe.hpp"
 #include "boss_puppet.hpp"
 #include "boss_share.hpp"
@@ -502,6 +504,8 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::farapart::Install(cfg);  // round 41 G61 (far_notice, guest, host_save=1): the host far away / back in range as info-log lines (farapart::)
     st::ordertimers::Install(cfg);  // round 39 G46 (order_relay, cutscene_sync): the order timers in ORD1; the guest's timer hold (its update hooked) and sync
     st::cutfollow::Install(cfg);  // round 33 S3 (cut_follow, host_save=1): the host's network start detours (story_jump's checks first)
+    st::moviefollow::Install(cfg);  // GitHub issue #2 extra D3 (cut_movie_follow): the host's private-room flashbacks in her own room (nothing hooked)
+    st::roomtogether::Install(cfg);  // GitHub issue #2 extra D1 (cut_room_together): her own private room with the host's (nothing hooked)
     st::bosssync::Install(cfg);   // round 34 F / G (boss_sync=1, host or guest or a hidden run): the boss buff's byte checks and applier detours
     st::bossshare::Install(cfg);  // round 35 S1 (boss_share=1, host or guest): the shared Cliff's byte checks (nothing hooked)
     st::bossprobe::Install(cfg);  // round 34 P0a (boss_probe=1 with dev tools): the read-only amount / stun detours, byte-checked

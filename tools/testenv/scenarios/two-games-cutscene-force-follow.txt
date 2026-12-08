@@ -1,0 +1,134 @@
+# GitHub issue #2 r5 stage 5, hidden run 1 (docs/coop-session.md "The Scene override"): route R2, the Scene condition-cache
+# override in the guest's follow. Story point 13, both at the spawn, cut_mirror=0 (the fact mirror is off, so nothing carries the
+# host's gate fact to her world) and cut_force=1. The host goes to row 40 cs50_s01010 (story_cut 5 40), sets its gate fact #38
+# ldfp_00060_Cs02S01300_end in HIS world (sandbox tier) and plays it (story_cut 1 40): his CUTPLAN. In her world row 40's Scene is
+# condition-false (its three copies activated 0, mission 75 not in progress). Her follow takes route R2: teleported near his place
+# ("its Scene is to be forced active here"), the landing checked and the stream settled, her copy within streaming range forced
+# active (1 into the caches whose condition pointer is non-null, SetForcedActivation), its network spawns, her copy starts on his
+# play fact: linked; his skip reaches her; her copy was forced so she asks for the resync (reason 2); the override's end puts
+# +0x330 back after her chain and his are over (critic C11) and the resync load replaces the caches. Then she goes far away and
+# back (a goto to the spawn and to his place): no second cut begins in 60 s (no replay). The negative case (critic C20): her
+# probe of row 17 says the override refuses it (parent private room); no byte is written by a probe. Row 62 cs02_s03600 is not
+# run: there is no stand point within its streaming reach at point 13 (stage 1, runs 20261208-002441 / -002751 / -003130). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-force-follow -SeedSaves story-pack -GuestSeed profile-only -Id i2-s5-force
+# covers: cut-follow cutscene story host-save story-follow
+role host
+graphics low
+timeout 600
+launcherini local-test
+ini cut_mirror=0
+ini cut_force=1
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_pull=1 .*cut_active_gate=1 .*cut_resync=1 .*cut_mirror=0 .*cut_force=1
+@guest waitlog 5 \[config\] cut_pull=1 .*cut_active_gate=1 .*cut_resync=1 .*cut_mirror=0 .*cut_force=1
+@guest waitlog 5 \[scene\] cut force on \(guest, cut_force=1: a planned row whose Scene's condition is false here
+waitlog 5 \[scene\] cut follow on \(host: the DSNotifyStartSequence / network Start detours in
+@guest waitlog 5 \[scene\] cut follow on \(guest: the host's CUTPLAN starts the same network here\)
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*scene fields on.*conditions on.*force on
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*scene fields on.*conditions on.*force on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+waitlog 30 \[scene\] partner caps3 \(caps3 0x6\)
+@guest waitlog 30 \[scene\] partner caps3 \(caps3 0x6\)
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+action log_positions
+@guest action log_positions
+# ---- the negative case (critic C20): row 17 is under the private room: the override refuses it (a probe: read only)
+log GUEST: STORY_CUT 6 17 (REFUSED)
+@guest action story_cut 6 17
+@guest waitlog 10 \[story\] cut probe row 17 cs02_s01200: [0-9]+ copies; mirror would: never \(parent private room.*; force would: refuse: parent private room
+@guest action story_cut 6 40
+@guest waitlog 10 \[story\] cut probe row 40 cs50_s01010: 
+# ---- the host: to row 40's scene, its gate fact set in his world (sandbox tier); the mirror is off: her Scene stays inactive
+log HOST: STORY_CUT 5 40, STORY_FACT 1 38 1
+action story_cut 5 40
+waitlog 5 \[story\] cut go cs50_s01010 \(row 40\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+action story_fact 1 38 1
+waitlog 10 \[story\] story fact #38 ldfp_00060_Cs02S01300_end \(bool, F demo flag\) set: [01] -> 1 \(read back 1\)
+wait 5000
+action story_cut 4 40
+waitlog 5 \[story\] cut row 40: cs50_s01010, .*network 50d50257-d012-1449-bdef-ba2cd9b09ed1: [1-9][0-9]* of the
+screenshot 01-host-row40
+@guest screenshot 01-guest-spawn
+# ---- the host plays it (its play fact, reported to the cut follow): CUTPLAN; her follow forces her Scene active
+log HOST: STORY_CUT 1 40 (THE PLAY FACT)
+action story_cut 1 40
+waitlog 5 \[story\] cut play cs50_s01010 \(row 40\): the play fact ldfn_00075_play_sqCs50S01010 \(Global, persistent 0, default 0\) set: 0 -> 1
+waitlog 15 \[scene\] cut follow: host started network 50d50257-d012-1449-bdef-ba2cd9b09ed1 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: the host plays network 50d50257-d012-1449-bdef-ba2cd9b09ed1 \(play fact
+@guest waitlog 20 \[scene\] cut follow: teleported (4 m behind the host's trigger place|the host's position in his plan) .*activated 0 .*: ok; Sam is outside its scene's radius \(its Scene is to be forced active here\)
+@guest waitlog 30 \[story\] cut force follow cs50_s01010 \(row 40\): .*SetForcedActivation ok; activated 0 -> 1
+@guest waitlog 5 \[scene\] cut follow: forced its Scene active \(cs50_s01010, row 40; activated 1
+log GUEST: FORCED
+@guest waitlog 35 \[scene\] cut follow: this game starts the same network 50d50257-d012-1449-bdef-ba2cd9b09ed1 \(play fact [0-9a-f-]+\): the play fact set; watching
+waitlog 30 \[scene\] linked \(guid
+@guest waitlog 30 \[scene\] linked \(guid
+@guest action log_positions
+wait 3000
+screenshot 02-host-playing
+@guest screenshot 02-guest-playing
+# ---- the host skips his cut; her copy ends; she asks for the resync (reason 2); the override ends, the load replaces it
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 5 \[scene\] host skip \(cut #[0-9]+, guid [0-9a-f-]+.*\): SKIP sent
+@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid [0-9a-f-]+.*\): skipping here too
+@guest waitlog 30 \[scene\] host skipped: skipped here too
+@guest waitlog 60 \[scene\] cut follow: the followed cutscene is over here \(host cut #[0-9]+; at most [0-9]+ frames behind the host; 0 OTGC write requests while it ran\)
+@guest waitlog 10 \[scene\] cut resync: asked \(host cut #[0-9]+\): reason 2,
+log GUEST: RESYNC ASKED (REASON 2)
+@guest waitlog 30 \[story\] cut force row 40: ended \(her chain and his are over
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+waitlog 20 \[coop\] host: story follow: cut resync: armed
+@guest waitlog 120 \[coop\] guest: story follow verified
+@guest waitlog 10 \[scene\] cut force: the override of cs50_s01010 \(row 40\) is gone \(this world was replaced
+log GUEST: RESYNC LOADED
+wait 5000
+@guest action log_positions
+screenshot 04-host-end
+@guest screenshot 04-guest-end
+# ---- no replay: far away (the spawn, 2.8 km) and back to his place; no second cut begins here in 60 s
+log GUEST: AWAY AND BACK (NO REPLAY)
+@guest action dev_goto 305.86 1158.07 162.12
+@guest waitlog 90 \[dev\] goto #[0-9]+: settled at
+wait 5000
+@guest action dev_goto -1984.2 -475.0 138.6
+@guest waitlog 90 \[dev\] goto #[0-9]+: settled at .*-198[0-9]\.[0-9]
+@guest action log_positions
+wait 60000
+@guest screenshot 05-guest-back
+@guest nolog \[scene\] cut begin #[2-9]
+action story_cut 3
+wait 3000
+@both action scene 1 0
+nolog \[story\] cut force follow
+nolog \[scene\] cut follow: forced its Scene
+@guest nolog \[scene\] cut follow: held:
+@guest nolog \[story\] cut force row 40: a re-assert FAULTED
+@guest nolog \[scene\] cut relay: .*CUTASK #[0-9]+ sent
+@guest nolog \[scene\] host skipped: NOT skipped here
+@guest nolog \[coop\] guest: story follow MISMATCH
+nolog \[story\] jump byte check FAILED
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

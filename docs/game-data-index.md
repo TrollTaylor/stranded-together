@@ -364,6 +364,11 @@ not shipped in this repo. Without it the tool still lists objects, but by type i
 indexes go to `--out` (default: `%CLAUDE_SCRATCHPAD%` or `%TEMP%\ds_archive`). The tool refuses to write
 inside the game folder. Do not commit extracted data.
 
+The durable copy of the type JSON is `tools/re/.cache/dsdc_types.json.gz` (git-ignored, like the whole `.cache` folder;
+GitHub issue #2 stage 0). `tools/re/gen_story_catalogue.py --scan` reads it from there by default (`--types` for another
+path) and keeps its own caches beside it (`ds_archive_index.json.gz`, `storyscan.json.gz`); see [dev-tools.md](dev-tools.md)
+"The catalogue". A new checkout downloads the file once from the decima repo above into that folder.
+
 ### Format facts, and how each was checked
 
 - **Archive headers and tables** **[verified]**:

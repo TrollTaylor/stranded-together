@@ -67,6 +67,20 @@ GetHSteamUserFn g_get_user = nullptr;
 FindOrCreateUserInterfaceFn g_find = nullptr;
 
 std::atomic<std::uint32_t> c_ach{0}, c_stat{0}, c_progress{0}, c_store{0}, c_blocked{0};
+// GitHub issue #2 r5 stage 3: the resync window (SetResyncWindow): until this tick (GetTickCount64; 0 none), and its own count
+std::atomic<unsigned long long> g_win_until{0};
+std::atomic<std::uint32_t> c_win{0};
+std::uint32_t g_win_base = 0;   // c_win when the window opened (game thread)
+bool InWindow() noexcept {
+    const unsigned long long u = g_win_until.load(std::memory_order_relaxed);
+    return u != 0 && GetTickCount64() < u;
+}
+// The block of one call: the install-time switch, or the resync window (counted)
+bool BlockNow() noexcept {
+    const bool win = InWindow();
+    if (win) c_win.fetch_add(1, std::memory_order_relaxed);
+    return g_block || win;
+}
 // SetStat: the first call of each stat name is logged, the rest counted (the game re-sends its stats every pass)
 SRWLOCK g_names_lock = SRWLOCK_INIT;
 NameOnce<96, 64> g_stat_names;
@@ -97,7 +111,7 @@ void Count(std::atomic<std::uint32_t>& c, bool blocked) noexcept {
 
 // ---------------------------------------------------------------- the detours (any thread)
 bool H_SetAchievement(void* self, const char* name) {
-    const bool block = g_block;
+    const bool block = BlockNow();
     const std::uint32_t nth = c_ach.fetch_add(1, std::memory_order_relaxed) + 1;
     if (block) c_blocked.fetch_add(1, std::memory_order_relaxed);
     if (nth <= kAchLinesMax) {
@@ -119,7 +133,7 @@ bool NoteStatName(const char* name, char* nm, std::size_t cap) noexcept {
     return first == 1;
 }
 bool H_SetStatInt(void* self, const char* name, std::int32_t value) {
-    const bool block = g_block;
+    const bool block = BlockNow();
     Count(c_stat, block);
     char nm[64];
     if (NoteStatName(name, nm, sizeof(nm))) {
@@ -131,7 +145,7 @@ bool H_SetStatInt(void* self, const char* name, std::int32_t value) {
     return o_stat_i(self, name, value);
 }
 bool H_SetStatFloat(void* self, const char* name, float value) {
-    const bool block = g_block;
+    const bool block = BlockNow();
     Count(c_stat, block);
     char nm[64];
     if (NoteStatName(name, nm, sizeof(nm))) {
@@ -143,7 +157,7 @@ bool H_SetStatFloat(void* self, const char* name, float value) {
     return o_stat_f(self, name, value);
 }
 bool H_Progress(void* self, const char* name, std::uint32_t cur, std::uint32_t max) {
-    const bool block = g_block;
+    const bool block = BlockNow();
     const std::uint32_t nth = c_progress.fetch_add(1, std::memory_order_relaxed) + 1;
     if (block) c_blocked.fetch_add(1, std::memory_order_relaxed);
     if (nth <= kProgressLinesMax) {
@@ -157,7 +171,7 @@ bool H_Progress(void* self, const char* name, std::uint32_t cur, std::uint32_t m
     return o_progress(self, name, cur, max);
 }
 bool H_Store(void* self) {
-    const bool block = g_block;
+    const bool block = BlockNow();
     const std::uint32_t nth = c_store.fetch_add(1, std::memory_order_relaxed) + 1;
     if (block) c_blocked.fetch_add(1, std::memory_order_relaxed);
     if (nth <= kStoreLogged) {
@@ -354,6 +368,30 @@ Counts GetCounts() noexcept {
     c.blocked = c_blocked.load(std::memory_order_relaxed);
     return c;
 }
+
+void SetResyncWindow(unsigned long long until_tick, const char* why) noexcept {
+    const bool was = g_win_until.load(std::memory_order_relaxed) != 0;
+    const int state = g_state.load(std::memory_order_acquire);
+    if (until_tick == 0) {
+        if (!was) return;
+        g_win_until.store(0, std::memory_order_relaxed);
+        const std::uint32_t n = c_win.load(std::memory_order_relaxed) - g_win_base;
+        Log("[stats] resync window over (%s): %u call(s) blocked in it", why ? why : "?", n);
+        return;
+    }
+    if (state == kOff || state == kFailed) {
+        if (!was) Log("[stats] resync window (%s): not available (the stats guard is not installed here): nothing blocked", why ? why : "?");
+        return;
+    }
+    if (!was) g_win_base = c_win.load(std::memory_order_relaxed);
+    g_win_until.store(until_tick, std::memory_order_relaxed);
+    const unsigned long long now = GetTickCount64();
+    if (!was)
+        Log("[stats] resync window on (%s): every achievement and stat call blocked for at most %.0f s (until the host's save loads here)%s", why ? why : "?",
+            until_tick > now ? (until_tick - now) / 1000.0 : 0.0, g_block ? "; the guard blocks every call anyway (guest_stats=0 or a hidden run)" : "");
+}
+bool ResyncWindowOn() noexcept { return InWindow(); }
+std::uint32_t ResyncWindowBlocked() noexcept { return c_win.load(std::memory_order_relaxed); }
 
 void LogCounts(const char* when) noexcept {
     if (g_state.load(std::memory_order_acquire) == kOff) return;

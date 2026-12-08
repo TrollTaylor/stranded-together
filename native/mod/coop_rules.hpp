@@ -254,11 +254,15 @@ inline std::uint32_t StoryKey(std::uint32_t done_crc, int episode) noexcept {
 // autosave at once (approx) and is teleported to him; the game's next save after the retry is armed the same way (no gap), so
 // his mission state as the retry left it reaches her at his next save. Never set by scene_sync's section edges.
 // Round 47 (M13 G112): postgame, the host's post-game return after the staff roll (section_content.cpp): armed whatever the story.
-enum class SectionArm : std::uint8_t { none = 0, start = 1, end = 2, moved = 3, repatriation = 4, postgame = 5 };
+// GitHub issue #2 r5 stage 3: cut_resync, the guest's RESYNC after a followed cutscene her copy may have diverged in
+// (docs/coop-session.md "Containment and resync"): armed whatever the story at the end of the host's own cutscene, with the
+// follow save (story_follow_quicksave=1): his game's own autosave then replaces her world.
+enum class SectionArm : std::uint8_t { none = 0, start = 1, end = 2, moved = 3, repatriation = 4, postgame = 5, cut_resync = 6 };
 inline const char* SectionArmName(SectionArm a) noexcept {
     return a == SectionArm::start ? "section start" : a == SectionArm::end ? "section end" : a == SectionArm::moved ? "section moved"
          : a == SectionArm::repatriation                                                                          ? "repatriation"
          : a == SectionArm::postgame                                                                              ? "post-game return"
+         : a == SectionArm::cut_resync                                                                            ? "cut resync"
                                                                                                                    : "";
 }
 struct StoryTrigger {
@@ -514,6 +518,9 @@ inline constexpr double kFollowSaveCleanMs = 2000;    // the safe point held thi
 inline constexpr double kFollowSaveRetryMs = 10000;   // after the game refused, or a request of ours wrote nothing that matched
 inline constexpr double kFollowSaveMaxMs = 300000;    // then given up: the host's next own save carries it (as before)
 inline constexpr double kFollowSaveGapMs = kStoryMinGapMs;  // between two requests of ours
+// GitHub issue #2 r5 stage 3: the guest's RESYNC is armed this long after the host's own cutscene ended (a chain's links come
+// back to back: its last one's end), never while one plays.
+inline constexpr double kCutResyncQuietMs = 3000;
 struct FollowSave {
     bool pending = false;       // an order edge waits for its save
     double edge_ms = 0;         // the first edge of this wait (later edges coalesce)

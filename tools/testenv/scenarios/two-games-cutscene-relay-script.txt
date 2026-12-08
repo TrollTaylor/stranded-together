@@ -1,0 +1,112 @@
+# GitHub issue #2 r5 stage 7 (docs/coop-session.md "Script-set rows, guest first"): a script-set row, guest first, linked. Row 59
+# cs02_s01910 (mission 60, story point 13; its own network 3cde4883; trigger node, setter script: no walk-in, a goto alone starts
+# nothing, critic C22). With cut_arm_script=1 her own mission's set of its play fact is held like a graph-set row's, for
+# cut_relay_script_s (20 s) only. The guest goes to the row's scene origin; the host stays at the spawn (299 m off, inside the
+# scene's 380 m radius: his copy waits in its loop). Her set is made by the lab op story_cut 1 59 2 (the play fact set as HER
+# mission does: not marked as the mod's, so the detour sees a mission set): held; CUTASK; the host answers wait and his pull puts
+# him at her position; there his own set (story_cut 1 59 1, as the mission does: his play fact watch sees it) sends his CUTPLAN;
+# her held set is made at his plan; both play it linked (cs02_s01910's network chains into row 48 cs67_s00100 as in
+# two-games-cutscene-follow-rows3); his skip ends hers. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-relay-script -SeedSaves story-pack -GuestSeed profile-only -Id i2-s7-relay59
+# covers: cut-follow cutscene story host-save
+role host
+graphics low
+timeout 480
+launcherini local-test
+ini cut_arm_script=1
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_pull=1 .* cut_arm_script=1 cut_relay_script_s=20
+@guest waitlog 5 \[config\] cut_pull=1 .* cut_arm_script=1 cut_relay_script_s=20
+@guest waitlog 5 \[config\] cut_relay=1 cut_relay_wait_s=120
+waitlog 5 \[scene\] cut follow on \(host: .*cut relay on
+@guest waitlog 5 \[scene\] cut relay on \(guest: the FactDatabase bool set detour in
+@guest waitlog 5 \[scene\] cut relay for script-set rows on \(cut_arm_script=1: .*up to 20 s \(cut_relay_script_s\)
+waitlog 5 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] cut relay: her own demo triggers are held for the host \(open\)
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+@guest action story 0
+# ---- 1. the guest to row 59's scene origin; the host stays at the spawn (his copy waits in its loop there)
+log GUEST: GOTO ROW 59'S SCENE ORIGIN
+@guest goto 255.6 863.5 0
+@guest waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 8000
+action story_cut 4 59
+waitlog 5 \[story\] cut row 59: cs02_s01910, .*network 3cde4883-03e8-a04f-8e2c-005164576359: [1-9][0-9]* of the
+@guest action story_cut 4 59
+@guest waitlog 5 \[story\] cut row 59: cs02_s01910, .*network 3cde4883-03e8-a04f-8e2c-005164576359: [1-9][0-9]* of the
+action log_positions
+@guest action log_positions
+screenshot 01-host-spawn
+@guest screenshot 01-guest-at-row59
+# ---- 2. her mission's set (the lab op): held; CUTASK; the host answers wait and is pulled to her
+log GUEST: STORY_CUT 1 59 2 (THE PLAY FACT, AS HER MISSION SETS IT)
+@guest action story_cut 1 59 2
+@guest waitlog 5 \[story\] cut play cs02_s01910 \(row 59\): the play fact ldfn_00060_Cs02S01910_play set as her mission does .*: 0 -> 0 \(held back: her cut relay holds it\)
+@guest waitlog 5 \[scene\] cut relay: her mission set the play fact of cs02_s01910 \(row 59\): held here; CUTASK #1 sent to the host; a script-set row: held up to 20 s \(cut_relay_script_s\)
+waitlog 10 \[scene\] cut relay: the guest waits at cs02_s01910 \(row 59\) .*reply wait
+@guest waitlog 10 \[scene\] cut relay: the host answers CUTASK #1: wait
+waitlog 5 \[scene\] cut pull: CUTASK #1 \(cs02_s01910, row 59\): a pull to her position at the hold .*\(a script-set row: tried for her short hold only, cut_relay_script_s\)
+waitlog 15 \[scene\] cut pull: CUTASK #1 \(cs02_s01910, row 59\): teleported to its trigger place
+wait 1500
+# ---- 3. his own set there (as his mission does: his play fact watch sees it): his CUTPLAN; her held set made at it; linked
+log HOST: STORY_CUT 1 59 1 (HIS PLAY FACT, AS THE MISSION SETS IT)
+action story_cut 1 59 1
+waitlog 5 \[story\] cut play cs02_s01910 \(row 59\): the play fact set as the mission does \(not reported to the cut follow\)
+waitlog 5 \[story\] play fact watch: cs02_s01910 \(row 59\): the mission set its play fact ldfn_00060_Cs02S01910_play \(0 -> 1\)
+waitlog 15 \[scene\] cut follow: host started network 3cde4883-03e8-a04f-8e2c-005164576359 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: the host plays network 3cde4883-03e8-a04f-8e2c-005164576359 \(play fact
+@guest waitlog 20 \[scene\] cut follow: this game starts the same network 3cde4883-03e8-a04f-8e2c-005164576359 \(her held play fact set released at the host's plan\)
+@guest waitlog 5 \[story\] cut follow: her held play fact set made
+screenshot 02-host-playing
+@guest screenshot 02-guest-playing
+waitlog 40 \[scene\] linked \(guid 7d83f914-3578-ed47-ac12-c898341c1b4b\); root sqCs67S00100
+@guest waitlog 40 \[scene\] linked \(guid 7d83f914-3578-ed47-ac12-c898341c1b4b\); root sqCs67S00100
+# ---- 4. the host skips: both end
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 5 \[scene\] host skip \(cut #[0-9]+, guid [0-9a-f-]+.*\): SKIP sent
+@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid [0-9a-f-]+.*\): skipping here too
+@guest waitlog 30 \[scene\] host skipped: skipped here too
+waitlog 60 \[story\] cut play cs02_s01910 \(row 59\): network started yes, ran yes
+@guest waitlog 60 \[scene\] cut follow: the followed cutscene is over here
+wait 5000
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+action story_cut 4 59
+waitlog 5 \[story\] cut row 59: cs02_s01910, 
+@guest action story_cut 4 59
+@guest waitlog 5 \[story\] cut row 59: cs02_s01910, 
+@guest action story 0
+action story 0
+action log_positions
+@guest action log_positions
+action story_cut 3
+wait 5000
+@both action scene 1 0
+@guest nolog \[scene\] cut relay: released
+@guest nolog \[scene\] cut relay: dropped
+@guest nolog \[scene\] cut follow: held:
+nolog \[scene\] cut follow: held:
+@guest nolog \[scene\] host skipped: NOT skipped here
+nolog \[story\] jump byte check FAILED
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest quit
+wait 3000
+quit

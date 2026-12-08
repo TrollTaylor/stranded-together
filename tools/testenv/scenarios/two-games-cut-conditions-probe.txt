@@ -1,0 +1,114 @@
+# GitHub issue #2 r5 stage 1, hidden run 1 (docs/coop-session.md "Scene conditions: the stage 1 probe"): read only, except for
+# one allow-list fact set in each world. Both games probe rows 16, 17, 18, 40, 59 and 62 (story_cut 6: each row's Scene
+# copies, condition slots, facts, ancestors, predicted flips and what the fact mirror / the force would do) and list the
+# allow-list (story_fact 0). Rows 17 and 18 are probed BEFORE any set (critic C5: fact #38 ldfp_00060_Cs02S01300_end is
+# also row 17's ForceUnload fact and part of row 18's condition). Then the guest (lab tier, hidden run only) sets fact #38
+# with the host still at the spawn, out of row 40's range (C5: his row 40 would start and its CUTPLAN drive her follow in
+# the middle of the measurement); her rows' scene fields are logged at +0, 0.1, 0.5 and 2 s. This decides R1: do her
+# condition caches (+0x270/+0x271/+0x260) and +0x29C change by the game's own path after a Global fact set? Then the host
+# goes to row 40's scene (story_cut 5 40), sets the same fact (sandbox tier) and probes row 40 again. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cut-conditions-probe -SeedSaves story-pack -GuestSeed profile-only -Id i2-s1-cond
+# covers: cutscene story
+# select: probe
+role host
+graphics low
+timeout 480
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*conditions on, int fact on, force on
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*conditions on, int fact on, force on
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+action log_positions
+@guest action log_positions
+# ---- 1. both: the probe, before any set (rows 17 / 18 first: C5)
+log BOTH: STORY_CUT 6 ON ROWS 17 18 16 40 59 62
+action story_cut 6 17
+waitlog 10 \[story\] cut probe row 17 cs02_s01200: [0-9]+ copies; mirror would: never \(parent private room.*; force would: refuse: parent private room
+@guest action story_cut 6 17
+@guest waitlog 10 \[story\] cut probe row 17 cs02_s01200: [0-9]+ copies; mirror would: never \(parent private room.*; force would: refuse: parent private room
+action story_cut 6 18
+waitlog 10 \[story\] cut probe row 18 cs02_s01250: 
+@guest action story_cut 6 18
+@guest waitlog 10 \[story\] cut probe row 18 cs02_s01250: 
+action story_cut 6 16
+waitlog 10 \[story\] cut probe row 16 cs02_s00850: 
+@guest action story_cut 6 16
+@guest waitlog 10 \[story\] cut probe row 16 cs02_s00850: 
+action story_cut 6 40
+waitlog 10 \[story\] cut probe row 40 cs50_s01010: 
+@guest action story_cut 6 40
+@guest waitlog 10 \[story\] cut probe row 40 cs50_s01010: 
+action story_cut 6 59
+waitlog 10 \[story\] cut probe row 59 cs02_s01910: 
+@guest action story_cut 6 59
+@guest waitlog 10 \[story\] cut probe row 59 cs02_s01910: 
+action story_cut 6 62
+waitlog 10 \[story\] cut probe row 62 cs02_s03600: 
+@guest action story_cut 6 62
+@guest waitlog 10 \[story\] cut probe row 62 cs02_s03600: 
+action story_fact 0
+waitlog 10 \[story\] story fact list: [0-9]+ facts on the allow-list \(crc 0x[0-9A-F]{8}\), [0-9]+ resolved here
+@guest action story_fact 0
+@guest waitlog 10 \[story\] story fact list: [0-9]+ facts on the allow-list \(crc 0x[0-9A-F]{8}\), [0-9]+ resolved here
+action story_fact 2 38
+@guest action story_fact 2 38
+action story_fact 2 136
+@guest action story_fact 2 136
+screenshot 01-host-start
+@guest screenshot 01-guest-start
+# ---- 2. the guest sets fact #38 (row 40's gate) with the host at the spawn; her rows' fields at 0.1, 0.5 and 2 s (R1)
+log GUEST: STORY_FACT 1 33 1 (HOST AWAY)
+@guest action story_fact 1 38 1
+@guest waitlog 10 \[story\] story fact #38 ldfp_00060_Cs02S01300_end \(bool, F demo flag\) set: [01] -> 1 \(read back 1\)
+@guest waitlog 10 \[scene\] fact \+0\.1 s scene fields of cs50_s01010 \(row 40\): 
+@guest waitlog 10 \[scene\] fact \+2 s scene fields of cs50_s01010 \(row 40\): 
+wait 1000
+@guest action story_cut 6 40
+@guest waitlog 10 \[story\] cut probe row 40 cs50_s01010: 
+@guest action story_cut 6 18
+@guest waitlog 10 \[story\] cut probe row 18 cs02_s01250: 
+@guest action story_cut 6 17
+@guest waitlog 10 \[story\] cut probe row 17 cs02_s01200: 
+@guest action story_fact 0
+@guest waitlog 10 \[story\] story fact list: 
+# ---- 3. the host: to row 40's scene, the same set (sandbox tier), the probe again
+log HOST: STORY_CUT 5 40, STORY_FACT 1 33 1
+action story_cut 5 40
+waitlog 5 \[story\] cut go cs50_s01010 \(row 40\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+action story_cut 6 40
+waitlog 10 \[story\] cut probe row 40 cs50_s01010: 
+action story_fact 1 38 1
+waitlog 10 \[story\] story fact #38 ldfp_00060_Cs02S01300_end \(bool, F demo flag\) set: [01] -> 1 \(read back 1\)
+waitlog 10 \[scene\] fact \+2 s scene fields of cs50_s01010 \(row 40\): 
+wait 1000
+action story_cut 6 40
+waitlog 10 \[story\] cut probe row 40 cs50_s01010: 
+action story_fact 0
+waitlog 10 \[story\] story fact list: 
+action log_positions
+screenshot 02-host-row40
+@guest screenshot 02-guest-row40
+wait 5000
+action story_cut 3
+wait 5000
+@both action scene 1 0
+nolog \[story\] jump byte check FAILED
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

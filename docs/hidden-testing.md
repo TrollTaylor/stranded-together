@@ -420,7 +420,18 @@ ini <key>=<value>            an extra session.ini line, for every game of the ru
                              story_guest_lock, story_warn (round 32 D), the section keys section_follow,
                              section_hold (round 32 E), section_follow_area (round 33 S2), cut_follow (round 33 S3),
                              the pull keys cut_pull, cut_pull_fire_s, cut_pull_lead_m, cut_pull_max_m,
-                             cut_follow_stream_s (GitHub issue #2 part A; launcher ini overrides too),
+                             cut_follow_stream_s (GitHub issue #2 part A; launcher ini overrides too), cut_rows (stage 2),
+                             cut_pull_kind1, cut_pull_root_ms (stage 3; launcher ini overrides too),
+                             cut_active_gate, cut_follow_back (r5 stage 2), cut_resync, cut_resync_lock_s,
+                             cut_resync_stuck_s and the test keys cut_resync_all, cut_skip_relay_test (r5 stage 3),
+                             cut_mirror, cut_mirror_hz, cut_mirror_flags, cut_mirror_int, cut_mirror_success
+                             (r5 stage 4), cut_force (r5 stage 5), cut_follow_area_s (r5 stage 6),
+                             cut_follow_area_early (r5 review), cut_pull_beats, cut_arm_beats (issue #2 extra D4
+                             and its review; cut_relay
+                             is a launcherini test switch too, for its run), story_guest_order_mirror (issue #2
+                             extra D2; story_follow_quicksave is a launcherini test switch too, for its run),
+                             cut_room_together, cut_room_return (issue #2 extra D1; both default 0),
+                             cut_movie_follow (issue #2 extra D3; default 0 since the D1-D4 review),
                              guest_save_refuse (round 33 S1: 0 lets a host-save guest's game save into
                              its scratch copy again; the save guard's guest scenarios set @guest ini
                              guest_save_refuse=0), the boss probe key boss_probe (round 34 P0a: needs
@@ -5206,6 +5217,496 @@ Also: `tools\Test-Package.ps1` on a scratch package (`tools\package.ps1 -NoBuild
   CUTASK #1, `wait (his copy: absent)`, his own walk-in 32 s later, her held set released at his plan, linked, the skip.
 * Not run: the CUTASK order after a pull (3b's `he leads` on the wire), the 3c extension past `cut_relay_wait_s`, the 3d
   drop, the put-back, the far pull, the CUTASK fallback (and its take-over of a waiting begin pull).
+
+## GitHub issue #2 stage 3: the kind 1 pull (`two-games-cutscene-pull-kind1`, `-relay-kind1`, `-follow-kind1`; [coop-session.md](coop-session.md) "The kind 1 pull")
+
+* Two games, launcher inis, story pack point 13 (cs02_s00850, row 16): one player's `dev_goto -215.7 375.1 0` from the spawn
+  begins the demo there once its scene has streamed in (a kind 1 cut, no lead-in); the other stays at the spawn, 942 m away.
+  `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-pull-kind1,two-games-cutscene-relay-kind1,
+  two-games-cutscene-follow-kind1,two-games-cutscene-pull-guest-first -SeedSaves story-pack -GuestSeed profile-only -Id i2-stage3`
+  (one part per call: `-From k -Count 1`).
+* **`20261207-210835-two-games-cutscene-pull-kind1`** (H2, `ini cut_rows=0`, guest first) PASS (75 steps): the host's pull by
+  her root sqCs02S00850 (it came 45 ms after her begin; teleported in the same tick), his trigger fired 1.2 s later, linked on
+  both, his skip reached her. `20261207-205935` FAIL: the guest's game never reached the world (an environment stall, an
+  `ERROR` window on the private desktop, a crash at its quit); `210510` FAIL: the scenario's own goto near the place began her
+  demo (the pull worked as in 210835).
+* **`20261207-211309-two-games-cutscene-relay-kind1`** (H3 a, default keys, guest first) PASS (80 steps): her armed row's set
+  was not held (her kind 1 began first; the walk script's set never reached the bool set detour), so the host pulled for her
+  unheld kind 1, linked, and his CUTPLAN found her copy linked (`already plays linked with his`). `211007` FAIL: the same, ending
+  `held: not startable within 3 s: this game plays a cutscene of its own` (before that line existed).
+* **`20261207-211632-two-games-cutscene-follow-kind1`** (H3 b, default keys, host first) PASS (81 steps): her pull deferred
+  (`the host's plan leads it`), CUTPLAN 0.17 s after his begin, her follow's teleport 4 m behind his trigger place, her own
+  trigger there began her copy, linked, never put back. `211444` FAIL only at the scenario's expectation of the follow's own start.
+* **`20261207-211757-two-games-cutscene-pull-guest-first`** (H4, the `20261207-180955` regression) PASS (79 steps).
+* **`20261207-215502-two-games-cutscene-follow-kind1`** (H3 b again after the stage 3 review fixes, batch `i2-review-h3b`) PASS
+  (81 steps): her gate now waited for his CUTPLAN (`the host's plan leads it (waiting for his CUTPLAN)` 0 ms after the root),
+  the plan came 47 ms later and the next gate said `the host's plan leads it (a followable row)`; the follow teleported her
+  4 m behind his trigger place (859 m; the follow's new mission check passed as unknown: `no story summary read` on the
+  guest), her own trigger began her copy, and the plan was dropped as `already plays linked` (her linked root's network is the
+  plan's). Saves UNCHANGED, 0 game server writes.
+* All: saves unchanged, 0 game server writes. Not run: the guest's pull against the plan (`the follow owns Sam`: unit tests
+  only), the held CUTASK path on a kind 1 row (cs02_s00850's hold does not catch its set), a root waited past
+  `cut_pull_root_ms`, the played-roots refusal in a game.
+
+## GitHub issue #2: the cut_rows=3 proof and the default 3 (`two-games-cutscene-follow-rows3`; [coop-session.md](coop-session.md) "More followable demo rows")
+
+* Two games, launcher inis, story pack point 13, `ini cut_rows=3`: the host `story_cut 5 59` to the scene of cs02_s01910
+  (row 59, a scanned row, mission 60, play fact setter `script`: bound only at 3; its own network 3cde4883, trigger node: no
+  walk-in), the guest `teleport_to_partner`, then the host's `story_cut 1 59 1` sets the play fact as the mission does, so his
+  play fact watch plans it and her follow sets that script-set fact in her world.
+  `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-follow-rows3,two-games-cutscene-pull-guest-first,
+  two-games-cutscene-pull-kind1 -SeedSaves story-pack -GuestSeed profile-only -Id i2-rows3 -NoBuild` (one part per call:
+  `-From k -Count 1`).
+* **`20261207-220443-two-games-cutscene-follow-rows3`** FAIL (scenario, 60 steps): CUTPLAN 0.25 s after his set (`root not in the
+  root table`), her follow set the fact (`0 -> 1`, wait loop left 0.26 s later, back to 0), both ran 14.4 s with no root
+  (guid 0), then each game's own mission set row 48 cs67_s00100's play fact and both linked by its root sqCs67S00100; the cut
+  ended 3 s later, before the scenario's skip. It also showed a mod gap: the host's plan for row 48 came as the next network
+  of the followed cut, her own copy already played it, and the plan ended `held: not startable within 3 s: a cutscene is
+  playing`; the chain plan had reset the follow, so her `followed cutscene is over`, end diff and wide lock never came. Fixed
+  in cut_follow.cpp: a chain plan of a started follow keeps that run's end watch (`chain_end`, `ChainBackToEnd`), and the
+  `already plays linked` drop also takes a chain plan.
+* **`20261207-220921-two-games-cutscene-follow-rows3`** PASS (103 steps, 137 s): his CUTPLAN for row 59, her `this game starts
+  the same network 3cde4883 ...: the play fact set; watching`, `the host's play fact back to 0 (past the wait loop): ok`; at
+  +14.3 s both games' missions set row 48's fact by themselves, linked on both by sqCs67S00100; his chain CUTPLAN for row 48
+  dropped on her as `already plays linked with his (its own copy): nothing to start`; his skip `SKIP sent`, hers `skipping here
+  too`; her `followed cutscene is over (0 OTGC write requests)`, end diff and 30 s diff `unchanged`, the wide lock over with 0
+  refusals; one cut begin on each game (no replay); row 59's network gone from both registries afterwards; her story 0 the
+  same as his (Episode 2, crc 0x41CFDF14). Saves UNCHANGED, 0 game server writes.
+* Regression of the kind 2 review fixes (default ini): **`20261207-221219-two-games-cutscene-pull-guest-first`** PASS (79 steps:
+  host pulled 105 m, fired 0.1 s, her set made into his plan, linked, skip) and **`20261207-221359-two-games-cutscene-pull-kind1`**
+  PASS (75 steps, its own `ini cut_rows=0`: pulled 942 m, fired 1.5 s, linked, skip). Saves UNCHANGED, 0 game server writes.
+* The default is now `cut_rows=3`. Not run: a network-set scanned row (rows 51 / 52 share their network with hand-kept rows 1 / 5
+  and start only after them; no other one is in the story pack's points), a persistent (`ldfp_`) scanned row, a follow that
+  teleports her to a scanned row's scene, a walk-in scanned row (none in points 10-15).
+
+## GitHub issue #2 r5 stage 0: catalogue data (`story-cut-census`; [coop-session.md](coop-session.md) "Stage 0 catalogue columns")
+
+* Solo, read only, story pack points 10-13, the default ini (`cut_rows=3`): `story_cut 0` (the census, whose known list is
+  now logged in parts so the whole list is in the log) and, at points 11-13, `story_cut 4` for the rows whose Scene came from
+  the stage 0 scan (20, 24, 64, 110, 133) and the X2 rows 195, 196. `launcherini local-test` is not used: it needs role host.
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios story-cut-census -SeedSaves story-pack -Id i2-s0-census`
+* **`20261207-233615-story-cut-census`** PASS (46 steps, 85 s; before the census split): the known list was cut at 1900 chars,
+  but it already showed the X2 row 195 cs76_s02450 at points 11-13.
+* **`20261207-233910-story-cut-census`** PASS (67 steps, 86 s): 72/72 story jump byte checks ok; census 26 known scenes at the
+  start and point 10, 83 at points 11, 12 and 13. 82 of the 83 are rows whose Scene GUID is the same as before stage 0 (only
+  rows 20, 24, 64, 110 and 133 changed, and none of them was among the loaded scenes); the 83rd is the new row 195, whose Scene
+  abbb0936 resolves (`loaded, started` at 11-12, `loaded, activated` at point 13, 291 m from Sam; its network cca2f852 not in
+  the registry). Rows 20, 24, 64, 110, 133 and 196 are `not loaded` at points 10-13 (their areas come later in the story).
+  No FAULTED, no byte check failure, no crash dump; saves restored (only the scratch profile.dat changed, as in every story run).
+* Not run: the new Scene GUIDs of rows 20, 24, 64, 110, 133 and 196 in a world that loads them (no story pack point has them),
+  an X1 sub-root network in the registry (the sub-roots are unit-tested in `tests/story_rules_tests.cpp`), `cut_rows=4`
+  in a game (stage 8 flips it).
+
+## GitHub issue #2 r5 stage 1: Scene conditions, R1 or R2 (`two-games-cut-conditions-probe`, `story-cut-force`; [coop-session.md](coop-session.md) "Scene conditions: the stage 1 probe")
+
+* Run 1, two games, launcher inis, story pack point 13: `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios
+  two-games-cut-conditions-probe -SeedSaves story-pack -GuestSeed profile-only -Id i2-s1-cond`. Both probe rows 17 and 18
+  first (critic C5), then 16, 40, 59, 62, and list the allow-list; the guest (lab tier, hidden run) sets fact #33
+  `ldfp_00060_Cs02S01300_end` with the host at the spawn; then the host goes to row 40 and sets it too. `cut_follow=0` is not a
+  launcherini switch, so the host stays away instead (C5's other choice).
+* **`20261208-001502-two-games-cut-conditions-probe`** result FAIL from one optional step only (97 steps, 99 s): the
+  `?waitlog 10 \[scene\] cut begin` after the host's set found no line (his row 40 Scene was activated and spawned at 9 m,
+  its play fact 0: its area trigger did not fire within 10 s). The step is dropped from the scenario since (an optional step
+  that fails still fails the run). Everything else passed: 110/110 story jump byte checks on both; both worlds resolve the
+  same (877 scenes, 949 conditions, 283 distinct facts, 63 of the 153 allow-list facts). **R1:** the guest's set moved all
+  three of her row 40 Scene copies (three distinct objects at three origins) from caches `0 1 0` / activated 0 to caches
+  `1 1 1` / activated 1 within 0.1 s, as predicted; her row 18's `+0x271` went 0 -> 1 (still inactive: private room parent).
+  Rows 17 and 18: `mirror would: never (parent private room ...); force would: refuse: parent private room` on both. Rows 16
+  and 59: already activated. Row 62: present, inactive, `partly` (4 of 5 facts listed). No FAULT, no byte check failure, no
+  OTGC write, 0 game-server writes, saves unchanged, both exit 0.
+* Run 2, solo (launcherini needs role host): `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios story-cut-force -SeedSaves
+  story-pack -Id i2-s1-force`. Rows 44 (critic C6's proof first) and 40: `story_cut 6`, `5`, `7`, 35 s, `story_cut 2`, the
+  restore lines; row 17's refusal through `story_cut 6`; row 62 read only.
+* Earlier tries (not cited as passes): `20261208-001820` (row 44 forced, played and restored; then `story_cut 2` with nothing
+  to stop failed its step: it now answers ok), `20261208-002148` and `20261208-002441` (rows 44 and 40 forced, played and
+  restored; row 62's force refused with no byte written: `story_cut 5 62` lands on ground 536 m above its origin, out of its
+  285 m reach), `20261208-002751` and `20261208-003130` (a goto to z 200 / z 182 over row 62's origin: Sam fell to z
+  ~149 and died, `root c100 (death)`). All of them: saves unchanged, 0 game-server writes, no violation, exit 0.
+* **`20261208-003446-story-cut-force`** PASS (54 steps, 137 s): 110/110 byte checks. **R2:** row 44 cs56_s50120 `+0x260 0->1,
+  +0x271 0->1; SetForcedActivation ok; activated 0 -> 1`, its network spawned 0.3 s later, played (bound, 8.4 s, no gs 0x40),
+  AutoDestroy, `caches restored (2 of 2 bytes put back, 0 left as the game set them); re-asserted 0 time(s)`, forced state back
+  to 0. Row 40 cs50_s01010 the same (1 of 3 copies, the one in reach), a real cutscene (gs 0x40, frames 0..1054, 17.9 s).
+  Row 17 refused by the gate; row 62 `force would: ok` from afar. No FAULT, no OTGC write, 0 game-server writes, saves
+  unchanged, exit 0.
+* Not run: R2 on row 62 (no stand point at point 13), the guest's `story_cut 7` (lab tier) and `story_fact 1` on an int fact,
+  the X2 rows' `_after` networks (not rows: `story_cut 6` cannot name them).
+
+## GitHub issue #2 r5 stage 2: the activation gate and the put-back (`two-games-cutscene-follow-inactive`, `two-games-cutscene-follow-active`; [coop-session.md](coop-session.md) "The activation gate and the put-back")
+
+* Two games, launcher inis, story pack point 13, `-GuestSeed profile-only`, `ini cut_active_gate=1` / `cut_follow_back=1`:
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-follow-inactive -SeedSaves story-pack -GuestSeed
+  profile-only -Id i2-s2-inactive`, then `-Scenarios two-games-cutscene-follow-active ... -Id i2-s2-active`. The host goes to
+  row 40 cs50_s01010 (`story_cut 5 40`), sets its gate fact #33 (sandbox tier) and plays it (`story_cut 1 40`: it does not
+  begin by itself, stage 1); the guest stays at the spawn, 2815 m away.
+* **`20261208-010301-two-games-cutscene-follow-inactive`** PASS (80 steps, 93 s): her three row 40 copies inactive (fact #33
+  0 in her world): `cut follow: held: its Scene's condition is false here (activated 0): no teleport; network 50d50257... is
+  not in this game's registry (23 networks); cs50_s01010 (row 40), origin -1986.0 -476.4, radius 30 m, activated 0 (3 copies)`
+  in the same tick as his plan; `host cutscene kind 1 ...: guest held` (the presence as before); Sam at 305.86 1158.07 162.12
+  before, during and after; no teleport, no put-back line; 110/110 byte checks, no FAULT, 0 OTGC writes, saves unchanged.
+* Put-back tries (FAIL, not cited as passes; `two-games-cutscene-follow-back`, since replaced): `20261208-010503` (C7 shown:
+  her copies activated by her own fact set, mission 75 not in progress, `teleported ... activated 1 (3 copies) ...; Sam is
+  outside its scene's radius (its Scene is activated here)`, her copy started by its play fact 3.6 s later; the scenario's
+  teleport regex expected the other target text), `20261208-010646` and `20261208-010823` (the clear of her fact #33 right
+  after the teleport, to make the follow hold, is refused: `story fact #33 ... set refused: the game is loading`; `until`
+  stops at a failed command). The put-back is not reachable this way: her game loads the teleport's stream ~1.8-3.6 s and
+  her network spawns in that load. cut_follow_back stays 0.
+* `20261208-011106-two-games-cutscene-follow-active` FAIL: teleported (C7 path), then `this game starts the same network ...
+  (idle start; the host's play fact not needed here)` 1.8 s later: the AutoStart network had just spawned and was still idle,
+  the idle start only ran its wait loop (gs 0x40, no root, `bound no`), never linked. Fixed: with the gate on, FollowCutscene
+  waits up to 3 s for such a network's wait loop and sets the play fact there.
+* **`20261208-011424-two-games-cutscene-follow-active`** PASS (88 steps, 102 s): her fact set (lab), her copies activated;
+  his plan; `teleported 4 m behind the host's trigger place (...; activated 1 (3 copies); 2815 m away) ...; Sam is outside its
+  scene's radius (its Scene is activated here)`; 1.8 s later `this game starts the same network ... (play fact ...)`,
+  `linked (guid eecf297b...)` 31 ms after; his skip reached her (`skipped here too`); `the followed cutscene is over here (...;
+  0 OTGC write requests while it ran)`. No FAULT, no byte check failure, saves unchanged. cut_active_gate defaults to 1 from here.
+* Regressions with the new default (cut_active_gate=1, cut_follow_back=0): **`20261208-012033-two-games-cutscene-follow-kind1`**
+  PASS (81 steps; row 16: `teleported 4 m behind the host's trigger place (...; activated 1 (1 copy); 859 m away)`, linked by
+  her own trigger) and **`20261208-012204-two-games-cutscene-follow-rows3`** PASS (103 steps; row 59 followed, linked, row 48
+  chained).
+* Not run: the put-back in a game (unit tests only); a room_parent row's follow (rows 17 / 18 are not followable at point 13);
+  the pull's activation refusal (no kind 1 pull of an inactive row was set up).
+
+## GitHub issue #2 r5 stage 3: containment and resync (`two-games-cutscene-resync`, `two-games-cutscene-stuck`; [coop-session.md](coop-session.md) "Containment and resync")
+
+* Two games, launcher inis, story pack point 13, `-GuestSeed profile-only`, `ini cut_resync=1` (+ a test key):
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-resync -SeedSaves story-pack -GuestSeed profile-only
+  -Id i2-s3-resync`, then `-Scenarios two-games-cutscene-stuck ... -Id i2-s3-stuck`. Both: row 16 cs02_s00850, the host at
+  its scene (`story_cut 5 16`), the guest teleported to him, the host plays it by its play fact (`story_cut 1 16 1`), the
+  guest's follow starts the same network, linked.
+* **`20261208-015736-two-games-cutscene-resync`** PASS (109 steps, 120 s; `cut_resync_all=1`): her copy contained from its
+  start (`containment on (host cut #1: cut_resync_all ...)`, `[stats] resync window on`), his skip reached her, at her copy's
+  end `asked (host cut #1): reason 6`, the window opened (`at most 300 s`); the host `cut resync asked by the guest`, `armed
+  (...; 3.0 s after her ask)`, the follow save `autosave0` 3.1 s later, `story follow offer (autosave0, cut resync): load #2`;
+  her relays went again 10 s after her end; `the resync window is over (host cut #1): the host's save loaded here (world #1
+  -> #2)`, `[stats] resync window over (...): 0 call(s) blocked in it`, `story follow verified (episode 2, main 4 ...)`. No
+  FAULT, no byte check failure, saves unchanged.
+* **`20261208-015950-two-games-cutscene-stuck`** PASS (93 steps, 134 s; `cut_skip_relay_test=1`): the host's skip `not sent
+  (cut_skip_relay_test=1 ...)`; her copy still ran: `her copy of host cut #1 still runs 15.1 s after his ended (his cut 8.9 s,
+  her start 0.1 s after his, not linked): skipped here (stuck-copy escape)`, `OnSkip called here`, the cutscene ended within
+  3 s; containment from that moment, `asked (host cut #1): reason 5`; the host's offer `(autosave0, cut resync)`; her window
+  over at the load (world #1 -> #2); verified. No FAULT, saves unchanged. cut_resync defaults to 1 from here.
+* Regression with the new default (cut_resync=1, no test key): **`20261208-020442-two-games-cutscene-follow-mission`** PASS
+  (94 steps, 130 s): `cut resync: none for host cut #1 (nothing of her copy diverged: no resync)`, no containment, no load.
+* Not run: reasons 3 (teleport to a mission not in progress) and 4 (end diff moved) in a game (unit tests; the follow-mission
+  regression did not diverge); the cap end of the window (a host whose follow save is given up); the unskippable stuck copy;
+  a followed cutscene inside an open window (C9: unit tests only).
+
+## GitHub issue #2 r5 stage 4: the fact mirror (`two-games-cutscene-mirror`, `two-games-cutscene-mirror-missed`; [coop-session.md](coop-session.md) "The fact mirror")
+
+* Two games, launcher inis, story pack, `-GuestSeed profile-only`, `ini cut_mirror=2` (the default was 1, log only, until
+  these passed):
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-mirror -SeedSaves story-pack -GuestSeed profile-only
+  -Id i2-s4-mirror`, then `-Scenarios two-games-cutscene-mirror-missed ... -Id i2-s4-missed`.
+* **`20261208-025751-two-games-cutscene-mirror`** PASS (105 steps, 124 s; point 13, the guest sets nothing herself). Both
+  sent `caps3 0x3`. Her `FACTREQ sent (the host takes FACTREQ)` was answered with `FACTS sent (the guest's FACTREQ; 64 of
+  158 facts known in your world)`, and she resolved 64 of 158 (877 Scenes, 83 demo row Scenes). Her world equalled his, so
+  nothing was applied at the start. The host went to row 40 (`story_cut 5 40`) and set `story_fact 1 38 1`. His mirror logged
+  `your ldfp_00060_Cs02S01300_end 0 -> 1`, and 0.5 s later hers logged `applied ldfp_00060_Cs02S01300_end 0 -> 1 [F demo
+  flag] (read by row 18 cs02_s01250, row 40 cs50_s01010; owner row 17 cs02_s01200 (not played by the host this session),
+  row 58 cs02_s01300 (...))`. The `before` / `after` scene fields show her three row 40 copies going from `activated 0`
+  (streaming condition false) to `activated 1`. His `FACTS sent (before the CUTPLAN ...)` came, then the CUTPLAN. She was
+  `teleported 4 m behind the host's trigger place (...; activated 1 (3 copies); 2815 m away) ...`, `this game starts the
+  same network 50d50257...`, the two linked and his skip reached her. Then `cut resync: asked (host cut #1): reason 3`,
+  `the resync window is over ... (world #1 -> #2)`, `story follow verified`, and after that load `FACTREQ sent (a new world
+  here)`. No FAULT, no byte check failure, no CUTASK, 0 OTGC writes, saves unchanged.
+* **`20261208-030936-two-games-cutscene-mirror-missed`** PASS (92 steps, 143 s; point 15, the prologue rain; `cut_pull=0`,
+  guest `cut_rows=0`). The host walked into the shelter and played cs00_s00200. His CUTPLAN was held on her side (`its network
+  is not a catalogued demo scene's`). His cut ran on into cs00_s00220 (row 51) as the same cut #1, and when his root moved on
+  the guest logged `deferred ldf_00010_Cs00S00200_AlreadyPlaying (hers 0, the host's 1): the host's cut of its row ended
+  less than 2 s ago`, then `applied ... (the host's cut ended 2.2 s ago)`. Her row 1 Scene went from `activated 1` to
+  `activated 0` (its streaming condition false), and `story_cut 6 1` showed `AlreadyPlaying 1` and `force would: refuse:
+  AlreadyPlaying is set here`. He skipped cs00_s00220 too: `deferred ldf_00010_Cs00S00220_AlreadyPlaying ... runs`, then
+  `applied ... (the host's cut ended 2.0 s ago)`, and her cutscene hold ended (`host cutscene over (31.5 s): guest
+  released`). She went to `prologue-rain-cargo` and walked 11.3 m into the shelter with four pad pushes. No cutscene began
+  on her side (no `[mission] cutscene start`, no root sqCs00S00200), and there was no resync (critic C8). No FAULT, saves
+  unchanged. cut_mirror defaults to 2 from here.
+* Fixes before the pass. Run `20261208-030019` failed on a deferral check placed before the host's skip: his flag rises only
+  when his row 1 demo is over. Run `20261208-030214` had no apply, because his cut #1 ran on into cs00_s00220 and the mirror
+  still counted row 1 as running; since then a row's part ends when his CUT's root moves to another row. Run
+  `20261208-030529` applied the flag but its optional `until` walk failed the run: the guest was frozen by her 60 s
+  cutscene hold behind his ongoing cut, and an optional step that fails still fails the run. The scenario now skips his
+  second demo too and waits for her release.
+* Regressions with the new default (cut_mirror=2), `-Id i2-s4-reg`: **`20261208-031631-two-games-cutscene-follow-rows3`**
+  PASS (103 steps) and **`20261208-031847-two-games-cutscene-follow-prologue`** PASS (84 steps). The mirror was on with
+  nothing applied or deferred.
+* Not run in a game: the C14 falling-edge / force-fact deferral, the C15 success refusal, the C16 mirror-nested hold (no
+  listener set an armed play fact) and the C17 CUTPLAN wait (in run 1 the fact came 14 s before the plan). These are covered
+  by unit tests only (`tests/cut_mirror_rules_tests.cpp`).
+
+## GitHub issue #2 r5 stage 5: the Scene override in the follow (`two-games-cutscene-force-follow`; [coop-session.md](coop-session.md) "The Scene override")
+
+* Two games, launcher inis, story pack, `-GuestSeed profile-only`, `ini cut_mirror=0` (so nothing but the override can
+  activate her Scene) and `ini cut_force=1` (the default was 0 until this passed):
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-force-follow -SeedSaves story-pack -GuestSeed
+  profile-only -Id i2-s5-force`.
+* **`20261208-035444-two-games-cutscene-force-follow`** PASS (110 steps, 190 s; point 13, row 40 cs50_s01010). 110/110 byte
+  checks on both (`force on`), both sent `caps3 0x6`. Her probe of row 17 logged `force would: refuse: parent private room
+  (the room's instances Scene is per player)` (critic C20's negative case; read only). The host went to row 40, set
+  `story_fact 1 38 1` in his world and played it (`story_cut 1 40`): `CUTPLAN sent`. Her follow logged `teleported 4 m
+  behind the host's trigger place (...; activated 0 (3 copies); 2815 m away) ...: ok; Sam is outside its scene's radius (its
+  Scene is to be forced active here)`. 3.1 s later: `cut force follow cs50_s01010 (row 40): +0x260 0->1, +0x271 0->1;
+  SetForcedActivation ok; activated 0 -> 1, content 3, caches 1 1 1 (Scene ..., 1 of 3 copies; ok: the Scene)` and `forced its
+  Scene active (...): its network has 30 s to stream in (host cut #1)`. 0.6 s after that, `this game starts the same network
+  50d50257... (play fact ...): the play fact set; watching`, the containment came on (`her Scene forced active`), `cut begin
+  #1`, and the two linked. His skip reached her, and `the followed cutscene is over here (host cut #1; at most 220 frames
+  behind the host; 0 OTGC write requests while it ran)`. Then `cut resync: asked (host cut #1): reason 2, her Scene was
+  forced active (the override)`. 0.9 s later: `cut force row 40: ended (her chain and his are over (host cut #1, 7.3 s after
+  the override)): its forced state back to 0: ok; re-asserted 0 time(s); its condition caches are left for the resync
+  load`. The host armed his follow (`cut resync: armed`) and offered autosave0. At her load (world #1 -> #2) the override was
+  forgotten (`the override of cs50_s01010 (row 40) is gone (this world was replaced ...)`), then `story follow verified`.
+  She went to the spawn (2816 m) and back to his place (`settled at (-1984.20, -475.00, 138.85)`) and waited 60 s: no `cut
+  begin #2`. No hold, no FAULT, no byte check failure, no CUTASK, 0 OTGC writes, saves unchanged, both exited 0.
+  cut_force defaults to 1 from here.
+* Regressions with the new default (cut_force=1), `-Id i2-s5-reg`: **`20261208-040512-two-games-cutscene-mirror`** PASS (106
+  steps; caps3 0x7; the mirror activated her Scene first, so the follow took the activated path and no override was made:
+  `nolog cut follow: forced its Scene`) and **`20261208-040703-two-games-cutscene-follow-kind1`** PASS (81 steps, row 16).
+* Scenario changes for the new default: `two-games-cutscene-follow-inactive` now sets `ini cut_force=0` (it tests stage 2's
+  hold). The `partner caps3` checks in `two-games-cutscene-mirror` / `-mirror-missed` accept `0x[37]`, and those in
+  `two-games-cutscene-resync` / `-stuck` accept `0x[2367]` (they still expected stage 3's `0x2`, which the mirror's default
+  2 had already made `0x3`).
+* Not run: the plan's row 62 (no place to stand within its streaming reach at point 13, stage 1) and a second row (row 44
+  forces and plays but raises no gs 0x40, so the host sends no CUTPLAN for it). Covered by unit tests only
+  (`TestForceFollow`, `TestForceFollowGate`): the 30 s no-network restore and hold, the cache restore when no resync came or
+  it gave up, the 240 s cap, a busy network of the same Scene, and the re-assert.
+
+## GitHub issue #2 r5 stage 6: area-arrival cuts (`two-games-cutscene-force-area`, `story-cut-census-14`; [coop-session.md](coop-session.md) "Area-arrival cuts")
+
+* Two games, launcher inis, story pack, `-GuestSeed profile-only`, `ini cut_follow_area_s=60` (the default was 0 until this
+  passed): `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-force-area -SeedSaves story-pack -GuestSeed
+  profile-only -Id i2-s6-area`.
+* Failed attempts on the plan's route (WW1 arrival at point 13), each restored, saves unchanged:
+  * `20261208-043440-two-games-cutscene-force-area` FAIL: WW1's arrival intro (guid 0) ran 112 s, then cs04_s00310 (row 78)
+    started with an episode change; the host's `area jump: in area 500` wait timed out.
+  * `20261208-044046-two-games-cutscene-force-area` FAIL: both skipped the intro; her intro cutscene state stayed on and her
+    area jump never completed. The host's s00310 plan waited with `an area change is under way` (her FollowBusy) and was
+    held correctly: `his cut for this plan is over`. The early section follow linked the section intro 0.2 s apart.
+  * `20261208-044631-two-games-cutscene-force-area` FAIL: with order 39 started, s00310 linked as her own copy 4.6 s after his
+    (beyond the old 3 s); the story change then made her load the host's autosave and go to area 100. Not a clean round trip.
+  * `20261208-045341-two-games-cutscene-force-area` FAIL: point 14, row 34 (activated at point 14 per the census): Scene
+    activated, but `0 of the 17 in the registry`: no network spawns.
+* **`20261208-045120-story-cut-census-14`** PASS (126 steps, solo, point 14): `story_cut 6` on the 56 area-200 rows.
+  Activated at point 14: rows 34, 66, 102. Force ok: 22, 23, 24, 27, 33, 65, 69, 74. Private room refused: 25, 26, 28, 70, 71.
+  Row 63 has no Scene GUID. Data for stage 8.
+* **`20261208-045656-two-games-cutscene-force-area`** PASS (113 steps, 158 s; point 13, row 40, Central round trip). The host
+  went to Central (200) and she followed; `@guest scene 11 120` held her next follow. The host went back to area 100, set
+  `story_fact 1 38 1` and played row 40 (`CUTPLAN sent`). Her log at 93.7 s: `cut follow (area): the host's plan for his cut
+  #1 (cs50_s01010, area 100) is waiting for her area (the host is in another area; this game in area 200): open up to 60 s
+  while his cut runs (cut_follow_area_s)`. The mirror applied #38 at 91.3 s, still in Central. Hold released at 99.5 s: she
+  landed by `facility nearest the host: Port Knot City`, `in area 100 with the host after 31.1 s`, then `this game is in his
+  area (area 100) 16.0 s after his plan for cut #1 (cs50_s01010): his cut still runs: the follow goes on (a late link, no
+  frame seek)`. Her network started and linked at 109.7 s, 948 frames behind; his skip ended hers (`the followed cutscene is
+  over here`, 0 OTGC writes). `cut resync: none for host cut #1 (the fact mirror alone moved her facts...)`. No FAULT, no byte
+  check failure, saves unchanged, both exited 0. cut_follow_area_s defaults to 60 from here.
+* Regressions with the new default (`-Id i2-s6-reg`):
+  * `20261208-050840-two-games-section-follow` FAIL: the scenario expected the old 2 s settle; the early follow landed her
+    first (`not held (WW1, section #1: this game is in the same section)`). Scenario updated to accept it.
+  * **`20261208-051104-two-games-section-follow`** PASS (66 steps): the early follow into WW1, she landed 5.8-5.9 s after the
+    host (8-14 s in earlier records). The way back followed after the settle (the host's AREA while leaving carries no
+    pending area, so the early way back was not exercised).
+  * `20261208-050953-two-games-story-follow` FAIL: a stale regex (`story_guest_lock=0`, the default is 3); not stage 6.
+    Replaced by:
+  * **`20261208-051301-two-games-cutscene-follow-kind1`** PASS (81 steps, row 16).
+* Not run: a cut that plays on arrival in a section with no intro of its own (critic C21: the plan's row 30 is unreachable
+  from the story pack), R2 on an area arrival, and the host's late-link window on its own. Covered by unit tests only
+  (`TestAreaArrival`).
+
+## GitHub issue #2 r5 stage 7: script-set rows, guest first (`two-games-cutscene-relay-script`, `two-games-cutscene-relay-script-alone`; [coop-session.md](coop-session.md) "Script-set rows, guest first")
+
+* Two games, launcher inis, story pack point 13, `-GuestSeed profile-only`, `ini cut_arm_script=1` (the default was 0 until
+  these passed): `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-relay-script -SeedSaves story-pack
+  -GuestSeed profile-only -Id i2-s7-relay59`, and the same with `two-games-cutscene-relay-script-alone` and `-Id
+  i2-s7-alone59`. Row 59 cs02_s01910 (setter script, trigger node: critic C22): the guest goes to its scene origin
+  (`@guest goto 255.6 863.5 0`), the host stays at the spawn 299 m off (inside the scene's 380 m radius, his copy waiting);
+  her mission's set is the lab op `story_cut 1 59 2`.
+* **`20261208-054416-two-games-cutscene-relay-script`** PASS (94 steps, 107 s). Her set held (`0 -> 0 (held back: her cut
+  relay holds it)`), `CUTASK #1 sent to the host; a script-set row: held up to 20 s (cut_relay_script_s)`; the host answered
+  wait (his copy present) and was pulled 300 m to her position at once. His `story_cut 1 59 1` there: `this game's own
+  trigger fired at its place: cut #1 kind 1 after 2.4 s`, his CUTPLAN, and her held set made at it 2.5 s after the hold
+  (`her held play fact set released at the host's plan`). Linked on sqCs67S00100 (the chain); his skip ended hers, `at most
+  0 frames behind`, 0 OTGC writes, `cut resync: none`.
+* **`20261208-054620-two-games-cutscene-relay-script-alone`** PASS (66 steps, 116 s). The same hold and pull; the host fired
+  nothing, so his pull went back after 5 s (`she waits as before`). Her hold was released 20.0 s after it: `released: the
+  host did not reach it within cut_relay_script_s (a script-set row's short hold); she plays cs02_s01910 (row 59) alone (...
+  the fact read 0 before, 1 after)`; her cut #1 began and the network left its wait loop in the same tick; the chain's set of
+  cs67_s00100 14.3 s in was not held (`her own demo triggers play alone (her released cutscene runs alone (its chain plays
+  alone too))`); the gate opened again at its end 17.7 s after the release. The host's kind 1 pull for her cut was refused
+  (no root within cut_pull_root_ms).
+* Regressions with the new default `cut_arm_script=1` (`-Id i2-s7-reg`): **`20261208-055236-two-games-cutscene-follow-rows3`**
+  PASS (103 steps; row 59 host first, now armed on her side) and **`20261208-055459-two-games-cutscene-relay-guest-first`**
+  PASS (71 steps; a graph-set row's hold).
+* All four: saves unchanged, no violation, no FAULT, no byte check failure, both games exit 0. cut_arm_script defaults to 1
+  from here.
+* Not run: rows 102, 109, 180 (no seed reaches missions 510, 590, 660 in their state) and a real script set (the lab op
+  stands in for her mission and `story_cut 1 59 1` for his). Unit tests: `TestScriptArm` (tests/story_rules_tests.cpp).
+
+## GitHub issue #2 r5 stage 8: the cut_rows=4 rows (`story-cut-force-14`, `story-cut-x2-probe`; [coop-session.md](coop-session.md) "Stage 8: the cut_rows=4 rows")
+
+* Solo, story pack, `ini dev_tools=1` (the supervisor's launcherini needs role host, as `story-cut-force`):
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios story-cut-force-14 -SeedSaves story-pack -Id i2-s8-rev` and
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios story-cut-x2-probe -SeedSaves story-pack -Id i2-s8-x2probe`. The rows
+  were picked from the point-14 census `20261208-045120-story-cut-census-14` (critic C23).
+* **`20261208-060600-story-cut-force-14`** FAIL (32 steps): row 24 cs03_s00150 forced at its origin (`+0x271 0->1;
+  SetForcedActivation ok; activated 0 -> 1`), its network a99afbc5 spawned 0.3 s later and ran its wait loop, the play fact
+  was taken and the wait node left 0.26 s later, but the step waiting for its cutscene root timed out: no gs 0x40.
+* **`20261208-061101-story-cut-force-14`** PASS (57 steps, 88 s), the same with that finding as the pass line: the network
+  stays busy past its wait node for 29.5 s without a cutscene (`story_cut 4 24`: `1 of the 38 in the registry`, busy), then
+  `story_cut 2` (network Stop), `caches restored (1 of 1 bytes put back ...)`, `the scene's forced state back to 0: ok`. After
+  it the Scene reads `activated 1 (predicted 1)`, caches 0 1 0, `+0x29B 1`. Refusals: rows 64, 110 `not force_safe`, row 126
+  `parent private room`; rows 20, 133, 195, 196 `not loaded` at point 14. Cause of no cutscene (the archive): past its wait
+  node the network runs node graphs that read mission 140's script `lds_00140`, finished long before point 14.
+* **`20261208-061304-story-cut-x2-probe`** PASS (25 steps, a read): point 13, row 195 cs76_s02450's Scene activated
+  (`ldfp_00065_progress`=1); `story_cut 5 195` put Sam at its origin; the Scene's content spawned (content 1, `+0x29B` 1) but
+  `network cca2f852-17a6-1740-854e-63d2e5ad685c: 0 of the 0 in the registry` 3, 13 and 34 s after; no cutscene. The Scene's
+  script spawns that network at Order 6's delivery (`MsgMissionSceneFromSequence`, a `BuildingPostId`), and its sequence ends
+  on a result screen: no idle start can bring it up in the guest's world.
+* All three: saves unchanged, no violation, no FAULT, no byte check failure, the game exits 0. Not run:
+  `two-games-cutscene-row24` (the host cannot begin row 24 at point 14, so there is no CUTPLAN; no seed has mission 140 in
+  progress) and `two-games-cutscene-x2-76s02450` (see the probe). `cut_rows` stays 3 by default. No unit test change beyond
+  `TestCutRows4Proof` (tests/story_rules_tests.cpp: the row 24 / row 195 data the runs read).
+
+## GitHub issue #2 r5 review fixes (`two-games-cutscene-force-follow` again; [coop-session.md](coop-session.md) "Review fixes")
+
+* The one re-run for the review fixes: the override's world checks (GUID per Scene, the player entity and area, the busy
+  skip) change the path stage 5's run proved. Two games, story pack, `-GuestSeed profile-only`, launcher ini local-test,
+  `ini cut_mirror=0 cut_force=1` (the scenario's own):
+  `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-force-follow -SeedSaves story-pack
+  -GuestSeed profile-only -Id i2-review-force`.
+* **`20261208-070006-two-games-cutscene-force-follow`** FAIL (73 steps): forced (`+0x260 0->1, +0x271 0->1;
+  SetForcedActivation ok; activated 0 -> 1`), contained, reason 2 asked, `ended ... its forced state back to 0: ok`, the
+  host's autosave loaded and story follow verified; the step waiting for `the override ... is gone (this world was
+  replaced` failed: the new check forgot the override at the load's start (76.2 s, before the world serial moved at
+  81.2 s), so the follow logged `(restored, or the override went off)`. Fixed: `storyjump::ForceFollowWorldGone`.
+* **`20261208-070304-two-games-cutscene-force-follow`** PASS (110 steps, 185 s): the same, her copy at most 218 frames
+  behind with 0 OTGC writes, `the world changed: the override is forgotten` then `is gone (this world was replaced: the
+  load took its bytes with it)`, no replay after going away and back, row 17's probe refused (parent private room).
+* Both: saves unchanged, no violation, no FAULT, no byte check failure.
+
+## GitHub issue #2 extra D4: mission beats both ways (`two-games-cutscene-pull-beat`; [coop-session.md](coop-session.md) "Mission beats both ways")
+
+* Two games, story pack point 13, launcher ini local-test, `-GuestSeed profile-only`, `ini cut_pull_beats=1` (the default
+  was 0 until this passed) and `@guest ini cut_relay=0` (row 40 is a hand-kept row her relay arms; with the relay off her set
+  is not held, so the kind 1 pull by its root is what is tested):
+  `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-pull-beat -SeedSaves story-pack
+  -GuestSeed profile-only -Id i2-d4-beat -NoBuild`. The host sets row 40's gate fact #38 at the spawn (the mirror applies it
+  in her world), goes to the row's scene origin (`story_cut 5 40`); she goes 15 m east of it; her `story_cut 1 40 2` begins
+  her copy; his pull; his `story_cut 1 40` at her place; linked; his skip.
+* `20261208-080027-two-games-cutscene-pull-beat` FAIL (91 steps): every functional step passed (pulled 14 m, his copy 1.4 s
+  later, linked on both, his skip ended hers); the `nolog [game] teleport: Sam is in the air` check tripped on the host's
+  own 2.8 km `story_cut 5 40` goto from the spawn (snapped to z 500, landed at +2 s). The check is dropped (the pull's own
+  landing is `did not land`).
+* **`20261208-080230-two-games-cutscene-pull-beat`** PASS (101 steps, 90 s): her `0 -> 1 (made: not held)`, her `cut begin
+  #1 ... (kind 1; area 100)` with root sqCs50S01010 (story, mission 75, row 40); the host's `cut pull: the guest's cut #1:
+  its Scene (cs50_s01010, row 40) is activated 1 here`, `teleported to its trigger place (... 14 m from here ...)`, his
+  `this game's own trigger fired at its place: cut #1 kind 1 after 1.3 s`, his CUTPLAN, hers `already plays linked with his
+  (its own copy): nothing to start`, `linked (guid eecf297b...)` on both, `SKIP sent` / `skipping here too` / `skipped here
+  too`. No `mission beat` refusal, no teleport of hers, no put-back of his, no FAULT, no byte check failure. Saves
+  UNCHANGED, 0 game server write requests. `cut_pull_beats` defaults to 1 from here.
+* Regression with the new default (`-Id i2-d4-reg`): **`20261208-080735-two-games-cutscene-force-follow`** PASS (110 steps,
+  184 s; row 40 host first): her pull for his beat now reaches the activation gate (`not for the host's cut #1: its Scene's
+  condition is false here (activated 0)`), and the follow forces her Scene, links and resyncs as in stage 5.
+* Not run: rows 189-194's hold in a game (no story pack point reaches missions 1010-1030; `TestBeatArm` only), a beat's real
+  walk-in (rows 41-47's Scenes are inactive at points 10-13), the guest's pull for a beat the plan does not bind.
+
+## GitHub issue #2 extra D2: the host's order start mirrored (`two-games-order-mirror`; [coop-session.md](coop-session.md) "The host's order start mirrored")
+
+* Two games, story pack point 11, launcher ini local-test, `-GuestSeed profile-only`, `ini story_follow_quicksave=0` (his
+  automatic follow save off, so her world is not reloaded before the reads) and `@guest ini story_guest_order_mirror=3`:
+  `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-order-mirror -SeedSaves story-pack -GuestSeed
+  profile-only -NoBuild -Id d2-order-mirror`. The host completes his Order 2 by request (`story_order 2 2`) and starts Order 3
+  (`story_order 1 3`, id 30). Point 13's Order 39 is not usable for this: it needs episode 4, her world is in episode 2 and
+  the mirror never sets an episode.
+* `20261208-083410-two-games-order-mirror` FAIL (36 steps): the mirror worked (`start requested here` 1.1 s after his ORD1,
+  `started here: attempt 4 after 0.5 s`), but +3 s found one new piece of order 30 in her world (`held 0, other 1`:
+  `DUPLICATE`): Order 3's start makes the President's body bag in both worlds. Her copy's delete was built from this
+  (`cargostrip::MirrorDelete`, strip_order_cargo=1).
+* `20261208-084219-two-games-order-mirror` PASS (73 steps, 86 s): the same with the delete: `#34: 0x770C1626 attr 0 case 6
+  order 30 state 1 holder 0: deleted (DeleteBaggage)`, +15 s `no duplicate`, her Order 3 still running.
+* **`20261208-084511-two-games-order-mirror`** PASS (86 steps, 109 s; the scenario with the follow-save phase): her ORD1
+  `Order 3 (main, id 30)`, `start requested here (her attempt 1, episode 1 / hers 1; her pieces of it: 0)` 1.1 s later,
+  `attempt 1 -> 4 here (0.5 s)`, `started here`; +3 s: her copy of the body bag deleted; +15 s: `0 (held by her Sam 0), 0 at
+  the start request: no duplicate (1 copy(ies) of the host's order cargo deleted here)`, `her copy attempt 4 (still
+  running)`; her `story 0` lists Order 3; her Order 2 still attempt 4; her `story_order 2 3` refused by the guest lock, `5 s
+  after the refusal of Order 3 (id 30): still in progress here, done crc ... unchanged`; his `story_save 1` offered, her
+  `story follow verified ...; orders in progress here: Order 3 (main, id 30)`, then `not mirrored: already in progress
+  here`. No MISMATCH, no cut resync, no `[story] order mirror` line on the host. Saves UNCHANGED, 0 game server write
+  requests, Steam stats guard on (both), no crash dump. `story_guest_order_mirror` defaults to 2 from here.
+* Regressions with the new default (`-Id d2-regress`): **`20261208-085336-two-games-follow-save`** PASS (56 steps; his Order
+  39 `not mirrored: it needs a later episode than hers (never set here: his follow save brings it)`, then `waits: a
+  story-follow save of the host's is arriving`; his follow save, her verify and teleport unchanged; one follow-save
+  request) and **`20261208-085501-two-games-guest-lock`** PASS (46 steps; her Order 5 / 6 completions refused as before;
+  Order 5 `not mirrored: already in progress here`).
+* Not run: value 3's pass-through of her own graph's start (no seed has her graph start his order), a walk-in cut of a
+  mirrored order or the kind 1 pull on it (no order-start cut seed in the story pack; Order 3 has none at point 11), the
+  cut_diff discount (unit tests), a mirrored order's fail in her world.
+
+## GitHub issue #2 extra D1: the private room together (`room-together-wakeup`; [coop-session.md](coop-session.md) "Private room together (D1)")
+
+* R1, solo, story pack point 13 (Episode 2, area 100, Orders 5 and 6 running; Sam in a distribution centre's terminal room,
+  2 m from room point 104): `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios room-together-wakeup -SeedSaves
+  story-pack -NoBuild -Id d1-room-wakeup`. `dev_room -1` (the status), then `dev_room 0` (the nearest room point).
+* `20261208-093321-room-together-wakeup` FAIL (line 37, 87 s): 9/9 byte checks ok; area 100: 46 room points, the nearest
+  104 at 2 m; 6 story room rows pending (the first row 14 cs02_s00320). `WakeupPrivateRoomStateById(104) called (... the
+  room flow's flags now 0x1)`, game state `PrivateRoom|bit35` then `PrivateRoom (0x8)`, and then nothing: no Loading or
+  Setup in 40 s, Sam still drawn in the terminal room, the HUD gone (`zz-final.png`). The watch's stall rule then needed a
+  black screen or its 300 s cap, so it did not flag it.
+* `20261208-094509-room-together-wakeup` FAIL (the same step), with the record dump and the 30 s no-progress stall
+  (`kNoProgressMs`): the record's vtable 0x143ED5140 and its bytes unchanged but a timer; `STALL: +30.1 s ... the room entry
+  is off for this session`. Static RE of that vtable (room_together.cpp): record 1 is the room's own 3-state flow (enter:
+  the room sound and the point's facts; idle: a queued room event; leave). It never loads the room or moves Sam; the lift's
+  area change does that before it starts. So the command cannot carry her in from the field: `cut_room_together` stays 0
+  and R2 (`two-games-room-together`) was not written or run.
+* Both runs: saves unchanged, no `[gate] OTGC WRITE` (an OTGC read only), no crash dump. The game stays in PrivateRoom
+  until the run ends (in a product session the watch's stall asks the resync, the session's own load).
+
+## GitHub issue #2 extra D3: flashback movies together (`flashback-lab`, `two-games-flashback-follow`; [coop-session.md](coop-session.md) "Flashback movies together (D3)")
+
+* P1, solo, story pack: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios flashback-lab -SeedSaves story-pack
+  -NoBuild -Id d3-flashback-lab`. Point 13 (field): `dev_flashback -1` logs the network NOT registered; point 12 (the room):
+  `dev_flashback 2 0` (req_sq_cs01_s00750, 480 frames), then point 12 again and `dev_flashback 6 0` (req_sq_cs03_s00400,
+  1170 frames) skipped by `scene 2` / `scene 4`.
+* P2, two games, story pack + `launcherini local-test`, `ini cut_movie_follow=1`: `pwsh -NoProfile -File
+  tools\testenv\Run-Batch.ps1 -Scenarios two-games-flashback-follow -SeedSaves story-pack -GuestSeed profile-only -NoBuild
+  -Id d3-flashback-follow`. The host loads point 12, the guest's story follow brings her into her own room, the host's lab
+  op `dev_flashback 6 0` makes his flashback; his read-only watch sends MOVIE; the host pauses and skips.
+* `20261208-102148-flashback-lab` FAIL: the movie ended after 8.1 s where the step waited for 16 s: sequence frames are 60
+  per second (480 frames = 8 s). `MovieMs` and the regexes fixed.
+* `20261208-102717-flashback-lab` PASS: 22/22 byte checks; both flashbacks began 0.1 s after the facts were set (game state
+  Movie 0x40000), the GameMovie +0x10 MovieResource GUID the table row's (bddd3a49 for cs03_s00400); the first played to
+  its end (8.1 s), the second was skipped through the cutscene pause at 6.2 s of 19.5 s. About 18 s after the first one
+  the room's own graph lifted Sam out (cut-in sqCs50S00911, Loading); the vanilla room keeps him 44 s+ (run
+  20261204-103147), so the lift-out follows the flashback, not the mod. Saves unchanged, 0 game-server writes.
+* `20261208-103056-two-games-flashback-follow` FAIL: scenario only (`@both` status action: the guest's line predated the
+  host's `waitnew` step); split into one action per game.
+* `20261208-103230-two-games-flashback-follow` PASS: host `his flashback #1 req_sq_cs03_s00400 began ... MOVIE sent`; the
+  guest played it 0.0 s in, the same movie bddd3a49, linked on root ad298577 `sq_cs03_s00400_SequenceNode_Sequence`
+  (kind 3, private room); his PAUSE relayed (her Skip item hidden), his SKIP relayed (`skipped here too`), MOVIE end
+  reached her. Both saves unchanged, 0 game-server writes.
+* `20261208-104318-two-games-flashback-follow` PASS (81 steps, 108 s): the same with the guest's new gate (her room
+  playable: StayPrivateRoom bit 39, seen as 0x8000000008 in both earlier runs; no menu or terminal bit). `cut_movie_follow`
+  defaults to 1 from this run (until the D1-D4 review below put it back to 0).
+
+## GitHub issue #2 D1-D4 review fixes (final runs; [coop-session.md](coop-session.md) "Review fixes (D1-D4)")
+
+Batch `issue2-review-final` (devdash), all two-game, story pack seeds, `-GuestSeed profile-only`, launcherini local-test,
+one scenario per call: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-flashback-follow,
+two-games-order-mirror,two-games-cutscene-follow-kind1,two-games-cutscene-pull-guest-first,two-games-story-follow,
+two-games-cutscene-mirror,two-games-cutscene-force-follow -SeedSaves story-pack -GuestSeed profile-only -NoBuild -Id
+issue2-review-final -From N -Count 1`.
+
+| Run (`build-testenv\runs\`) | Result and cause |
+|---|---|
+| `20261208-111900-two-games-flashback-follow` | **FAIL**: the scenario then had a second host lab flashback (row 2, played whole) 2.5 s after the first ended. The guest's follow played it 0.0 s in while her room was at 0x8000000048 (the `RoomBlock` fix works), but at its end BOTH games crashed at ds.exe+0x282D327 (a worker thread, read 0x100; the host's crash is on the lab path, no follow code). A flashback set in the room's after-flashback flow is unsafe: the 45 s after-flashback window was added. Saves unchanged, 0 game-server writes. |
+| `20261208-112527-two-games-flashback-follow` | FAIL on the scenario only: the expected refusal of the second `dev_flashback` as an optional action fails the run (a failed optional step does); the refusal was logged, no crash. The step is now an `untilnew` on the refusal line. |
+| **`20261208-112746-two-games-flashback-follow`** | **PASS** (89 steps, 103 s): P2 with all D3 review fixes; the host's req_sq_cs03_s00400 played in her room 0.0 s in, skipped by his skip; his second `dev_flashback` refused by the window; no crash dump; she was lifted out of her room 17.9 s after her followed flashback ended (the reason `cut_movie_follow` stays 0). |
+| **`20261208-112935-two-games-order-mirror`** | **PASS** (88 steps): D2 with the delete gate: the pass ran at +3.1 s in a clean world, `#34 ... order 30 state 1 holder 0: deleted`, `no duplicate` at +15 s, her Order 3 still running; no `waits` / `DROPPED` / `kept`. |
+| **`20261208-113129-two-games-cutscene-follow-kind1`** | **PASS** (81 steps), regression. |
+| **`20261208-113248-two-games-cutscene-pull-guest-first`** | **PASS** (79 steps), regression. |
+| **`20261208-113419-two-games-story-follow`** | **PASS** (55 steps), regression. |
+| **`20261208-113553-two-games-cutscene-mirror`** | **PASS** (106 steps), regression. |
+| **`20261208-113749-two-games-cutscene-force-follow`** | **PASS** (110 steps), regression with `cut_arm_beats=0`. |
+
+Every run: saves unchanged, 0 game-server write requests, no `OTGC WRITE`. The D4 pull-beat run was not repeated: the review
+changed only the arming of rows 189-194 (now `cut_arm_beats`, default 0), which its run (`cut_relay=0`) never used.
 
 ## Character choice: either player Sam or Fragile (`two-games-chars-swap`, `two-games-chars-same`; [real-partner-body.md](real-partner-body.md) section 5)
 

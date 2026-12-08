@@ -1,0 +1,135 @@
+# GitHub issue #2 r5 stage 6 (critic C21 / C23), solo, hidden, read only: story point 14 (post-game, area 200): the scene census
+# (story_cut 0) and the read-only probe (story_cut 6: activation, conditions, ForceUnload, "mirror would" / "force would") of
+# every story row the catalogue places in area 200. It picks the row the area-arrival run (two-games-cutscene-force-area) can
+# play at point 14 (the plan's row 30 cannot: its ForceUnload is set there), and is stage 8's point-14 census. No write.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios story-cut-census-14 -SeedSaves story-pack -Id i2-s6-census14
+# covers: story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start story 14
+waitworld 120
+wait 6000
+action scene 1 1
+waitlog 5 \[scene\] probe on
+action story_cut 0
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 10 \[story\] cut census: [0-9]+ scenes
+action log_positions
+action story_cut 6 22
+wait 300
+action story_cut 6 23
+wait 300
+action story_cut 6 24
+wait 300
+action story_cut 6 25
+wait 300
+action story_cut 6 26
+wait 300
+action story_cut 6 27
+wait 300
+action story_cut 6 28
+wait 300
+action story_cut 6 29
+wait 300
+action story_cut 6 33
+wait 300
+action story_cut 6 34
+wait 300
+action story_cut 6 35
+wait 300
+action story_cut 6 63
+wait 300
+action story_cut 6 64
+wait 300
+action story_cut 6 65
+wait 300
+action story_cut 6 66
+wait 300
+action story_cut 6 67
+wait 300
+action story_cut 6 68
+wait 300
+action story_cut 6 69
+wait 300
+action story_cut 6 70
+wait 300
+action story_cut 6 71
+wait 300
+action story_cut 6 72
+wait 300
+action story_cut 6 73
+wait 300
+action story_cut 6 74
+wait 300
+action story_cut 6 75
+wait 300
+action story_cut 6 76
+wait 300
+action story_cut 6 77
+wait 300
+action story_cut 6 80
+wait 300
+action story_cut 6 81
+wait 300
+action story_cut 6 82
+wait 300
+action story_cut 6 83
+wait 300
+action story_cut 6 84
+wait 300
+action story_cut 6 85
+wait 300
+action story_cut 6 86
+wait 300
+action story_cut 6 87
+wait 300
+action story_cut 6 88
+wait 300
+action story_cut 6 89
+wait 300
+action story_cut 6 91
+wait 300
+action story_cut 6 92
+wait 300
+action story_cut 6 100
+wait 300
+action story_cut 6 101
+wait 300
+action story_cut 6 102
+wait 300
+action story_cut 6 103
+wait 300
+action story_cut 6 104
+wait 300
+action story_cut 6 105
+wait 300
+action story_cut 6 106
+wait 300
+action story_cut 6 109
+wait 300
+action story_cut 6 110
+wait 300
+action story_cut 6 126
+wait 300
+action story_cut 6 127
+wait 300
+action story_cut 6 128
+wait 300
+action story_cut 6 189
+wait 300
+action story_cut 6 190
+wait 300
+action story_cut 6 191
+wait 300
+action story_cut 6 192
+wait 300
+action story_cut 6 193
+wait 300
+action story_cut 6 194
+wait 300
+wait 2000
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULT
+quit

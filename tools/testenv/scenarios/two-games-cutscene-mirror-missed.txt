@@ -1,0 +1,112 @@
+# GitHub issue #2 r5 stage 4, hidden run 2 (docs/coop-session.md "The fact mirror"): a demo the guest MISSED. The prologue's
+# rain (story point 15): the host walks into the shelter and plays cs00_s00200 (row 1) alone: the guest's cut follow binds no
+# row (cut_rows=0: his plan is held here as not catalogued) and nobody is pulled (cut_pull=0). The mirror carries the demo's
+# own flag: ldf_00010_Cs00S00200_AlreadyPlaying (F class, owner row 1) waits while his cut of row 1 runs and is set in her world
+# about 2 s after it ended. Her row 1 Scene then reads it (story_cut 6 1: AlreadyPlaying 1); she walks into the shelter
+# herself and no copy of cs00_s00200 begins on her side within 30 s (the double-play guard). R1 alone converges: no resync
+# (critic C8). His cut runs on into cs00_s00220
+# (row 51) in the same cut: he skips that too, and she walks once the cutscene hold has let her go. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-mirror-missed -SeedSaves story-pack -GuestSeed profile-only -Id i2-s4-missed
+# covers: cut-follow cutscene story host-save
+role host
+graphics low
+timeout 480
+launcherini local-test
+ini cut_mirror=2
+ini cut_pull=0
+@guest ini cut_rows=0
+start story 15 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_pull=0 .*cut_rows=3 .*cut_mirror=2 cut_mirror_hz=4 cut_mirror_flags=1 cut_mirror_int=1 cut_mirror_success=0
+@guest waitlog 5 \[config\] cut_pull=0 .*cut_rows=0 .*cut_mirror=2 cut_mirror_hz=4 cut_mirror_flags=1 cut_mirror_int=1 cut_mirror_success=0
+waitlog 5 \[scene\] cut mirror on \(host:
+@guest waitlog 5 \[scene\] cut mirror on \(guest, cut_mirror=2:
+waitlog 5 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*conditions on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+waitlog 30 \[scene\] partner caps3 \(caps3 0x[37]\)
+@guest waitlog 30 \[scene\] partner caps3 \(caps3 0x[37]\)
+@guest waitplayer 60
+@guest waitlog 30 \[scene\] cut mirror: the host's facts came
+@guest waitlog 30 \[scene\] cut mirror: [0-9]+ of [0-9]+ allow-listed facts resolved in this world
+wait 3000
+@both action scene 1 1
+action log_positions
+@guest action log_positions
+@guest action story_cut 6 1
+@guest waitlog 10 \[story\] cut probe row 1 cs00_s00200: .*AlreadyPlaying 0
+screenshot 01-host-start
+@guest screenshot 01-guest-start
+# ---- 1. the host walks into the shelter: his lead-in runs into the demo cs00_s00200 (his CUTPLAN: held on her side, not catalogued)
+log HOST: TO THE SHELTER, WALK IN
+?goto prologue-rain-cargo
+until 40 2500 \[mission\] cutscene start: cut #[0-9]+ kind 2 => pad none 1500 ly=32767
+waitlog 30 \[story\] play fact watch: cs00_s00200 \(row 1\): the mission set its play fact ldf_00010_Cs00S00200_play \(0 -> 1\)
+waitlog 15 \[scene\] cut follow: host started network 37abf773-e1d8-7746-87a8-33417173ef24 \(play fact e894e017-.*CUTPLAN sent; demo scene cs00_s00200
+@guest waitlog 10 \[scene\] cut follow: the host plays network 37abf773-e1d8-7746-87a8-33417173ef24
+@guest waitlog 10 \[scene\] cut follow: held: 
+wait 6000
+screenshot 02-host-demo
+@guest screenshot 02-guest-elsewhere
+# ---- 2. the host skips; ~2 s after his cut of row 1 ended the flag is set in her world
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+@guest waitlog 60 \[scene\] cut mirror: applied ldf_00010_Cs00S00200_AlreadyPlaying 0 -> 1 \[F demo flag\] \(read by row 1 cs00_s00200.*owner row 1 cs00_s00200 \(the host's cut ended [0-9.]+ s ago\)
+log GUEST: ALREADYPLAYING MIRRORED
+# (informational) his flag rose while his cut of row 1 ran or within 2 s of its end: hers waited for that
+?@guest waitlog 1 \[scene\] cut mirror: deferred ldf_00010_Cs00S00200_AlreadyPlaying \(hers 0, the host's 1\): the host's cut of its row (runs|ended less than 2 s ago)
+wait 3000
+@guest action story_cut 6 1
+@guest waitlog 10 \[story\] cut probe row 1 cs00_s00200: .*AlreadyPlaying 1
+# ---- 3. his cut runs on into cs00_s00220: he skips it too; her cutscene hold lets her go (his cut's end, or Keep playing at 60 s)
+log HOST: SCENE 2 + SCENE 4 (THE SECOND SKIP)
+action scene 2
+wait 800
+action scene 4
+@guest waitlog 90 \[scene\] (guest released during the host's cutscene|host cutscene (over|ended by) .*guest released)
+wait 3000
+# ---- 4. the guest walks into the shelter herself: no copy of cs00_s00200 begins here within 30 s
+log GUEST: TO THE SHELTER, WALK IN
+?@guest goto prologue-rain-cargo
+@guest waitplayer 60
+# (her walk forward: the shelter's walk-in volume; a goto alone starts nothing)
+@guest pad none 1500 ly=32767
+wait 1000
+@guest pad none 1500 ly=32767
+wait 1000
+@guest pad none 1500 ly=32767
+wait 1000
+@guest pad none 1500 ly=32767
+@guest action log_positions
+@guest screenshot 03-guest-shelter
+wait 25000
+@guest action story_cut 6 1
+@guest waitlog 10 \[story\] cut probe row 1 cs00_s00200: .*AlreadyPlaying 1
+@guest screenshot 04-guest-after
+@both action scene 1 0
+@guest nolog \[scene\] cut #[0-9]+ root [0-9a-f-]+: sqCs00S00200 
+@guest nolog \[scene\] cut follow: this game starts the same network
+@guest nolog \[mission\] cutscene start: cut #[0-9]+ kind 1
+@guest nolog \[scene\] cut resync: asked
+@guest nolog \[scene\] cut relay: .*CUTASK #[0-9]+ sent
+nolog \[scene\] cut pull: .*teleported to its trigger place
+@guest nolog \[scene\] cut pull: .*teleported to its trigger place
+@guest nolog \[scene\] cut mirror: .*FAULTED
+nolog \[scene\] cut mirror: .*FAULTED
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

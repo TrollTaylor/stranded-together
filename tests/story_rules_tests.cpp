@@ -548,7 +548,10 @@ void TestOrderPick() {
 
 void TestCatalogue() {
     using namespace st::storycat;
-    static_assert(kCutCount == 611 && kDemoCount == 51 && kMovieCount == 54, "catalogue sizes");
+    // GitHub issue #2 stage 0: the scan appended 144 demo rows after the 51 hand-kept ones and the root table (4697 roots); r5
+    // stage 0 g appended the two X2 rows (195 cs76_s02450, 196 cs07_s00500)
+    static_assert(kCutCount == 611 && kDemoCount == 197 && kMovieCount == 54 && kRootCount == 4697, "catalogue sizes");
+    static_assert(kLegacyDemoCount == 51, "the hand-kept rows");
     // cs00_s00200: "9dc1f9f5-26c7-b543-987e-978839d9041d" (Windows text), the raw bytes are its bytes_le
     const std::uint8_t g[16] = {0xf5, 0xf9, 0xc1, 0x9d, 0xc7, 0x26, 0x43, 0xb5, 0x98, 0x7e, 0x97, 0x88, 0x39, 0xd9, 0x04, 0x1d};
     CHECK(CutName(g) && std::strcmp(CutName(g), "cs00_s00200") == 0);
@@ -566,26 +569,455 @@ void TestCatalogue() {
     const int r16 = FindName(kDemos, "cs02_s00850");
     const std::uint8_t n16[16] = {0x47, 0x99, 0x5c, 0x2a, 0x60, 0xc9, 0x48, 0x99, 0xbb, 0xfa, 0x47, 0x97, 0xe7, 0x98, 0xa1, 0x02};
     CHECK(r16 == 16 && std::memcmp(Demo(r16)->net, n16, 16) == 0);
-    int with_net = 0;
-    for (int i = 0; i < kDemoCount; ++i) with_net += GuidZero(kDemos[i].net) ? 0 : 1;
+    int with_net = 0;  // the hand-kept rows' counts (the scan's rows all have a network)
+    for (int i = 0; i < kLegacyDemoCount; ++i) with_net += GuidZero(kDemos[i].net) ? 0 : 1;
     CHECK(with_net == 49);
     // the play fact (round 32): ldfn_00060_Cs02S00850_play, 25cf7359-105c-5344-ac80-1b6b480f7929, Global, not persistent
     const std::uint8_t p16[16] = {0x59, 0x73, 0xcf, 0x25, 0x5c, 0x10, 0x44, 0x53, 0xac, 0x80, 0x1b, 0x6b, 0x48, 0x0f, 0x79, 0x29};
     CHECK(std::memcmp(Demo(r16)->play, p16, 16) == 0 && std::strcmp(Demo(r16)->play_name, "ldfn_00060_Cs02S00850_play") == 0 && Demo(r16)->play_persistent == 0);
     int with_play = 0, persistent = 0;
     for (int i = 0; i < kDemoCount; ++i) {
-        with_play += GuidZero(kDemos[i].play) ? 0 : 1;
-        persistent += kDemos[i].play_persistent;
+        if (i < kLegacyDemoCount) with_play += GuidZero(kDemos[i].play) ? 0 : 1;
+        if (i < kLegacyDemoCount) persistent += kDemos[i].play_persistent;
         CHECK(GuidZero(kDemos[i].play) == (kDemos[i].play_name[0] == 0));  // a GUID has its name
     }
     CHECK(with_play == 49);
     CHECK(persistent == 8);  // ldf_00010_Cs00S00300_play and seven ldfp_: story_cut puts their value back
     // round 33 review fix (the cut follow's binding): a demo scene's root network, with its play fact or without one
-    CHECK(FindDemoNet(n16, nullptr) == 16 && FindDemoNet(n16, z) == 16 && FindDemoNet(n16, p16) == 16);
-    CHECK(FindDemoNet(n16, n16) == -1);  // another play fact: not that row's
-    CHECK(FindDemoNet(z, nullptr) == -1 && FindDemoNet(nullptr, p16) == -1 && FindDemoNet(p16, nullptr) == -1);
+    for (const int rows : {kRowsLegacy, kRowsFollowable}) {
+        CHECK(FindDemoNet(n16, nullptr, rows) == 16 && FindDemoNet(n16, z, rows) == 16 && FindDemoNet(n16, p16, rows) == 16);
+        CHECK(FindDemoNet(n16, n16, rows) == -1);  // another play fact: not that row's
+        CHECK(FindDemoNet(z, nullptr, rows) == -1 && FindDemoNet(nullptr, p16, rows) == -1 && FindDemoNet(p16, nullptr, rows) == -1);
+    }
+    CHECK(FindDemoNet(n16, nullptr, kRowsNone) == -1 && FindDemoNet(n16, p16, kRowsNone) == -1);  // cut_rows=0: nothing is bound
     // every row's GUID is unique in its list
     for (int i = 0; i < kMovieCount; ++i) CHECK(FindMovie(kMovies[i].guid) == i);
+    // issue #2 stage 2: cut_rows=1 binds the hand-kept rows only (v1.0.3); cut_rows=2 every followable row (and the boss rows,
+    // for their refusal): each bound row's own network and play fact find it (or an earlier bound row with the same pair)
+    for (int i = 0; i < kDemoCount; ++i) {
+        const DemoRow& row = kDemos[i];
+        if (GuidZero(row.net)) continue;
+        const int legacy = FindDemoNet(row.net, row.play, kRowsLegacy);
+        CHECK(legacy < kLegacyDemoCount);
+        if (i < kLegacyDemoCount) CHECK(legacy >= 0 && legacy <= i);
+        const int all = FindDemoNet(row.net, row.play, kRowsFollowable);
+        if (DemoInRows(i, kRowsFollowable)) CHECK(all >= 0 && all <= i && std::memcmp(kDemos[all].play, row.play, 16) == 0);
+        if (all >= 0) CHECK(DemoInRows(all, kRowsFollowable));
+        CHECK(FindDemoNet(row.net, row.play, kRowsNone) == -1);
+    }
+}
+
+// "23495c0d-5b58-8944-af95-bf5f4c2ce41b" (Windows text, as tools/testenv/cut-roots.txt and the logs write it) to its bytes_le
+void GuidLe(const char* t, std::uint8_t (&g)[16]) {
+    std::uint8_t be[16] = {};
+    int k = 0;
+    for (const char* c = t; *c && k < 32; ++c) {
+        if (*c == '-') continue;
+        const int v = (*c >= '0' && *c <= '9') ? *c - '0' : (*c | 0x20) - 'a' + 10;
+        be[k / 2] = static_cast<std::uint8_t>(be[k / 2] | (k % 2 ? v : v << 4));
+        ++k;
+    }
+    const int order[16] = {3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+    for (int i = 0; i < 16; ++i) g[i] = be[order[i]];
+}
+
+// GitHub issue #2 stage 0 / 1: the runtime root table (FindRoot names every root the runs logged) and the demo table's rules.
+void TestRootTable() {
+    using namespace st::storycat;
+    // sorted by memcmp (FindRoot bisects), unique, and each finds itself
+    for (int i = 1; i < kRootCount; ++i) CHECK(std::memcmp(kRoots[i - 1].guid, kRoots[i].guid, 16) < 0);
+    for (int i = 0; i < kRootCount; ++i) CHECK(FindRoot(kRoots[i].guid) == i);
+    for (int i = 0; i < kRootCount; ++i) CHECK(kRoots[i].row == -1 || (kRoots[i].row >= 0 && kRoots[i].row < kDemoCount));
+    std::uint8_t z[16] = {};
+    CHECK(FindRoot(z) == -1 && FindRoot(nullptr) == -1 && !Root(-1) && !Root(kRootCount));
+    // the 19 non-zero roots the runs logged (cutguids.txt, rounds 32-48): name, class, demo row
+    struct Logged {
+        const char* guid;
+        const char* name;
+        int cls, row;
+    };
+    const Logged logged[] = {
+        {"23495c0d-5b58-8944-af95-bf5f4c2ce41b", "sqCs00S00200", kRootStory, 1},
+        {"f2e066dc-b421-3d49-aa92-fafc4119e020", "sqCs00S00220", kRootStory, 51},
+        {"d28a86f5-14bb-1045-8e37-da71b369104d", "sqCs04S00310", kRootStory, 78},
+        {"c1882621-b4b5-a042-8d96-878fe842ad65", "BindPlayerForSettingShaderVariables_Sequence", kRootRoom, -1},
+        {"e3f62619-e5a4-5b48-b323-f827e218e8d8", "sqCs71S00720_02", kRootRoom, -1},
+        {"2cb4bc21-6b66-3b40-a45c-ae8c17d6e28a", "sqCs50S00812", kRootCutin, -1},
+        {"709edcce-46de-a849-8ec3-6b82602c67c1", "sqCs50S00810", kRootCutin, -1},
+        {"f10ef6d6-61c3-0d42-927a-aafbf62d68fd", "sqCs02S00850", kRootStory, 16},
+        {"65f031e1-c65f-ea40-8c09-d98424c9a56c", "sqCs71S00725", kRootRoom, -1},
+        {"0bf1cb8f-329f-2f4f-8bd5-fd654fa93cbc", "sqCs99S00200", kRootDeath, -1},
+        {"c8706a5b-5fb1-0a4f-b5ab-fc5b26460cdd", "sqCs50S00811", kRootCutin, -1},
+        {"67bc410b-640a-9643-8015-7835e9387a86", "sqCs00S00110", kRootStory, 0},  // r5 stage 0 e: an X1 sub-root of row 0's network
+        {"54d65d18-4b79-7b48-ad73-6a130cffc499", "c320", kRootDeath, -1},
+        {"542f0dc8-d67b-ec4f-a7a2-84155a5af00d", "sqCs50S01041", kRootCutin, -1},
+        {"19e88f01-65ef-e54f-a1c5-d575528e3b17", "c300_02", kRootDeath, -1},
+        {"0b6f2523-06ed-b94e-9d1d-7e11e021009e", "c100", kRootDeath, -1},
+        {"8ca1c55f-81ae-f94d-9983-eb5a046741e7", "c300", kRootDeath, -1},
+        {"6853f570-5bc0-9f4e-b900-37537d1e466b", "c330", kRootDeath, -1},
+        {"54b74742-c771-d547-92c1-7b7efe4a640d", "c100", kRootDeath, -1},
+    };
+    for (const Logged& l : logged) {
+        std::uint8_t g[16];
+        GuidLe(l.guid, g);
+        const RootRow* r = Root(FindRoot(g));
+        CHECK(r && std::strcmp(r->name, l.name) == 0 && r->cls == l.cls && r->row == l.row);
+        // only the story roots are ever shared (the cut-ins stay per player while kCutinsShared is false)
+        CHECK(r && RootClassShared(r->cls) == (l.cls == kRootStory));
+    }
+    CHECK(!kCutinsShared && !RootClassShared(kRootCutin) && RootClassShared(kRootStory) && !RootClassShared(kRootDeath) && !RootClassShared(kRootRoom));
+    // a story root always names its demo row; any root with a row (a demo network's other roots: its helpers, death cut-ins)
+    // is in that demo's mission
+    for (int i = 0; i < kRootCount; ++i) {
+        if (kRoots[i].cls == kRootStory) CHECK(kRoots[i].row >= 0);
+        if (kRoots[i].row >= 0) CHECK(Demo(kRoots[i].row)->mission == kRoots[i].mission);
+    }
+    // the log text
+    char t[160];
+    std::uint8_t g[16];
+    GuidLe("23495c0d-5b58-8944-af95-bf5f4c2ce41b", g);
+    RootText(g, t, sizeof(t));
+    CHECK(std::strcmp(t, "sqCs00S00200 (story, mission 10, row 1 cs00_s00200)") == 0);
+    GuidLe("0bf1cb8f-329f-2f4f-8bd5-fd654fa93cbc", g);
+    RootText(g, t, sizeof(t));
+    CHECK(std::strcmp(t, "sqCs99S00200 (death)") == 0);
+    GuidLe("8ca1c55f-81ae-f94d-9983-eb5a046741e7", g);
+    RootText(g, t, sizeof(t));
+    CHECK(std::strcmp(t, "c300 (death, mission 10)") == 0);
+    RootText(z, t, sizeof(t));
+    CHECK(std::strcmp(t, "not in the root table") == 0);
+    RootText(g, t, 6);  // truncated, still terminated
+    CHECK(std::strlen(t) == 5);
+    // the demo table's rules: a followable row has its Scene GUID and its play fact; a chained demo is never positional;
+    // a hand-kept row is reviewed a boss fight's exactly when its play fact names one (the boss column DemoBoss replaced
+    // round 35's name parse BossFightCutMission in stage 2: the two agree on every hand-kept row)
+    int followable = 0, armable = 0, bound = 0, legacy_followable = 0;
+    for (int i = 0; i < kDemoCount; ++i) {
+        const DemoRow& d = kDemos[i];
+        if (DemoFollowable(d) && DemoSinceOk(d, kRowsAll)) {  // as cut_rows 1-3 see it (r5 stage 0's data counts from 4)
+            ++followable;
+            if (i < kLegacyDemoCount) ++legacy_followable;
+            CHECK(!GuidZero(d.guid) && !GuidZero(d.play) && d.cls == kDemoStory && d.mission > 0 && d.review == kReviewOk);
+        }
+        if (d.chain) CHECK(!DemoPositional(d));
+        if (GuidZero(d.guid)) CHECK(!DemoFollowable(d));
+        CHECK(d.review >= kReviewNone && d.review <= kReviewRoom);
+        CHECK(d.cls >= kDemoStory && d.cls <= kDemoOther && d.trig >= kTrigNone && d.trig <= kTrigNode);
+        CHECK(d.setter >= kSetUnknown && d.setter <= kSetMixed);
+        if (d.review == kReviewNone) CHECK(!DemoFollowable(d) && !DemoInRows(i, kRowsFollowable));  // unreviewed: never followed
+        if (d.review == kReviewRoom) CHECK(!DemoFollowable(d) && !DemoInRows(i, kRowsFollowable));  // the private room: per player
+        if (i < kLegacyDemoCount && !GuidZero(d.play)) {
+            CHECK((d.review == kReviewBoss) == (st::scenerules::BossFightCutMission(d.play_name) != 0));
+            CHECK(DemoBoss(d) == (st::scenerules::BossFightCutMission(d.play_name) != 0));
+            if (DemoBoss(d)) CHECK(d.mission == st::scenerules::BossFightCutMission(d.play_name));  // the refusal's text
+        }
+        // the bound sets: cut_rows=3 is the followable rows and the boss rows; cut_rows=2 the same but a scanned row only with
+        // its mission graph as the play fact's setter, and the hand-kept story rows as v1.0.3 bound them (with or without a
+        // Scene GUID); cut_rows=1 the hand-kept rows; 0 none
+        if (i < kLegacyDemoCount) CHECK(DemoInRows(i, kRowsFollowable) == (DemoLegacyStory(i) || DemoBoss(d)));
+        else CHECK(DemoInRows(i, kRowsFollowable) == (DemoSinceOk(d, kRowsFollowable) && ((DemoFollowable(d) && d.setter == kSetGraph) || DemoBoss(d))));
+        if (i < kLegacyDemoCount) CHECK(DemoInRows(i, kRowsAll) == DemoInRows(i, kRowsFollowable));
+        else CHECK(DemoInRows(i, kRowsAll) == (DemoSinceOk(d, kRowsAll) && (DemoFollowable(d) || DemoBoss(d))));
+        if (DemoInRows(i, kRowsFollowable)) CHECK(DemoInRows(i, kRowsAll));
+        // every hand-kept row v1.0.3 bound stays bound by the default, but the death and the mission-0 rows (29, 50)
+        if (i < kLegacyDemoCount && i != 29 && i != 50) CHECK(DemoInRows(i, kRowsFollowable));
+        CHECK(DemoInRows(i, kRowsLegacy) == (i < kLegacyDemoCount));
+        CHECK(!DemoInRows(i, kRowsNone));
+        bound += DemoInRows(i, kRowsFollowable) ? 1 : 0;
+        // the arming filter: bound, a play fact, never a boss row; a scanned row only with its mission graph as the setter
+        if (DemoArmable(i, kRowsFollowable)) {
+            ++armable;
+            CHECK(DemoInRows(i, kRowsFollowable) && !DemoBoss(d) && !GuidZero(d.play));
+            if (i >= kLegacyDemoCount) CHECK(d.setter == kSetGraph && DemoFollowable(d));
+        }
+        // cut_rows=3 binds more rows but arms the same ones (a scanned row only with the graph as its setter)
+        CHECK(DemoArmable(i, kRowsAll) == DemoArmable(i, kRowsFollowable));
+        if (i >= kLegacyDemoCount && d.setter != kSetGraph)
+            CHECK(!DemoArmable(i, kRowsFollowable) && !DemoArmable(i, kRowsLegacy) && !DemoArmable(i, kRowsAll));
+        if (DemoBoss(d)) CHECK(!DemoArmable(i, kRowsFollowable) && !DemoArmable(i, kRowsLegacy));
+        // cut_rows=1 arms as v1.0.3 did: every hand-kept row with a play fact that is not a boss fight's
+        CHECK(DemoArmable(i, kRowsLegacy) == (i < kLegacyDemoCount && !GuidZero(d.play) && st::scenerules::BossFightCutMission(d.play_name) == 0));
+        CHECK(!DemoArmable(i, kRowsNone));
+    }
+    // the demo-review.txt counts as stage 0 left them: 130 ok, 14 boss; 126 ok rows are followable (4 story rows lack a Scene
+    // GUID); 44 of them are hand-kept. The default binds 46 hand-kept story rows (44 and the two without a Scene GUID), the
+    // scanned graph-set followable rows and the 14 boss rows
+    int graph_scanned = 0, all_bound = 0;
+    for (int i = kLegacyDemoCount; i < kDemoCount; ++i)
+        graph_scanned += DemoFollowable(kDemos[i]) && DemoSinceOk(kDemos[i], kRowsAll) && kDemos[i].setter == kSetGraph ? 1 : 0;
+    for (int i = 0; i < kDemoCount; ++i) all_bound += DemoInRows(i, kRowsAll) ? 1 : 0;
+    CHECK(followable == 126 && legacy_followable == 44 && all_bound == 142);  // 140 and the two hand-kept rows without a Scene GUID
+    CHECK(graph_scanned >= 1 && bound == 46 + graph_scanned + 14);
+    CHECK(armable >= legacy_followable && armable <= legacy_followable + 2 + 3);
+    CHECK(DemoFollowable(kDemos[1]) && DemoArmable(1, kRowsFollowable));  // cs00_s00200: mission 10's graph sets its play fact
+    // the two hand-kept rows without a Scene GUID (cs02_s03610, cs03_s00150) are not followable (no teleport to their scene),
+    // but stay bound and armed by the default as in v1.0.3 (the follow starts them when her network is here). r5 stage 0 f found
+    // their Scenes: those count from cut_rows=4 only (DemoSceneAt)
+    for (const char* n : {"cs02_s03610", "cs03_s00150"}) {
+        const int r = FindName(kDemos, n);
+        CHECK(r >= 0 && r < kLegacyDemoCount && GuidZero(DemoSceneAt(kDemos[r], kRowsAll)) && DemoLegacyStory(r));
+        CHECK(r >= 0 && kDemos[r].since == kRowsReviewed && !GuidZero(DemoSceneAt(kDemos[r], kRowsReviewed)) && !DemoSinceOk(kDemos[r], kRowsAll));
+        CHECK(DemoInRows(r, kRowsFollowable) && DemoInRows(r, kRowsAll) && DemoInRows(r, kRowsLegacy));
+        CHECK(DemoArmable(r, kRowsFollowable) == DemoArmable(r, kRowsLegacy) && DemoArmable(r, kRowsFollowable));
+        CHECK(FindDemoNet(kDemos[r].net, kDemos[r].play, kRowsFollowable) == r && FindDemoNet(kDemos[r].net, kDemos[r].play, kRowsLegacy) == r);
+    }
+    // a scanned followable row whose play fact a network sets: bound only by cut_rows=3 (the follow would set that fact itself)
+    {
+        int net_row = -1;
+        for (int i = kLegacyDemoCount; i < kDemoCount && net_row < 0; ++i)
+            if (DemoFollowable(kDemos[i]) && kDemos[i].setter == kSetNetwork) net_row = i;
+        CHECK(net_row >= 0 && !DemoInRows(net_row, kRowsFollowable) && DemoInRows(net_row, kRowsAll));
+        CHECK(FindDemoNet(kDemos[net_row].net, kDemos[net_row].play, kRowsFollowable) != net_row);
+    }
+    // the default is 3 (run 20261207-220921): every followable row, whatever its setter; its proof row cs02_s01910 (setter
+    // script) is bound by it and found by its network and play fact, and is not armable (the hold stays graph-set only)
+    {
+        static_assert(kRowsDefault == kRowsAll, "cut_rows defaults to 3");
+        int proof = -1;
+        for (int i = kLegacyDemoCount; i < kDemoCount && proof < 0; ++i)
+            if (std::strcmp(kDemos[i].name, "cs02_s01910") == 0) proof = i;
+        CHECK(proof >= 0 && kDemos[proof].setter == kSetScript && DemoFollowable(kDemos[proof]));
+        CHECK(proof >= 0 && DemoInRows(proof, kRowsDefault) && !DemoInRows(proof, kRowsFollowable) && !DemoArmable(proof, kRowsDefault));
+        CHECK(proof >= 0 && FindDemoNet(kDemos[proof].net, kDemos[proof].play, kRowsDefault) == proof);
+    }
+    // a second row of a network is never armable by the default nor by 3: OnPlan's repeat test drops a second CUTPLAN of the same
+    // network in one cut, so a held set of it would get no merge (a data change that arms one needs OnPlan made row-exact)
+    for (int i = 0; i < kDemoCount; ++i) {
+        if (GuidZero(kDemos[i].net)) continue;
+        for (const int rows : {kRowsFollowable, kRowsAll}) {
+            int lst[16];
+            const int k = DemoRowsOfNet(kDemos[i].net, rows, lst, 16);
+            for (int a = 1; a < k && a < 16; ++a) CHECK(!DemoArmable(lst[a], rows));
+        }
+    }
+    // a boss row stays bound (the refusal names it) but is never followable nor armed: cs07_00800 (mission 615)
+    const int b36 = FindName(kDemos, "cs07_00800");
+    CHECK(b36 == 36 && DemoBoss(kDemos[b36]) && !DemoFollowable(kDemos[b36]) && DemoInRows(b36, kRowsFollowable));
+    CHECK(FindDemoNet(kDemos[b36].net, kDemos[b36].play, kRowsFollowable) == b36 && !DemoArmable(b36, kRowsFollowable));
+    // a scanned boss row (no 615 in its play fact's name) is bound by its review: cs08_s01090 (mission 640)
+    const int b135 = FindName(kDemos, "cs08_s01090");
+    CHECK(b135 >= kLegacyDemoCount && DemoBoss(kDemos[b135]) && st::scenerules::BossFightCutMission(kDemos[b135].play_name) == 0);
+    CHECK(FindDemoNet(kDemos[b135].net, kDemos[b135].play, kRowsFollowable) == b135 && FindDemoNet(kDemos[b135].net, kDemos[b135].play, kRowsLegacy) == -1);
+    // the watch's rows of one network instance: 37abf773 holds cs00_s00200 (row 1, play e894e017) and cs00_s00220 (row 51)
+    std::uint8_t net37[16], play200[16];
+    GuidLe("37abf773-e1d8-7746-87a8-33417173ef24", net37);
+    GuidLe("e894e017-9696-f944-a2bd-8142b7f10f7e", play200);
+    CHECK(std::memcmp(kDemos[1].net, net37, 16) == 0 && std::memcmp(kDemos[1].play, play200, 16) == 0);
+    int wr[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    CHECK(DemoRowsOfNet(net37, kRowsAll, wr, 8) == 2 && wr[0] == 1 && wr[1] == 51 && std::strcmp(kDemos[51].name, "cs00_s00220") == 0);
+    CHECK(DemoInRows(51, kRowsAll) && !DemoArmable(51, kRowsAll));  // its play fact's setter is not the graph: watched, not armed
+    CHECK(FindDemoNet(net37, kDemos[51].play, kRowsAll) == 51 && FindDemoNet(net37, nullptr, kRowsAll) == 1);
+    // by the default only cs00_s00200 (its setter is the graph; cs00_s00220's is not)
+    CHECK(DemoRowsOfNet(net37, kRowsFollowable, wr, 8) == 1 && wr[0] == 1 && !DemoInRows(51, kRowsFollowable));
+    CHECK(DemoRowsOfNet(net37, kRowsLegacy, wr, 8) == 1 && wr[0] == 1);
+    CHECK(DemoRowsOfNet(net37, kRowsNone, wr, 8) == 0 && DemoRowsOfNet(z, kRowsFollowable, wr, 8) == 0 && DemoRowsOfNet(nullptr, kRowsFollowable, wr, 8) == 0);
+    CHECK(DemoRowsOfNet(net37, kRowsAll, nullptr, 0) == 2);  // counted without an out array
+    wr[1] = -7;
+    CHECK(DemoRowsOfNet(net37, kRowsAll, wr, 1) == 2 && wr[0] == 1 && wr[1] == -7);  // at most cap written
+    // cs03_s00100 and its _parent row share their network and their play fact: one watch entry (the first row)
+    const int r22 = FindName(kDemos, "cs03_s00100");
+    CHECK(r22 == 22 && DemoRowsOfNet(kDemos[r22].net, kRowsLegacy, wr, 8) == 1 && wr[0] == 22);
+    // every multi-row network of the table: each row's watch list holds only rows of that network, each play fact once
+    for (int i = 0; i < kDemoCount; ++i) {
+        if (GuidZero(kDemos[i].net)) continue;
+        int lst[16];
+        const int k = DemoRowsOfNet(kDemos[i].net, kRowsAll, lst, 16);
+        CHECK(k <= 8);  // story_jump's per-instance array
+        for (int a = 0; a < k && a < 16; ++a) {
+            CHECK(std::memcmp(kDemos[lst[a]].net, kDemos[i].net, 16) == 0 && DemoInRows(lst[a], kRowsAll));
+            for (int c = 0; c < a; ++c) CHECK(std::memcmp(kDemos[lst[a]].play, kDemos[lst[c]].play, 16) != 0);
+        }
+        if (DemoInRows(i, kRowsAll) && !GuidZero(kDemos[i].play)) {
+            bool in = false;
+            for (int a = 0; a < k && a < 16; ++a) in = in || std::memcmp(kDemos[lst[a]].play, kDemos[i].play, 16) == 0;
+            CHECK(in);
+        }
+    }
+    DemoRow chained = kDemos[1];
+    chained.chain = 1;
+    CHECK(!DemoPositional(chained));
+    chained.chain = 0;
+    chained.trig = kTrigNode;
+    CHECK(!DemoPositional(chained));
+    DemoRow noscene = kDemos[1];
+    std::memset(noscene.guid, 0, 16);
+    CHECK(!DemoFollowable(noscene));
+    // the mission beats (cs5x-cs7x in a mission folder with a play fact): story, never pulled
+    for (const char* n : {"cs50_s01010", "cs56_s50110", "cs56_s50130", "cs53_s12010", "cs53_s00300", "cs50_s56000", "cs76s02550"}) {
+        const int r = FindName(kDemos, n);
+        CHECK(r >= 0 && DemoBeat(kDemos[r]));
+    }
+    for (const char* n : {"cs00_s00200", "cs02_s00850", "cs04_s00310", "cs07_00800", "cs99_s00100", "cs03_s01000"}) {
+        const int r = FindName(kDemos, n);
+        CHECK(r >= 0 && !DemoBeat(kDemos[r]));
+    }
+    DemoRow beat0 = kDemos[FindName(kDemos, "cs56_s50130")];
+    beat0.mission = 0;  // not in a mission folder: not a beat (a resident cut-in's)
+    CHECK(!DemoBeat(beat0));
+    beat0.name = "cs4";
+    CHECK(!DemoBeat(beat0));
+}
+
+// GitHub issue #2 r5 stage 0 (catalogue data and review): the columns room_parent / force_safe / allowed_parent / since, the
+// X1 sub-roots, the X2 rows, the L Scene GUIDs, the reviewed class I rows (cut_rows=4) and the mirror allow-list.
+void TestStage0Catalogue() {
+    using namespace st::storycat;
+    // cut_rows 1-3 bind and arm exactly what they did before stage 0 (snapshot of the bound lists, taken with the pre-stage-0
+    // header and .inc)
+    const int bound1[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50};
+    const int armed1[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32, 33, 34, 35, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49};
+    const int bound2[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 60, 61, 82, 117, 122, 123, 135, 136, 137, 146, 147, 148};
+    const int armed2[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32, 33, 34, 35, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 82};
+    const int bound3[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 51, 52, 59, 60, 61, 62, 65, 66, 67, 68, 69, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, 85, 86, 87, 88, 89, 94, 95, 96, 97, 98, 99, 101, 102, 103, 104, 105, 106, 109, 111, 117, 119, 122, 123, 128, 129, 130, 131, 132, 135, 136, 137, 138, 139, 142, 143, 144, 145, 146, 147, 148, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 189, 190, 191, 192, 193, 194};
+    const int armed3[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 30, 31, 32, 33, 34, 35, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 82};
+    auto in = [](const int* a, int n, int v) {
+        for (int k = 0; k < n; ++k)
+            if (a[k] == v) return true;
+        return false;
+    };
+#define ST_N(a) static_cast<int>(sizeof(a) / sizeof(a[0]))
+    for (int i = 0; i < kDemoCount; ++i) {
+        CHECK(DemoInRows(i, kRowsLegacy) == in(bound1, ST_N(bound1), i) && DemoArmable(i, kRowsLegacy) == in(armed1, ST_N(armed1), i));
+        CHECK(DemoInRows(i, kRowsFollowable) == in(bound2, ST_N(bound2), i) && DemoArmable(i, kRowsFollowable) == in(armed2, ST_N(armed2), i));
+        CHECK(DemoInRows(i, kRowsAll) == in(bound3, ST_N(bound3), i) && DemoArmable(i, kRowsAll) == in(armed3, ST_N(armed3), i));
+    }
+    // cut_rows=4 (kRowsReviewed) adds exactly the rows stage 0 gave data (L Scene GUIDs 64 110 133, the class I review 112 113
+    // 118 126 164 165 166 187 ok4 and 120 149 150 151 boss4, the X2 rows 195 196); arms nothing new
+    const int added4[] = {64, 110, 112, 113, 118, 120, 126, 133, 149, 150, 151, 164, 165, 166, 187, 195, 196};
+    for (int i = 0; i < kDemoCount; ++i) {
+        CHECK(DemoInRows(i, kRowsReviewed) == (DemoInRows(i, kRowsAll) || in(added4, ST_N(added4), i)));
+        CHECK(DemoArmable(i, kRowsReviewed) == DemoArmable(i, kRowsAll));
+        CHECK(kDemos[i].since == 0 || kDemos[i].since == kRowsReviewed);
+        if (kDemos[i].since == 0) CHECK(std::memcmp(DemoSceneAt(kDemos[i], kRowsLegacy), kDemos[i].guid, 16) == 0);
+    }
+    static_assert(kRowsMax == 4 && kRowsDefault == kRowsAll, "cut_rows 0..4, default 3");
+    for (const int r : {120, 149, 150, 151, 196}) CHECK(DemoBoss(kDemos[r]) && DemoInRows(r, kRowsReviewed) && !DemoArmable(r, kRowsReviewed));
+    // stage 0 f: the L rows' Scene GUIDs (the network's own folder, else its parent's; of two, the one its play fact gates):
+    // visible from cut_rows=4 only; cs53_s12010 has none in the data
+    for (const char* n : {"cs02_s03610", "cs03_s00150", "cs76_s00420", "cs08_s01000", "cs06_s00900"}) {
+        const int r = FindName(kDemos, n);
+        CHECK(r >= 0 && !GuidZero(kDemos[r].guid) && kDemos[r].since == kRowsReviewed);
+        CHECK(r >= 0 && GuidZero(DemoSceneAt(kDemos[r], kRowsAll)) && !GuidZero(DemoSceneAt(kDemos[r], kRowsReviewed)));
+    }
+    CHECK(GuidZero(kDemos[FindName(kDemos, "cs53_s12010")].guid));
+    // stage 0 g: the X2 rows: no play fact, self-starting, found by their network (no play fact) from cut_rows=4 only
+    for (const int r : {195, 196}) {
+        const DemoRow& d = kDemos[r];
+        CHECK(DemoSelfStart(d) && GuidZero(d.play) && !GuidZero(d.guid) && d.since == kRowsReviewed && d.cls == kDemoStory && d.mission > 0);
+        CHECK(FindDemoNet(d.net, nullptr, kRowsAll) == -1 && !DemoArmable(r, kRowsReviewed));
+    }
+    CHECK(std::strcmp(kDemos[195].name, "cs76_s02450") == 0 && std::strcmp(kDemos[196].name, "cs07_s00500") == 0);
+    CHECK(FindDemoNet(kDemos[195].net, nullptr, kRowsReviewed) == 195 && !kDemos[195].force_safe);  // a result screen
+    CHECK(DemoBoss(kDemos[196]));  // spawns the Titan catcher: boss4
+    // stage 0 a: room_parent (scn_private_room_instances an ancestor): the 12 rows not reviewed room, and every room-reviewed
+    // row it holds; a room_parent row is never force_safe
+    const char* room12[] = {"cs01_s00100", "cs02_s00320", "cs02_s00500", "cs02_s01200", "cs02_s01250", "cs03_s00200",
+                            "cs03_s00400", "cs03_s00500", "cs05_s01470", "cs07_s00700", "cs08_s00100", "cs11_s00100"};
+    int rp = 0;
+    for (int i = 0; i < kDemoCount; ++i) {
+        const DemoRow& d = kDemos[i];
+        CHECK(d.room_parent == 0 || d.room_parent == 1);
+        CHECK(d.force_safe == 0 || d.force_safe == 1);
+        if (d.room_parent) CHECK(!d.force_safe);
+        if (d.room_parent && d.review != kReviewRoom) {
+            ++rp;
+            bool named = false;
+            for (const char* n : room12) named = named || std::strcmp(n, d.name) == 0;
+            CHECK(named);
+        }
+        // stage 0 b: force_safe only for a story row of a mission with its Scene GUID, never boss / room reviewed
+        if (d.force_safe) CHECK(d.cls == kDemoStory && d.mission > 0 && !GuidZero(d.guid) && !DemoBoss(d) && d.review != kReviewRoom);
+        if (d.force_safe) CHECK(st::scenerules::BossFightCutMission(d.play_name) == 0);
+    }
+    CHECK(rp == 12);
+    CHECK(kDemos[6].room_parent && kDemos[17].room_parent && !kDemos[16].room_parent && !kDemos[40].room_parent);
+    // known not force_safe: the boss rows (36-38 Higgs, 60/61 catcher, 117 Titan), result screens / fact pauses (49, 64, 67,
+    // 159-161), the multi-network Scenes (30/78 cs04_s00300 ACT pair, 70, 91/92, 176/179 cs10_s00200/00350), the beach walk 164
+    // (its parent reads ldfp_00650_is_in_sam_beach), room parents 6 / 17
+    for (const int r : {36, 37, 38, 60, 61, 117, 49, 64, 67, 159, 160, 161, 30, 78, 70, 91, 92, 176, 179, 164, 6, 17})
+        CHECK(!kDemos[r].force_safe);
+    // and the stage 1 / 5 probe rows that are: 40 cs50_s01010, 44 cs56_s50120, 62 cs02_s03600, 16 cs02_s00850
+    for (const int r : {40, 44, 62, 16}) CHECK(kDemos[r].force_safe);
+    // stage 0 c: only cs03_s00100 and its _parent row may override an ancestor, the demo's own parent Scene 9d94444c
+    std::uint8_t parent22[16];
+    GuidLe("9d94444c-a5a5-4343-be5f-b1b9dcc36c13", parent22);
+    for (int i = 0; i < kDemoCount; ++i)
+        CHECK(GuidZero(kDemos[i].allowed_parent) == (i != 22 && i != 23));
+    CHECK(std::memcmp(kDemos[22].allowed_parent, parent22, 16) == 0 && std::memcmp(kDemos[23].allowed_parent, parent22, 16) == 0);
+    // stage 0 e: the X1 sub-roots map to their network's row (the kind 1 pull no longer calls them a mission's helper sequence)
+    struct Sub {
+        const char* guid_name;
+        const char* row;
+    };
+    const Sub subs[] = {{"sqCs04S00150", "cs04_s00200"}, {"sqCs05S00915", "cs05_s00910"}, {"sqCs05S00916", "cs05_s00910"},
+                        {"sqCs05S00917_02", "cs05_s00910"}, {"sqCs07S00090", "cs07_s00100"}, {"sqCs07S00710", "cs07_s00700"},
+                        {"sqCs09S00440_SequenceNode_Sequence_02", "cs09_s00435"}, {"sqCs10S00395_02", "cs10_s00390"},
+                        {"sqCs10S00395_03", "cs10_s00390"}, {"sqCs10S00510_SequenceNode_Sequence", "cs10_s00700"},
+                        {"sqCs10S90000_SequenceNode_Sequence", "cs10_s00700"}, {"sqCs56S50125", "cs56_s50130"},
+                        {"sqCs56S50145", "cs56_s50150"}, {"sq_cs03_s00490_SequenceNode_Sequence", "cs03_s00500"},
+                        {"sqCs00S00110", "cs00_s00100"}, {"sqCs07S00490", "cs07_s00500"}, {"sqCs76S02450_Sequence", "cs76_s02450"}};
+    for (const Sub& s : subs) {
+        const int ri = FindName(kRoots, s.guid_name);
+        const int dr = FindName(kDemos, s.row);
+        CHECK(ri >= 0 && dr >= 0 && kRoots[ri].row == dr && kRoots[ri].cls == kRootStory && kRoots[ri].mission == kDemos[dr].mission);
+    }
+    // stage 0 d: the mirror allow-list. Its crc is the generator's (the FACTS message carries it) and stable
+    static_assert(kMFactCount >= 60 && kMFactCount <= 184, "one FACTS page holds 184 bools");
+    CHECK(MirrorListCrc() == kMirrorListCrc);
+    static_assert(kMirrorListCrc == 0x9e75c079u, "the mirror list changed: a new crc (both games must run the same build)");
+    int ints = 0;
+    for (int f = 0; f < kMFactCount; ++f) {
+        const MFactRow& m = kMirrorFacts[f];
+        CHECK(FindMFact(m.guid) == f && !GuidZero(m.guid));
+        CHECK(m.kind == kMFactBool || m.kind == kMFactInt);
+        CHECK((m.kind == kMFactInt) == (m.cls == kMFactG));  // G is exactly the int facts
+        CHECK(m.rising == (m.cls == kMFactC ? 0 : 1));        // C both ways, P / F / G rising only
+        ints += m.kind == kMFactInt;
+        // never a play fact (the CUTPLAN owns them)
+        for (int i = 0; i < kDemoCount; ++i) CHECK(GuidZero(kDemos[i].play) || std::memcmp(kDemos[i].play, m.guid, 16) != 0);
+        // never per player (T), debug or difficulty
+        for (const char* bad : {"privateroom", "_terminal_", "is_in_", "is_near", "check_mission_scene_active", "debug", "Nightmare",
+                                "ranking", "difficulty"})
+            CHECK(std::strstr(m.name, bad) == nullptr);
+    }
+    CHECK(ints == 1 && kMirrorFacts[FindName(kMirrorFacts, "ldf_story_progression_int")].kind == kMFactInt);
+    // the network fact-node facts stay out (a network's wait loop reads them: a mirror set would start or branch it), but a row's
+    // own AlreadyPlaying (stage 4: it stops her copy replaying a demo she missed; the F class sets it only once that demo is over)
+    {
+        const int ap = FindName(kMirrorFacts, "ldf_00010_Cs00S00200_AlreadyPlaying");
+        const int r1 = FindName(kDemos, "cs00_s00200");
+        CHECK(ap >= 0 && r1 >= 0 && kMirrorFacts[ap].cls == kMFactF && kMirrorFacts[ap].rising == 1 && MFactOwnedBy(ap, r1) && MFactReadBy(ap, r1));
+        const int end = FindName(kMirrorFacts, "ldfp_00060_Cs02S01300_end");
+        CHECK(end == 38 && kMirrorFacts[end].cls == kMFactF);  // the scenarios' story_fact index
+    }
+    for (const char* n : {"ldfp_00060_bb_addiction", "ldfp_00320_start", "ldfp_00430_progress",
+                          "ldfn_00430_play_Cs04S01600", "ldfp_00650_is_in_sam_beach", "ldf_scene_active_privateroom"})
+        CHECK(FindName(kMirrorFacts, n) == -1);
+    // owner / reader pairs: grouped by fact, in range; a row's AlreadyPlaying fact, when listed, is owned by it
+    for (int k = 0; k < kMFactOwnerCount; ++k) {
+        CHECK(kMFactOwners[k].fact >= 0 && kMFactOwners[k].fact < kMFactCount && kMFactOwners[k].row >= 0 && kMFactOwners[k].row < kDemoCount);
+        if (k) CHECK(kMFactOwners[k - 1].fact <= kMFactOwners[k].fact);
+    }
+    for (int k = 0; k < kMFactReaderCount; ++k) {
+        CHECK(kMFactReaders[k].fact >= 0 && kMFactReaders[k].fact < kMFactCount && kMFactReaders[k].row >= 0 && kMFactReaders[k].row < kDemoCount);
+        if (k) CHECK(kMFactReaders[k - 1].fact <= kMFactReaders[k].fact);
+    }
+    for (int i = 0; i < kDemoCount; ++i) {
+        const int f = FindMFact(kDemos[i].already);
+        if (f >= 0) CHECK(MFactOwnedBy(f, i) && kMirrorFacts[f].cls == kMFactF);
+    }
+    // the probe rows' facts: row 40's gate ldfp_00060_Cs02S01300_end is row 17's ForceUnload and cs02_s01300's end flag (owners
+    // 17, 58), read by rows 18 and 40; ldfp_00130_demo_finished_Cs02s03600 is row 62's, read by row 20
+    const int g40 = FindName(kMirrorFacts, "ldfp_00060_Cs02S01300_end");
+    CHECK(g40 >= 0 && kMirrorFacts[g40].cls == kMFactF && kMirrorFacts[g40].rising && kMirrorFacts[g40].persistent);
+    CHECK(MFactOwnedBy(g40, 17) && MFactOwnedBy(g40, 58) && !MFactOwnedBy(g40, 40) && MFactReadBy(g40, 18) && MFactReadBy(g40, 40));
+    const int g62 = FindName(kMirrorFacts, "ldfp_00130_demo_finished_Cs02s03600");
+    CHECK(g62 >= 0 && MFactOwnedBy(g62, 62) && MFactReadBy(g62, 20));
+    const int gc = FindName(kMirrorFacts, "ldfp_00140_activating_scn_cs03S00200");
+    CHECK(gc >= 0 && kMirrorFacts[gc].cls == kMFactC && !kMirrorFacts[gc].rising && MFactReadBy(gc, 25));
+    CHECK(!MFact(-1) && !MFact(kMFactCount) && FindMFact(nullptr) == -1);
+    CHECK(std::strcmp(MFactClassName(kMFactP), "P order state") == 0 && std::strcmp(MFactClassName(9), "?") == 0);
+#undef ST_N
 }
 
 std::string Checkpoint(const std::string& ini, bool pad_garbage) {
@@ -703,7 +1135,7 @@ void TestProgress() {
 // mission 615 (Higgs: cs07_00800 / 00850 / 00900) and for no other row.
 void TestBossFightRows() {
     int n = 0;
-    for (int i = 0; i < st::storycat::kDemoCount; ++i) {
+    for (int i = 0; i < st::storycat::kLegacyDemoCount; ++i) {  // the hand-kept rows (the scan's rows: below)
         const st::storycat::DemoRow* d = st::storycat::Demo(i);
         const int m = st::scenerules::BossFightCutMission(d->play_name);
         if (!m) continue;
@@ -711,6 +1143,14 @@ void TestBossFightRows() {
         CHECK(m == 615 && d->order == 65 && d->area == 600 && std::strncmp(d->name, "cs07_00", 7) == 0);
     }
     CHECK(n == 3);
+    // GitHub issue #2 stage 0: no row whose play fact names a boss fight is ever followable: its story rows are reviewed a
+    // boss fight's (demo-review.txt), its death / Knot Space rows stay unreviewed (per player whatever the review)
+    for (int i = 0; i < st::storycat::kDemoCount; ++i) {
+        const st::storycat::DemoRow* d = st::storycat::Demo(i);
+        if (!st::scenerules::BossFightCutMission(d->play_name) && d->mission != 615) continue;
+        CHECK(!st::storycat::DemoFollowable(*d) && d->review != st::storycat::kReviewOk);
+        if (d->cls == st::storycat::kDemoStory) CHECK(d->review == st::storycat::kReviewBoss);
+    }
 }
 
 // Round 41 (M7 G58): the facilities the region follow lands at, and Frange's arrival.
@@ -747,6 +1187,716 @@ void TestFacilities() {
     CHECK(!ArrivalPoint(700, &a) && !ArrivalPoint(1100, &a) && !ArrivalPoint(1200, &a) && !ArrivalPoint(1400, &a));  // unchanged
 }
 
+// GitHub issue #2 stage 3: the kind 1 pull's gate fed from the root table (storycat::RootPull), on the roots the runs logged
+st::scenerules::CutPullVerdict PullForRoot(const char* text, int rows, bool guest, int mission_here, bool played, bool plan_for_cut = true,
+                                           double age_ms = 0, bool beats = false) {
+    namespace R = st::scenerules;
+    R::CutPullIn in;
+    in.enabled = in.session = in.link_up = in.place_ok = true;
+    in.partner_kind = 1;
+    in.dist_m = 112;
+    in.kind1 = true;
+    in.guest = guest;
+    std::uint8_t g[16];
+    GuidLe(text, g);
+    in.root_zero = false;
+    const st::storycat::RootPullFacts f = st::storycat::RootPull(g, rows);
+    in.root_found = f.found;
+    in.root_cls = f.cls;
+    in.root_shared = f.shared;
+    in.root_story = f.story;
+    in.root_positional = f.positional;
+    in.root_boss = f.boss;
+    in.root_reviewed = f.reviewed;
+    in.root_followable = f.followable;
+    in.root_beat = f.beat;
+    in.beats = beats;  // issue #2 extra D4: cut_pull_beats
+    in.mission = mission_here;
+    in.played_here = played;
+    in.plan_for_cut = plan_for_cut;
+    in.age_ms = age_ms;
+    return R::CutPullGate(in);
+}
+void TestRootPull() {
+    using namespace st::storycat;
+    namespace R = st::scenerules;
+    // the class texts follow RootClass's order
+    CHECK(std::strstr(R::PullRootClassWhy(kRootDeath), "death") && std::strstr(R::PullRootClassWhy(kRootRoom), "private room") &&
+          std::strstr(R::PullRootClassWhy(kRootCutin), "cut-in") && std::strstr(R::PullRootClassWhy(kRootBB), "radio") &&
+          std::strstr(R::PullRootClassWhy(kRootSpecial), "Knot Space") && std::strstr(R::PullRootClassWhy(kRootMission), "helper") &&
+          std::strstr(R::PullRootClassWhy(kRootOther), "no shared class"));
+    const char* kDeath = "0bf1cb8f-329f-2f4f-8bd5-fd654fa93cbc";   // sqCs99S00200 (her death while the host is up)
+    const char* kCutin = "709edcce-46de-a849-8ec3-6b82602c67c1";   // sqCs50S00810 (a terminal cut-in)
+    const char* kRoom = "e3f62619-e5a4-5b48-b323-f827e218e8d8";    // sqCs71S00720_02 (the private room)
+    const char* kCs00 = "23495c0d-5b58-8944-af95-bf5f4c2ce41b";    // sqCs00S00200 (row 1, walk-in, mission 10)
+    const char* kChain = "d28a86f5-14bb-1045-8e37-da71b369104d";   // sqCs04S00310 (row 78, chained)
+    const char* kCs02 = "f10ef6d6-61c3-0d42-927a-aafbf62d68fd";    // sqCs02S00850 (row 16, walk-in, mission 60: H1)
+    CHECK(PullForRoot(kDeath, kRowsFollowable, false, 1, false).step == R::PullStep::no &&
+          std::strcmp(PullForRoot(kDeath, kRowsFollowable, false, 1, false).why, R::PullRootClassWhy(kRootDeath)) == 0);
+    CHECK(PullForRoot(kCutin, kRowsFollowable, true, 1, false).step == R::PullStep::no &&
+          std::strcmp(PullForRoot(kCutin, kRowsFollowable, true, 1, false).why, R::PullRootClassWhy(kRootCutin)) == 0);
+    CHECK(PullForRoot(kRoom, kRowsFollowable, false, 1, false).step == R::PullStep::no);
+    // cs00_s00200 with mission 10 in progress: the host pulls; the guest defers to the host's plan while the row is bound
+    CHECK(PullForRoot(kCs00, kRowsFollowable, false, 1, false).step == R::PullStep::go);
+    CHECK(PullForRoot(kCs00, kRowsFollowable, true, 1, false).step == R::PullStep::no);
+    CHECK(PullForRoot(kCs00, kRowsLegacy, true, 1, false).step == R::PullStep::no);  // a hand-kept row: bound by cut_rows=1 too
+    CHECK(PullForRoot(kCs00, kRowsNone, true, 1, false).step == R::PullStep::go);    // cut_rows=0: no plan, the pull links them
+    CHECK(PullForRoot(kCs00, kRowsFollowable, false, 0, false).step == R::PullStep::no);  // mission 10 not in progress here
+    CHECK(PullForRoot(kCs00, kRowsFollowable, false, 1, true).step == R::PullStep::no);   // played here in this world
+    // a chained demo begins where the previous one left Sam: never pulled
+    CHECK(PullForRoot(kChain, kRowsFollowable, false, 1, false).step == R::PullStep::no &&
+          std::strstr(PullForRoot(kChain, kRowsFollowable, false, 1, false).why, "no walk-in or area trigger"));
+    // H1's row: the host pulls; the guest only when the plan does not bind it (H2 runs cut_rows=0)
+    CHECK(PullForRoot(kCs02, kRowsFollowable, false, 1, false).step == R::PullStep::go);
+    CHECK(PullForRoot(kCs02, kRowsFollowable, true, 1, false).step == R::PullStep::no);
+    CHECK(PullForRoot(kCs02, kRowsNone, true, 1, false).step == R::PullStep::go);
+    // the guest, a followable row, and no CUTPLAN of the host's for that cut: wait for it up to kCutPlanLateMs + 1 s, then pull
+    CHECK(PullForRoot(kCs00, kRowsFollowable, true, 1, false, false, 1500).step == R::PullStep::wait);
+    CHECK(PullForRoot(kCs00, kRowsFollowable, true, 1, false, false, R::kCutPlanLateMs + 1001).step == R::PullStep::go);
+    // a mission beat (cs56_s50130, row 45, walk-in): never pulled, on either side, whatever the plan
+    const int r45 = FindName(kDemos, "cs56_s50130");
+    CHECK(r45 == 45 && DemoPositional(kDemos[r45]));
+    int root45 = -1;
+    for (int i = 0; i < kRootCount && root45 < 0; ++i)
+        if (kRoots[i].row == r45 && kRoots[i].cls == kRootStory) root45 = i;
+    CHECK(root45 >= 0);
+    if (root45 >= 0) {
+        char t45[40];
+        R::GuidText(kRoots[root45].guid, t45, sizeof(t45));
+        for (const bool guest : {false, true}) {
+            const R::CutPullVerdict v = PullForRoot(t45, kRowsFollowable, guest, 1, false, false, 5000);
+            CHECK(v.step == R::PullStep::no && std::strstr(v.why, "mission beat"));
+        }
+        // issue #2 extra D4 (cut_pull_beats=1): pulled both ways like a main story cut. The host pulls for her beat; the guest
+        // pulls for his where the plan does not bind it (cut_rows 2: a script-set row) and defers to his plan where it does (3)
+        CHECK(PullForRoot(t45, kRowsFollowable, false, 1, false, false, 5000, true).step == R::PullStep::go);
+        CHECK(PullForRoot(t45, kRowsAll, false, 1, false, false, 5000, true).step == R::PullStep::go);
+        CHECK(PullForRoot(t45, kRowsFollowable, true, 1, false, false, 5000, true).step == R::PullStep::go);
+        CHECK(PullForRoot(t45, kRowsAll, true, 1, false, true, 500, true).step == R::PullStep::no);
+        CHECK(PullForRoot(t45, kRowsAll, true, 1, false, false, 500, true).step == R::PullStep::wait);
+        CHECK(PullForRoot(t45, kRowsAll, false, 0, false, false, 5000, true).step == R::PullStep::no);  // mission 820 not in progress
+        CHECK(PullForRoot(t45, kRowsAll, false, 1, true, false, 5000, true).step == R::PullStep::no);   // played here already
+    }
+    // the hidden run's row: cs50_s01010 (row 40, area trigger, mission 75), a beat; its root pulls the host with the key only
+    const int r40 = FindName(kDemos, "cs50_s01010");
+    CHECK(r40 == 40 && DemoBeat(kDemos[r40]) && DemoPositional(kDemos[r40]) && DemoFollowable(kDemos[r40]));
+    int root40 = -1;
+    for (int i = 0; i < kRootCount && root40 < 0; ++i)
+        if (kRoots[i].row == r40 && kRoots[i].cls == kRootStory) root40 = i;
+    CHECK(root40 >= 0);
+    if (root40 >= 0) {
+        char t40[40];
+        R::GuidText(kRoots[root40].guid, t40, sizeof(t40));
+        const RootPullFacts f40 = RootPull(kRoots[root40].guid, kRowsAll);
+        CHECK(f40.found && f40.beat && f40.story && f40.shared && f40.positional && f40.reviewed && f40.followable && !f40.boss && f40.mission == 75);
+        CHECK(PullForRoot(t40, kRowsAll, false, 1, false, false, 1000).step == R::PullStep::no);
+        CHECK(PullForRoot(t40, kRowsAll, false, 1, false, false, 1000, true).step == R::PullStep::go);
+        CHECK(PullForRoot(t40, kRowsAll, false, -1, false, false, 1000, true).step == R::PullStep::go);
+    }
+    // cs53_s12010 (row 63, area, no Scene GUID: not followable): a beat, never pulled on the guest either
+    const int r63 = FindName(kDemos, "cs53_s12010");
+    int root63 = -1;
+    for (int i = 0; i < kRootCount && root63 < 0; ++i)
+        if (kRoots[i].row == r63 && kRoots[i].cls == kRootStory) root63 = i;
+    if (root63 >= 0) {
+        char t63[40];
+        R::GuidText(kRoots[root63].guid, t63, sizeof(t63));
+        CHECK(PullForRoot(t63, kRowsFollowable, true, 1, false, false, 5000).step == R::PullStep::no);
+    }
+    // a story root whose demo row is reviewed the private room's is a private room root (its refusal's text)
+    int roomroot = -1;
+    for (int i = 0; i < kRootCount && roomroot < 0; ++i)
+        if (kRoots[i].cls == kRootStory && Demo(kRoots[i].row) && Demo(kRoots[i].row)->review == kReviewRoom) roomroot = i;
+    CHECK(roomroot >= 0);
+    if (roomroot >= 0) {
+        CHECK(RootClassOf(kRoots[roomroot]) == kRootRoom);
+        const RootPullFacts rf = RootPull(kRoots[roomroot].guid, kRowsFollowable);
+        CHECK(rf.cls == kRootRoom && !rf.shared && !rf.story);
+        char trm[40];
+        R::GuidText(kRoots[roomroot].guid, trm, sizeof(trm));
+        CHECK(std::strcmp(PullForRoot(trm, kRowsFollowable, false, 1, false).why, R::PullRootClassWhy(kRootRoom)) == 0);
+        char txt[160];
+        RootText(kRoots[roomroot].guid, txt, sizeof(txt));
+        CHECK(std::strstr(txt, "private room") != nullptr);
+    }
+    // the kind 2 pull's root veto: the per-player classes, never story / mission / other / an unknown root
+    CHECK(RootVetoesKind2(true, kRootDeath) && RootVetoesKind2(true, kRootRoom) && RootVetoesKind2(true, kRootBB) &&
+          RootVetoesKind2(true, kRootSpecial) && RootVetoesKind2(true, kRootCutin) == !kCutinsShared);
+    CHECK(!RootVetoesKind2(true, kRootStory) && !RootVetoesKind2(true, kRootMission) && !RootVetoesKind2(true, kRootOther) &&
+          !RootVetoesKind2(false, kRootDeath) && !RootVetoesKind2(false, -1));
+    // a root not in the table
+    CHECK(PullForRoot("01234567-89ab-cdef-0123-456789abcdef", kRowsFollowable, false, 1, false).step == R::PullStep::no);
+    // RootPull's facts
+    std::uint8_t g[16];
+    GuidLe(kCs00, g);
+    RootPullFacts f = RootPull(g, kRowsFollowable);
+    CHECK(f.found && f.story && f.shared && f.positional && f.reviewed && !f.boss && f.followable && f.mission == 10 && f.row == 1);
+    f = RootPull(g, kRowsNone);
+    CHECK(f.found && !f.followable);
+    GuidLe(kChain, g);
+    f = RootPull(g, kRowsFollowable);
+    CHECK(f.found && f.story && !f.positional && f.row == 78 && f.mission == 320);
+    f = RootPull(g, kRowsLegacy);
+    CHECK(!f.followable);  // row 78 is a scanned row: not bound by cut_rows=1
+    std::uint8_t z[16] = {};
+    f = RootPull(z, kRowsFollowable);
+    CHECK(!f.found && f.cls == -1 && f.row == -1);
+    // every story root's facts agree with its row; no boss row's root is ever pulled
+    for (int i = 0; i < kRootCount; ++i) {
+        const RootPullFacts h = RootPull(kRoots[i].guid, kRowsFollowable);
+        CHECK(h.found && h.cls == RootClassOf(kRoots[i]) && h.row == kRoots[i].row);
+        if (h.boss) CHECK(!h.followable);
+        if (const DemoRow* d = Demo(kRoots[i].row)) CHECK(h.positional == DemoPositional(*d) && (!d->chain || !h.positional));
+    }
+}
+
+// GitHub issue #2 r5 stage 3: the resync window (the wide lock and the stats block until the host's save loads, or its cap).
+void TestResyncWindow() {
+    CHECK(ClampResyncLockS(0) == kResyncLockMinS && ClampResyncLockS(299) == 300 && ClampResyncLockS(450) == 450 && ClampResyncLockS(5000) == kResyncLockMaxS);
+    static_assert(kResyncLockMinS == 300, "never less than the host's follow save wait (coop_rules kFollowSaveMaxMs, 300 s)");
+    ResyncWindow w;
+    CHECK(ResyncWindowTick(w, 1000, 5) == ResyncWindowEnd::none && ResyncWindowUntil(w) == 0);
+    ResyncWindowOpen(w, 10000, 7, 3, 120);   // a cap below the minimum is raised
+    CHECK(w.on && w.cut_no == 7 && w.world == 3 && w.lock_s == 300 && ResyncWindowUntil(w) == 310000);
+    CHECK(ResyncWindowTick(w, 200000, 3) == ResyncWindowEnd::none);
+    // the load of the host's save ends it (her world serial moved), whatever the time
+    CHECK(ResyncWindowTick(w, 11000, 4) == ResyncWindowEnd::loaded);
+    // the cap
+    CHECK(ResyncWindowTick(w, 309999, 3) == ResyncWindowEnd::none && ResyncWindowTick(w, 310000, 3) == ResyncWindowEnd::cap);
+    // his cut's end later than the ask: the cap counts from it; an earlier one changes nothing
+    ResyncWindowHostEnd(w, 8000);
+    CHECK(ResyncWindowUntil(w) == 310000);
+    ResyncWindowHostEnd(w, 25000);
+    CHECK(ResyncWindowUntil(w) == 325000 && ResyncWindowTick(w, 320000, 3) == ResyncWindowEnd::none);
+    // the relays' tail after the diverged copy's end
+    static_assert(kResyncRelayTailMs == 10000, "the relays' tail");
+}
+
+// GitHub issue #2 extra D4: the cs50 NXT beats 189-194 armed for guest-first in the stage 7 path. Only with `beats`
+// (cutfollow::ArmBeats: cut_arm_beats, default 0, with cut_pull_beats) and `script` (cut_arm_script), only where bound (cut_rows 3 / 4: their setters are mixed / script), with the script
+// rows' short hold; nothing else moves; never a boss, a private room, a chained row or a row that is not a beat.
+void TestBeatArm() {
+    using namespace st::storycat;
+    const int want[] = {189, 190, 191, 192, 193, 194};
+    int k = 0;
+    for (const char* n : kBeatArmRows) {
+        const int r = FindName(kDemos, n);
+        CHECK(k < 6 && r == want[k]);
+        ++k;
+        if (r < 0) continue;
+        const DemoRow& d = kDemos[r];
+        CHECK(DemoBeatArm(r) && DemoBeat(d) && DemoShortHold(r) && !DemoScriptArm(r) && r >= kLegacyDemoCount && d.review == kReviewOk && !d.chain &&
+              !d.room_parent && !DemoBoss(d) && !GuidZero(d.play) && !GuidZero(d.net) && d.since == 0 && d.cls == kDemoStory);
+        CHECK((d.trig == kTrigWalkin && d.setter == kSetMixed) || (d.trig == kTrigNode && d.setter == kSetScript));
+        CHECK(d.mission == 1010 || d.mission == 1020 || d.mission == 1030);
+        CHECK(DemoInRows(r, kRowsAll) && DemoInRows(r, kRowsReviewed) && !DemoInRows(r, kRowsFollowable));
+        // armed with both keys only
+        CHECK(!DemoArmable(r, kRowsAll) && !DemoArmable(r, kRowsAll, true) && !DemoArmable(r, kRowsAll, false, true));
+        CHECK(DemoArmable(r, kRowsAll, true, true) && DemoArmable(r, kRowsReviewed, true, true));
+        CHECK(!DemoArmable(r, kRowsFollowable, true, true) && !DemoArmable(r, kRowsLegacy, true, true) && !DemoArmable(r, kRowsNone, true, true));
+        CHECK(FindDemoNet(d.net, d.play, kRowsAll) == r);
+    }
+    CHECK(k == 6);
+    // the walk-ins pull too (positional); the cs50_s56100 copies only through her CUTASK (node trigger)
+    CHECK(DemoPositional(kDemos[189]) && DemoPositional(kDemos[191]) && DemoPositional(kDemos[193]));
+    CHECK(!DemoPositional(kDemos[190]) && !DemoPositional(kDemos[192]) && !DemoPositional(kDemos[194]));
+    // the beats key arms exactly those six more (with cut_arm_script; at cut_rows 3 / 4); never disarms; nothing without the script key
+    for (const int rows : {kRowsNone, kRowsLegacy, kRowsFollowable, kRowsAll, kRowsReviewed}) {
+        int extra = 0;
+        for (int i = 0; i < kDemoCount; ++i) {
+            const bool script = DemoArmable(i, rows, true), both = DemoArmable(i, rows, true, true);
+            CHECK(DemoArmable(i, rows, false, true) == DemoArmable(i, rows));
+            if (both && !script) {
+                ++extra;
+                CHECK(DemoBeatArm(i) && DemoInRows(i, rows));
+            }
+            CHECK(!(script && !both));
+        }
+        CHECK(extra == (rows >= kRowsAll ? 6 : 0));
+    }
+    for (int i = 0; i < kDemoCount; ++i) {
+        const DemoRow& d = kDemos[i];
+        if (i < kLegacyDemoCount || !DemoBeat(d) || DemoBoss(d) || d.review != kReviewOk || d.room_parent || d.chain) CHECK(!DemoBeatArm(i));
+        CHECK(DemoShortHold(i) == (DemoScriptArm(i) || DemoBeatArm(i)));
+    }
+    // the other beats: the key does not change their arming (the hand-kept 40-49 keep v1.0.3's, armed; a scanned one stays unarmed)
+    for (const char* n : {"cs50_s01010", "cs56_s50100", "cs56_s50130", "cs56_s50150", "cs53_s12010", "cs76s02550", "cs53_s00300"}) {
+        const int r = FindName(kDemos, n);
+        CHECK(r >= 0 && DemoBeat(kDemos[r]) && !DemoBeatArm(r));
+        for (const int rows : {kRowsLegacy, kRowsFollowable, kRowsAll, kRowsReviewed})
+            CHECK(DemoArmable(r, rows, true, true) == DemoArmable(r, rows, true) && DemoArmable(r, rows, true) == DemoArmable(r, rows));
+        if (r < kLegacyDemoCount) CHECK(DemoArmable(r, kRowsLegacy));
+        else CHECK(!DemoArmable(r, kRowsReviewed, true, true));
+    }
+    CHECK(!DemoBeatArm(-1) && !DemoBeatArm(kDemoCount) && !DemoArmable(-1, kRowsAll, true, true));
+}
+
+// GitHub issue #2 extra D1 (cut_room_together): the private room's story rows. The 13 named class G rows (reviewed 'room') and the
+// 12 room_parent rows reviewed ok; never the room-feature intros 54-57, never a non-room row, never a boss row; the root table's
+// room roots of those rows are what the link window keys on (RootClassOf keeps the G rows a private room root: never pulled).
+void TestRoomStoryRows() {
+    using namespace st::storycat;
+    const int want[] = {53, 58, 70, 71, 80, 81, 91, 92, 100, 114, 116, 127, 134};
+    int k = 0;
+    for (const char* n : kRoomStoryRows) {
+        const int r = FindName(kDemos, n);
+        CHECK(k < 13 && r == want[k]);
+        ++k;
+        if (r < 0) continue;
+        const DemoRow& d = kDemos[r];
+        CHECK(DemoRoomStory(r) && DemoRoomSync(r) && d.review == kReviewRoom && d.cls == kDemoStory && d.mission > 0 && !GuidZero(d.play) &&
+              !GuidZero(d.guid) && !DemoBoss(d));
+        CHECK(!DemoInRows(r, kRowsAll) && !DemoInRows(r, kRowsReviewed));  // the cut follow does not bind them (no plan, no pull)
+    }
+    CHECK(k == 13);
+    const int parents[] = {6, 14, 15, 17, 18, 25, 26, 28, 101, 119, 126, 187};
+    for (const int r : parents) {
+        const DemoRow& d = kDemos[r];
+        CHECK(DemoRoomSync(r) && !DemoRoomStory(r) && d.room_parent && d.review == kReviewOk && !d.force_safe);
+    }
+    int n = 0;
+    for (int i = 0; i < kDemoCount; ++i) {
+        if (!DemoRoomSync(i)) continue;
+        ++n;
+        const DemoRow& d = kDemos[i];
+        CHECK(d.room_parent || d.review == kReviewRoom);
+        CHECK(!DemoBoss(d) && d.cls == kDemoStory);
+    }
+    CHECK(n == 25);
+    for (const int r : {54, 55, 56, 57}) CHECK(!DemoRoomSync(r) && kDemos[r].review == kReviewRoom);  // the room-feature intros
+    CHECK(!DemoRoomSync(-1) && !DemoRoomSync(kDemoCount) && !DemoRoomStory(-1));
+    // every root of a room story row in the root table: a G row's stays a private room root (never pulled or shared)
+    int roots = 0;
+    for (int i = 0; i < kRootCount; ++i) {
+        const RootRow& r = kRoots[i];
+        if (!DemoRoomSync(r.row)) continue;
+        ++roots;
+        if (DemoRoomStory(r.row)) CHECK(RootClassOf(r) == kRootRoom && !RootClassShared(RootClassOf(r)));
+    }
+    CHECK(roots >= 13);
+}
+
+// GitHub issue #2 r5 stage 7: the script-set rows guest first (cut_arm_script, cut_relay_script_s). The arming table: the four
+// class D rows (cs02_s01910 59, cs06_s00200 102, cs06_s00500 109, cs10_s00360 180) are armed only with the key, and only where
+// bound; nothing else changes with it; never a boss, a private room, a pause row or a beat. The hold's timing: the script rows'
+// short hold (never longer than cut_relay_wait_s), its extra time while his cutscene runs, the host's pull's give-up.
+void TestScriptArm() {
+    using namespace st::storycat;
+    namespace sr = st::scenerules;
+    // the four rows and their columns
+    const int want[] = {59, 102, 109, 180};
+    int k = 0;
+    for (const char* n : kScriptArmRows) {
+        const int r = FindName(kDemos, n);
+        CHECK(k < 4 && r == want[k]);
+        ++k;
+        if (r < 0) continue;
+        const DemoRow& d = kDemos[r];
+        CHECK(DemoScriptArm(r) && r >= kLegacyDemoCount && d.setter == kSetScript && d.trig == kTrigNode && !d.chain && d.review == kReviewOk &&
+              !d.room_parent && !DemoBoss(d) && !DemoBeat(d) && !GuidZero(d.play) && !GuidZero(d.net) && d.since == 0);
+        // bound by cut_rows 3 and 4 (any setter), not by 2 (graph-set only): armed with the key at 3 / 4 only
+        CHECK(DemoInRows(r, kRowsAll) && DemoInRows(r, kRowsReviewed) && !DemoInRows(r, kRowsFollowable));
+        CHECK(!DemoArmable(r, kRowsAll) && !DemoArmable(r, kRowsReviewed) && !DemoArmable(r, kRowsAll, false));
+        CHECK(DemoArmable(r, kRowsAll, true) && DemoArmable(r, kRowsReviewed, true));
+        CHECK(!DemoArmable(r, kRowsFollowable, true) && !DemoArmable(r, kRowsLegacy, true) && !DemoArmable(r, kRowsNone, true));
+        // the first bound row of its network (OnPlan's repeat test: a second row's hold would get no merge)
+        int lst[16];
+        const int nr = DemoRowsOfNet(d.net, kRowsAll, lst, 16);
+        CHECK(nr >= 1 && lst[0] == r);
+        CHECK(FindDemoNet(d.net, d.play, kRowsAll) == r);
+    }
+    CHECK(k == 4);
+    // the key arms exactly those four more; nothing else moves
+    for (const int rows : {kRowsNone, kRowsLegacy, kRowsFollowable, kRowsAll, kRowsReviewed}) {
+        int extra = 0;
+        for (int i = 0; i < kDemoCount; ++i) {
+            const bool off = DemoArmable(i, rows), on = DemoArmable(i, rows, true);
+            CHECK(DemoArmable(i, rows, false) == off);
+            if (on && !off) {
+                ++extra;
+                CHECK(DemoScriptArm(i) && DemoInRows(i, rows));
+            }
+            CHECK(!(off && !on));  // the key never disarms a row
+        }
+        CHECK(extra == (rows >= kRowsAll ? 4 : 0));
+    }
+    // never a boss row, a private room row (reviewed room or under the room's Scene), a pause row (49 64 67 160: scanned ones) or a
+    // cs50 NXT beat (decision D4's: 189-194); no hand-kept row is a script row (they keep v1.0.3's arming)
+    for (int i = 0; i < kDemoCount; ++i) {
+        const DemoRow& d = kDemos[i];
+        if (i < kLegacyDemoCount) CHECK(!DemoScriptArm(i));
+        if (DemoBoss(d) || d.review == kReviewRoom || d.room_parent || DemoBeat(d) || d.chain || d.trig != kTrigNode)
+            CHECK(!DemoScriptArm(i));
+        if (i >= kLegacyDemoCount && (DemoBoss(d) || d.review == kReviewRoom || d.room_parent)) CHECK(!DemoArmable(i, kRowsReviewed, true));
+    }
+    for (const char* n : {"cs76_s00420", "cs53_s00400", "cs09_s00450~ldfn_00650_demo_play_Cs09S00450_wait_icon_sqn", "cs50_s56000", "cs50_s56100",
+                          "cs50_s56010", "cs50_s56020", "cs06_s00300", "cs03_s01320"}) {
+        const int r = FindName(kDemos, n);
+        CHECK(r >= kLegacyDemoCount && !DemoScriptArm(r) && !DemoArmable(r, kRowsReviewed, true) && !DemoArmable(r, kRowsAll, true));
+    }
+    CHECK(DemoScriptArm(-1) == false && DemoScriptArm(kDemoCount) == false && DemoArmable(-1, kRowsAll, true) == false);
+    // the hold: a script row waits cut_relay_script_s (clamped 5..60), never longer than cut_relay_wait_s; other rows as before
+    CHECK(sr::kRelayScriptDefaultS == 20 && sr::ClampRelayScriptS(0) == 5 && sr::ClampRelayScriptS(4) == 5 && sr::ClampRelayScriptS(5) == 5 &&
+          sr::ClampRelayScriptS(60) == 60 && sr::ClampRelayScriptS(61) == 60 && sr::ClampRelayScriptS(20) == 20);
+    CHECK(sr::RelayHoldS(120, 20, false) == 120 && sr::RelayHoldS(0, 20, false) == 0);
+    CHECK(sr::RelayHoldS(120, 20, true) == 20 && sr::RelayHoldS(0, 20, true) == 20 && sr::RelayHoldS(10, 20, true) == 10 &&
+          sr::RelayHoldS(120, 1, true) == 5 && sr::RelayHoldS(120, 600, true) == 60);
+    CHECK(sr::RelayExtraS(120, false) == 60 && sr::RelayExtraS(20, true) == 20 && sr::RelayExtraS(60, true) == 60);
+    // the host's pull for a CUTASK gives up before her hold ends (the graph rows' rule unchanged)
+    CHECK(sr::AskPullGiveUpMs(120, 20, false) == 105000.0 && sr::AskPullGiveUpMs(20, 20, false) == 10000.0 && sr::AskPullGiveUpMs(0, 20, false) == 60000.0);
+    CHECK(sr::AskPullGiveUpMs(120, 20, true) == 15000.0 && sr::AskPullGiveUpMs(120, 5, true) == 5000.0 && sr::AskPullGiveUpMs(120, 60, true) == 55000.0 &&
+          sr::AskPullGiveUpMs(0, 20, true) == 15000.0);
+    for (const int ws : {0, 10, 20, 120, 600})
+        for (const int ss : {5, 10, 20, 60}) CHECK(sr::AskPullGiveUpMs(ws, ss, true) <= sr::RelayHoldS(ws, ss, true) * 1000.0);
+    // the release timing of a script row's hold: kept until its hold, then made (she plays it alone), naming cut_relay_script_s
+    sr::CutRelayReleaseIn r;
+    r.script = true;
+    r.wait_s = sr::RelayHoldS(120, 20, true);
+    r.extra_s = sr::RelayExtraS(r.wait_s, true);
+    r.held_at = 1000;
+    r.host_area = r.local_area = 100;
+    r.now = 1000 + 19900;
+    CHECK(sr::CutRelayRelease(r).act == sr::RelayAct::keep && std::strcmp(sr::CutRelayRelease(r).why, "held") == 0);
+    r.now = 1000 + 20001;
+    CHECK(sr::CutRelayRelease(r).act == sr::RelayAct::replay &&
+          std::strcmp(sr::CutRelayRelease(r).why, "the host did not reach it within cut_relay_script_s (a script-set row's short hold)") == 0);
+    // his cutscene runs (the pull put him into his own copy's lead-in): kept the hold's length once more, then made
+    r.host_cut = true;
+    CHECK(sr::CutRelayRelease(r).act == sr::RelayAct::keep && std::strcmp(sr::CutRelayRelease(r).why, "held: the host's cutscene runs (past cut_relay_script_s)") == 0);
+    r.now = 1000 + 40001;
+    CHECK(sr::CutRelayRelease(r).act == sr::RelayAct::replay &&
+          std::strcmp(sr::CutRelayRelease(r).why, "the host did not reach it within cut_relay_script_s and the extra time his cutscene got") == 0);
+    // a graph row's hold is unchanged by it
+    r.script = false;
+    r.wait_s = sr::RelayHoldS(120, 20, false);
+    r.extra_s = sr::RelayExtraS(r.wait_s, false);
+    r.host_cut = false;
+    CHECK(sr::CutRelayRelease(r).act == sr::RelayAct::keep);
+    r.now = 1000 + 120001;
+    CHECK(sr::CutRelayRelease(r).act == sr::RelayAct::replay && std::strcmp(sr::CutRelayRelease(r).why, "the host did not reach it within cut_relay_wait_s") == 0);
+    // a load drops a script row's hold as any (never made in another world)
+    r.script = true;
+    r.world_changed = true;
+    CHECK(sr::CutRelayRelease(r).act == sr::RelayAct::drop);
+    // the run she was released to play alone: the hold gate stays shut from the release to its cutscene's end (its chain plays
+    // alone too: cs02_s01910's network sets cs67_s00100's play fact mid-run), 10 s at most for its begin, a load ends it
+    sr::AloneRunIn a;
+    CHECK(sr::AloneRunStep(a) == sr::AloneStep::off);
+    a.on = true;
+    a.released_ms = 5000;
+    a.now = 5000 + 9000;
+    CHECK(sr::AloneRunStep(a) == sr::AloneStep::wait_begin);
+    a.now = 5000 + 10001;
+    CHECK(sr::AloneRunStep(a) == sr::AloneStep::over);
+    a.local_cut = true;  // it began (late is fine: it runs)
+    CHECK(sr::AloneRunStep(a) == sr::AloneStep::running);
+    a.now = 5000 + 60000;
+    CHECK(sr::AloneRunStep(a) == sr::AloneStep::running);
+    a.local_cut = false;
+    a.cut_seen = true;
+    CHECK(sr::AloneRunStep(a) == sr::AloneStep::over);
+    a.now = 5000 + 1000;  // ended before 10 s: over, not waiting for another begin
+    CHECK(sr::AloneRunStep(a) == sr::AloneStep::over);
+    a.cut_seen = false;
+    a.local_cut = true;
+    a.world_same = false;
+    CHECK(sr::AloneRunStep(a) == sr::AloneStep::over);
+    sr::CutRelayHoldIn h;
+    h.enabled = h.local_guest = h.session = h.link_up = h.peer_cap = h.in_world = true;
+    CHECK(sr::CutRelayHoldGate(h).step == sr::CutFollowStep::start);
+    h.alone_run = true;
+    CHECK(sr::CutRelayHoldGate(h).step == sr::CutFollowStep::held &&
+          std::strcmp(sr::CutRelayHoldGate(h).why, "her released cutscene runs alone (its chain plays alone too)") == 0);
+    h.following = true;  // a followed cutscene's reason first
+    CHECK(std::strcmp(sr::CutRelayHoldGate(h).why, "a followed cutscene runs") == 0);
+}
+
+// GitHub issue #2 r5 stage 8: the data the stage 8 runs read. Run 20261208-061101-story-cut-force-14 forced row 24
+// cs03_s00150's stage 0 Scene b892690c and the row's network a99afbc5 spawned from it (so the GUID pair below is proven in
+// game); run 20261208-061304-story-cut-x2-probe showed the X2 row 195's network is spawned by its Scene's script at Order 6's
+// delivery, not by its Scene's activation, so the default cut_rows (3) must not bind it. A data change here needs new runs.
+void TestCutRows4Proof() {
+    using namespace st::storycat;
+    static constexpr std::uint8_t scene24[16] = {0x0c, 0x69, 0x92, 0xb8, 0x19, 0xaf, 0x43, 0xed, 0xac, 0x42, 0xb6, 0xa7, 0x36, 0x32, 0xe3, 0x2c};
+    static constexpr std::uint8_t net24[16] = {0xc5, 0xfb, 0x9a, 0xa9, 0x47, 0xb9, 0x47, 0xe7, 0xaf, 0xa3, 0xe4, 0xa0, 0x87, 0xdd, 0x46, 0xbe};
+    const int r24 = FindName(kDemos, "cs03_s00150");
+    CHECK(r24 == 24);
+    if (r24 != 24) return;
+    const DemoRow& d = kDemos[24];
+    CHECK(std::memcmp(d.guid, scene24, 16) == 0 && std::memcmp(d.net, net24, 16) == 0);
+    CHECK(d.since == kRowsReviewed && d.force_safe && !d.room_parent && !DemoBoss(d) && d.mission == 140);
+    CHECK(FindDemo(scene24) == 24 && std::memcmp(DemoSceneAt(d, kRowsReviewed), scene24, 16) == 0 && GuidZero(DemoSceneAt(d, kRowsDefault)));
+    CHECK(DemoInRows(24, kRowsDefault) && DemoInRows(24, kRowsReviewed));  // a hand-kept row: bound either way, its Scene from 4 only
+    // row 195 cs76_s02450: bound only at 4 (opt-in), never by the default
+    CHECK(std::strcmp(kDemos[195].name, "cs76_s02450") == 0 && DemoSelfStart(kDemos[195]) && kDemos[195].since == kRowsReviewed);
+    CHECK(!DemoInRows(195, kRowsDefault) && FindDemoNet(kDemos[195].net, nullptr, kRowsDefault) == -1);
+    static_assert(kRowsDefault == kRowsAll, "r5 stage 8: cut_rows stays 3 (runs 2 and 3 could not be made; docs/coop-session.md \"Stage 8\")");
+}
+
+// GitHub issue #2 extra D2: the host's main order start mirrored in her world.
+OrderMirrorIn MirrorBase() {
+    OrderMirrorIn in;
+    in.mode = kOrderMirrorStart;
+    in.guest = in.host_save = in.lock_on = true;
+    in.now_ms = 100000;
+    in.ord1_fresh = in.his_main = true;
+    in.his_order = 3;
+    in.seen_seqs = 2;
+    in.seen_ms = 99000;
+    in.world_ready = true;
+    in.ready_ms = 50000;
+    in.story_read = in.listed_here = in.main_here = in.info_here = true;
+    in.order_here = 3;
+    in.order_state = kOrderNotStarted;
+    in.attempt = 1;
+    in.order_episode = 1;
+    in.her_episode = 1;
+    return in;
+}
+void TestOrderMirror() {
+    static_assert(kOrderMirrorDefault == kOrderMirrorStart, "story_guest_order_mirror: 2 since its runs passed (config.hpp)");
+    CHECK(ParseOrderMirror("0") == 0 && ParseOrderMirror("1") == 1 && ParseOrderMirror("2") == 2 && ParseOrderMirror("3") == 3);
+    CHECK(ParseOrderMirror("4") == -1 && ParseOrderMirror("") == -1 && ParseOrderMirror("22") == -1 && ParseOrderMirror(nullptr) == -1 &&
+          ParseOrderMirror("on") == -1);
+    CHECK(std::strcmp(OrderMirrorText(0), "off") == 0 && std::strcmp(OrderMirrorText(1), "log only") == 0);
+    CHECK(std::strstr(OrderMirrorText(3), "passes the lock") != nullptr && std::strstr(OrderMirrorText(2), "passes") == nullptr);
+    // all gates open: go (mode 1: go, logged only)
+    OrderMirrorIn in = MirrorBase();
+    CHECK(OrderMirrorDecide(in).go == MirrorGo::go && OrderMirrorDecide(in).why[0] == 0);
+    in.mode = kOrderMirrorLog;
+    CHECK(OrderMirrorDecide(in).go == MirrorGo::go && std::strcmp(OrderMirrorDecide(in).why, "log only") == 0);
+    in.mode = kOrderMirrorPass;
+    CHECK(OrderMirrorDecide(in).go == MirrorGo::go);
+    // the session: off, the host, host_save=0, the lock off: no
+    auto is = [](const OrderMirrorIn& x, MirrorGo g, const char* part) {
+        const OrderMirrorOut o = OrderMirrorDecide(x);
+        return o.go == g && std::strstr(o.why, part) != nullptr;
+    };
+    in = MirrorBase();
+    in.mode = 0;
+    CHECK(is(in, MirrorGo::no, "story_guest_order_mirror=0"));
+    in = MirrorBase();
+    in.guest = false;
+    CHECK(is(in, MirrorGo::no, "not a guest"));
+    in = MirrorBase();
+    in.host_save = false;
+    CHECK(is(in, MirrorGo::no, "host_save=0"));
+    in = MirrorBase();
+    in.lock_on = false;
+    CHECK(is(in, MirrorGo::no, "guest lock is off"));
+    in = MirrorBase();
+    in.new_game_together = true;
+    CHECK(is(in, MirrorGo::wait, "New Game together"));
+    // his side: no fresh ORD1 waits; a sub order, a completed one: no; the debounce: one ORD1 for less than 2 s waits
+    in = MirrorBase();
+    in.ord1_fresh = false;
+    CHECK(is(in, MirrorGo::wait, "no fresh ORD1"));
+    in = MirrorBase();
+    in.his_main = false;
+    CHECK(is(in, MirrorGo::no, "not a main order"));
+    in = MirrorBase();
+    in.his_done = true;
+    CHECK(is(in, MirrorGo::no, "completed it"));
+    in = MirrorBase();
+    in.seen_seqs = 1;
+    in.seen_ms = in.now_ms - 1500;
+    CHECK(is(in, MirrorGo::wait, "one ORD1"));
+    in.seen_ms = in.now_ms - 2000;
+    CHECK(OrderMirrorDecide(in).go == MirrorGo::go);  // listed for 2 s
+    // her world: not ready, ready < 5 s, busy, the terminal flag: wait
+    in = MirrorBase();
+    in.world_ready = false;
+    CHECK(is(in, MirrorGo::wait, "not ready"));
+    in = MirrorBase();
+    in.ready_ms = in.now_ms - 4999;
+    CHECK(is(in, MirrorGo::wait, "less than 5 s"));
+    in.ready_ms = in.now_ms - 5000;
+    CHECK(OrderMirrorDecide(in).go == MirrorGo::go);
+    in = MirrorBase();
+    in.busy = "TerminalOperation";
+    CHECK(is(in, MirrorGo::wait, "TerminalOperation"));
+    in.busy = "";
+    CHECK(OrderMirrorDecide(in).go == MirrorGo::go);  // an empty reason is none
+    in = MirrorBase();
+    in.terminal_flag = true;
+    CHECK(is(in, MirrorGo::wait, "terminal flag"));
+    // her copy
+    in = MirrorBase();
+    in.story_read = false;
+    CHECK(is(in, MirrorGo::wait, "not read"));
+    in = MirrorBase();
+    in.listed_here = false;
+    CHECK(is(in, MirrorGo::no, "not in her main / sub list"));
+    in = MirrorBase();
+    in.main_here = false;
+    CHECK(is(in, MirrorGo::no, "not a main order in her world"));
+    in = MirrorBase();
+    in.order_here = 4;
+    CHECK(is(in, MirrorGo::no, "another Order No."));
+    in = MirrorBase();
+    in.in_progress_here = true;
+    CHECK(is(in, MirrorGo::no, "already in progress here"));
+    in = MirrorBase();
+    in.info_here = false;
+    CHECK(is(in, MirrorGo::no, "no mission info"));
+    in = MirrorBase();
+    in.order_state = kOrderCompleted;
+    CHECK(is(in, MirrorGo::no, "completed in her world"));
+    in = MirrorBase();
+    in.attempt = 2;
+    CHECK(is(in, MirrorGo::no, "not startable"));
+    in.attempt = 0;
+    CHECK(OrderMirrorDecide(in).go == MirrorGo::go);  // no instance yet: the game's CanStart takes it
+    // the episode: never set here; the area: no cross-area start (wait: she may walk there)
+    in = MirrorBase();
+    in.order_episode = 4;
+    in.her_episode = 2;
+    CHECK(is(in, MirrorGo::no, "later episode"));
+    in.her_episode = -1;
+    CHECK(is(in, MirrorGo::wait, "episode is not read"));
+    in.order_episode = -1;  // not a DSMainMissionResource episode: not checked
+    CHECK(OrderMirrorDecide(in).go == MirrorGo::go);
+    in = MirrorBase();
+    in.order_episode = 1;
+    in.her_episode = 3;
+    CHECK(OrderMirrorDecide(in).go == MirrorGo::go);  // an earlier episode's order
+    in = MirrorBase();
+    in.point_area = 500;
+    in.her_area = 1;
+    CHECK(is(in, MirrorGo::wait, "another area"));
+    in.her_area = 500;
+    CHECK(OrderMirrorDecide(in).go == MirrorGo::go);
+    // the rate: 3 tries per id per world, 10 s apart
+    in = MirrorBase();
+    in.tries = 1;
+    in.last_try_ms = in.now_ms - 9000;
+    CHECK(is(in, MirrorGo::wait, "less than 10 s"));
+    in.last_try_ms = in.now_ms - 10000;
+    CHECK(OrderMirrorDecide(in).go == MirrorGo::go);
+    in.tries = 3;
+    CHECK(is(in, MirrorGo::no, "3 tries"));
+    CHECK(std::strcmp(MirrorGoName(MirrorGo::wait), "wait") == 0);
+    // option A: mode 3 only, a main order, allow-listed, never a terminal's caller or her terminal state
+    for (std::uint64_t t : kTerminalStartReturns) CHECK(TerminalStartReturn(t));
+    CHECK(!TerminalStartReturn(0x1433C9C64ull) && !TerminalStartReturn(0x14334BE6Eull) && !TerminalStartReturn(0));
+    CHECK(LockPassesHostOrder(3, LockKind::main, true, false, false));
+    CHECK(!LockPassesHostOrder(2, LockKind::main, true, false, false) && !LockPassesHostOrder(0, LockKind::main, true, false, false));
+    CHECK(!LockPassesHostOrder(3, LockKind::sub, true, false, false) && !LockPassesHostOrder(3, LockKind::none, true, false, false));
+    CHECK(!LockPassesHostOrder(3, LockKind::main, false, false, false));
+    CHECK(!LockPassesHostOrder(3, LockKind::main, true, true, false) && !LockPassesHostOrder(3, LockKind::main, true, false, true));
+    // the cut diff's discount: a mirrored start alone moves nothing; another start, an end, the done crc still count
+    Summary s;
+    s.valid = true;
+    s.episode = 1;
+    s.main_started = 1;
+    s.available = 3;
+    s.crc = 0x1000;
+    AddProgress(s, 20, 2, true);
+    SceneSnap a;
+    a.world = 2;
+    SnapStory(a, s);
+    Summary s2 = s;
+    AddProgress(s2, 30, 3, true);
+    s2.main_started = 2;
+    s2.available = 2;
+    s2.crc = 0x2000;
+    SceneSnap b;
+    b.world = 2;
+    SnapStory(b, s2);
+    const std::uint64_t ids[] = {30};
+    SceneDiff d = DiffScenes(a, b);
+    CHECK(d.compared && (d.moved & kMoveProgress) && (d.moved & kMoveState) && (d.moved & kMoveAvailable) && d.started_n == 1);
+    CHECK(MirrorDiscount(d, a, b, ids, 1) == 1 && d.moved == 0 && d.started_n == 0 && !SceneLockExtends(d, false));
+    d = DiffScenes(a, b);
+    CHECK(MirrorDiscount(d, a, b, nullptr, 0) == 0 && (d.moved & kMoveProgress));  // nothing mirrored: unchanged
+    const std::uint64_t other[] = {40};
+    CHECK(MirrorDiscount(d, a, b, other, 1) == 0 && d.started_n == 1 && (d.moved & kMoveProgress));
+    // her graph started another order too: that one still counts
+    Summary s3 = s2;
+    AddProgress(s3, 65, 6, false);
+    SceneSnap c;
+    c.world = 2;
+    SnapStory(c, s3);
+    d = DiffScenes(a, c);
+    CHECK(MirrorDiscount(d, a, c, ids, 1) == 1 && d.started_n == 1 && d.started[0] == 65 && (d.moved & kMoveProgress) && (d.moved & kMoveState));
+    // the done crc moved as well: the progress bit goes, the state / available bits stay
+    SceneSnap e = b;
+    e.done_crc = 0xABCD;
+    d = DiffScenes(a, e);
+    CHECK(MirrorDiscount(d, a, e, ids, 1) == 1 && !(d.moved & kMoveProgress) && (d.moved & kMoveDone) && (d.moved & kMoveState));
+    // an order ended meanwhile: kept
+    SceneSnap f = b;
+    f.progress_count = 1;
+    f.progress_id[0] = 30;
+    f.progress_main[0] = true;
+    f.main_started = 1;
+    d = DiffScenes(a, f);
+    CHECK(MirrorDiscount(d, a, f, ids, 1) == 1 && d.ended_n == 1 && (d.moved & kMoveProgress));
+    // not compared (a load in between): untouched
+    SceneSnap g = b;
+    g.world = 3;
+    d = DiffScenes(a, g);
+    CHECK(!d.compared && MirrorDiscount(d, a, g, ids, 1) == 0);
+    // the pieces of the order in her world: one not there at the start request is new (her copy); not read then: never new
+    const std::uint32_t before[] = {34, 120};
+    CHECK(MirrorPieceNew(4100, before, 2) && !MirrorPieceNew(34, before, 2) && !MirrorPieceNew(120, before, 2));
+    CHECK(MirrorPieceNew(34, nullptr, 0) && !MirrorPieceNew(34, before, -1));
+}
+
+// D2 review fixes: the copy's delete only for a proven order, and only while her world is clean right before each pass
+void TestMirrorDelete() {
+    CHECK(MirrorDeleteProven(3) && !MirrorDeleteProven(39) && !MirrorDeleteProven(0) && !MirrorDeleteProven(4));
+    auto clean = [] {
+        MirrorDeleteIn in;
+        in.t_s = 3;
+        in.world_ready = true;
+        in.same_world = true;
+        in.gs_ok = true;
+        in.gs = 0;
+        return in;
+    };
+    MirrorDeleteIn in = clean();
+    CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::go);
+    in.gs = 1ull << 3;  // PrivateRoom alone (StoryCleanBlock names the room; the state bits leave it to that)
+    CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::go);
+    // a load of the host's save that has begun but not ended (the serial still the start request's)
+    in = clean();
+    in.incoming = "the host's save loads";
+    CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::wait && std::strstr(MirrorDeleteDecide(in).why, "loads"));
+    in = clean();
+    in.world_ready = false;
+    CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::wait && std::strstr(MirrorDeleteDecide(in).why, "not ready"));
+    in = clean();
+    in.same_world = false;
+    CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::wait && std::strstr(MirrorDeleteDecide(in).why, "replaced"));
+    for (int bit : {22, 26, 29}) {
+        in = clean();
+        in.gs = 1ull << bit;
+        CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::wait && std::strstr(MirrorDeleteDecide(in).why, "loads"));
+    }
+    // a terminal (the order's shelf), a menu, a cutscene, a Game Over
+    for (int bit : {0, 1, 2, 4, 5, 6, 13, 14, 17, 18, 19, 21, 27, 28}) {
+        in = clean();
+        in.gs = 1ull << bit;
+        CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::wait && std::strstr(MirrorDeleteDecide(in).why, "terminal"));
+    }
+    in = clean();
+    in.clean = "a cutscene";
+    CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::wait && std::strcmp(MirrorDeleteDecide(in).why, "a cutscene") == 0);
+    in = clean();
+    in.gs_ok = false;
+    CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::wait);
+    // still blocked at +13 s: the pass is dropped (her copy kept); clean at +13 s: it runs
+    in = clean();
+    in.gs = 1ull << 0;
+    in.t_s = 12.9;
+    CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::wait);
+    in.t_s = kMirrorDeleteLastS;
+    CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::drop);
+    in.gs = 0;
+    CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::go);
+}
+
 int main() {
     TestEpisodes();
     TestCrc();
@@ -761,10 +1911,20 @@ int main() {
     TestOrderStart();
     TestOrderPick();
     TestCatalogue();
+    TestRootTable();
+    TestStage0Catalogue();
+    TestRootPull();
     TestSlotText();
     TestProgress();
     TestBossFightRows();
     TestFacilities();
+    TestResyncWindow();
+    TestScriptArm();
+    TestBeatArm();
+    TestRoomStoryRows();
+    TestCutRows4Proof();
+    TestOrderMirror();
+    TestMirrorDelete();
     std::printf("story_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

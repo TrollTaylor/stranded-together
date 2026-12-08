@@ -122,6 +122,7 @@ area cutscene              : round 32 B / C: the cutscene presence (SCN1, the "<
 area story-follow          : round 32 D: story follow (reason 6 story_follow, STX1 STORY kind 9, the host's trigger, the guest's gate, the verify and the teleport), the host_save=0 STORYTAG warning, story_guest_lock (gates two-games-story-follow, two-games-story-follow-gate; round 39 G41 the guest lock: two-games-guest-lock; round 39 G42 the order edges and the host's follow save, story_follow_quicksave: two-games-follow-save; round 39 G43 the never-cut cap set and its countdown: two-games-story-cap; round 39 G44 the world progress and its low-priority follow, story_progress_gap_s: two-games-world-progress; round 39 G45 the mission steps, NODE and the guest's hold, mission_watch / mission_hold: two-games-mission-hold)
 area section-follow        : round 32 E: the linear sections (the host's area tracker, SCN1 AREA, a section start / end arming story follow at once, the guest's section hold and banner, the Game Over / Knot Space / staff roll holds (round 38: Game Over / Knot Space a banner only in the open world; gates two-games-host-down-banner); gates two-games-section-follow); round 33 S2: the guest follows every section and open region by its own area change (FollowDecide, FollowAreaAt at the host's position / the arrival point, held only while the follow waits; gates two-games-section-follow-beach, two-games-region-follow); round 41 G58: the arrival points (beside the host's vehicle, the facility nearest his last position, the region's default facility, the arrival snap, Frange not followed with frange_follow=0; gates two-games-region-follow-ft, seed two-games-frange-follow)
 area cut-follow            : round 33 S3: the guest plays the host's cutscenes (the host's network start detours, SCN1 CUTPLAN, storyjump::FollowCutscene's play fact / idle start, the 30 s linked window, the catch-up seek; gates two-games-cutscene-follow)
+area movie                 : GitHub issue #2 extra D3: the private room's flashback movies (cut_movie_follow: SCN1 MOVIE type 21, kCap3MovieFollow, the guest sets sqn_common_flashback's three Global facts in her world; the lab op dev_flashback; gates flashback-lab, two-games-flashback-follow)
 area section-intro         : round 34: the guest's section intro link (IntroTrack's arrivals out of the load, IntroLinked, the host's SKIP kept for her copy and applied by the skip mirror, the skip path's seek-all in the 3 s check; gates two-games-section-intro-skip)
 area dev-tools             : dev tools: spawn, goto, weather, refill, god mode
 area quickstart            : the hidden runs' quickstart (start line)
@@ -133,6 +134,7 @@ area new-game-together     : GitHub issue #3: the guest co-starts the host's New
 docs/*                                 none
 README.md                              none
 .gitignore                             none
+.github/*                              none
 tests/*                                none
 CMakeLists.txt                         none
 cmake/*                                none
@@ -239,6 +241,10 @@ native/mod/sub_rules.hpp               subtitles
 native/mod/notice_rules.hpp            native-ui host-save
 native/mod/cut_follow.*                cut-follow cutscene
 native/mod/cut_diff.*                  cut-follow story-follow
+# GitHub issue #2 extra D1: the private room together (cut_room_together; gates room-together-wakeup, two-games-room-together)
+native/mod/room_together*              private-room cut-follow
+# GitHub issue #2 extra D3: flashback movies together (cut_movie_follow; gates flashback-lab, two-games-flashback-follow)
+native/mod/movie_follow*               movie private-room cut-follow
 native/mod/cargo_strip.*               order-cargo
 native/mod/guest_kit.*                 guest-kit
 native/mod/kit_rules.hpp               guest-kit

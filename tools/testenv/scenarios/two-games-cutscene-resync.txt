@@ -1,0 +1,127 @@
+# GitHub issue #2 r5 stage 3, hidden run 1 (docs/coop-session.md "Containment and resync"): the guest's RESYNC after a followed
+# cutscene and the host's own autosave replacing her world. Story point 13, as two-games-cutscene-follow-mission: both at row 16
+# cs02_s00850's scene, the host plays it by its play fact (story_cut 1 16 1, as the mission sets it), the guest starts the same
+# network, both link, the host skips (his SKIP reaches her). The test key cut_resync_all=1 (hidden runs only) makes any followed
+# cutscene ask: her copy is contained from its start (relays held, the Steam stats window), at its end she sends RESYNC
+# (reason 6); the host arms his story follow whatever the story at his cutscene's end (SectionArm cut_resync) and asks his game
+# for its own autosave (the follow save); the save is offered at once; she loads it at the story gate; her resync window (the
+# wide lock, the stats block) ends at that load; the verify finds her story equal to his. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-resync -SeedSaves story-pack -GuestSeed profile-only -Id i2-s3-resync
+# covers: cut-follow cutscene story host-save story-follow
+role host
+graphics low
+timeout 480
+launcherini local-test
+ini cut_resync=1
+ini cut_resync_all=1
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_pull=1 .*cut_resync=1 cut_resync_lock_s=300 cut_resync_stuck_s=15 cut_resync_all=1 cut_skip_relay_test=0
+@guest waitlog 5 \[config\] cut_pull=1 .*cut_resync=1 cut_resync_lock_s=300 cut_resync_stuck_s=15 cut_resync_all=1 cut_skip_relay_test=0
+waitlog 10 \[config\] story_follow=1 story_follow_wait_s=[0-9]+ story_guest_lock=[0-9] story_warn=[01] story_follow_quicksave=1
+waitlog 5 \[scene\] cut follow on \(host: the DSNotifyStartSequence / network Start detours in
+waitlog 5 \[scene\] cut resync on \(host, cut_resync=1
+@guest waitlog 5 \[scene\] cut follow on \(guest: the host's CUTPLAN starts the same network here\)
+@guest waitlog 5 \[scene\] cut resync on \(guest, cut_resync=1: .*stuck-copy escape on; cut_resync_all=1
+@guest waitlog 5 \[story\] cut diff on \(guest: .* the wide lock 30 s after its end: every order's start and success refused; crystals read\)
+waitlog 30 \[coop\] host: story follow on: .*story_follow_quicksave=1
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+waitlog 30 \[scene\] partner caps3 \(caps3 0x[2367]\)
+@guest waitlog 30 \[scene\] partner caps3 \(caps3 0x[2367]\)
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+# ---- 1. both near the scene
+log HOST: STORY_CUT 5 16 (TO THE SCENE)
+action story_cut 5 16
+waitlog 5 \[story\] cut go cs02_s00850 \(row 16\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+log GUEST: TELEPORT TO THE HOST
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+wait 10000
+action story_cut 4 16
+waitlog 5 \[story\] cut row 16: cs02_s00850, .*network 2a5c9947-c960-9948-bbfa-4797e798a102: [1-9][0-9]* of the
+screenshot 01-host-near
+@guest screenshot 01-guest-near
+# ---- 2. the host plays it; the guest starts the same network: contained from its start (cut_resync_all)
+log HOST: STORY_CUT 1 16 1 (THE PLAY FACT, AS THE MISSION SETS IT)
+action story_cut 1 16 1
+waitlog 5 \[story\] cut play cs02_s00850 \(row 16\): the play fact set as the mission does \(not reported to the cut follow\)
+waitlog 15 \[scene\] cut follow: host started network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: this game starts the same network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\): the play fact set; watching
+@guest waitlog 5 \[story\] cut resync: containment on \(host cut #[0-9]+: cut_resync_all \(a hidden-run test\)\): her delivery / GBUILD / hand-over relays held and Steam stats blocked
+@guest waitlog 5 \[story\] cut resync: her delivery / GBUILD / hand-over relays held
+@guest waitlog 5 \[stats\] resync window on \(cut_resync_all
+waitlog 30 \[scene\] linked \(guid
+@guest waitlog 30 \[scene\] linked \(guid
+wait 6000
+screenshot 02-host-playing
+@guest screenshot 02-guest-playing
+# ---- 3. the host skips: both end; she asks for the resync
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 5 \[scene\] host skip \(cut #[0-9]+, guid [0-9a-f-]+.*\): SKIP sent
+@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid [0-9a-f-]+.*\): skipping here too
+@guest waitlog 60 \[scene\] cut follow: the followed cutscene is over here \(host cut #[0-9]+; at most [0-9]+ frames behind the host; 0 OTGC write requests while it ran\)
+@guest waitlog 5 \[story\] cut resync: containment \(host cut #[0-9]+\): her copy is over: relays held and stats blocked 10 s more
+@guest waitlog 5 \[scene\] cut resync: asked \(host cut #[0-9]+\): reason 6, every followed cutscene asks
+@guest waitlog 5 \[story\] cut resync: the resync window opens \(host cut #[0-9]+: every followed cutscene asks
+@guest waitlog 5 \[story\] cut resync: the wide lock stays on until the host's save loads here \(host cut #[0-9]+;
+log GUEST: RESYNC ASKED
+waitlog 10 \[scene\] cut resync: the guest asks for a resync \(your cut #[0-9]+: every followed cutscene asks
+waitlog 5 \[coop\] host: story follow: cut resync asked by the guest \(her copy of your cut #[0-9]+: .*\): armed at the end of your cutscene
+waitlog 20 \[coop\] host: story follow: cut resync: armed \(the guest's copy of your cut #[0-9]+: .*\): your game's next save is offered to her at once \(none is forced\); follow save: the game is asked for its own autosave
+log HOST: RESYNC ARMED (FOLLOW SAVE)
+screenshot 03-host-armed
+@guest screenshot 03-guest-asked
+waitlog 60 \[coop\] host: follow save: asking the game for its own autosave \(request 1, [0-9.]+ s after the order change\): pending
+waitlog 60 \[coop\] host: story follow: your save autosave[0-9]+ has the new story
+waitlog 10 \[coop\] host: story follow offer \(autosave[0-9]+, cut resync\): load #[0-9]+, world #1
+@guest waitlog 60 \[coop\] guest: the host's story moved on: its save #[0-9]+ is loaded once your game is clear for 3 s
+@guest waitlog 120 \[coop\] guest: story follow verified
+log GUEST: RESYNC LOADED
+@guest waitlog 30 \[story\] cut resync: the resync window is over \(host cut #[0-9]+\): the host's save loaded here \(world #[0-9]+ -> #[0-9]+\)
+@guest waitlog 5 \[story\] cut diff: the wide lock is over \(host cut #[0-9]+; the host's save loaded\)
+@guest waitlog 5 \[stats\] resync window over \(the host's save loaded here .*\): [0-9]+ call\(s\) blocked in it
+@guest waitlog 30 \[story\] cut resync: her relays go again
+wait 5000
+screenshot 04-host-after
+@guest screenshot 04-guest-after
+@both action story_follow 0
+action story_cut 3
+wait 3000
+@both action scene 1 0
+nolog \[scene\] cut follow: held:
+@guest nolog \[scene\] cut follow: held:
+@guest nolog \[scene\] cut resync: NOT sent
+@guest nolog \[scene\] cut resync: not asked
+nolog \[coop\] host: follow save OFF
+nolog \[coop\] host: follow save: given up
+nolog \[coop\] host: story follow: cut resync .*not honoured
+nolog \[coop\] host: story follow: a new world
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[coop\] guest: story follow not verified
+@guest nolog \[story\] cut resync: the resync window is over .*its cap is up
+@guest nolog \[stats\] resync window \(.*\): not available
+@guest nolog \[scene\] stuck-copy escape
+@guest nolog \[scene\] host skipped: NOT skipped here
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest quit
+wait 3000
+quit

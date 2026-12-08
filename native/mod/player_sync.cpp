@@ -28,6 +28,8 @@
 #include "far_apart.hpp"
 #include "sub_relay.hpp"
 #include "order_timers.hpp"
+#include "movie_follow.hpp"
+#include "room_together.hpp"
 #include "story_lock.hpp"
 #include "mission_watch.hpp"
 #include "native_ui.hpp"
@@ -2262,6 +2264,8 @@ void Tick() noexcept {
     vbattery::Tick(now);          // round 44 G83: the VOWN owner's battery (VBT1)
     garage::Tick(now);            // round 44 G82: the parking census (PARK), her store guard's sharing flag
     storylock::Tick(now);        // round 39 G41: the guest lock's relay lines and checks, her terminal note (story_lock.hpp)
+    moviefollow::Tick(now);      // GitHub issue #2 extra D3: the host's private-room flashbacks in her own room (movie_follow.hpp); dev_flashback's watch
+    roomtogether::Tick(now);     // GitHub issue #2 extra D1: her own private room with the host's (room_together.hpp); dev_room's watch
     missionwatch::Tick(now);     // round 39 G45: the mission steps' lines, the host's NODE, the guest's hold state (mission_watch.hpp)
     texshare::Tick(now, coop::WorldReady(nullptr) || (!coop::Active() && g_local_valid));  // Fragile's edited textures over the link (texture_share.hpp)
     if (coop::PlainNoticeWanted()) {   // host_save=0 for a host / guest: the features it costs (round 40: the log and the F9 menu header; no banner)
@@ -2448,6 +2452,15 @@ bool PartnerStopped(double* last_rx_ms, double* since_ms) noexcept {
     return g_net && wire::StopFresh(g_rx_stop_ms, now);
 }
 bool LocalStopped() noexcept { return g_local_stop; }
+bool PartnerRoomVisit(bool* in, unsigned* visits, double* since_ms) noexcept {
+    if (!g_net || g_room_visit.visits == 0) return false;
+    if (in) *in = g_room_visit.in;
+    if (visits) *visits = g_room_visit.visits;
+    if (since_ms) *since_ms = g_room_visit.since;
+    return true;
+}
+double PartnerRoomLeftMs() noexcept { return g_room_left_ms; }
+
 bool PartnerNewestPose(double (&pos)[3], float* yaw, bool* riding, double* rx_ms) noexcept {
     if (!g_net || g_rx_ms <= 0) return false;
     pos[0] = g_rx_pos[0], pos[1] = g_rx_pos[1], pos[2] = g_rx_pos[2];

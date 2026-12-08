@@ -16,6 +16,14 @@
 // diff shows anything moved, the window runs once more for cut_diff_lock_s. It needs the guest lock's detours
 // (story_guest_lock != 0); without them it is logged as not available. A next followed cutscene ends the window at its
 // start (nothing is refused while a followed cutscene plays, beyond the bits).
+//
+// GitHub issue #2 r5 stage 3 (docs/coop-session.md "Containment and resync"): the containment and the resync window.
+// Contain: a followed copy that may leave her world off the host's (her Scene forced, a mirrored success fact, a teleport to a
+// mission not in progress here, the stuck-copy escape, cut_resync_all) holds her delivery / GBUILD / hand-over relays
+// (RelaysHeld) and blocks the Steam stats (steamstats::SetResyncWindow) from its start to its end + 10 s (critic C10: not her
+// real co-op actions for the whole window). ResyncAsked: after her RESYNC the wide lock and the stats block stay on until the
+// next load of the host's save here (coop::LocalWorldSerial moves), at most cut_resync_lock_s (300..900): a next followed
+// cutscene suspends the wide lock while it plays and its end re-opens it (critic C9); only the load or the cap ends it.
 #pragma once
 
 #include <cstdint>
@@ -30,8 +38,23 @@ void Install(const Config& cfg) noexcept;
 void BeforeStart(double now_ms, std::uint32_t cut_no) noexcept;
 // Game thread: cut_follow started it (`scene`: the demo scene's name). The before line; a running wide window ends.
 void Started(double now_ms, std::uint32_t cut_no, const char* scene) noexcept;
-// Game thread: the followed cutscene is over here (or its watch gave up): the end snapshot and diff, the wide lock.
-void Ended(double now_ms, std::uint32_t cut_no) noexcept;
+// Game thread: the followed cutscene is over here (or its watch gave up): the end snapshot and diff, the wide lock. true: the
+// end diff moved (compared, and anything moved: a cut resync's reason 4).
+bool Ended(double now_ms, std::uint32_t cut_no) noexcept;
+// GitHub issue #2 r5 stage 3 (game thread, cut_follow.cpp): the copy of host cut `cut_no` is contained from now (`why`: a static
+// string) to its end (Ended, or EndContain) + 10 s.
+void Contain(double now_ms, std::uint32_t cut_no, const char* why) noexcept;
+// Its end when Ended is not called for it (the follow's watch saw no start here): the 10 s tail from now.
+void EndContain(double now_ms, std::uint32_t cut_no) noexcept;
+// A RESYNC went to the host for his cut `cut_no` (`why`: the reason's text): the resync window (the wide lock and the stats block
+// until the next load of his save here, at most cut_resync_lock_s).
+void ResyncAsked(double now_ms, std::uint32_t cut_no, const char* why) noexcept;
+// His cut `cut_no` ended (his CUT went to 0) at end_ms: the window's cap counts from then when that is later than the ask.
+void HostCutEnded(double end_ms, std::uint32_t cut_no) noexcept;
+// Any thread: her relays (delivery requests, GBUILD / MATS, the hand-over's proxy states) are held now.
+bool RelaysHeld() noexcept;
+// The resync window is open (game thread).
+bool ResyncPending() noexcept;
 // Game thread, every cut_follow tick of the guest: the 30 s diff, the wide window's end.
 void Tick(double now_ms) noexcept;
 

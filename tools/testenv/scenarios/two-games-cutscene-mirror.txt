@@ -1,0 +1,123 @@
+# GitHub issue #2 r5 stage 4, hidden run 1 (docs/coop-session.md "The fact mirror"): the host's story facts reach the guest's
+# world before his CUTPLAN, so her Scene activates as his did and the follow takes the teleport path. Story point 13, both at
+# the spawn; unlike two-games-cutscene-follow-active the guest sets NOTHING herself. The host goes to row 40 cs50_s01010
+# (story_cut 5 40), sets its gate fact #38 ldfp_00060_Cs02S01300_end (sandbox tier) and plays it (story_cut 1 40): his CUTPLAN.
+# His mirror reads #38 (read only) and sends FACTS on the change; hers sets it in her world (F class, rising: its owner rows 17
+# and 58 were never played by him this session) BEFORE his plan comes. Her row 40 Scene activates; the follow teleports her
+# ("activated 1"), her copy starts, both link; his skip reaches her; her copy diverged (teleported to a Scene of mission 75,
+# not in progress in her save) so she asks for a resync and loads his save. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-mirror -SeedSaves story-pack -GuestSeed profile-only -Id i2-s4-mirror
+# covers: cut-follow cutscene story host-save story-follow
+role host
+graphics low
+timeout 540
+launcherini local-test
+ini cut_mirror=2
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_pull=1 .*cut_active_gate=1 .*cut_resync=1 .*cut_mirror=2 cut_mirror_hz=4 cut_mirror_flags=1 cut_mirror_int=1 cut_mirror_success=0
+@guest waitlog 5 \[config\] cut_pull=1 .*cut_active_gate=1 .*cut_resync=1 .*cut_mirror=2 cut_mirror_hz=4 cut_mirror_flags=1 cut_mirror_int=1 cut_mirror_success=0
+waitlog 5 \[scene\] cut mirror on \(host: your allow-listed story facts are read, never written
+@guest waitlog 5 \[scene\] cut mirror on \(guest, cut_mirror=2: the host's story facts are set in this world at 4 Hz
+waitlog 5 \[scene\] cut follow on \(host: the DSNotifyStartSequence / network Start detours in
+@guest waitlog 5 \[scene\] cut follow on \(guest: the host's CUTPLAN starts the same network here\)
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*scene fields on.*conditions on
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*scene fields on.*conditions on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+waitlog 30 \[scene\] partner caps3 \(caps3 0x[37]\)
+@guest waitlog 30 \[scene\] partner caps3 \(caps3 0x[37]\)
+@guest waitplayer 60
+@guest waitlog 30 \[scene\] cut mirror: FACTREQ sent
+waitlog 30 \[scene\] cut mirror: FACTS sent \(
+@guest waitlog 30 \[scene\] cut mirror: the host's facts came \([0-9]+ of [0-9]+ bool facts known in his world\)
+@guest waitlog 30 \[scene\] cut mirror: [0-9]+ of [0-9]+ allow-listed facts resolved in this world
+wait 3000
+@both action scene 1 1
+action log_positions
+@guest action log_positions
+@guest action story_cut 6 40
+@guest waitlog 10 \[story\] cut probe row 40 cs50_s01010: 
+# ---- the host: to row 40's scene, its gate fact set (sandbox tier); the mirror carries it to her world
+log HOST: STORY_CUT 5 40, STORY_FACT 1 38 1
+action story_cut 5 40
+waitlog 5 \[story\] cut go cs50_s01010 \(row 40\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+action story_fact 1 38 1
+waitlog 10 \[story\] story fact #38 ldfp_00060_Cs02S01300_end \(bool, F demo flag\) set: [01] -> 1 \(read back 1\)
+waitlog 5 \[scene\] cut mirror: your ldfp_00060_Cs02S01300_end 0 -> 1
+@guest waitlog 10 \[scene\] cut mirror: applied ldfp_00060_Cs02S01300_end 0 -> 1 \[F demo flag\] \(read by .*row 40 cs50_s01010
+log GUEST: MIRRORED #38
+@guest waitlog 5 \[scene\] cut mirror before scene fields of cs50_s01010 \(row 40\)
+@guest waitlog 5 \[scene\] cut mirror after scene fields of cs50_s01010 \(row 40\)
+wait 2000
+@guest action story_cut 6 40
+@guest waitlog 10 \[story\] cut probe row 40 cs50_s01010: 
+wait 3000
+action story_cut 4 40
+waitlog 5 \[story\] cut row 40: cs50_s01010, .*network 50d50257-d012-1449-bdef-ba2cd9b09ed1: [1-9][0-9]* of the
+screenshot 01-host-row40
+@guest screenshot 01-guest-spawn
+# ---- the host plays it (its play fact, reported to the cut follow): FACTS flushed, then CUTPLAN
+log HOST: STORY_CUT 1 40 (THE PLAY FACT)
+action story_cut 1 40
+waitlog 5 \[story\] cut play cs50_s01010 \(row 40\): the play fact ldfn_00075_play_sqCs50S01010 \(Global, persistent 0, default 0\) set: 0 -> 1
+waitlog 15 \[scene\] cut follow: host started network 50d50257-d012-1449-bdef-ba2cd9b09ed1 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: the host plays network 50d50257-d012-1449-bdef-ba2cd9b09ed1 \(play fact
+@guest waitlog 20 \[scene\] cut follow: teleported (4 m behind the host's trigger place|the host's position in his plan) .*activated 1 .*: ok; Sam is outside its scene's radius \(its Scene is activated here\)
+@guest waitlog 30 \[scene\] cut follow: this game starts the same network 50d50257-d012-1449-bdef-ba2cd9b09ed1 \(play fact [0-9a-f-]+\): the play fact set; watching
+waitlog 30 \[scene\] linked \(guid
+@guest waitlog 30 \[scene\] linked \(guid
+@guest action log_positions
+wait 3000
+screenshot 02-host-playing
+@guest screenshot 02-guest-playing
+# ---- the host skips his cut; her copy ends; she asks for the resync and loads his save
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 5 \[scene\] host skip \(cut #[0-9]+, guid [0-9a-f-]+.*\): SKIP sent
+@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid [0-9a-f-]+.*\): skipping here too
+@guest waitlog 30 \[scene\] host skipped: skipped here too
+@guest waitlog 60 \[scene\] cut follow: the followed cutscene is over here \(host cut #[0-9]+; at most [0-9]+ frames behind the host; 0 OTGC write requests while it ran\)
+@guest waitlog 10 \[scene\] cut resync: asked \(host cut #[0-9]+\): reason [0-9]
+log GUEST: RESYNC ASKED
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+waitlog 20 \[coop\] host: story follow: cut resync: armed
+@guest waitlog 120 \[coop\] guest: story follow verified
+log GUEST: RESYNC LOADED
+wait 5000
+@guest action log_positions
+screenshot 04-host-end
+@guest screenshot 04-guest-end
+action story_cut 3
+wait 3000
+@both action scene 1 0
+@guest nolog \[scene\] cut follow: held:
+@guest nolog \[scene\] cut follow: forced its Scene
+@guest nolog \[scene\] cut relay: .*CUTASK #[0-9]+ sent
+@guest nolog \[scene\] host skipped: NOT skipped here
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[scene\] cut mirror: .*FAULTED
+nolog \[scene\] cut mirror: .*FAULTED
+@guest nolog \[scene\] cut mirror: the host's allow-list differs
+nolog \[story\] jump byte check FAILED
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

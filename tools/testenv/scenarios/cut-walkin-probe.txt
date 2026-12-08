@@ -1,0 +1,48 @@
+# GitHub issue #2 stage 1, hidden run H1 (docs/coop-session.md "Cutscenes together", the cut roots): does a story demo begin
+# from its own walk-in trigger as a kind 1 cut (no in-game kind 2 cut first), and does the probe name its runtime root from the
+# root table (tools/testenv/cut-roots.txt) at that begin? Hidden, solo:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios cut-walkin-probe -SeedSaves story-pack -Id issue2-h1
+# The row: tools/re/gen_story_catalogue.py --check found no strict candidate (a walk-in row with no lead-in whose play fact only
+# the mission graph sets, in story points 10-15); its fallback is cs02_s00850 (row 16, mission 60, story point 13 = Order 5 in
+# progress; play fact setter "mixed": the graph and the walk script scn_00060_demo_cs02s00850_script, which handles
+# MsgTriggerEntered on four CollisionTriggers). Their world places (the scene's origin -301.4 551.2 146.0 and rotation applied to
+# the triggers' local positions): b824ba14 -322.4 527.2, 692092d9 -200.3 355.4, 990ff921 -96.0 278.7, 7309b0a1 -420.0 814.8.
+# Sam waits 150 m west of the origin until the scene streams in (its radius is 400 m), then stands and walks in b824ba14 (run
+# 20261207-201155: nothing there), then goes to 692092d9, where the demo began by itself. No play fact is set by the mod here
+# (story_cut 4 only reads the row).
+# covers: story cutscene
+# select: probe
+role solo
+timeout 480
+ini dev_tools=1
+start story 13 control 200
+action scene 1 1
+waitlog 5 \[scene\] probe on
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\), movie (on|OFF), scene on, scene fields on
+log H1 STREAM THE SCENE
+goto -451.4 551.2
+wait 12000
+action story_cut 4 16
+waitlog 5 \[story\] cut row 16 scene: stream 2 .*content 1 \(spawned\)
+screenshot h1-00-west
+log H1 TRIGGER b824ba14
+goto -322.4 527.2
+wait 8000
+pad none 3000 ly=32767
+wait 5000
+nolog \[scene\] cut begin #
+log H1 TRIGGER 692092d9
+# not the goto step: its settle check fails once the cutscene has Sam (run 20261207-201155: the demo began 30 ms after this
+# goto placed Sam over 692092d9, the first trigger above did nothing)
+action dev_goto -200.3 355.4 0
+waitlog 30 \[scene\] cut begin #[0-9]+ at
+log H1 CHECKS
+waitlog 5 \[scene\] cut begin #[0-9]+ at -?[0-9.]+ -?[0-9.]+ -?[0-9.]+ \(kind 1;
+nolog \[scene\] cut begin #[0-9]+ at .*\(kind 2;
+waitlog 30 \[scene\] probe: .*; root sqCs02S00850 \(story, mission 60, row 16 cs02_s00850\)
+waitlog 5 \[scene\] cut #[0-9]+ root f10ef6d6-61c3-0d42-927a-aafbf62d68fd: sqCs02S00850 \(story, mission 60, row 16 cs02_s00850\)
+waitlog 5 \[scene\] cut #[0-9]+ scene fields of cs02_s00850 \(row 16\): origin -?[0-9.]+ -?[0-9.]+ -?[0-9.]+ .*content [0-9]+ .*play fact ldfn_00060_Cs02S00850_play
+wait 6000
+screenshot h1-01-cut
+nolog byte check FAILED
+nolog FAULT

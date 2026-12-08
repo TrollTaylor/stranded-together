@@ -1,0 +1,211 @@
+# demo-review.txt: the boss review of the demo rows (hand-written; tools/re/gen_story_catalogue.py reads it into the .inc).
+# One line per demo row, keyed by its play fact GUID: play fact GUID<TAB>row name<TAB>verdict<TAB>note.
+# verdict: ok (reviewed: not a boss fight's cutscene), boss (a boss fight's cutscene: never followed, never pulled),
+#   room (it plays in the private room: per player, the main session's decision), unreviewed (not followable until reviewed).
+# Rules used (round 48 stage 0; evidence: the facts the row's network and walk-in script reference, from the scan):
+#   * the 51 legacy rows: what scenerules::BossFightCutMission said (615 / 20615 / 20610 boss, every other row ok);
+#   * a mission-folder cut that plays in the private room (bed, mannequin, shower, weapon rack facts): room; only the
+#     cabinet figure fact: unreviewed;
+#   * the Higgs mission (615, puppet mode): boss;
+#   * a cut that starts or runs inside a catcher / Whale / Titan / beach fight (spawned_catcher, catcher_afterdemo,
+#     is_in_combat_whale, cleared_bt150, titan_resource, can_appear_amelie, can_auto_aim, gunmode): boss;
+#   * the Cliff missions (320 / 500 / 630, boss_share: both worlds run the fight; the legacy WW1 rows are followed): ok;
+#   * a row of class death / special / other (cs99, cs66 rankings, helper networks): unreviewed (never followable anyway);
+#   * a cut whose content the data does not tell: unreviewed (the note says why);
+#   * any other story row: ok.
+# Issue #2 r5 stage 0 h (the class I rows): ok4 / boss4 are ok / boss given then; such a row binds only from cut_rows=4
+#   (storycat::kRowsReviewed), so cut_rows=3 keeps the earlier set. A row with no play fact (the X2 rows) is keyed by its root
+#   SequenceNetwork GUID. Story, not in the beach fight's Scene: ok4 (a room_parent row is ok4 too: the room_parent column
+#   keeps it from being teleported to, forced or pulled); in a fight's Scene or reading its facts: boss4.
+73f50004-48f8-284f-8531-58c3f7b86199	cs00_s00100	ok	legacy row 0: followed since round 33
+e894e017-9696-f944-a2bd-8142b7f10f7e	cs00_s00200	ok	legacy row 1: followed since round 33
+64410984-263e-8e4a-8224-815043005fba	cs00_s00300	ok	legacy row 2: followed since round 33
+62495281-fc00-f743-8c85-dccc3add8c2a	cs00_s00400	ok	legacy row 3: followed since round 33
+4f69e6d1-7315-0f4c-8c9b-e0c1603480d1	cs00_s00450	ok	legacy row 4: followed since round 33
+281551cb-d3f8-be4f-bb14-710ae4ab7e3d	cs00_s00500	ok	legacy row 5: followed since round 33
+bb436dd1-0127-3642-b398-c17b5d820a1c	cs01_s00100	ok	legacy row 6: followed since round 33
+40cec88e-c1b9-1645-b2bc-cd55d7b8d01c	cs01_s00300	ok	legacy row 7: followed since round 33
+43d0cdb1-990f-a245-b44a-626c6698f7a9	cs01_s00400	ok	legacy row 8: followed since round 33
+1826b79b-5862-0e4b-acd5-eebaabe5b8cb	cs01_s00500	ok	legacy row 9: followed since round 33
+10955c67-b02b-cf4e-aaa0-a0b4df128100	cs01_s00700	ok	legacy row 10: followed since round 33
+568e9c7c-3b1e-1541-83fb-3a380c9a64b7	cs01_s00800	ok	legacy row 11: followed since round 33
+338a7bda-5186-9040-b6a5-53059c198401	cs02_s00100	ok	legacy row 12: followed since round 33
+8bf5946c-6dfb-3943-82ca-a25a22687493	cs02_s00200	ok	legacy row 13: followed since round 33
+ee64f3ce-a148-384d-9ee5-9862c9982730	cs02_s00320	ok	legacy row 14: followed since round 33
+90cb800f-df6c-2544-939f-4a6d7f14f39f	cs02_s00500	ok	legacy row 15: followed since round 33
+25cf7359-105c-5344-ac80-1b6b480f7929	cs02_s00850	ok	legacy row 16: followed since round 33
+63c17326-a262-574d-a8fa-20cd559192fe	cs02_s01200	ok	legacy row 17: followed since round 33
+93ffcfa2-2fef-7f44-b8c9-f596cd155205	cs02_s01250	ok	legacy row 18: followed since round 33
+91ee6081-77d3-404f-af30-2b0e9146a9c7	cs02_s01900	ok	legacy row 19: followed since round 33
+6581f85c-9875-744b-82cd-f96d97d5329d	cs02_s03610	ok	legacy row 20: followed since round 33
+33044d45-a54f-974b-a369-959a9c1a76d2	cs02_s03700	ok	legacy row 21: followed since round 33
+f8f7efd1-17e2-a148-80c6-cffcb84ebc66	cs03_s00100	ok	legacy row 22: followed since round 33
+7581b7a9-b034-3642-9df1-11c2b7a17053	cs03_s00150	ok	legacy row 24: followed since round 33
+a1d01f9c-3583-8f43-af0b-fc3eab43753e	cs03_s00200	ok	legacy row 25: followed since round 33
+79c86c1f-987f-f848-a62c-60debf77f1f0	cs03_s00400	ok	legacy row 26: followed since round 33
+5d256933-cf0d-0e4d-a4b8-f407e0aa1bb4	cs03_s00450	ok	legacy row 27: followed since round 33
+14ee691e-a241-3e46-99fe-798dda108732	cs03_s00500	ok	legacy row 28: followed since round 33
+c46d2a7d-6985-754f-b033-bbbec1f89971	cs04_s00300	ok	legacy row 30: followed since round 33
+ea5e777a-48c7-f84c-b363-07eaa0d12402	cs04_s00500	ok	legacy row 31: followed since round 33
+ccaaeae4-8b94-104a-91c8-691f396ffff5	cs04_s00600	ok	legacy row 32: followed since round 33
+969c6ba5-ac68-d543-a99f-844633149524	cs04_s00750	ok	legacy row 33: followed since round 33
+e41e780e-60b8-b64b-ac5f-2ecf97bcfc03	cs04_s00800	ok	legacy row 34: followed since round 33
+1f69bc61-1597-e44b-a28f-62765fa09c9c	cs05_s00800	ok	legacy row 35: followed since round 33
+9a1968d2-fca5-3d47-9114-785738d38b4c	cs07_00800	boss	legacy row 36: mission 615, the Higgs fight (Order 65; puppet mode: her world never runs it)
+07d96a18-3cdb-b14f-a31f-8dba60ca470d	cs07_00850	boss	legacy row 37: mission 615, the Higgs fight (Order 65; puppet mode: her world never runs it)
+a9af452f-3f0e-e94d-a037-cff7f3b07e20	cs07_00900	boss	legacy row 38: mission 615, the Higgs fight (Order 65; puppet mode: her world never runs it)
+a72e7656-1e31-f440-b236-e7582bd902e0	cs50_s00914_sam_only	ok	legacy row 39: followed since round 33
+6a4e2305-19a7-134c-88fc-d3e6a2f3da1a	cs50_s01010	ok	legacy row 40: followed since round 33
+5ed10416-86f7-3a40-9c86-6b5718e00d53	cs56_s50100	ok	legacy row 41: followed since round 33
+bfee6d1a-68c8-924e-aa01-9a817fb3840d	cs56_s50105	ok	legacy row 42: followed since round 33
+76341796-90ea-7f48-b524-d5df5ca6bd51	cs56_s50110	ok	legacy row 43: followed since round 33
+1a34e44b-5992-3846-a66c-3476ebb6e0c4	cs56_s50120	ok	legacy row 44: followed since round 33
+bed157e8-74ed-d64c-84d4-eb354cdbe2e0	cs56_s50130	ok	legacy row 45: followed since round 33
+0f0372d3-acc9-9948-b1fe-2a9e4038175a	cs56_s50140	ok	legacy row 46: followed since round 33
+1f883f22-e57d-ee42-9108-4207a92bbe09	cs56_s50150	ok	legacy row 47: followed since round 33
+8dc9e972-d906-cf4e-955b-7b4cf983daf2	cs67_s00100	ok	legacy row 48: followed since round 33
+ae6d211e-c118-9548-abd5-803bea751363	cs76s02550	ok	legacy row 49: followed since round 33
+daca6388-fa1f-fe40-b2c7-71ba5d977101	cs00_s00220	ok	no fight or private room fact referenced
+8ace4186-c9de-1d45-ad73-e8a61762a462	cs00_s00510	ok	no fight or private room fact referenced
+0a85d9d2-5680-244a-9caf-5fb96945d8fa	cs02_s00100~ldfn_00030_play_sqCs02S00100_after	room	private room facts: ldf_common_scn_unload_privateroom_Wakeup_state, ldfn_common_scn_unload_privateroom_EnterPrivateRoom_state
+9069af08-6da3-b64c-87c7-a3175ba80449	cs02_s00400	room	private room facts: ldfn_privateroom_weapons_set_request
+c17d169d-22b3-414e-82be-b1614c1392bc	cs02_s00450	room	private room facts: ldfn_privateroom_weapons_set_request
+2bf1bcf5-0ad6-1344-bd20-f55cf04f19d3	cs02_s00550	room	private room facts: ldf_common_privateroom_req_disp_mannequin
+6be3fb82-825d-cf4d-8c4f-62b32f33ff70	cs02_s00600	room	private room facts: ldf_common_privateroom_req_disp_mannequin
+ca09e77f-6ac1-0a49-ae4a-c05a04bae91e	cs02_s01300	room	private room facts: ldf_common_scn_unload_privateroom_default
+41a10f10-9b25-be4e-840a-dcaf14e55171	cs02_s01910	ok	no fight or private room fact referenced
+f0a44f09-29b3-2948-b165-5b645a71dbc3	cs02_s03300	boss	fight facts: ldfn_00130_spawned_catcher
+defda1ce-4df4-274e-a4fc-2613386033ce	cs02_s03400	boss	fight facts: ldfn_00130_catcher_afterdemo_skip
+8e86d5f0-4b51-924a-a5cc-4a3ad9734dfb	cs02_s03600	ok	no fight or private room fact referenced
+51947021-14da-384e-8501-6c35ef5b4307	cs53_s12010	ok	no fight or private room fact referenced
+f863e4a5-19bf-ca45-8618-a6cd5d6151d2	cs76_s00420	ok	no fight or private room fact referenced
+a93e9307-241b-1a4e-abd7-75261da6a2e6	cs53_s00300	ok	no fight or private room fact referenced
+aa52e571-d7ed-3b4d-992b-1216ec79b974	cs53_s00310	ok	no fight or private room fact referenced
+dbee9779-7ec4-8148-9816-3212906214d1	cs53_s00400	ok	no fight or private room fact referenced
+5fa0f8a2-e13a-9e45-85f3-8803460e8d77	cs53_s00410	ok	no fight or private room fact referenced
+ceb45f31-e17c-4e4d-ba53-6690c26a9037	cs03_s01100	ok	no fight or private room fact referenced
+5afadf60-f28e-d84a-a7f8-68f039f18ee7	cs03_s01150	room	private room facts: ldf_common_privateroom_req_disp_mannequin
+64e603a9-e232-114b-b636-03ec6c408033	cs03_s01200	room	private room facts: ldf_common_privateroom_req_disp_mannequin, ldfn_common_scn_unload_privateroom_ExitPrivateRoom
+f56b16bc-0f17-3845-bc1c-e9136d6e6ef7	cs03_s01290	ok	no fight or private room fact referenced
+7686a4c9-c955-3e46-bd88-6d68236870fe	cs03_s01300	ok	no fight or private room fact referenced
+8b4e977d-e15a-a746-bef5-e77498a33700	cs03_s01310	ok	no fight or private room fact referenced
+3c463d3f-13b1-2443-ba1b-c4d0a2782198	cs03_s01320	ok	no fight or private room fact referenced
+1a0c5c28-58e6-7949-b400-743bcc935eef	cs03_s01320~ldfn_00270_play_Cs03S01320_after	ok	no fight or private room fact referenced
+6fa60db2-5205-0c45-8b94-656633a02ae9	cs04_s00200	ok	no fight or private room fact referenced
+96d023e7-f974-224f-9ef7-a1507b79a5b5	cs04_s00310	ok	WW1 Cliff (shared boss: both worlds run it)
+d2d3d771-939c-4745-8e10-db734bbefa40	cs04_s00500~ldfn_00320_demo_playing_Cs04s00500_blink	ok	WW1 Cliff (shared boss: both worlds run it)
+fa3c8160-238e-4947-a2ac-ded96b1291ae	cs04_s00900	room	private room facts: ldf_common_privateroom_req_disp_mannequin, ldfn_common_forbid_save_when_sitting_on_the_bed
+a33d93cc-da33-a24f-8a84-86d04cd95b5a	cs04_s00950	room	private room facts: ldf_common_privateroom_req_disp_mannequin, ldfn_common_forbid_save_when_sitting_on_the_bed
+f451a90a-04da-f44f-959d-7b9dbcf80b1a	cs04_s01300	ok	no fight or private room fact referenced
+62780c49-453a-2449-b187-cebb5b2e0db2	cs04_s01310	ok	no fight or private room fact referenced
+a8a1fb9f-ab7f-d042-83b4-412ed556d7d2	cs04_s01320	ok	no fight or private room fact referenced
+1be727a8-73a5-2c4b-9b47-711198a2b7ac	cs04_s01500	ok	no fight or private room fact referenced
+f5d847db-4175-f147-928d-1ee0ae3af08e	cs04_s01550	ok	no fight or private room fact referenced
+85bb4a3a-5403-a949-b41b-6c1822a28baa	cs04_s01600	ok	no fight or private room fact referenced
+f235a5e1-8a96-9949-94ff-5a9defb36889	cs04_s01620	ok	no fight or private room fact referenced
+ff4d0932-6136-9543-88a4-b971ddfc447a	cs04_s01650	ok	no fight or private room fact referenced
+68aeb2f9-5d62-7043-acae-d5e604322316	cs66_s51000	unreviewed	class special: per player whatever the review
+d81f7494-7d8c-a445-ad42-a6df68aa916f	cs05_s00100	room	private room facts: ldf_common_scn_unload_privateroom_default, ldfn_common_save_when_sitting_on_the_bed
+88e52435-d4ef-394b-8572-a1b643cb206f	cs05_s00150	room	private room facts: ldf_common_scn_unload_privateroom_default, ldfn_common_save_when_sitting_on_the_bed
+b35865d6-8f1b-8a49-9fe1-e5857d27594d	sqn_00450_rumble_near_super_cell.core	unreviewed	class other: per player whatever the review
+5ba11d0e-a143-6a47-9f25-034f7d4c1180	cs05_s00900	ok	WW2 Cliff (shared boss: both worlds run it)
+9ddc412a-2b44-f544-8b4a-96c8187aa1b3	cs05_s00910	ok	WW2 Cliff (shared boss: both worlds run it)
+3b21e2ee-d361-0b43-8960-f739d441c3ec	cs05_s01100	ok	WW2 Cliff (shared boss: both worlds run it)
+b0a3ee5a-467d-8b48-8783-512a1d055777	cs05_s01200	ok	WW2 Cliff (shared boss: both worlds run it)
+518bb985-beb9-e54e-8022-e70a99da64a5	cs05_s01200~ldfn_00500_demo_playing_Cs05S01200_blink	ok	WW2 Cliff (shared boss: both worlds run it)
+4b15b917-e696-bf4b-864b-f5d0496752ef	cs05_s01300	ok	WW2 Cliff (shared boss: both worlds run it)
+a5134b83-9c6c-8445-8fb3-7cd3f74a2f75	cs05_s01450	room	private room facts: ldfn_common_save_when_sitting_on_the_bed
+07b751ca-0f63-ba46-98a9-e296bbf94f53	cs05_s01470	ok	WW2 Cliff (shared boss: both worlds run it)
+f3fefd24-3719-884e-a04f-84f5b8603a50	cs06_s00200	ok	no fight or private room fact referenced
+456857df-f61b-8e49-b633-66a6381de6f1	cs06_s00300	ok	no fight or private room fact referenced
+cfc7d968-00f2-4440-8800-6ec56a11df7d	cs06_s00350	ok	no fight or private room fact referenced
+5b0d42a6-ce9f-de40-baea-9ba64f810359	cs06_s00370	ok	no fight or private room fact referenced
+b59edbda-c92d-6a40-aa39-c159d1a6399e	cs06_s00375	ok	no fight or private room fact referenced
+72210d38-8b2a-6643-885d-f7673caabff3	sqn_00510_demo_cs06s00300_play_sensor_effect.core	unreviewed	class other: per player whatever the review
+d900479f-fe2c-284d-b5ef-d6c533de1dd5	sqn_00510_heartmanroom.core	unreviewed	class other: per player whatever the review
+204fdaad-46b2-4646-9e3b-35b96a566f39	cs06_s00500	ok	no fight or private room fact referenced
+2806ffe5-8b41-5142-810f-bffa98de5b25	cs06_s00900	ok4	r5 stage 0 h: story (Ep8, the 00590 BT-rain area); its Scene GUID is the 00590 demo Scene (stage 0 f, shared with cs06_s00500); cut_rows=4 only
+4721e27c-6c8f-264a-b1ea-029e3a9f1d42	cs06_s01100	ok	no fight or private room fact referenced
+188c9f0c-d182-f142-89e3-e417b29e82ce	cs07_s00100	ok4	r5 stage 0 h: story, the Episode 9 opening (the catcher telop is a tutorial message, not a fight); cut_rows=4 only
+ff942bc5-4a59-fd48-9a8b-eaefa1a192e3	cs07_s00100~ldfp_00600_demo_play_Cs07S00100_only	ok4	r5 stage 0 h: the Episode 9 opening variant (as cs07_s00100); cut_rows=4 only
+6257399d-beea-8b43-9f94-119c957db336	cs07_s00200	room	private room facts: ldfn_common_save_when_sitting_on_the_bed
+c2cfb32b-b17a-7c4d-898f-01d6aae6d5bc	cs66_s00100	unreviewed	class special: per player whatever the review
+4307f5d0-abb1-b240-82c5-e42206eaa125	cs07_s00350	room	private room facts: ldf_common_privateroom_req_disp_mannequin, ldfn_common_forbid_save_when_sitting_on_the_bed
+554c075e-58f0-634c-8a51-f4eaad085895	cs07_s00550	boss	fight facts: ldfp_scn_00610_titan_resource_unload
+57818226-08d1-6347-b705-e1e40866df83	cs07_s00600	ok4	r5 stage 0 h: story, the Titan mission cut after the fight (chained); cut_rows=4 only
+2e6108b3-a05a-de4c-9157-e8fa76ca2ef9	cs07_s00700	ok	no fight or private room fact referenced
+96be02a5-cdf3-1d47-9627-a8fbd0ca4f18	cs64_s00200	boss4	r5 stage 0 h: cs64 in the Titan mission, its Scene reads titan_resource (the fight): boss; cut_rows=4 only
+b09e6d44-5a7f-9843-859e-9c74cd862957	cs99_s00402	unreviewed	class death: per player whatever the review
+c9ed92d0-fce2-2c4b-ad13-7501a0f05955	cs07_s00830	boss	mission 615: the Higgs fight (Order 65; puppet mode: her world never runs it)
+fa76f601-0bd6-1241-ae57-7f7d2bd1872c	cs07_s01000	boss	mission 615: the Higgs fight (Order 65; puppet mode: her world never runs it)
+9dbb600f-408c-2640-955a-a5bba2910127	cs07_s01000~ldfn_00615_demo_playing_Cs07s01000_knotspace	unreviewed	class special: per player whatever the review
+3bc00746-f239-9e4c-9096-ccb347c7af5f	cs99_s00500	unreviewed	class death: per player whatever the review
+b5c37957-6f8e-6646-bef3-e52d6a29aa9c	cs08_s00100	ok4	r5 stage 0 h: story (Ep10 opening); room_parent (under the private room Scene): followed only where her own Scene is active; cut_rows=4 only
+2508893e-dd6e-7841-b701-28e2ba625c9a	cs08_s00120	room	private room facts: ldf_common_scn_unload_privateroom_default, ldfn_common_forbid_save_when_sitting_on_the_bed
+b72315fd-8a45-c948-afcf-24b04b6bb495	cs08_s00300	ok	no fight or private room fact referenced
+2b89be0f-d820-2f46-8079-d802a9015214	cs08_s00500	ok	WW3 Cliff (shared boss: both worlds run it)
+1ffbda06-0cc5-724a-8126-77375ad3bb00	cs08_s00510	ok	WW3 Cliff (shared boss: both worlds run it)
+f58a202a-b726-2343-9bb6-5b8de2a4cd90	cs08_s00900	ok	WW3 Cliff (shared boss: both worlds run it)
+84bf0aa3-d982-de46-83f0-8d517e976084	cs08_s00900~ldfn_00630_demo_playing_Cs08s00900_blink	ok	WW3 Cliff (shared boss: both worlds run it)
+0b030536-80b4-3c4d-a7f1-0f850c0a698f	cs08_s01000	ok	WW3 Cliff (shared boss: both worlds run it)
+06d394ed-ff8b-bc41-b87d-92f48b311170	cs08_s01050	room	private room facts: ldfn_common_forbid_save_when_sitting_on_the_bed, ldfn_common_save_when_sitting_on_the_bed
+3703e53d-017d-1746-90ae-0b1d25d40cb9	cs08_s01090	boss	fight facts: ldfp_00640_is_in_combat_whale
+a6a76b82-30e7-d144-9d8a-049adbdd5d23	cs08_s01100	boss	fight facts: ldfp_00640_is_in_combat_whale
+2bf1b7ac-320f-644c-8834-f85f7204b660	cs08_s01150	boss	fight facts: ldfp_00640_cleared_bt150
+87a21ab1-1197-224c-b734-df308be9ff1b	cs08_s01300	ok	no fight or private room fact referenced
+076dd194-6098-d643-b0eb-3ec910fbce03	cs08_s01310	ok	no fight or private room fact referenced
+48e4d7c7-fba7-8c41-beca-afaa330833e0	sqn_00640_rumble_near_whale.core	unreviewed	class other: per player whatever the review
+d19d169c-167e-ab46-a688-6121ffa3e99f	sqn_00640_rumble_near_whale_term2.core	unreviewed	class other: per player whatever the review
+9f9c3861-435f-b34b-8452-f6523224d2c7	cs09_s00030	ok	no fight or private room fact referenced
+d34bf1e3-f766-dd47-93f7-53acf37969cf	cs09_s00050	ok	no fight or private room fact referenced
+de475530-f770-4c4e-8d0c-907d9458a7f5	cs09_s00080	ok	no fight or private room fact referenced
+5d2e0659-4b17-8047-8dec-d60ad1af341f	cs09_s00090	ok	no fight or private room fact referenced
+ee77e7c9-929b-f145-9283-9b46b3ee09ce	cs09_s00100	boss	fight facts: ldfp_00650_can_appear_amelie, ldfp_00650_can_auto_aim
+b477bc49-9021-b242-bacc-b4f04b5346b9	cs09_s00105	boss	fight facts: ldfp_00650_can_appear_amelie, ldfp_00650_can_auto_aim
+5008ff5d-56c9-e04b-98f4-9a403d5351d2	cs09_s00110	boss	fight facts: ldfp_00650_can_appear_amelie, ldfp_00650_can_auto_aim
+3025c17b-179c-924a-93f5-fe5ed4bd1cc6	cs09_s00200	boss4	r5 stage 0 h: the Amelie beach dialogue in the beach fight Scene (can_appear_amelie): beach fight, boss; cut_rows=4 only
+bad38100-7b03-ca47-8ade-d778af0ed56a	cs09_s00250	boss4	r5 stage 0 h: the Amelie beach cut in the beach fight Scene (can_appear_amelie): beach fight, boss; cut_rows=4 only
+5dc31e13-2efd-2345-9de6-4a866d819c98	cs09_s00405	ok	no fight or private room fact referenced
+b60f3337-34cb-3c45-8e32-e4f046414cd3	cs09_s00410	ok	no fight or private room fact referenced
+18bd0f78-51aa-0b4f-bfeb-22744ecfc32d	cs09_s00415	ok	no fight or private room fact referenced
+d6486c13-91a4-1f47-89db-c1b16730feba	cs09_s00420	ok	no fight or private room fact referenced
+7db735d2-e385-e648-8f57-1c801b6f6520	cs09_s00425	ok	no fight or private room fact referenced
+ddafaf9e-77b9-814e-b09c-96f7fb28df0e	cs09_s00430	ok	no fight or private room fact referenced
+53800c71-343a-e54b-8490-1ab0ebe71ba1	cs09_s00435	ok	no fight or private room fact referenced
+04d9b12d-6871-344e-b0db-e634555b1637	cs09_s00450	ok	no fight or private room fact referenced
+b16cbc86-8610-8f43-a109-1e3ed6d4b670	cs09_s00450~ldfn_00650_demo_play_Cs09S00450_wait_icon_sqn	ok	no fight or private room fact referenced
+e68503be-cac5-aa46-ac11-8cf28feb9231	cs09_s00460	ok	no fight or private room fact referenced
+efceb850-88ac-7640-aace-f75807014cc6	cs09_s00500	ok	no fight or private room fact referenced
+9a1079c8-e13d-da49-a697-727bb573ae8a	cs09_s00510	ok	no fight or private room fact referenced
+10d3f439-9e18-7a45-9046-c25418181754	cs67_s10000	ok4	r5 stage 0 h: story, the walk with Amelie (not force_safe: its parent reads ldfp_00650_is_in_sam_beach); cut_rows=4 only
+5283c676-e417-ae40-b0bc-72213075e760	cs98_s00100	ok4	r5 stage 0 h: story, the final beach Scene (fake credits around it); cut_rows=4 only
+2e0cd01e-a974-b04d-8378-31a1a7ffe406	cs98_s00200	ok4	r5 stage 0 h: story, the final beach Scene (chained); cut_rows=4 only
+6dd184a0-9c37-e04e-be0a-b552ac1dec1e	sqn_00650_amelie_beach_weather_02_vfk.core	unreviewed	class other: per player whatever the review
+c2aa7fff-df54-2f4c-a952-cda91effe550	sqn_00650_fake_credit_term01.core	unreviewed	class other: per player whatever the review
+a77c3e7f-2a47-b446-b816-81e25f0d33a3	sqn_00650_fake_credit_term02.core	unreviewed	class other: per player whatever the review
+b354c6a6-c572-d94d-8e76-f5f469653011	sqn_00650_fake_credit_term03.core	unreviewed	class other: per player whatever the review
+027ed9ea-2e21-9f40-ad6a-614dadd94301	sqn_00650_fake_credit_term04.core	unreviewed	class other: per player whatever the review
+22a27171-e37d-c846-b1e8-de64c7b47dcf	sqn_00650_fake_credit_term05.core	unreviewed	class other: per player whatever the review
+c954f446-40cb-e14f-a2ab-9eec7ca79de6	cs10_s00100	ok	no fight or private room fact referenced
+2ddbdedf-e6d3-6f4c-917b-2ea1f26761e5	cs10_s00150	ok	no fight or private room fact referenced
+50d2039b-e7d1-e84c-bc12-fd15ebc5b0dd	cs10_s00200	ok	no fight or private room fact referenced
+004c1355-528a-5e40-b7fd-b590fcffe7cb	cs10_s00300	ok	no fight or private room fact referenced
+6c85ee47-9aed-9e40-8a5b-af690b2a581c	cs10_s00320	ok	no fight or private room fact referenced
+c70a09ce-c5c6-454a-b0f1-f66d3a716939	cs10_s00350	ok	no fight or private room fact referenced
+5b0cfe06-c48e-f44a-aa99-6146d8dfefd3	cs10_s00360	ok	no fight or private room fact referenced
+56e09afe-016b-ae4b-9ecd-4e55659e01a5	cs10_s00390	ok	no fight or private room fact referenced
+f08de9f5-a957-5748-a466-ca6ab17d50a6	cs10_s00400	ok	no fight or private room fact referenced
+570a6d63-2a74-284b-b5eb-6ae18e667a1d	cs10_s00440	ok	no fight or private room fact referenced
+ddf2596e-0663-aa48-855f-a585563f9946	cs10_s00500	ok	no fight or private room fact referenced
+21b6eba3-fae2-df4b-af11-c209d254404c	cs10_s00700	ok	no fight or private room fact referenced
+91400c33-27fe-3e42-84b8-3211181775fd	cs10_s00700~ldfn_00660_play_cs10_s00700after	ok	no fight or private room fact referenced
+52ab938a-49ed-4e4d-8aab-a7299c41bcea	cs11_s00100	ok4	r5 stage 0 h: story (Ep15 epilogue); room_parent (under the private room Scene): followed only where her own Scene is active; cut_rows=4 only
+cd27f7ad-57fb-d945-9925-16a824adc89d	cs99_s00405	unreviewed	class death: per player whatever the review
+50132660-2fe2-0044-8f26-fb8fe22c6b3a	cs50_s56000	ok	no fight or private room fact referenced
+207ebb1c-d2e3-6b45-8d68-9c9ec81a0a9d	cs50_s56100	ok	no fight or private room fact referenced
+a358cfd2-6580-a84c-9282-65439b1a82a9	cs50_s56010	ok	no fight or private room fact referenced
+374f9f79-f673-ed48-a0dd-2046020bc5af	cs50_s56100~ldfn_01020_demo_playing_Cs50s56100_nxt	ok	no fight or private room fact referenced
+37a7415c-796b-b646-8cfd-abec14e5a3b2	cs50_s56020	ok	no fight or private room fact referenced
+cf8d1401-14bf-434d-acbf-7087ebcc3ee9	cs50_s56100~ldfn_01030_demo_playing_Cs50s56100_nxt	ok	no fight or private room fact referenced
+cca2f852-17a6-1740-854e-63d2e5ad685c	cs76_s02450	ok4	r5 stage 0 g (X2, keyed by its network: no play fact): story, mission 65, starts itself; shows a result screen (not force_safe), followed host-first like cs76s02550; cut_rows=4 only
+38a5b1eb-d452-0144-99bf-b56369107c2b	cs07_s00500	boss4	r5 stage 0 g (X2, keyed by its network): the Titan mission cut that spawns the catcher (ldfn_00610_spawned_catcher, a DSCatcherTarEvent): a fight start, boss; cut_rows=4 only

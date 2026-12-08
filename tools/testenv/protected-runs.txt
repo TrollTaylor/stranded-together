@@ -342,3 +342,99 @@
 20261207-173330-two-games-cutscene-fragile-host      # PASS: host Fragile walks in, Sam guest pulled: Sam shown + partner hidden at once on both; Sams only mid-cut
 # Review fixes (issue #2 pull: the host's area gate from her up DOWN, the new-link reset; D5 hide fixes): docs/coop-session.md "Status of the pull"
 20261207-180955-two-games-cutscene-pull-guest-first  # PASS: guest first, host pulled 105 m, his trigger fired after 0.1 s, linked (79 steps)
+# GitHub issue #2 stage 1 (H1, the root table and the cut begin lines): docs/coop-session.md "The cut roots"
+20261207-201155-cut-walkin-probe                     # FAIL (optional steps only): cs02_s00850 began by itself at 692092d9 as kind 1, root named at 0 ms
+20261207-201510-cut-walkin-probe                     # PASS: cs02_s00850 kind 1 at its own trigger, no kind 2 first; probe + root line name sqCs02S00850; scene fields read
+# GitHub issue #2 stage 3 (the kind 1 pull: H2, H3 a / b, H4): docs/coop-session.md "The kind 1 pull", docs/hidden-testing.md
+20261207-205935-two-games-cutscene-pull-kind1        # FAIL: the guest's game never reached the world (environment stall); no mod step ran
+20261207-210510-two-games-cutscene-pull-kind1        # FAIL (scenario): her goto began the demo; the host's kind 1 pull by root worked, linked
+20261207-210835-two-games-cutscene-pull-kind1        # PASS H2: cut_rows=0, guest first; root 45 ms after her begin, host pulled 942 m, fired 1.2 s, linked, skip
+20261207-211007-two-games-cutscene-relay-kind1       # FAIL: her row-16 set not held; host pulled by root, linked; her plan ended 'held: ... a cutscene of its own'
+20261207-211309-two-games-cutscene-relay-kind1       # PASS H3 a: unheld guest-first kind 1, host pulled by root, linked, plan 'already plays linked'
+20261207-211444-two-games-cutscene-follow-kind1      # FAIL (scenario): host first; her pull deferred to the plan, her own trigger at the follow's place, linked
+20261207-211632-two-games-cutscene-follow-kind1      # PASS H3 b: host first; pull deferred ('the host's plan leads it'), CUTPLAN 0.17 s, her copy linked, no way back
+20261207-211757-two-games-cutscene-pull-guest-first  # PASS H4: the 180955 regression (79 steps)
+20261207-215502-two-games-cutscene-follow-kind1      # PASS H3 b recheck after the review fixes: pull waited for the CUTPLAN, then deferred; linked
+# GitHub issue #2: the cut_rows=3 proof and the default 3: docs/coop-session.md "More followable demo rows", docs/hidden-testing.md
+20261207-220443-two-games-cutscene-follow-rows3      # FAIL (scenario): row 59 cs02_s01910 (setter script) CUTPLAN, her follow set its fact, linked at row 48; skip came after the end; chain plan lost the end watch
+20261207-220921-two-games-cutscene-follow-rows3      # PASS cut_rows=3: CUTPLAN row 59, her follow set the script-set fact, chain to row 48 linked, skip, diff unchanged
+20261207-221219-two-games-cutscene-pull-guest-first  # PASS regression after the kind 2 review fixes (79 steps)
+20261207-221359-two-games-cutscene-pull-kind1        # PASS regression (H2, cut_rows=0; 75 steps)
+# GitHub issue #2 r5 stage 0 (catalogue data): docs/coop-session.md "Stage 0 catalogue columns", docs/hidden-testing.md
+20261207-233615-story-cut-census                    # PASS (census list cut at 1900 chars; X2 row 195 seen)
+20261207-233910-story-cut-census                    # PASS stage 0: full census, 82 of 83 known scenes on unchanged rows, row 195 cs76_s02450 resolves; no fault, no dump
+# GitHub issue #2 r5 stage 1 (R1 / R2): docs/coop-session.md "Scene conditions: the stage 1 probe", docs/hidden-testing.md
+20261208-001502-two-games-cut-conditions-probe      # R1 evidence: the guest's fact set re-evaluates her row 40 Scenes (one optional step failed)
+20261208-003446-story-cut-force                     # PASS R2: rows 44 and 40 forced, played, caches and forced state restored
+20261208-002751-story-cut-force                     # row 62: the goto over its origin drops Sam to his death (no stand point)
+# GitHub issue #2 r5 stage 2 (the activation gate, the put-back): docs/coop-session.md "The activation gate and the put-back"
+20261208-010301-two-games-cutscene-follow-inactive  # PASS: an inactive Scene held with "activated 0", no teleport
+20261208-011424-two-games-cutscene-follow-active    # PASS: an activated Scene followed with its mission not in progress (C7), linked
+20261208-011106-two-games-cutscene-follow-active    # FAIL: the idle start of a just-spawned AutoStart network (fixed: wait for its wait loop)
+20261208-010823-two-games-cutscene-follow-back      # FAIL: her fact set refused while she loads the teleport's stream (put-back not reachable)
+20261208-012033-two-games-cutscene-follow-kind1     # PASS regression (row 16) with cut_active_gate=1
+20261208-012204-two-games-cutscene-follow-rows3     # PASS regression (row 59) with cut_active_gate=1
+20261208-015736-two-games-cutscene-resync          # PASS: r5 stage 3 RESYNC reason 6 (cut_resync_all), host autosave loaded, verified
+20261208-015950-two-games-cutscene-stuck           # PASS: r5 stage 3 stuck-copy escape (cut_skip_relay_test), reason 5, verified
+20261208-020442-two-games-cutscene-follow-mission  # PASS regression (row 16) with cut_resync=1: no divergence, no resync
+20261208-025751-two-games-cutscene-mirror         # PASS: r5 stage 4 fact mirror, #38 applied before the CUTPLAN, row 40 followed, resync verified
+20261208-030936-two-games-cutscene-mirror-missed  # PASS: r5 stage 4 missed demo, AlreadyPlaying mirrored 2.2 s after his cut, no replay
+20261208-031631-two-games-cutscene-follow-rows3   # PASS regression with cut_mirror=2
+20261208-031847-two-games-cutscene-follow-prologue # PASS regression with cut_mirror=2
+# GitHub issue #2 r5 stage 5 (the Scene override in the follow): docs/coop-session.md "The Scene override"
+20261208-035444-two-games-cutscene-force-follow   # PASS: r5 stage 5 row 40 forced in her world, linked, resync reason 2, no replay
+20261208-040512-two-games-cutscene-mirror         # PASS regression with cut_force=1 (the mirror first, no override)
+20261208-040703-two-games-cutscene-follow-kind1   # PASS regression (row 16) with cut_force=1
+# GitHub issue #2 r5 stage 6 (area-arrival cuts): docs/coop-session.md "Area-arrival cuts"
+20261208-043440-two-games-cutscene-force-area     # FAIL: WW1 point 13, intro 112 s then cs04_s00310, host area jump timed out
+20261208-044046-two-games-cutscene-force-area     # FAIL: WW1 point 13, her intro state stuck, s00310 plan held (his cut over)
+20261208-044631-two-games-cutscene-force-area     # FAIL: WW1 point 13, order 39, story change loaded his autosave (no round trip)
+20261208-045120-story-cut-census-14               # PASS: point 14 census of the area-200 rows (data for stage 8)
+20261208-045341-two-games-cutscene-force-area     # FAIL: point 14 row 34 activated, no network spawned
+20261208-045656-two-games-cutscene-force-area     # PASS: r5 stage 6 plan kept open across her area arrival, late link, his skip
+20261208-050840-two-games-section-follow          # FAIL: scenario expected the old settle (early follow; scenario updated)
+20261208-050953-two-games-story-follow            # FAIL: stale regex story_guest_lock=0 (not stage 6)
+20261208-051104-two-games-section-follow          # PASS regression with cut_follow_area_s=60 (early follow into WW1)
+20261208-051301-two-games-cutscene-follow-kind1   # PASS regression (row 16) with cut_follow_area_s=60
+# GitHub issue #2 r5 stage 7 (script-set rows, guest first): docs/coop-session.md "Script-set rows, guest first"
+20261208-054416-two-games-cutscene-relay-script        # PASS: row 59 held 20 s max, CUTASK, host pulled, his plan, her held set made, linked
+20261208-054620-two-games-cutscene-relay-script-alone  # PASS: row 59 held, host fired nothing, released after 20 s, played alone, chain not held
+20261208-055236-two-games-cutscene-follow-rows3        # PASS regression (row 59 host first) with cut_arm_script=1
+20261208-055459-two-games-cutscene-relay-guest-first   # PASS regression (row 1, a graph-set hold) with cut_arm_script=1
+# GitHub issue #2 r5 stage 8 (the cut_rows=4 rows): docs/coop-session.md "Stage 8: the cut_rows=4 rows"
+20261208-060600-story-cut-force-14                # FAIL: row 24 forced, network spawned and took its play fact, no cutscene post-game
+20261208-061101-story-cut-force-14                # PASS: row 24's stage 0 Scene GUID spawns its network; 64/110/126 refused; no cutscene (mission 140)
+20261208-061304-story-cut-x2-probe                # PASS (read): row 195's Scene spawns, no network (script-spawned at delivery)
+# GitHub issue #2 r5 review fixes: docs/coop-session.md "Review fixes"
+20261208-070006-two-games-cutscene-force-follow   # FAIL: only the follow's "is gone (this world was replaced" line (forget before the serial moved)
+20261208-070304-two-games-cutscene-force-follow   # PASS: stage 5 proof again with the override's GUID / player / area checks
+20261208-071147-two-games-story-follow             # PASS: story follow regression under all r5 defaults (stale story_guest_lock regex fixed)
+# GitHub issue #2 extra D4 (mission beats both ways): docs/coop-session.md "Mission beats both ways"
+20261208-080027-two-games-cutscene-pull-beat     # FAIL: only a setup-goto "Sam is in the air" nolog; pull, link and skip all passed
+20261208-080230-two-games-cutscene-pull-beat     # PASS: row 40 guest first, host pulled by the beat's root, linked, skip; cut_pull_beats=1
+20261208-080735-two-games-cutscene-force-follow  # PASS regression (row 40 host first) with cut_pull_beats=1
+# GitHub issue #2 extra D2 (the host's order start mirrored): docs/coop-session.md "The host's order start mirrored"
+20261208-083410-two-games-order-mirror           # FAIL: mirror started Order 3 in her world, but its body bag duplicated (the delete was built from it)
+20261208-084219-two-games-order-mirror           # PASS: Order 3 mirrored, her body-bag copy deleted, no duplicate at +15 s, delivery refused
+20261208-084511-two-games-order-mirror           # PASS: the same plus his own save followed and verified with Order 3; story_guest_order_mirror=2 from here
+20261208-085336-two-games-follow-save            # PASS regression with story_guest_order_mirror=2 (Order 39 not mirrored: episode 4)
+20261208-085501-two-games-guest-lock             # PASS regression with story_guest_order_mirror=2
+# GitHub issue #2 extra D1 (the private room together): docs/coop-session.md "Private room together (D1)"
+20261208-093321-room-together-wakeup            # FAIL: WakeupPrivateRoomStateById from the field: PrivateRoom, HUD gone, no room load (key stays 0)
+20261208-094509-room-together-wakeup            # FAIL: the same with the flow record dump and the 30 s no-progress STALL (key stays 0)
+# GitHub issue #2 extra D3 (flashback movies together): docs/coop-session.md "Flashback movies together (D3)"
+20261208-102148-flashback-lab                    # FAIL: the movie ended at 8.1 s, not 16 s (sequence frames are 60/s); MovieMs fixed
+20261208-102717-flashback-lab                    # PASS: P1, two flashbacks via the room's own network, GameMovie GUID matched, skip by the pause
+20261208-103056-two-games-flashback-follow       # FAIL: scenario only (the guest's waitnew missed her @both status line); MOVIE worked
+20261208-103230-two-games-flashback-follow       # PASS: P2, the host's req_sq_cs03_s00400 played in her room, linked, pause and skip relayed
+20261208-104318-two-games-flashback-follow       # PASS: P2 again with the playable-room / menu gate; cut_movie_follow=1 from here
+# GitHub issue #2 D1-D4 review fixes: docs/coop-session.md "Review fixes (D1-D4)"
+20261208-111900-two-games-flashback-follow       # FAIL: a second lab flashback 2.5 s after the first (her room at 0x8000000048) CRASHED both games at its end (ds.exe+0x282D327); the follow itself played it in 0x48
+20261208-112527-two-games-flashback-follow       # FAIL: scenario only (the expected dev_flashback refusal as an optional action fails the run); no crash, 45 s after-flashback window held
+20261208-112746-two-games-flashback-follow       # PASS: P2 with the review fixes (room gate, host checks, Rx reset, 45 s window); guest lifted out 17.9 s after (cut_movie_follow stays 0)
+20261208-112935-two-games-order-mirror           # PASS: D2 with the delete gate (pass at +3.1 s, clean world) and the Order 3 allow-list
+20261208-113129-two-games-cutscene-follow-kind1  # PASS: final regression after the D1-D4 review fixes
+20261208-113248-two-games-cutscene-pull-guest-first # PASS: final regression after the D1-D4 review fixes
+20261208-113419-two-games-story-follow           # PASS: final regression after the D1-D4 review fixes
+20261208-113553-two-games-cutscene-mirror        # PASS: final regression after the D1-D4 review fixes
+20261208-113749-two-games-cutscene-force-follow  # PASS: final regression after the D1-D4 review fixes (cut_arm_beats=0)

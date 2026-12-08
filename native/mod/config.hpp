@@ -221,6 +221,24 @@ struct Config {
     // devotes stay in her sandbox (as before round 45).
     bool road_contrib = true;
     int story_guest_lock = 3;  // storyrules::kLockDefault
+    // GitHub issue #2 extra D2 (docs/coop-session.md "The host's order start mirrored (D2)"), the guest of a host_save=1 session
+    // with story_guest_lock on: story_guest_order_mirror: 0 off; 1 log only ("would start"); 2 her game's thread starts the main
+    // order the host has in progress (his ORD1) in HER world through the game's own order start 0x1433B80A0(MS, id, 0, 0), the
+    // lock's trampoline, once her world is clean (no cutscene, load, terminal, menu, private room), the order is not in progress or
+    // completed here, its episode is not later than hers and it starts in her area (storyrules::OrderMirrorDecide); 3 also lets
+    // her own game's non-terminal start of such an order through the lock (option A; opt-in). Her success (delivery), the host's
+    // world and the game server stay untouched. The start makes the order's cargo in her world too (Order 3's body bag): with
+    // strip_order_cargo=1 (the launcher's) her new copy goes through the game's own DeleteBaggage ("order cargo is the host's"),
+    // for the proven orders only (storyrules::kMirrorDeleteOrders: Order 3; any other order's copy is kept and logged DUPLICATE, as
+    // a cargo loss could fail her copy of it), and each delete pass only while her world is still clean and settled right then
+    // (storyrules::MirrorDeleteDecide: no host save on its way or loading, the same world, no terminal, menu, cutscene or Game
+    // Over; postponed, dropped after +13 s). The launcher writes none. Default 2 since the hidden runs 20261208-084511-two-games-order-mirror (point 11: his Order 3 start
+    // mirrored 1.1 s after his ORD1 listed it, attempt 4 in her world 0.5 s later, her copy of the body bag deleted, no duplicate at +15 s, her
+    // delivery refused, his follow save then verified with Order 3, 0 game-server writes, saves unchanged) and
+    // 20261208-085336-two-games-follow-save (the key on: his Order 39 not mirrored, it needs episode 4; his follow save unchanged)
+    // passed (and 20261208-085501-two-games-guest-lock with it on: unchanged); 0 until then. 3 stays opt-in (option A is
+    // unit-tested only: no seed has her own graph start the host's order).
+    int story_guest_order_mirror = 2;  // storyrules::kOrderMirrorDefault
     bool story_warn = true;
     // Round 32 E (docs/real-partner-body.md section 46; needs cutscene_sync=1): section_follow=1 (default): the host's linear
     // sections (the WW1 / WW2 / Vietnam flashbacks, the Beach, Frange, the nightmares) are followed by save: the host's area
@@ -262,6 +280,153 @@ struct Config {
     double cut_pull_lead_m = 0.75;
     double cut_pull_max_m = 0;
     int cut_follow_stream_s = 15;
+    // GitHub issue #2 stage 2 (docs/coop-session.md "Cutscenes together"; both roles): cut_rows, which demo rows of the story
+    // catalogue the cut follow binds (the host's plan, the guest's follow and held trigger, the CUTASK answer). 3 (default): every
+    // followable row (story, a mission's, its Scene known, reviewed not a boss fight's nor the private room's:
+    // storycat::DemoFollowable) whatever its play fact's setter (run 20261207-220921: a script-set row followed cleanly); 2: the
+    // hand-kept story rows as v1.0.3 followed them and the scanned followable rows whose play fact only the mission graph
+    // references (setter graph); both bind the boss-reviewed rows too (so the guest's refusal names them); 1: the 51 hand-kept
+    // rows of v1.0.3; 0: none (no cutscene is planned or held; the pull alone links them). 4 (issue #2 r5 stage 0 i,
+    // storycat::kRowsReviewed; not the default: r5 stage 8 proved only row 24's Scene GUID, run 20261208-061101, and showed
+    // the X2 row 195 cannot start by an idle start, run 20261208-061304; docs/coop-session.md "Stage 8"): 3 plus the rows whose data stage 0 added (the
+    // reviewed class I rows, the X2 self-starting networks, the Scene GUIDs found for the L rows). The launcher writes no cut_rows.
+    int cut_rows = 3;
+    // GitHub issue #2 stage 3 (docs/coop-session.md "The pull"; both roles): cut_pull_kind1=1 (default): the pull also answers the
+    // partner's cutscene with no in-game lead-in (kind 1), named by its runtime root (storycat::kRoots): a shared story demo's
+    // that a walk-in or area trigger starts, its mission in progress here, not played here in this world, and (the guest) not a
+    // row the host's plan leads. cut_pull_root_ms (default 3000, 500..10000): how long after the partner's begin its root may
+    // still come before the pull gives it up. 0: a kind 1 cutscene pulls nobody (v1.0.3).
+    bool cut_pull_kind1 = true;
+    int cut_pull_root_ms = 3000;
+    // GitHub issue #2 r5 stage 2 (docs/coop-session.md "The activation gate and the put-back"; both roles, read only):
+    // cut_active_gate=1: the follow and the pull test the row's Scene activation in this world (+0x29C) in place of the
+    // mission-in-progress rule: a Scene that is not activated here is held (the guest) or not pulled, with no teleport; an
+    // activated one is followed even while her copy of the mission is not in progress; unknown (a byte check off): the mission
+    // rule; a row under the private room (room_parent) is never teleported or pulled. 0: the mission rule as before.
+    // cut_follow_back=1 (the guest): a follow held after its own teleport puts Sam back where she stood before it (the pull's
+    // placement and landing checks). 0: she stays at the scene as before. The launcher writes neither. cut_active_gate defaults
+    // to 1 since runs 20261208-010301 (an inactive Scene held, no teleport) and 20261208-011424 (an activated Scene followed with
+    // mission 75 not in progress: teleported, linked). cut_follow_back stays 0: no hidden run reached a held follow after its own
+    // teleport (a fact clear right after it is refused while her game loads the stream; unit tests only).
+    bool cut_active_gate = true;
+    bool cut_follow_back = false;
+    // GitHub issue #2 r5 stage 3 (docs/coop-session.md "Containment and resync"; a cut_follow session): cut_resync=1: after a
+    // followed cutscene whose copy may have left her world off the host's (her Scene forced, her copy stuck and skipped, a
+    // mirrored success fact, a teleport to a mission not in progress here, her game moved around it) the guest sends RESYNC and
+    // the host (story_follow_quicksave=1, which the launcher writes) arms his story follow whatever the story at his cut's end
+    // and asks his game for its own autosave: his save then replaces her world (one load screen for her). Her wide lock and a
+    // Steam stats block stay on from the ask until that load (cut_resync_lock_s, 300..900, default 300: never less than the host's
+    // follow save wait); her delivery / GBUILD / hand-over relays are held from the diverged copy's start to its end + 10 s.
+    // cut_resync_stuck_s (default 15, 0..300; 0 log only): her followed copy still running that long past its end by her
+    // timeline (his cut's length plus her start lag) after the host's cut ended, and not linked: skipped here (the host-skip
+    // relay's local skip), then a resync. Test keys (hidden runs only): cut_resync_all=1 (the guest asks after every followed
+    // cutscene), cut_skip_relay_test=1 (the host: his skip is not sent to her). The launcher writes none of these. Default on
+    // since the hidden runs 20261208-015736-two-games-cutscene-resync and 20261208-015950-two-games-cutscene-stuck passed.
+    bool cut_resync = true;
+    int cut_resync_lock_s = 300;
+    int cut_resync_stuck_s = 15;
+    bool cut_resync_all = false;
+    bool cut_skip_relay_test = false;
+    // GitHub issue #2 r5 stage 4 (docs/coop-session.md "The fact mirror"; host_save=1, cutscene_sync=1): the host reads the
+    // allow-listed facts (tools/testenv/mirror-facts.txt) in his world (read only) and sends them (FACTS) at cut_mirror_hz, on a
+    // change, every 2 s, on her FACTREQ and right before each CUTPLAN; the guest sets those that differ in her world (a throwaway
+    // copy of his save) with the game's own setters so her Scenes activate as his do. cut_mirror: 0 off, 1 log only (the guest
+    // logs "would set"), 2 apply. cut_mirror_hz 1..10 (default 4). cut_mirror_flags=1: an earlier demo's flags (AlreadyPlaying,
+    // *_end, finished; rising only, once that demo is over on both sides); cut_mirror_int=1: ldf_story_progression_int (rising
+    // only); cut_mirror_success=0: an order's success facts (…_success, …_cleared, mission_success, porter_rescued) are never
+    // set while their mission may be in progress here (critic C15; the resync brings them). The launcher writes none of these.
+    // cut_mirror defaults to 2 since the hidden runs 20261208-025751-two-games-cutscene-mirror and
+    // 20261208-030936-two-games-cutscene-mirror-missed passed (1 log only until then).
+    int cut_mirror = 2;
+    int cut_mirror_hz = 4;
+    bool cut_mirror_flags = true;
+    bool cut_mirror_int = true;
+    bool cut_mirror_success = false;
+    // GitHub issue #2 r5 stage 5 (docs/coop-session.md "The Scene override"; the guest of a cut_follow session): cut_force=1: a
+    // planned row whose Scene's condition is false in her world, that the fact mirror will not move (a per-player fact, a success
+    // fact, an unlisted one) and that is force_safe (demo-scenes.txt; never room_parent, never a boss row), is forced active there by
+    // the Scene condition-cache override (route R2: teleport -> landed -> 1 into the caches whose condition pointer is non-null ->
+    // SetForcedActivation; re-asserted at 4 Hz; its +0x330 back after her chain and his end), then her copy starts as any follow and
+    // the resync (reason 2) replaces her world by his own autosave. Needs cut_resync=1 and a host that takes RESYNC. No network
+    // within 30 s: everything put back and held. Her world only (a throwaway copy of the host's save); the launcher writes none.
+    // Default on since the hidden run 20261208-035444-two-games-cutscene-force-follow passed (row 40 forced, linked, resync reason 2).
+    bool cut_force = true;
+    // GitHub issue #2 r5 stage 6 (docs/coop-session.md "Area-arrival cuts"; the guest of a cut_follow session): cut_follow_area_s
+    // (0..180; 0 = as before): a host plan that comes while she waits for his area (her area change under way, or he is in another
+    // area) stays open this long from its arrival while his CUT for it is still on (else 3 s as before); once she is in his area the
+    // mirror, the activation gate and the override run as for any plan and her copy links late (no frame seek). With it her fact
+    // mirror asks the host for his facts again whenever her scene array grows. The launcher writes none. Default 60 since the hidden
+    // run 20261208-045656-two-games-cutscene-force-area passed (his row 40 plan kept open 16 s until she came back from Central, then
+    // her copy linked 31 s late); 0 until then.
+    int cut_follow_area_s = 60;
+    // Review fix (r5 finding 7): cut_follow_area_early=1 (with cut_follow_area_s > 0): her section follow into WW1 / WW2 / Vietnam /
+    // the Beach, and the way back to the area she followed from, starts at his area-change begin (not 2 s after his area settles).
+    // Default 0: its only run with a host skip of an early-linked section intro (20261208-044046) left her in a guid-0 cutscene
+    // state with her area jump timed out, and the run the stage 6 default rests on (045656) never used it. The launcher writes none.
+    bool cut_follow_area_early = false;
+    // GitHub issue #2 r5 stage 7 (docs/coop-session.md "Script-set rows, guest first"; the guest of a cut_follow session with
+    // cut_relay=1): cut_arm_script=1: her own mission's set of a script-set row's play fact (storycat::kScriptArmRows: cs02_s01910,
+    // cs06_s00200, cs06_s00500, cs10_s00360; a node trigger, no Scene condition) is held as a graph-set row's is, but only for
+    // cut_relay_script_s (5..60, default 20): her CUTASK pulls the host to her and his own set of it sends his plan (both linked);
+    // else her set is made after the hold and she plays it alone. 0: she plays those rows alone at once, as before. The host uses
+    // cut_relay_script_s for how long his pull for such a CUTASK may wait. The launcher writes neither. With it, the run of a hold
+    // she was released to play alone (and the chain its network sets) is not held again. Default on since the hidden runs
+    // 20261208-054416-two-games-cutscene-relay-script (held, CUTASK, his pull, his plan, linked) and
+    // 20261208-054620-two-games-cutscene-relay-script-alone (released after 20 s, played alone, its chain not held) passed.
+    bool cut_arm_script = true;
+    int cut_relay_script_s = 20;
+    // GitHub issue #2 extra D4 (docs/coop-session.md "Mission beats both ways"; both roles of a cut_follow session): cut_pull_beats=1:
+    // the cs5x-cs7x mission beats (storycat::DemoBeat) are pulled both ways like a main story cut by their kind 1 root: the
+    // partner's kind 1 cut of a beat pulls this game's Sam to its place (round 48 refused it: the host's plan alone followed a
+    // beat). 0: the kind 1 pull never takes a beat (round 48) and rows 189-194 are never armed. The key does NOT touch the host's
+    // CUTASK fallback: the hand-kept armed beats 40-49 (armed by her relay since v1.0.3) still pull the host to her place by
+    // CUTASK with 0, as in v1.0.3 (turn cut_relay off for no beat pulls at all). The launcher writes none. Default on since the
+    // hidden run 20261208-080230-two-games-cutscene-pull-beat passed (row 40 cs50_s01010 guest first: her unheld set began her
+    // copy, the host's pull by its root sqCs50S01010 put him 14 m on at her place, his own copy began 1.3 s later, linked on both,
+    // his skip ended hers); 0 until then.
+    bool cut_pull_beats = true;
+    // GitHub issue #2 extra D4 review fix (the guest of a cut_follow session with cut_relay=1): cut_arm_beats=1, with
+    // cut_pull_beats=1 and cut_arm_script=1: her own set of the cs50 NXT beats 189-194 (storycat::kBeatArmRows, missions
+    // 1010-1030) is held for cut_relay_script_s as a script-set row's (her CUTASK pulls the host to her, else she plays it alone).
+    // Default 0: the hold is unit-tested only (no story pack point reaches missions 1010-1030), and three of the rows are walk-ins
+    // whose play fact the walk-in script sets too (setter mixed), a path no run has held. Unheld, those rows are still pulled both
+    // ways by their kind 1 root (cut_pull_beats). The launcher writes none.
+    bool cut_arm_beats = false;
+    // GitHub issue #2 extra D1 (docs/coop-session.md "Private room together (D1)"; room_together.hpp): cut_room_together=1: when the
+    // host's game enters his private room (his kPoseRoom poses) and a story room row (storycat::DemoRoomSync) is pending in the
+    // guest's world, her game enters her OWN private room with the game's story command WakeupPrivateRoomStateById (0x1433CA730,
+    // byte-checked; her world only, a throwaway copy of his save), once her Sam is free (not in a vehicle, carried, a fight, a cut,
+    // a terminal or a menu); the room rows play in both rooms by each player's own room facts and link by their root GUID within
+    // 120 s (both roles read the key for that window). A stall (black 45 s) turns it off for the session and asks a resync. 0: each
+    // player's own room (round 48). cut_room_return=1: once she left her room (by its own exit prompt: the lift brings her up at
+    // that point's pad), her Sam back where she stood before the entry. Both default 0 until their own hidden runs pass. The
+    // launcher writes neither. R1 FAILED (runs 20261208-093321-room-together-wakeup and 20261208-094509-room-together-wakeup):
+    // the command from the open world starts only the room's own state flow (no area change, no room load): PrivateRoom set,
+    // the HUD gone, the field still drawn, no progress in 30-45 s. Route W cannot enter the room from the field, so
+    // cut_room_together stays 0 and R2 was not run; the entry needs the lift's area change (Route L, not built).
+    int cut_room_together = 0;
+    bool cut_room_return = false;
+    // GitHub issue #2 extra D3 (docs/coop-session.md "Flashback movies together (D3)"; movie_follow.hpp; both roles of a host_save=1
+    // session): cut_movie_follow=1: the host's private-room flashback movies (the 25 movie entries of sqn_common_flashback: 18 of
+    // the X3 "standalone" movies and the 7 DC movies) play in the guest's own private room too. The host's game is only read (his
+    // GameMovie's MovieResource while his game state has PrivateRoom and Movie) and sends MOVIE (CAPS3 kCap3MovieFollow); when her
+    // own private room is up and her flashback network is registered, her game sets the flashback's three Global facts in HER
+    // world (the enum entry, the cliff bool, the play bool) and her own network plays the same movie through the game's own movie
+    // event path; a host skip her copy still shows 1.5 s later is skipped through her cutscene pause. Never called: PlayMovie (the
+    // story_movie hang of run 20261128-121454 was its UI movie menu page), GameMovie Play / Stop, the movie player. 0: each player's
+    // own flashbacks. The launcher writes none. Her flashback waits while her room is not playable yet (no StayPrivateRoom), a
+    // cutscene (the playable room's PrivateRoom|Cutscene|StayPrivateRoom 0x8000000048 is none), a menu or a terminal is up, and is
+    // dropped once 20 s late; the fact sets re-read that gate. Runs: P1 PASS 20261208-102717-flashback-lab, P2 PASS
+    // 20261208-103230-two-games-flashback-follow and 20261208-104318-two-games-flashback-follow (the host's lab flashback
+    // req_sq_cs03_s00400 played in her room 0.0 s in, the same movie bddd3a49, linked by its root, his pause and skip relayed, 0
+    // game-server writes). Default 0 (it was 1; the D1-D4 review put it back): (1) the follow is a MOD-CAUSED lift-out of her
+    // room: her game gets the play fact while her Sam is awake (vanilla sets it only in the rest flow), and about 18 s after
+    // such a flashback the room's graph lifts Sam out (cut-in sqCs50S00911, Loading, an area change): run 104318's guest left
+    // her room 17.9 s after her followed flashback ended, P1's solo game too; the vanilla room keeps an idle Sam 44 s+ (run
+    // 20261204-103147). What the rest flow sets after its flashback is not RE'd. (2) No run saw the host's REAL rest flashback
+    // (only the lab op), so his detection on the rest path is unproven. The guest must also already be in her own private room
+    // (cut_room_together / D1 cannot bring her there from the field yet).
+    bool cut_movie_follow = false;
     // GitHub issue #3 (docs/coop-session.md "New Game together"; a host_save=1 session): newgame_together=1 (default): when the host
     // starts a New Game, a guest that takes it (CAPS kCap2NewGameTogether) is invited and starts her own New Game in her sandbox:
     // both games play the in-world first-run prompts, and whoever decides the birthday page first is held on the game's own decided

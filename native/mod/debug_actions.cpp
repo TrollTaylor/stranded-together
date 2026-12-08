@@ -29,6 +29,8 @@
 #include "player_sync.hpp"
 #include "partner_tackle.hpp"
 #include "ride_together.hpp"
+#include "movie_follow.hpp"
+#include "room_together.hpp"
 #include "save_guard.hpp"
 #include "story_jump.hpp"
 #include "story_state.hpp"
@@ -337,6 +339,8 @@ template <dev::Op kOp>
 bool DoDev(const Request& r, char* msg, std::size_t cap) {
     return dev::Command(kOp, r.v, msg, cap);
 }
+bool DoDevRoom(const Request& r, char* msg, std::size_t cap) { return roomtogether::DevCommand(r.v, msg, cap); }
+bool DoDevFlashback(const Request& r, char* msg, std::size_t cap) { return moviefollow::DevCommand(r.v, msg, cap); }
 bool DoStory(const Request& r, char* msg, std::size_t cap) { return story::Command(story::Op::show, r.v, msg, cap); }
 bool DoStoryLoad(const Request& r, char* msg, std::size_t cap) { return story::Command(story::Op::load, r.v, msg, cap); }
 bool DoStorySave(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::save, r.v, msg, cap); }
@@ -347,6 +351,7 @@ bool DoStoryScene(const Request& r, char* msg, std::size_t cap) { return storyju
 bool DoStoryEpisode(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::episode, r.v, msg, cap); }
 bool DoStoryCut(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::cut, r.v, msg, cap); }
 bool DoStoryMovie(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::movie, r.v, msg, cap); }
+bool DoStoryFact(const Request& r, char* msg, std::size_t cap) { return storyjump::Command(storyjump::Op::fact, r.v, msg, cap); }
 template <int kTool>
 bool DoWorld(const Request& r, char* msg, std::size_t cap) {
     return game::WorldShareCommand(kTool, r.v, msg, cap);
@@ -485,8 +490,10 @@ constexpr Row kRows[] = {
      &DoBossPuppet},
     {{Action::story_episode, Tab::dev, "Story episode", "Set the episode <0..15> (SetEpisode: the story facts only; sandboxed saves only).", false},
      &DoStoryEpisode},
-    {{Action::story_cut, Tab::dev, "Story cut", "Cutscene <op> <row>: 0 census of the loaded demo scenes, 1 play demo-scene row, 2 stop it, 3 restore Sam's pose, 4 log a row, 5 take Sam to a row's scene (play and go: sandboxed saves only).", false},
+    {{Action::story_cut, Tab::dev, "Story cut", "Cutscene <op> <row>: 0 census of the loaded demo scenes, 1 play demo-scene row, 2 stop it, 3 restore Sam's pose, 4 log a row, 5 take Sam to a row's scene (play and go: sandboxed saves only); 6 probe a row (read only: its Scenes, their ancestor chain, the facts their conditions read with this game's values, 'mirror would' / 'force would'); 7 <row> [1] force its Scene active by the condition-cache override, then 1's watch, the bytes put back at its end ([1] even if its AlreadyPlaying is set; sandboxed saves only, the guest only in hidden runs).", false},
      &DoStoryCut},
+    {{Action::story_fact, Tab::dev, "Story fact", "The fact mirror's allow-list (tools/testenv/mirror-facts.txt) <op>: 0 every listed fact with this game's value ('-': no loaded Scene reads it); 1 <index> <value> set one (sandboxed saves only; the guest only in hidden runs), then its rows' scene fields at 0.1, 0.5 and 2 s; 2 <index> one fact and how many loaded Scenes read it.", false},
+     &DoStoryFact},
     {{Action::story_movie, Tab::dev, "Story movie", "Play movie <row> of tools/testenv/movies.txt (0-based; sandboxed saves only).", false},
      &DoStoryMovie},
     {{Action::dev_goto, Tab::dev, "Dev goto", "Teleport Sam anywhere in this area: x y [z] (z 0 = the topmost ground), then wait for the ground to stream in (sandboxed saves only).", false},
@@ -879,6 +886,22 @@ constexpr Row kRows[] = {
       "order, every message released; then M SendMessageToUser to our own SteamID on test channel 0x5354: delivered or not.",
       false},
      &DoSteamSelftest},
+    {{Action::dev_room, Tab::dev, "Dev room",
+      "GitHub issue #2 extra D1: the game's own story command WakeupPrivateRoomStateById (0x1433CA730, byte-checked) puts Sam in the private room of "
+      "construction point v0 (0: the room point of this area nearest Sam; it must be a live point of this area with a room), as the story's own "
+      "Wakeup does; then a watch ('[room] together: ...': the flow, the game states, playable or a STALL). Sandboxed saves only, never a real save; not "
+      "while carried, on a vehicle, in a cutscene, a fight, a terminal or a menu. -1: the status (the byte checks, the room flow, the nearest room "
+      "point, the story room rows pending here) to the log.",
+      false},
+     &DoDevRoom},
+    {{Action::dev_flashback, Tab::dev, "Dev flashback",
+      "GitHub issue #2 extra D3: in this game's own private room, the private room's flashback network (sqn_common_flashback) plays table row v0 "
+      "(1..25, movie_follow_rules.hpp) as the guest's flashback follow does: the EnumFact ldfp_common_play_flashback_enum set to the row's entry, "
+      "is_memory_of_cliff to v1 (0 / 1), ldfn_common_play_flashback to 1 (the game's own FactDatabase calls), then a watch ('[cut] flashback follow: "
+      "...': the movie's begin, its GUID, its end). No movie function is called. Sandboxed saves only. -1 / 0: the status (the byte checks, the "
+      "network, the facts, GameMovie) to the log.",
+      false},
+     &DoDevFlashback},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 static_assert(kRowCount == static_cast<std::size_t>(Action::count), "every Action needs exactly one registry row");

@@ -1,0 +1,33 @@
+# GitHub issue #2 r5 stage 8 (scratch probe for hidden run 3): story point 13, solo, read only but for the dev goto: does the
+# X2 row 195 cs76_s02450 network (cca2f852, no play fact, AutoStart, Scene abbb0936 activated at point 13) start itself
+# when Sam stands at its Scene's origin? Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios story-cut-x2-probe -SeedSaves story-pack -Id i2-s8-x2probe
+# covers: cutscene story
+# select: probe
+role solo
+timeout 300
+ini dev_tools=1
+start story 13
+waitworld 120
+wait 6000
+action scene 1 1
+waitlog 5 \[scene\] probe on
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+action story_cut 4 195
+action story_cut 6 195
+action story_cut 5 195
+waitnew 90 \[dev\] goto #[0-9]+: settled at
+wait 3000
+action story_cut 4 195
+wait 10000
+screenshot 01-at-195
+action story_cut 4 195
+wait 20000
+screenshot 02-later
+action story_cut 4 195
+action story_cut 6 195
+wait 2000
+action scene 1 0
+nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULT
+quit

@@ -20,7 +20,7 @@ waitlog 120 \[overlay\] input attached
 @guest waitlog 120 \[overlay\] input attached
 waitlog 10 \[coop\] host-held save session ON \(host
 @guest waitlog 10 \[coop\] host-held save session ON \(guest
-waitlog 10 \[config\] story_follow=1 story_follow_wait_s=120 story_guest_lock=0 story_warn=1
+waitlog 10 \[config\] story_follow=1 story_follow_wait_s=120 story_guest_lock=[0-9] story_warn=1
 wait 22000
 waitlog 30 \[link\] CONNECTED
 pad A 150

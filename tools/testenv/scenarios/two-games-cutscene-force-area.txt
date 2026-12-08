@@ -1,0 +1,139 @@
+# GitHub issue #2 r5 stage 6, hidden run (docs/coop-session.md "Area-arrival cuts"): a host cutscene whose CUTPLAN comes while the
+# guest is still in another area. Critic C21: the plan's row 30 cs04_s00300 at point 14 cannot be reached (its ForceUnload fact
+# is set in the post-game save, and there is no ep3-order39-ww1 seed). WW1 at point 13 is no clean round trip (its intro and
+# cs04_s00310 run on, and the host's story follow then loads her elsewhere: runs 20261208-043440 / -044046 / -044631), and at
+# point 14 row 34 cs04_s00800 (activated there) spawns no network (run 20261208-045341). So: story point 13, an open-region round
+# trip (East -> Central -> East) and row 40 cs50_s01010 (the stage 4 mirror's row). cut_follow_area_s=60.
+# 1. The host jumps to Central (story_area 200); her region follow takes her there too.
+# 2. Her follow back is held by the hidden-run test hold (scene 11 120); the host goes back to area 100 (story_area -1), goes to
+#    row 40 (story_cut 5 40), sets its gate fact #38 in HIS world (sandbox tier) and plays it (story_cut 1 40): his CUTPLAN comes
+#    while she is still in Central: "cut follow (area): ... is waiting for her area (the host is in another area ...)". Before
+#    stage 6 it was held 3 s after the plan.
+# 3. 5 s later (past the old 3 s) the test hold is released: she follows him back to area 100 (from his area-change begin when
+#    the hold ends during it); "this game is in his area ... his cut still runs"; the mirror has #38 in her world (FACTREQ on her
+#    arrival), her row 40 Scene is activated, her copy starts (late, no frame seek) and both link; the host skips; her copy ends.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-force-area -SeedSaves story-pack -GuestSeed profile-only -Id i2-s6-area
+# covers: cut-follow cutscene story host-save story-follow section-follow
+role host
+graphics low
+timeout 720
+launcherini local-test
+ini cut_follow_area_s=60
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_pull=1 .*cut_active_gate=1 .*cut_resync=1 .*cut_mirror=2 .*cut_force=1 cut_follow_area_s=60
+@guest waitlog 5 \[config\] cut_pull=1 .*cut_active_gate=1 .*cut_resync=1 .*cut_mirror=2 .*cut_force=1 cut_follow_area_s=60
+@guest waitlog 5 \[scene\] cut follow area window on \(guest, cut_follow_area_s=60
+waitlog 5 \[scene\] section follow on \(role host
+@guest waitlog 5 \[scene\] section follow on \(role guest
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*scene fields on.*conditions on
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*scene fields on.*conditions on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+waitlog 30 \[scene\] partner caps3 \(caps3 0x7\)
+@guest waitlog 30 \[scene\] partner caps3 \(caps3 0x7\)
+@guest waitplayer 60
+@guest waitlog 30 \[scene\] cut mirror: FACTREQ sent
+@guest waitlog 30 \[scene\] cut mirror: the host's facts came
+wait 3000
+@both action scene 1 1
+action log_positions
+@guest action log_positions
+@guest action story_cut 6 40
+@guest waitlog 10 \[story\] cut probe row 40 cs50_s01010: 
+# ---- 1. the host into Central; she follows (an open region: after his area settles, at his position)
+log HOST: AREA JUMP TO 200 (CENTRAL)
+action story_area 200
+waitlog 10 \[story\] area jump [0-9]+ -> 200 requested
+waitlog 120 \[story\] area jump: in area 200 after
+@guest waitlog 60 \[scene\] section follow: the host is in Central \(area 200\): this game follows by the same area change \(area 100 -> 200
+@guest waitlog 120 \[story\] area jump: in area 200 after
+@guest waitlog 30 \[scene\] section follow: in area 200 with the host after
+@guest waitplayer 60
+screenshot 01-host-central
+@guest screenshot 01-guest-central
+# her next area change waits at least 10 s after this one (kFollowLandedMs); then her follow back is held (hidden-run test hold)
+wait 12000
+@guest action scene 11 120
+@guest waitlog 5 \[scene\] test follow hold: on
+# ---- 2. the host back to area 100, to row 40, its gate fact, its play fact: his CUTPLAN while she is in Central
+log HOST: BACK TO AREA 100
+action story_area -1
+waitlog 120 \[story\] area jump: in area 100 after .*back at the origin
+@guest waitlog 30 \[scene\] section follow: the area change to East \(area 100\) waits: a test hold
+waitplayer 60
+wait 3000
+log HOST: STORY_CUT 5 40, STORY_FACT 1 38 1
+action story_cut 5 40
+waitlog 5 \[story\] cut go cs50_s01010 \(row 40\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+action story_fact 1 38 1
+waitlog 10 \[story\] story fact #38 ldfp_00060_Cs02S01300_end \(bool, F demo flag\) set: [01] -> 1 \(read back 1\)
+wait 2000
+action story_cut 4 40
+waitlog 5 \[story\] cut row 40: cs50_s01010, .*network 50d50257-d012-1449-bdef-ba2cd9b09ed1: [1-9][0-9]* of the
+log HOST: STORY_CUT 1 40 (THE PLAY FACT)
+action story_cut 1 40
+waitlog 5 \[story\] cut play cs50_s01010 \(row 40\): the play fact ldfn_00075_play_sqCs50S01010 \(Global, persistent 0, default 0\) set: 0 -> 1
+waitlog 15 \[scene\] cut follow: host started network 50d50257-d012-1449-bdef-ba2cd9b09ed1 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: the host plays network 50d50257-d012-1449-bdef-ba2cd9b09ed1 \(play fact .* in area 100
+@guest waitlog 10 \[scene\] cut follow \(area\): the host's plan for his cut #[0-9]+ \(cs50_s01010, area 100\) is waiting for her area \((the host is in another area|an area change is under way); this game in area 200\): open up to 60 s while his cut runs
+log GUEST: THE PLAN WAITS FOR HER AREA
+screenshot 02-host-playing
+@guest screenshot 02-guest-central-waiting
+# past the old 3 s window: still open
+wait 5000
+# ---- 3. her follow back; the plan was kept open; her copy starts late and links
+log GUEST: TEST HOLD RELEASED
+@guest action scene 11 0
+@guest waitlog 30 \[scene\] section follow: the host is in East \(area 100\): this game follows by the same area change \(area 200 -> 100
+@guest waitlog 120 \[story\] area jump: in area 100 after
+@guest waitlog 30 \[scene\] section follow: in area 100 with the host after
+@guest waitlog 40 \[scene\] cut follow \(area\): this game is in his area \(area 100\) [0-9.]+ s after his plan for cut #[0-9]+ \(cs50_s01010\): his cut still runs
+log GUEST: IN HIS AREA
+@guest waitlog 40 \[scene\] cut follow: this game starts the same network 50d50257-d012-1449-bdef-ba2cd9b09ed1 \(play fact [0-9a-f-]+\): the play fact set; watching
+log GUEST: HER COPY STARTED (LATE)
+waitlog 30 \[scene\] linked \(guid
+@guest waitlog 30 \[scene\] linked \(guid
+@guest action log_positions
+wait 2000
+screenshot 03-host-linked
+@guest screenshot 03-guest-linked
+# ---- the host skips his cut; her copy ends
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+@guest waitlog 60 \[scene\] cut follow: the followed cutscene is over here \(host cut #[0-9]+; at most [0-9]+ frames behind the host; 0 OTGC write requests while it ran\)
+log GUEST: HER COPY OVER
+wait 8000
+@guest action log_positions
+screenshot 04-host-end
+@guest screenshot 04-guest-end
+action story_cut 3
+wait 3000
+@both action scene 1 0
+@guest nolog \[scene\] cut follow: held:
+@guest nolog \[scene\] cut relay: .*CUTASK #[0-9]+ sent
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[scene\] cut mirror: .*FAULTED
+nolog \[scene\] cut mirror: .*FAULTED
+@guest nolog \[scene\] cut mirror: the host's allow-list differs
+nolog \[story\] jump byte check FAILED
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

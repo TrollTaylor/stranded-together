@@ -70,5 +70,21 @@ bool ProxyDelete(std::uint32_t idx, std::uint32_t code, const char** why) noexce
 bool CarrierDelete(std::uint32_t idx, std::uint32_t code, std::uintptr_t carrier, const char** why) noexcept;
 // Game thread. The after-load pass for load `serial` ran and its check is done (true too when no pass runs on this game).
 bool PassSettled(std::uint32_t serial) noexcept;
+// GitHub issue #2 extra D2 (story_lock.cpp, the order mirror): one piece of an order anywhere in this game's baggage array.
+struct OrderPiece {
+    std::uint32_t idx = 0, code = 0;
+    std::uint8_t use = 0, holder = 0;  // +0x21 the state, +0x80 the holder's kind (1 Sam)
+    std::uint8_t attr = 0, kase = 0, contents = 0;
+    bool item_ok = false;
+};
+// Game thread. Every in-use piece whose order (+0xB0) is `order`, held or not, up to `cap` in `out`. Returns the count (all of
+// them, even past `cap`), -1 when the baggage array's byte checks failed, no world, or any chunk of the array was unreadable.
+int OrderPieces(std::uint32_t order, OrderPiece* out, int cap) noexcept;
+// Game thread. Her world's copy of the host's order cargo that the mirrored order start made, deleted through the game's own
+// DeleteBaggage (the pass's byte checks and __try): piece `idx` still in use with NameCode `code`, not on her Sam (+0x80 != 1),
+// not a granted proxy of the host's piece (G69), in a state the delete request takes. false (with why) otherwise.
+bool MirrorDelete(std::uint32_t idx, std::uint32_t code, const char** why) noexcept;
+// strip_order_cargo as read (cargorules::StripMode as an int: 0 off / log, 1 strip, 2 lock).
+int StripModeNow() noexcept;
 
 }  // namespace st::cargostrip

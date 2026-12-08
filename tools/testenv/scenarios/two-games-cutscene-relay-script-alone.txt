@@ -1,0 +1,80 @@
+# GitHub issue #2 r5 stage 7 (docs/coop-session.md "Script-set rows, guest first"): a script-set row, guest first, the host does
+# NOT fire it. two-games-cutscene-relay-script's route (row 59 cs02_s01910, point 13, cut_arm_script=1): her set (story_cut 1
+# 59 2, the lab op) is held, CUTASK, the host is pulled to her, but nothing of his starts it (a script trigger: a goto or a pull
+# alone starts nothing, critic C22): his pull goes back after cut_pull_fire_s, and her set is made after cut_relay_script_s
+# (20 s, not cut_relay_wait_s' 120 s): she plays it alone. Her held network did not stall past the hold: it leaves its wait loop
+# at the release, and the chain it sets (row 48 cs67_s00100) is not held again while that run plays (the alone-run gate). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-relay-script-alone -SeedSaves story-pack -GuestSeed profile-only -Id i2-s7-alone59
+# covers: cut-follow cutscene story host-save
+role host
+graphics low
+timeout 480
+launcherini local-test
+ini cut_arm_script=1
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[config\] cut_pull=1 .* cut_arm_script=1 cut_relay_script_s=20
+@guest waitlog 5 \[scene\] cut relay for script-set rows on \(cut_arm_script=1: .*up to 20 s \(cut_relay_script_s\)
+waitlog 5 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] cut relay: her own demo triggers are held for the host \(open\)
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+@guest action story 0
+# ---- 1. the guest to row 59's scene origin; the host stays at the spawn
+log GUEST: GOTO ROW 59'S SCENE ORIGIN
+@guest goto 255.6 863.5 0
+@guest waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 8000
+@guest action story_cut 4 59
+@guest waitlog 5 \[story\] cut row 59: cs02_s01910, .*network 3cde4883-03e8-a04f-8e2c-005164576359: [1-9][0-9]* of the
+action log_positions
+@guest action log_positions
+# ---- 2. her mission's set: held; CUTASK; the host pulled; nothing of his fires: his pull goes back
+log GUEST: STORY_CUT 1 59 2 (THE PLAY FACT, AS HER MISSION SETS IT)
+@guest action story_cut 1 59 2
+@guest waitlog 5 \[story\] cut play cs02_s01910 \(row 59\): the play fact ldfn_00060_Cs02S01910_play set as her mission does .*: 0 -> 0 \(held back: her cut relay holds it\)
+@guest waitlog 5 \[scene\] cut relay: her mission set the play fact of cs02_s01910 \(row 59\): held here; CUTASK #1 sent to the host; a script-set row: held up to 20 s \(cut_relay_script_s\)
+waitlog 10 \[scene\] cut relay: the guest waits at cs02_s01910 \(row 59\) .*reply wait
+@guest waitlog 10 \[scene\] cut relay: the host answers CUTASK #1: wait
+waitlog 15 \[scene\] cut pull: CUTASK #1 \(cs02_s01910, row 59\): teleported to its trigger place
+waitlog 15 \[scene\] cut pull: CUTASK #1 \(cs02_s01910, row 59\): no cutscene of this game's own began within [0-9]+ s at its place: back where he was; she waits as before
+screenshot 02-host-back
+@guest screenshot 02-guest-held
+# ---- 3. her hold ends after cut_relay_script_s: she plays it alone; the network leaves its wait loop; its chain is not held
+@guest waitlog 25 \[scene\] cut relay: released: the host did not reach it within cut_relay_script_s \(a script-set row's short hold\); she plays cs02_s01910 \(row 59\) alone \(her mission's play fact set made now; the fact read 0 before, 1 after
+@guest waitlog 5 \[scene\] cut relay: her own demo triggers play alone \(her released cutscene runs alone \(its chain plays alone too\)\)
+@guest waitlog 10 \[mission\] cutscene start: cut #[0-9]+ kind 1
+@guest waitlog 10 \[story\] play fact watch: cs02_s01910 \(row 59\): the mission set its play fact ldfn_00060_Cs02S01910_play \(0 -> 1\); its network leaves its wait loop
+wait 5000
+@guest screenshot 03-guest-alone
+@guest waitlog 40 \[scene\] cut #[0-9]+ root 7d83f914-3578-ed47-ac12-c898341c1b4b: sqCs67S00100
+@guest waitlog 5 \[story\] play fact watch: cs67_s00100 \(row 48\): the mission set its play fact ldfn_00060_Cs67S00100_play \(0 -> 1\)
+@guest waitlog 90 \[scene\] cut relay: the run of cs02_s01910 \(row 59\) she played alone is over \(its cutscene ended\)
+wait 5000
+screenshot 04-host-after
+@guest screenshot 04-guest-after
+@guest action story_cut 4 59
+@guest waitlog 5 \[story\] cut row 59: cs02_s01910, 
+@guest action story 0
+action story 0
+@guest action log_positions
+@both action scene 1 0
+@guest nolog \[scene\] cut relay: her mission set the play fact of cs67_s00100
+@guest nolog \[scene\] cut relay: dropped
+@guest nolog \[scene\] cut follow: held:
+nolog \[story\] jump byte check FAILED
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest quit
+wait 3000
+quit

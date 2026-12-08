@@ -62,6 +62,10 @@ std::uint32_t LocalWorldSerial() noexcept;
 // game (being received, received and waiting to load, waiting at the story-follow gate, or loading): what, else nullptr (and
 // always nullptr off the guest of a running session). The follow then waits: that load brings this game to the host anyway.
 const char* HostSaveIncoming() noexcept;
+// Game thread. GitHub issue #2 extra D2 (story_lock.cpp, the order mirror): the first reason this game is not clean for a story
+// change now (rules::StoryFollowBlock, as the story-follow load's clean gate reads it: a cutscene, a load, a terminal, a menu,
+// the private room, a ride, a fight, ...), nullptr when clean. Reads only.
+const char* StoryCleanBlock() noexcept;
 // Game thread. Round 35 S0 (scene_sync.cpp, the guest down in a section for 20 s: rescue::rules::DownStep): while on, a
 // story-follow save of the host's that only the Seam holds (StoryCapBlock "KnotSpace") loads at once (logged). Round 38
 // (G31): open_world: she is down 3 s in an open region (down_rejoin=1; the logs name it).
@@ -96,5 +100,10 @@ bool StoryFollowCommand(int op, const double (&v)[3], char* msg, std::size_t cap
 // `after_s` seconds ago and his game is now out of the private room, cutscenes and loads: his story follow is armed whatever the
 // story and, with story_follow_quicksave=1 and a partner linked, his game is asked for its own autosave (the follow save). Logged.
 void HostPostGameReturn(double after_s) noexcept;
+// GitHub issue #2 r5 stage 3 (docs/coop-session.md "Containment and resync"; game thread, scene_sync.cpp's SCN1 drain): the guest
+// asks for a resync after a followed cutscene of the host's cut `cut_no` (`reason`: scenerules::ResyncReason). At the end of
+// his own cutscene (a chain's last link) his story follow is armed whatever the story (SectionArm::cut_resync) and, with
+// story_follow_quicksave=1 and a partner linked, his game is asked for its own autosave (the follow save). Logged.
+void HostCutResync(std::uint32_t cut_no, int reason) noexcept;
 
 }  // namespace st::coop

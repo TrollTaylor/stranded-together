@@ -1,0 +1,129 @@
+# GitHub issue #2 extra D4 (docs/coop-session.md "Mission beats both ways"; cut_pull_beats): a cs5x-cs7x mission beat, guest first,
+# pulls the host by its runtime root like a main story cut (round 48 refused every beat: "a mission beat (cs5x-cs7x): the host's
+# plan follows it, never a pull"). Row 40 cs50_s01010 (mission 75, area trigger: its Scene's activation; story point 13, the row
+# the r5 stage 2 / 4 / 5 runs played host first). Its Scene is gated by fact #38 ldfp_00060_Cs02S01300_end: the host sets it in
+# HIS world at the spawn (sandbox tier, a hidden run's redirected saves) and the fact mirror applies it in hers (cut_mirror=2).
+# The host goes to the row's scene origin (story_cut 5 40), the guest 15 m east of it (both in its streaming range: both
+# networks spawn and wait in their loops). Row 40 is a hand-kept row, armed by her cut relay since v1.0.3, so her own set of it
+# would be held and go the CUTASK path (which never refused a beat); the kind 1 pull is what D4 changes, so her relay is off
+# here (@guest ini cut_relay=0: her set is not held, as a walk-in script's set that never reaches the bool set detour, run
+# 20261207-211309). Her set (the lab op story_cut 1 40 2, as her mission does) begins her copy (kind 1); the host's pull takes
+# its root sqCs50S01010 (story, mission 75, row 40): with cut_pull_beats=1 it goes, he is put at her place, and there his own
+# set (story_cut 1 40: the stand-in for his mission's, as in stages 2 / 5 / 7: row 40's area trigger does not set its play
+# fact at point 13) begins his copy within cut_pull_fire_s: "this game's own trigger fired"; his CUTPLAN finds her copy
+# already playing; linked on both (the same root); his skip ends hers. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-pull-beat -SeedSaves story-pack -GuestSeed profile-only -Id i2-d4-beat
+# covers: cut-follow cutscene story host-save
+role host
+graphics low
+timeout 480
+launcherini local-test
+ini cut_pull_beats=1
+@guest ini cut_relay=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_pull=1 .*cut_active_gate=1 .*cut_mirror=2 .*cut_pull_beats=1
+@guest waitlog 5 \[config\] cut_pull=1 .*cut_active_gate=1 .*cut_mirror=2 .*cut_pull_beats=1
+@guest waitlog 5 \[config\] cut_relay=0
+waitlog 5 \[scene\] cut pull on \(host:
+@guest waitlog 5 \[scene\] cut pull on \(guest:
+waitlog 5 \[scene\] cut pull for mission beats on \(cut_pull_beats=1
+@guest waitlog 5 \[scene\] cut pull for mission beats on \(cut_pull_beats=1
+@guest waitlog 5 \[scene\] cut relay off \(cut_relay=0\)
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+action log_positions
+@guest action log_positions
+# ---- 1. the host sets row 40's gate fact #38 in his world; the mirror applies it in hers (her row 40 Scene activated)
+log HOST: STORY_FACT 1 38 1 (THE MIRROR TAKES IT TO HER)
+action story_fact 1 38 1
+waitlog 10 \[story\] story fact #38 ldfp_00060_Cs02S01300_end \(bool, F demo flag\) set: [01] -> 1 \(read back 1\)
+@guest waitlog 30 \[scene\] cut mirror: applied ldfp_00060_Cs02S01300_end 0 -> 1 \[F demo flag\] \(read by .*row 40 cs50_s01010
+# ---- 2. the host to the row's scene origin; the guest 15 m east of it
+log HOST: STORY_CUT 5 40; GUEST: 15 M EAST OF ITS ORIGIN
+action story_cut 5 40
+waitlog 5 \[story\] cut go cs50_s01010 \(row 40\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+@guest goto -1971.0 -476.4
+wait 8000
+action story_cut 4 40
+waitlog 5 \[story\] cut row 40: cs50_s01010, .*network 50d50257-d012-1449-bdef-ba2cd9b09ed1: [1-9][0-9]* of the
+@guest action story_cut 4 40
+@guest waitlog 5 \[story\] cut row 40: cs50_s01010, .*network 50d50257-d012-1449-bdef-ba2cd9b09ed1: [1-9][0-9]* of the
+action log_positions
+@guest action log_positions
+screenshot 01-host-row40
+@guest screenshot 01-guest-row40
+# ---- 3. her set (as her mission does): not held (her relay is off); her copy begins (kind 1, root sqCs50S01010)
+log GUEST: STORY_CUT 1 40 2 (THE PLAY FACT, AS HER MISSION SETS IT)
+@guest action story_cut 1 40 2
+@guest waitlog 5 \[story\] cut play cs50_s01010 \(row 40\): the play fact ldfn_00075_play_sqCs50S01010 set as her mission does .*: 0 -> 1 \(made: not held\)
+@guest waitlog 15 \[scene\] cut begin #[0-9]+ at -?[0-9.]+ -?[0-9.]+ -?[0-9.]+ \(kind 1;
+@guest waitlog 10 \[scene\] cut #[0-9]+ root eecf297b-db04-a340-beb8-48f5ed80ba51: sqCs50S01010 \(story, mission 75, row 40 cs50_s01010\)
+# ---- 4. the host: her beat's root pulls him (cut_pull_beats=1); his own set there begins his copy within cut_pull_fire_s
+waitlog 10 \[scene\] cut pull: the guest's cut #[0-9]+ \(kind 1\) began at .*: its trigger place
+waitlog 10 \[scene\] cut pull: the guest's cut #[0-9]+ \(kind 1\) has its root eecf297b-db04-a340-beb8-48f5ed80ba51: sqCs50S01010 \(story, mission 75, row 40 cs50_s01010\)
+waitlog 10 \[scene\] cut pull: the guest's cut #[0-9]+: teleported to its trigger place \(.*from its cut's begin\)
+wait 1000
+log HOST: STORY_CUT 1 40 (HIS PLAY FACT AT HER PLACE)
+action story_cut 1 40
+waitlog 5 \[story\] cut play cs50_s01010 \(row 40\): the play fact ldfn_00075_play_sqCs50S01010 \(Global, persistent 0, default 0\) set: 0 -> 1
+waitlog 10 \[scene\] cut pull: the guest's cut #[0-9]+: this game's own trigger fired at its place: cut #[0-9]+ kind 1 after
+waitlog 5 \[scene\] cut #[0-9]+ root eecf297b-db04-a340-beb8-48f5ed80ba51: sqCs50S01010 \(story, mission 75, row 40 cs50_s01010\)
+waitlog 15 \[scene\] cut follow: host started network 50d50257-d012-1449-bdef-ba2cd9b09ed1 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 15 \[scene\] cut follow: the host's plan for his cut #[0-9]+ names cs50_s01010, which this game already plays
+waitlog 15 \[scene\] linked \(guid eecf297b-db04-a340-beb8-48f5ed80ba51
+@guest waitlog 15 \[scene\] linked \(guid eecf297b-db04-a340-beb8-48f5ed80ba51
+action log_positions
+@guest action log_positions
+wait 2000
+screenshot 02-host-playing
+@guest screenshot 02-guest-playing
+# ---- 5. the host skips: the skip reaches her (the same root)
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 5 \[scene\] host skip \(cut #[0-9]+, guid eecf297b-db04-a340-beb8-48f5ed80ba51.*\): SKIP sent
+@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid eecf297b-db04-a340-beb8-48f5ed80ba51.*\): skipping here too
+@guest waitlog 30 \[scene\] host skipped: skipped here too
+waitlog 60 \[story\] cut play cs50_s01010 \(row 40\): network started yes, ran yes
+wait 5000
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+action log_positions
+@guest action log_positions
+action story_cut 3
+wait 3000
+@both action scene 1 0
+# she is never pulled or teleported by a follow; he is never put back; nothing refused the beat (no 'Sam is in the air'
+# check: story_cut 5's 2.8 km goto from the spawn snaps to z 500 and lands at +2 s, run 20261208-080027; the pull's own landing
+# is the 'did not land' check)
+@guest nolog \[scene\] cut pull: .*teleported to its trigger place
+@guest nolog \[scene\] cut follow: teleported
+nolog \[scene\] cut pull: .*no cutscene of this game's own began
+nolog \[scene\] cut pull: .*mission beat
+@guest nolog \[scene\] cut pull: .*mission beat
+@guest nolog \[scene\] host skipped: NOT skipped here
+nolog \[scene\] cut pull: .*did not land
+nolog \[story\] jump byte check FAILED
+@guest nolog \[story\] jump byte check FAILED
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest quit
+wait 3000
+quit

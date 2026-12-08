@@ -1,0 +1,79 @@
+# GitHub issue #2 r5 stage 8, hidden run 1 (docs/coop-session.md "Stage 8: the cut_rows=4 rows proven"): the R2 override
+# (story_cut 6 then story_cut 7) of the cut_rows=4 rows the point-14 census found present and force-safe, solo, sandbox tier.
+# Story point 14 is post-game (area 200): critic C23, most rows' Unload / finished facts are set there, so the census run
+# 20261208-045120-story-cut-census-14 picked the rows first. Of the rows whose data counts from cut_rows=4 (DemoRow::since 4)
+# only row 24 cs03_s00150 (stage 0's Scene GUID b892690c; Scene inactive, its one condition #55
+# ldfp_00140_activating_scn_cs03S00150 false; force_safe) is present and forceable at point 14: it is forced, its network
+# spawns (proof that stage 0's Scene GUID is the Scene of row 24's network a99afbc5), the dev op sets its play fact and the
+# network leaves its wait node, then the caches go back. It does NOT play at point 14 (first run 20261208-060600: no gs 0x40
+# within 30 s; past its wait node the network runs node graphs that read mission 140's script lds_00140, which does not run
+# post-game), so the cutscene itself is not a pass condition here. The other since-4 rows
+# present at point 14 are read through story_cut 6 only: row 64 cs76_s00420 and row 110 cs06_s00900 (not force_safe: a result
+# screen / a sensor row shares the Scene) and row 126 cs08_s00100 (parent private room) must be refused; rows 20, 133, 195
+# and 196 are read by story_cut 4 (their Scenes are not in the area-200 world). Solo with ini dev_tools=1 (the supervisor's
+# launcherini needs role host; as story-cut-force). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios story-cut-force-14 -SeedSaves story-pack -Id i2-s8-rev
+# covers: cutscene story
+# select: probe
+role solo
+timeout 360
+ini dev_tools=1
+start story 14
+waitworld 120
+wait 6000
+action scene 1 1
+waitlog 5 \[scene\] probe on
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*conditions on, int fact on, force on
+action log_positions
+# ---- the since-4 rows outside area 200: read only
+action story_cut 4 20
+action story_cut 4 133
+action story_cut 4 195
+action story_cut 4 196
+# ---- the refusals (the force's gate, read through the probe's verdict: a refused story_cut 7 fails its step)
+log SINCE-4 ROWS: PROBES
+action story_cut 6 64
+waitlog 10 \[story\] cut probe row 64 cs76_s00420: [0-9]+ copies; .*force would: refuse: not force_safe
+action story_cut 6 110
+waitlog 10 \[story\] cut probe row 110 cs06_s00900: [0-9]+ copies; .*force would: refuse: not force_safe
+action story_cut 6 126
+waitlog 10 \[story\] cut probe row 126 cs08_s00100: [0-9]+ copies; mirror would: never \(parent private room.*; force would: refuse: parent private room
+# ---- row 24 cs03_s00150: probe, go, force; its network spawns and the dev op's play fact plays it
+log ROW 24: PROBE, GO, FORCE
+action story_cut 6 24
+waitlog 10 \[story\] cut probe row 24 cs03_s00150: 1 copies; mirror would: reach it .*; force would: ok:
+action story_cut 5 24
+waitnew 90 \[dev\] goto #[0-9]+: settled at
+waitlog 5 \[story\] cut go cs03_s00150 \(row 24\): Sam to the scene's origin
+wait 5000
+action story_cut 6 24
+waitlog 10 \[story\] cut probe row 24 cs03_s00150: 1 copies; .*force would: ok: the Scene \(Sam [0-9]+ m from its focus: in range
+action story_cut 7 24
+waitlog 10 \[story\] cut force cs03_s00150 \(row 24\): .*SetForcedActivation ok; activated 0 -> 1
+waitlog 30 \[story\] cut play row 24: the network spawned after [0-9.]+ s: 0x[0-9A-F]+ a99afbc5-b947-e747-afa3-e4a087dd46be
+waitlog 10 \[story\] cut play row 24: the network runs its wait loop \(AutoStart\)
+waitlog 10 \[story\] cut play cs03_s00150 \(row 24\): the play fact ldfp_00140_play_cs03S00150 .* set: 0 -> 1
+waitlog 10 \[story\] cut play row 24: the network left its wait node
+log ROW 24: PAST ITS WAIT NODE (post-game: its next graph nodes read mission 140's script lds_00140)
+wait 8000
+screenshot 01-row24
+action story_cut 4 24
+waitlog 5 \[story\] cut row 24: cs03_s00150, .*network a99afbc5-b947-e747-afa3-e4a087dd46be: [1-9][0-9]* of the
+wait 20000
+action story_cut 4 24
+waitlog 5 \[story\] cut row 24: cs03_s00150, .*network a99afbc5-b947-e747-afa3-e4a087dd46be:
+action story_cut 2
+waitlog 30 \[story\] cut force row 24: caches restored
+waitlog 5 \[story\] cut play row 24: the scene's forced state back to
+wait 2000
+action story_cut 6 24
+waitlog 10 \[story\] cut probe row 24 cs03_s00150:
+screenshot 02-after
+action scene 1 0
+nolog \[story\] cut force row [0-9]+: a re-assert FAULTED
+nolog \[story\] jump byte check FAILED
+nolog byte check FAILED
+nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+nolog \[gate\] OTGC WRITE
+quit

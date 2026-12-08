@@ -1068,6 +1068,47 @@ void SandboxRules() {
               te::ScenarioIniKeyAllowed("cut_pull_max_m") && te::ScenarioIniKeyAllowed("cut_follow_stream_s") && te::LauncherIniOverrideAllowed("cut_pull") &&
               te::LauncherIniOverrideAllowed("cut_pull_fire_s") && te::LauncherIniOverrideAllowed("cut_follow_stream_s") && !te::ScenarioIniKeyAllowed("cut_pull_x"),
           "scenario ini: the issue #2 pull keys allowed, over the launcher ini too");
+    Check(te::ScenarioIniKeyAllowed("cut_rows") && te::LauncherIniOverrideAllowed("cut_rows") && !te::ScenarioIniKeyAllowed("cut_row"),
+          "scenario ini: cut_rows allowed, over the launcher ini too (issue #2 stage 2)");
+    Check(te::ScenarioIniKeyAllowed("cut_pull_kind1") && te::ScenarioIniKeyAllowed("cut_pull_root_ms") && te::LauncherIniOverrideAllowed("cut_pull_kind1") &&
+              te::LauncherIniOverrideAllowed("cut_pull_root_ms") && !te::ScenarioIniKeyAllowed("cut_pull_kind"),
+          "scenario ini: cut_pull_kind1 and cut_pull_root_ms allowed, over the launcher ini too (issue #2 stage 3)");
+    Check(te::ScenarioIniKeyAllowed("cut_active_gate") && te::ScenarioIniKeyAllowed("cut_follow_back") && te::LauncherIniOverrideAllowed("cut_active_gate") &&
+              te::LauncherIniOverrideAllowed("cut_follow_back") && !te::ScenarioIniKeyAllowed("cut_active"),
+          "scenario ini: cut_active_gate and cut_follow_back allowed, over the launcher ini too (issue #2 r5 stage 2)");
+    Check(te::ScenarioIniKeyAllowed("cut_resync") && te::ScenarioIniKeyAllowed("cut_resync_lock_s") && te::ScenarioIniKeyAllowed("cut_resync_stuck_s") &&
+              te::ScenarioIniKeyAllowed("cut_resync_all") && te::ScenarioIniKeyAllowed("cut_skip_relay_test") && te::LauncherIniOverrideAllowed("cut_resync") &&
+              te::LauncherIniOverrideAllowed("cut_resync_all") && te::LauncherIniOverrideAllowed("cut_skip_relay_test") && !te::ScenarioIniKeyAllowed("cut_resync_x"),
+          "scenario ini: the cut resync keys allowed, over the launcher ini too (issue #2 r5 stage 3)");
+    Check(te::ScenarioIniKeyAllowed("cut_mirror") && te::ScenarioIniKeyAllowed("cut_mirror_hz") && te::ScenarioIniKeyAllowed("cut_mirror_flags") &&
+              te::ScenarioIniKeyAllowed("cut_mirror_int") && te::ScenarioIniKeyAllowed("cut_mirror_success") && te::LauncherIniOverrideAllowed("cut_mirror") &&
+              te::LauncherIniOverrideAllowed("cut_mirror_success") && !te::ScenarioIniKeyAllowed("cut_mirror_x"),
+          "scenario ini: the fact mirror keys allowed, over the launcher ini too (issue #2 r5 stage 4)");
+    Check(te::ScenarioIniKeyAllowed("cut_force") && te::LauncherIniOverrideAllowed("cut_force") && !te::ScenarioIniKeyAllowed("cut_forced"),
+          "scenario ini: cut_force allowed, over the launcher ini too (issue #2 r5 stage 5)");
+    Check(te::ScenarioIniKeyAllowed("cut_follow_area_s") && te::LauncherIniOverrideAllowed("cut_follow_area_s") && !te::ScenarioIniKeyAllowed("cut_follow_area"),
+          "scenario ini: cut_follow_area_s allowed, over the launcher ini too (issue #2 r5 stage 6)");
+    Check(te::ScenarioIniKeyAllowed("cut_follow_area_early") && te::LauncherIniOverrideAllowed("cut_follow_area_early"),
+          "scenario ini: cut_follow_area_early allowed, over the launcher ini too (r5 review finding 7)");
+    Check(te::ScenarioIniKeyAllowed("cut_arm_script") && te::ScenarioIniKeyAllowed("cut_relay_script_s") && te::LauncherIniOverrideAllowed("cut_arm_script") &&
+              te::LauncherIniOverrideAllowed("cut_relay_script_s") && !te::ScenarioIniKeyAllowed("cut_arm"),
+          "scenario ini: cut_arm_script / cut_relay_script_s allowed, over the launcher ini too (issue #2 r5 stage 7)");
+    Check(te::ScenarioIniKeyAllowed("cut_pull_beats") && te::LauncherIniOverrideAllowed("cut_pull_beats") && !te::ScenarioIniKeyAllowed("cut_pull_beat"),
+          "scenario ini: cut_pull_beats allowed, over the launcher ini too (issue #2 extra D4)");
+    Check(te::ScenarioIniKeyAllowed("cut_arm_beats") && te::LauncherIniOverrideAllowed("cut_arm_beats") && !te::ScenarioIniKeyAllowed("cut_arm_beat"),
+          "scenario ini: cut_arm_beats allowed, over the launcher ini too (issue #2 extra D4 review fix)");
+    Check(te::ScenarioIniKeyAllowed("cut_room_together") && te::LauncherIniOverrideAllowed("cut_room_together") &&
+              te::ScenarioIniKeyAllowed("cut_room_return") && te::LauncherIniOverrideAllowed("cut_room_return") && !te::ScenarioIniKeyAllowed("cut_room"),
+          "scenario ini: cut_room_together / cut_room_return allowed, over the launcher ini too (issue #2 extra D1)");
+    Check(te::ScenarioIniKeyAllowed("cut_movie_follow") && te::LauncherIniOverrideAllowed("cut_movie_follow") && !te::ScenarioIniKeyAllowed("cut_movie"),
+          "scenario ini: cut_movie_follow allowed, over the launcher ini too (issue #2 extra D3)");
+    Check(te::ScenarioIniKeyAllowed("story_guest_order_mirror") && te::LauncherIniOverrideAllowed("story_guest_order_mirror") &&
+              !te::ScenarioIniKeyAllowed("story_guest_order"),
+          "scenario ini: story_guest_order_mirror allowed, over the launcher ini too (issue #2 extra D2)");
+    Check(te::LauncherIniOverrideAllowed("story_follow_quicksave") && !te::LauncherIniOverrideAllowed("story_follow"),
+          "launcher ini: story_follow_quicksave may be overridden (issue #2 extra D2's run), story_follow not");
+    Check(te::ScenarioIniKeyAllowed("cut_relay") && te::LauncherIniOverrideAllowed("cut_relay") && !te::LauncherIniOverrideAllowed("cut_relay_wait"),
+          "scenario ini: cut_relay allowed over the launcher ini too (issue #2 extra D4's run)");
     Check(te::ScenarioIniKeyAllowed("mission_watch") && te::ScenarioIniKeyAllowed("mission_hold") && te::LauncherIniOverrideAllowed("mission_hold") &&
               !te::ScenarioIniKeyAllowed("mission"),
           "scenario ini: mission_watch / mission_hold allowed (round 39 G45), over the launcher ini too");
