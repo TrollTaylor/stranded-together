@@ -13,3 +13,10 @@ since signed releases are built from it.
 
 Why no auto-merge: releases are signed and the launchers update themselves from them, so an unreviewed merge is a
 supply-chain risk.
+
+## Discord pings
+
+`discord-notify.yml` posts every new issue and non-draft PR to a staff channel and pings the maintainer. Add the
+repository secrets `DISCORD_WEBHOOK_URL` (channel settings > Integrations > Webhooks) and `DISCORD_PING_USER_ID`
+(your numeric Discord user id; Developer Mode > right-click yourself > Copy User ID). Titles cannot ping anyone:
+`allowed_mentions` permits only that one user.
