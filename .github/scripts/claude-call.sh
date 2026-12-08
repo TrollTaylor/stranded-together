@@ -16,8 +16,16 @@ else
   auth=(-H "authorization: Bearer $access")
 fi
 
-jq -n --rawfile sys "$sys_file" --rawfile usr "$user_file" --arg model "${CLAUDE_MODEL:-claude-sonnet-5-5}" \
-    '{model:$model,max_tokens:1500,system:$sys,messages:[{role:"user",content:$usr}]}' \
-  | curl -sS https://api.anthropic.com/v1/messages "${auth[@]}" \
-      -H "anthropic-version: 2023-06-01" -H "content-type: application/json" --data @- \
-  | jq -er 'if .type=="error" then error(tojson) else .content[0].text end'
+body=$(jq -n --rawfile sys "$sys_file" --rawfile usr "$user_file" --arg model "${CLAUDE_MODEL:-claude-sonnet-5-5}" \
+    '{model:$model,max_tokens:1500,system:$sys,messages:[{role:"user",content:$usr}]}')
+
+# Up to 2 tries: an empty or errored reply is retried once; the raw reply goes to the log if it still has no text.
+for attempt in 1 2; do
+  resp=$(curl -sS https://api.anthropic.com/v1/messages "${auth[@]}" \
+      -H "anthropic-version: 2023-06-01" -H "content-type: application/json" --data "$body") || resp=""
+  text=$(printf '%s' "$resp" | jq -r 'select(.type=="message") | [.content[]? | select(.type=="text") | .text] | join("")' 2>/dev/null || true)
+  if [ -n "${text//[[:space:]]/}" ]; then printf '%s\n' "$text"; exit 0; fi
+  echo "attempt $attempt gave no text: $(printf '%s' "$resp" | head -c 600)" >&2
+  sleep 3
+done
+exit 1
