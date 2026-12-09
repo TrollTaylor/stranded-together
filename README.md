@@ -8,7 +8,7 @@
   
 </p>
 <p align="center">
-  <img src="https://cdn.simpleicons.org/discord" alt="Discord" width="32" height="32" />
+  <img href="https://discord.gg/BSqjfUMKVg" src="https://cdn.simpleicons.org/discord" alt="Discord" width="32" height="32" />
   <a href="https://discord.gg/BSqjfUMKVg">Join the Discord Server</a> 
 </p>
 <p align="center">
