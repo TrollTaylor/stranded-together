@@ -4,9 +4,13 @@
 
 <p align="center">
   <b>Two-player online co-op for DEATH STRANDING DIRECTOR'S CUT</b><br>
-  Windows · Steam · <a href="https://github.com/TrollTaylor/stranded-together/releases">Download</a> · <a href="https://discord.gg/BSqjfUMKVg">Discord Server</a> 
+  Windows · Steam · <a href="https://github.com/TrollTaylor/stranded-together/releases">Download</a>  
+  
 </p>
-
+<p align="center">
+  <img src="https://cdn.simpleicons.org/discord" alt="Discord" width="32" height="32" />
+  <a href="https://discord.gg/BSqjfUMKVg">Join the Discord Server</a> 
+</p>
 <p align="center">
   <img src="docs/images/readme-two-players.png" alt="Sam (the host) and Fragile (the guest) side by side at a river under snowy mountains" width="800">
 </p>
