@@ -1,0 +1,89 @@
+# GitHub issue #29 (docs/coop-session.md "Her own cosmetics across loads"): the guest keeps her own cosmetics across a load of the
+# host's save and a teleport, hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-cosmetics -SeedSaves story-pack -GuestSeed profile-only -Id issue-29-cosmetics
+# The launcher's Local test files (host Sam, guest Fragile, host_save=1). The host loads story point 11. Her first world: no look
+# of hers yet (this world's is taken). She sets her own look the way the uniform menu would (hidden-test writes into her own
+# sandboxed Sam's inventory): glasses A lens 5 / frame 3, cap colour 9, glasses A on, and the Bridges cap where this save has
+# an entry for it (story-pack point 11 lists only the GlassesA entry: the cap's put-on answers 'no entry of that type');
+# the 2 s snapshot takes it. The host fakes a story change and saves: a story follow (a load of his save) gives her Sam
+# his look again. Right before the load her look is snapshotted; 3 s into the new world it is written back into her Sam's
+# inventory and checked 1.5 s later; the debug action's memory read shows her look back, the host's copy of her STJ1 outfit
+# shows cap 9 / glasses A lens 5. Then she teleports to the host: her look stays. Nothing is drawn (log lines only); writes
+# only into her sandboxed Sam's inventory (host_save=1, saves redirected); the host's saves unchanged, no game-server write.
+# covers: guest-cosmetics outfit story-follow
+role host
+graphics low
+timeout 420
+launcherini local-test
+# (the key's default was 0 until this run passed: 20261209-154121-two-games-guest-cosmetics; the line stays so the run does not depend on it)
+@guest ini guest_cosmetics=1
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 30 \[cosmetics\] host: her cosmetics are not kept across loads
+@guest waitlog 30 \[config\] guest_cosmetics=1
+@guest waitlog 30 \[cosmetics\] guest: her own cosmetics across loads of the host's save: restore \(guest_cosmetics=1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+log ISSUE 29: HER FIRST WORLD (no look of hers yet)
+@guest waitlog 40 \[cosmetics\] byte checks: the accessory list and the outfit bytes ([0-9]+)/\1 \(ok\)
+@guest waitlog 40 \[cosmetics\] guest: world #[0-9]+: no look of hers yet: this world's is taken as hers
+@guest action guest_cosmetics 0
+@guest waitnew 10 \[cosmetics\] now matches her snapshot
+log ISSUE 29: HER OWN LOOK (glasses A lens 5 frame 3, cap colour 9, glasses A and the cap on)
+@guest action gear 14
+@guest waitnew 10 \[look\] [0-9]+ accessory entries listed
+@guest action gear 23 0 5
+@guest waitnew 10 \[look\] TEST: our glasses A lens colour [0-9]+ -> 5
+@guest action gear 23 2 3
+@guest waitnew 10 \[look\] TEST: our glasses A frame colour [0-9]+ -> 3
+@guest action gear 15 9
+@guest waitnew 10 \[look\] TEST: our cap colour [0-9]+ -> 9
+@guest action gear 14 13 1
+@guest waitnew 10 \[look\] .*TEST: one entry's worn flag set
+@guest action gear 14 15 1
+@guest waitnew 10 \[look\] .*(TEST: one entry's worn flag set|no entry of that type)
+@guest waitnew 15 \[cosmetics\] guest: snapshot \(2 s refresh\): her look changed: glasses A lens 5 frame 3, .*cap colour 9
+@guest wait 3000
+@guest action guest_cosmetics 0
+@guest waitnew 10 \[cosmetics\] now matches her snapshot.*: glasses A lens 5 frame 3, .*cap colour 9
+waitlog 20 \[outfit\] the partner's outfit: .*cap 9 glasses A lens 5 frame 3
+@guest screenshot 01-guest-own-look
+screenshot 01-host-sees-guest-look
+log ISSUE 29: THE HOST'S STORY SAVE, HER FOLLOW LOAD
+action story_follow 9
+waitlog 10 \[coop\] host: story changed \(episode -?[0-9]+, [0-9]+ completed, done crc 0x[0-9A-F]{8}, TEST: faked\)
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #[0-9]+, world #1
+@guest waitnew 60 \[cosmetics\] guest: snapshot \(before the load \(story_follow\)\): her look: glasses A lens 5 frame 3, .*cap colour 9
+@guest waitnew 60 \[coop\] guest: story follow: in the host's world #1 again
+# (the host's copy of her STJ1 outfit: the load gives the host's look, then her restore; this wait starts before her restore,
+# so her restore lines below are waitlog: the first world never logs them)
+waitnew 60 \[outfit\] the partner's outfit: .*cap 9 glasses A lens 5 frame 3
+log ISSUE 29: HER LOOK BACK AFTER THE LOAD
+@guest waitlog 40 \[cosmetics\] guest: world #[0-9]+: her look restored \(round 1\): .*cap colour 9.*written into her Sam's inventory \(her sandbox only\)
+@guest waitlog 15 \[cosmetics\] guest: world #[0-9]+: after the restore \(round [0-9]\): her look is back: glasses A lens 5 frame 3, .*cap colour 9.*\(ok\)
+@guest action guest_cosmetics 0
+@guest waitnew 10 \[cosmetics\] now matches her snapshot.*: glasses A lens 5 frame 3, .*cap colour 9.*worn: glasses A
+@guest wait 2000
+@guest screenshot 02-guest-look-after-follow
+screenshot 02-host-sees-guest-after-follow
+log ISSUE 29: HER TELEPORT TO THE HOST (her look stays)
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+@guest wait 6000
+@guest action guest_cosmetics 0
+@guest waitnew 10 \[cosmetics\] now matches her snapshot.*: glasses A lens 5 frame 3, .*cap colour 9.*worn: glasses A
+@guest screenshot 03-guest-look-after-teleport
+screenshot 03-host-sees-guest-after-teleport
+@guest nolog \[cosmetics\] byte check FAILED
+@guest nolog \[cosmetics\] .*NOT restored
+@guest nolog \[cosmetics\] .*not read
+@guest nolog \[cosmetics\] .*not written again
+nolog \[cosmetics\] guest:
+@both action log_status
+@guest quit
+wait 3000
+quit

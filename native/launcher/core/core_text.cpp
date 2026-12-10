@@ -3,6 +3,7 @@
 // Together's core_text.cpp; session.ini and the status view are new.
 #include "core_text.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -148,7 +149,7 @@ std::vector<CharacterChoice> OfferedCharacters() {
     std::vector<CharacterChoice> out;
     for (std::size_t i = 0; i < bodies::OfferedCount(); ++i) {
         const bodies::Body& b = bodies::OfferedAt(i);
-        out.push_back({b.key, b.label});
+        out.push_back({b.key, b.label, (b.flags & bodies::kRecommended) != 0});
     }
     return out;
 }
@@ -177,15 +178,27 @@ std::string CharacterPickOrDefault(const std::string& key, const std::string& fa
     return b && b->offered ? std::string(b->key) : fallback;
 }
 
-std::string PickCharacter(const std::string& key, bool allow_others, const std::string& fallback) {
-    const std::string pick = CharacterPickOrDefault(key, fallback);
-    return allow_others || IsBasicCharacter(pick) ? pick : fallback;
+bool IsRecommendedCharacter(const std::string& key) {
+    const bodies::Body* b = bodies::FindByKey(key.c_str());
+    return b && b->offered && (b->flags & bodies::kRecommended) && key == b->key;
 }
 
-std::vector<CharacterChoice> CharacterChoices(bool allow_others) {
-    std::vector<CharacterChoice> out;
-    for (const CharacterChoice& c : OfferedCharacters())
-        if (allow_others || IsBasicCharacter(c.key)) out.push_back(c);
+std::string PickCharacter(const std::string& key, const std::string& fallback) { return CharacterPickOrDefault(key, fallback); }
+
+std::vector<CharacterChoice> CharacterChoices() {
+    // Recommended: Sam, Fragile (porter suit), the porter, in this order (the user's decision 2026-12-08)
+    static const char* const kTop[] = {kHostCharacter, kGuestCharacter, "porter"};
+    std::vector<CharacterChoice> all = OfferedCharacters(), out, rest;
+    for (const char* k : kTop)
+        for (const CharacterChoice& c : all)
+            if (c.key == k && c.recommended) out.push_back(c);
+    for (const CharacterChoice& c : all) {
+        bool top = false;
+        for (const CharacterChoice& t : out) top |= t.key == c.key;
+        if (!top) rest.push_back(CharacterChoice{c.key, c.label, false});
+    }
+    std::stable_sort(rest.begin(), rest.end(), [](const CharacterChoice& a, const CharacterChoice& b) { return a.label < b.label; });
+    out.insert(out.end(), rest.begin(), rest.end());
     return out;
 }
 
@@ -403,6 +416,8 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
     if (!s.partner_collision) t += "partner_collision=0\n";
     if (!s.partner_vehicle_damage) t += "partner_vehicle_damage=0\n";
     if (!s.shots_sync) t += "shots_sync=0\n";
+    // Friendly fire: the host's rule only (the guest's game follows it over the link and ignores a key of its own).
+    if (host && s.friendly_fire) t += "friendly_fire=1\n";
     text = std::move(t);
     return true;
 }
@@ -465,6 +480,7 @@ bool ParseSessionIniText(const std::string& text, SessionIni& out, std::string& 
         else if (k == "partner_collision") out.partner_collision = IniBool(v);
         else if (k == "partner_vehicle_damage") out.partner_vehicle_damage = IniBool(v);
         else if (k == "shots_sync") out.shots_sync = IniBool(v);
+        else if (k == "friendly_fire") ok = (v == "0" || v == "1") && (out.friendly_fire = v == "1", true);
         if (!ok) {
             error = "session.ini: " + k + " is malformed";
             return false;

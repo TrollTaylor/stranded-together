@@ -110,9 +110,6 @@ const char* MirrorWorldGate() noexcept;
 // Demo row `row`'s root network here (read only): -1 the registry unreadable, 0 absent or idle, 1 an AutoStart network in its
 // wait loop (this game plays no cutscene), 2 it runs.
 int RowNetState(int row) noexcept;
-// GitHub issue #2 extra D1 (room_together.cpp; game thread, read only): demo row `row`'s AlreadyPlaying fact here: 1 / 0, -1 none
-// or unknown (its network not loaded and the fact not on the mirror's allow-list).
-int RowAlreadyPlaying(int row) noexcept;
 // The Global fact context's GUID (0x1448887B0, relocated): every play fact lives in that store; a set of the same fact with
 // another context (the mission scene's, the goals') writes another store and is not what a demo network waits for.
 std::uintptr_t GlobalFactCtx() noexcept;

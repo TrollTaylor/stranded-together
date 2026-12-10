@@ -25,8 +25,10 @@
 #include "link.hpp"
 #include "net_stats_rules.hpp"
 #include "log.hpp"
+#include "move_fade.hpp"
 #include "order_relay.hpp"
 #include "cargo_strip.hpp"
+#include "guest_cosmetics.hpp"
 #include "guest_kit.hpp"
 #include "order_rules.hpp"
 #include "overlay/overlay.hpp"
@@ -395,6 +397,8 @@ struct StoryGuest {
     const char* tp_what = "story follow";   // round 38 (G32): what the teleport follows (the log)
     bool tp_repat = false;        // round 38 (G34): the teleport after the host's Retry waits for his world (RepatriationTpStep)
     bool tp_repat_told = false;   // ... its wait logged
+    double tp_held_since = 0;     // review fix (#27): the move guard refused this teleport first then (0: not held)
+    bool tp_hold_told = false;    // ... its hold logged and told in her info log
     std::uint32_t repat_counter = 0;  // ... the Retry's load #
     char last[160] = {};          // the last verify, for the status
 };
@@ -2039,6 +2043,14 @@ void StoryFollowLoaded(double now, const stx::Offer& offer) {
     s.tp_at = now + 2000;
     s.tp_until = now + 17000;
     s.tp_repat = false;
+    s.tp_held_since = 0, s.tp_hold_told = false;
+}
+
+// GitHub issue #27: her Sam's position now (false: not known), for the story follow teleport's near skip.
+bool LocalSamPos(double (&out)[3]) {
+    game::Entity* e = nullptr;
+    if (!game::TryGetLocalPlayer(&e) || !e) return false;
+    return mem::Read(reinterpret_cast<std::uintptr_t>(e) + 0xC8, out, sizeof(out));  // Entity +0xC8: its position (doubles)
 }
 
 void StoryGuestTick(double now, bool in_world) {
@@ -2064,7 +2076,13 @@ void StoryGuestTick(double now, bool in_world) {
             s.tp_repat = false;
             if (step == rules::RepatTp::give_up) {
                 Log("[coop] guest: %s: no position of the host within %.0f s: no teleport", s.tp_what, rules::kRepatTpMaxMs / 1000.0);
+            } else if (const char* gw = scene::MoveGuard()) {
+                // review fix (#27): the move guard and the fade apply to the Retry's teleport too; it is a move she expects, so it
+                // waits for the guard (the branch below holds it) instead of being dropped
+                s.tp_at = now, s.tp_until = now + 15000, s.tp_held_since = now, s.tp_hold_told = false;
+                Log("[coop] guest: %s: the teleport to the host waits: %s", s.tp_what, gw);
             } else {
+                movefade::Cover(s.tp_what);  // the game's own screen fade over the move (move_fade=1)
                 const std::uint32_t serial = debug::Queue(debug::Action::teleport_to_partner);
                 Log("[coop] guest: %s: teleport to the host%s at (%.1f, %.1f, %.1f) (debug action #%u: Teleport to partner)", s.tp_what,
                     step == rules::RepatTp::late ? " (his retry load did not end within 60 s here: his last known position)" : ", back in the world,",
@@ -2078,8 +2096,38 @@ void StoryGuestTick(double now, bool in_world) {
         double p[3] = {};
         if (sync::DebugPartnerPosition(p)) {
             s.tp_at = 0;
-            const std::uint32_t serial = debug::Queue(debug::Action::teleport_to_partner);
-            Log("[coop] guest: %s: teleport to the host (debug action #%u: Teleport to partner)", s.tp_what, serial);
+            // GitHub issue #27: no story follow teleport when the load put her near him already (story_follow_near_m), nor any while a private room
+            // is on either side (move_room_guard: a load into his room save): the move is dropped, never made later
+            double me[3] = {};
+            const double d = LocalSamPos(me) ? std::sqrt((me[0] - p[0]) * (me[0] - p[0]) + (me[1] - p[1]) * (me[1] - p[1]) + (me[2] - p[2]) * (me[2] - p[2])) : -1.0;
+            if (std::strcmp(s.tp_what, "story follow") == 0 && st::scenerules::StoryTpNear(d, g_cfg.story_follow_near_m)) {
+                Log("[coop] guest: %s: no teleport to the host: she is %.1f m from him already (story_follow_near_m=%.0f)", s.tp_what, d, g_cfg.story_follow_near_m);
+            } else if (const char* gw = scene::MoveGuard()) {
+                // review fix (#27, decision (b)): her own death's / the host's Retry's / New Game's teleport waits for the guard
+                // (at most 5 min); the story follow's is dropped as before
+                const bool expected = std::strcmp(s.tp_what, "story follow") != 0;
+                if (!s.tp_held_since) s.tp_held_since = now;
+                const auto g = st::scenerules::GuardedTpStep(true, expected, now - s.tp_held_since);
+                if (g == st::scenerules::GuardedTp::hold) {
+                    s.tp_at = now + 1000, s.tp_until = now + 16000;
+                    if (!s.tp_hold_told) {
+                        s.tp_hold_told = true;
+                        Log("[coop] guest: %s: the teleport to the host waits: %s (%.0f m from him; at most %.0f s)", s.tp_what, gw, d,
+                            st::scenerules::kGuardHoldMaxMs / 1000.0);
+                        nativeui::Post("You join the host when he leaves his private room.");
+                    }
+                } else {
+                    Log("[coop] guest: %s: no teleport to the host: %s (%.0f m from him%s)", s.tp_what, gw, d,
+                        expected ? "; it waited 5 min" : "");
+                    s.tp_held_since = 0, s.tp_hold_told = false;
+                }
+            } else {
+                movefade::Cover(s.tp_what);  // the game's own screen fade over the move (move_fade=1)
+                const std::uint32_t serial = debug::Queue(debug::Action::teleport_to_partner);
+                Log("[coop] guest: %s: teleport to the host (debug action #%u: Teleport to partner) from %.0f m%s", s.tp_what, serial, d,
+                    s.tp_held_since ? " (it waited for the move guard)" : "");
+                s.tp_held_since = 0, s.tp_hold_told = false;
+            }
         } else if (now > s.tp_until) {
             s.tp_at = 0;
             Log("[coop] guest: %s: no position of the host within 15 s: no teleport", s.tp_what);
@@ -2184,7 +2232,7 @@ bool NgtAdopt(double now, bool playable) {
     PostLoadResult(stx::ResultCode::ok);
     ngt::GuestJoined(true, job.offer.load_counter);
     g_sg.tp_what = "New Game together";
-    g_sg.tp_at = now + 2000;
+    g_sg.tp_at = now + 2000; g_sg.tp_held_since = 0, g_sg.tp_hold_told = false;
     g_sg.tp_until = now + 17000;
     g_sg.tp_repat = false;
     Log("[coop] guest: the host's first save #%u adopted without a load (the same New Game world; manualsave%d kept for a Retry)",
@@ -2322,6 +2370,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             } else {
                 // Round 42 (M8 G62): her kit snapshotted while her world is still hers (guest_kit.hpp)
                 guestkit::BeforeLoad(stx::ReasonName(t.job.offer.reason));
+                guestcos::BeforeLoad(stx::ReasonName(t.job.offer.reason));  // GitHub issue #29: her look too
                 ok = CallPauseLoad(t.job.slot);
                 Log("[coop] guest: in-world load of manualsave%d (0x142636990) %s", t.job.slot, ok ? "requested" : "FAULTED");
             }
@@ -2370,7 +2419,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
                     ngt::GuestJoined(false, t.job.offer.load_counter);
                     if (!redirect) {
                         g_sg.tp_what = "New Game together";
-                        g_sg.tp_at = now + 2000;
+                        g_sg.tp_at = now + 2000; g_sg.tp_held_since = 0, g_sg.tp_hold_told = false;
                         g_sg.tp_until = now + 17000;
                         g_sg.tp_repat = false;
                     }
@@ -2378,14 +2427,14 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
                 if (redirect) {
                     // The teleport to the host (StoryGuestTick: once his position is known, within 15 s).
                     g_sg.tp_what = "Game Over";
-                    g_sg.tp_at = now + 2000;
+                    g_sg.tp_at = now + 2000; g_sg.tp_held_since = 0, g_sg.tp_hold_told = false;
                     g_sg.tp_until = now + 17000;
                     g_sg.tp_repat = false;
                 } else if (t.job.offer.reason == stx::Reason::retry) {
                     // Round 38 (G34): the host's Retry (his newest autosave stands in for his checkpoint): the teleport to his
                     // post-retry position once his STATE says he is in the world again (StoryGuestTick, RepatriationTpStep).
                     g_sg.tp_what = "repatriation (the host's Retry)";
-                    g_sg.tp_at = now + rules::kRepatTpDelayMs;
+                    g_sg.tp_at = now + rules::kRepatTpDelayMs; g_sg.tp_held_since = 0, g_sg.tp_hold_told = false;
                     g_sg.tp_until = now + rules::kRepatTpMaxMs;
                     g_sg.tp_repat = true;
                     g_sg.tp_repat_told = false;

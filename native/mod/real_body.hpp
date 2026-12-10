@@ -164,6 +164,11 @@ void ConfigureSelfHeadgear(bool on) noexcept;
 // Self view feet (section 21; session.ini self_feet_hide, default on): her foot joints take a near-zero scale on the
 // self body while the game draws Sam's equipped boots (the gear tick says so with SetSamBootsShown).
 void ConfigureSelfFeet(bool on) noexcept;
+// Issue #28 (docs/real-partner-body.md section 49; session.ini exo_track, `self_view 25 <mask>`): 1 the gear placement history kept
+// over a republish of moved offsets, 2 the exo carrier's root joint in its own pose and the carrier placed on the body's world,
+// 4 the carrier's last pose written again by an update without a fresh one, 8 the self carrier placed in its own update on the
+// self body's world for the frame (the follow-4 prediction).
+void ConfigureExoTrack(int mask) noexcept;
 void SetSamBootsShown(bool shown) noexcept;
 // The partner body's feet (boots_sync): scaled to pct percent while `on` (the boots prop on it is live, shown and posed).
 void SetPartnerFeetHidden(bool on, int pct) noexcept;

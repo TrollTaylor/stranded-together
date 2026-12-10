@@ -81,13 +81,15 @@ enum ScnType : std::uint8_t { kScnHello = 0, kScnCut = 1, kScnPause = 2, kScnRes
                       // GitHub issue #2 r5 (critic C1: one fixed size per type): CAPS3 and RESYNC (stage 3), FACTS and FACTREQ (stage 4)
                       kScnCaps3 = 17, kScnFacts = 18, kScnFactReq = 19, kScnResync = 20,
                       // GitHub issue #2 extra D3: MOVIE, the host's private-room flashback (movie_follow_rules.hpp)
-                      kScnMovie = 21 };
+                      kScnMovie = 21,
+                      // Friendly fire: FHIT, the partner's strike on our Sam (ff_rules.hpp; only to a partner whose CAPS3 say kCap3FriendlyFireRule)
+                      kScnFhit = 22 };
 inline constexpr std::size_t kScnHelloSize = 12, kScnCutSize = 46, kScnPauseSize = 16, kScnResumeSize = 16, kScnSkipSize = 28,
                              kScnAreaSize = 30, kScnStoryTagSize = 20, kScnCutPlanSize = 60, kScnDownSize = 20,
                              kScnNodeSize = 28, kScnFastSize = 44, kScnCapsSize = 16, kScnLikeSize = 20, kScnLookSize = 54,
                              kScnSetsSize = 16, kScnCutAskSize = 60, kScnCutAnsSize = 16,
                              kScnCaps3Size = 16, kScnFactsSize = 60, kScnFactReqSize = 12, kScnResyncSize = 16,
-                             kScnMovieSize = 52;
+                             kScnMovieSize = 52, kScnFhitSize = 32;
 // What a game takes part in: kCapCut (the presence, the banner and the hold); Stage C: kCapPause (it sends and answers
 // PAUSE / RESUME: cutscene_pause_sync=1 in a host_save=1 session), kCapSkip (SKIP: a host_save=1 session); Stage E: kCapArea
 // (section_follow=1: the host sends AREA, the guest shows its banner and, host_save=1, holds by it); round 33 S3: kCapCutPlan
@@ -401,6 +403,7 @@ inline std::size_t ScnSizeOf(std::uint8_t type) {
         case kScnFactReq: return kScnFactReqSize;
         case kScnResync: return kScnResyncSize;
         case kScnMovie: return kScnMovieSize;
+        case kScnFhit: return kScnFhitSize;
     }
     return 0;
 }
@@ -456,8 +459,22 @@ inline bool DecodeCaps(const std::uint8_t* d, std::size_t size, std::uint32_t& c
 // bad (DecodeScnHeader: an unknown type), nothing else.
 // GitHub issue #2 extra D3: kCap3MovieFollow (cut_movie_follow=1 in a host_save=1 session with the cut follow on): the host sends
 // MOVIE (type 21, movie_follow_rules.hpp), the guest takes it; MOVIE goes only to a guest that says this.
-enum ScnCap3 : std::uint32_t { kCap3FactMirror = 1, kCap3Resync = 2, kCap3Force = 4, kCap3MovieFollow = 8 };
-inline constexpr std::uint32_t kCap3Known = kCap3FactMirror | kCap3Resync | kCap3Force | kCap3MovieFollow;
+// Friendly fire (docs/coop-session.md "Friendly fire"; ff_rules.hpp): kCap3FriendlyFireRule = this game knows the rule (both
+// games set it); kCap3FriendlyFireOn = the host's friendly_fire=1 (set only by the host). The guest's game follows the host's
+// bits (ffrules::Effective); FHIT (type 22) goes only to a partner whose CAPS3 say kCap3FriendlyFireRule.
+// Carrier ride (docs/coop-session.md "Floating carriers"; carrier_rules.hpp): kCap3CarrierRide = carrier_ride=1 with the carriers
+// shared here; CAR1 SEAT (kind 7) goes only to a partner whose CAPS3 say it, and the ranked holds apply only when both games say it.
+enum ScnCap3 : std::uint32_t {
+    kCap3FactMirror = 1,
+    kCap3Resync = 2,
+    kCap3Force = 4,
+    kCap3MovieFollow = 8,
+    kCap3FriendlyFireRule = 0x10,
+    kCap3FriendlyFireOn = 0x20,
+    kCap3CarrierRide = 0x40,  // carrier ride (carrier_share.cpp, carrier_ride=1): this game ranks the holds and takes CAR1 SEAT (kind 7)
+};
+inline constexpr std::uint32_t kCap3Known =
+    kCap3FactMirror | kCap3Resync | kCap3Force | kCap3MovieFollow | kCap3FriendlyFireRule | kCap3FriendlyFireOn | kCap3CarrierRide;
 inline std::size_t EncodeCaps3(std::uint16_t seq, std::uint32_t caps3, std::uint8_t* out, std::size_t cap) {
     if (!out || cap < kScnCaps3Size) return 0;
     std::size_t at = detail::Head(out, kScnCaps3, seq);
@@ -2823,6 +2840,13 @@ struct CutGoIn {
     bool force = false;
     bool forced = false;
     bool settled = false;
+    // GitHub issue #27: the plan's row is shorter than cut_short_s (CutShort), or MoveGuardWhy refuses a move now (nullptr none):
+    // its teleport is never made. Held instead (nothing moves; a near copy that needs no teleport is still started).
+    bool short_cut = false;
+    const char* guard = nullptr;
+    // Review fix (#27): cut_follow_max_m (0: no limit, the default: a long story cutscene follows the host anywhere, the user's
+    // cutscenes-1:1 decision). > 0: a teleport longer than that is never made (held: she plays it only when near).
+    double max_m = 0;
 };
 struct CutGoOut {
     CutGo go = CutGo::wait;
@@ -2832,7 +2856,19 @@ struct CutGoOut {
 inline constexpr const char* kWhySceneInactive = "its Scene's condition is false here";
 // GitHub issue #2 r5 stage 5: the force step's reason (cut_follow.cpp logs it; scenarios match it)
 inline constexpr const char* kWhyForce = "its Scene's condition is false here: the override forces it active";
+inline CutGoOut CutFollowNextMove(const CutGoIn& in);
+// GitHub issue #27: the teleport CutFollowNextMove asks for is vetoed for a short cutscene and while the move guard refuses.
+inline constexpr const char* kWhyShortNoTeleport = "a short cutscene (under cut_short_s): no teleport, she plays it only when near";
+inline constexpr const char* kWhyFarNoTeleport = "farther than cut_follow_max_m: no teleport, she plays it only when near";
 inline CutGoOut CutFollowNext(const CutGoIn& in) {
+    const CutGoOut o = CutFollowNextMove(in);
+    if (o.go != CutGo::teleport) return o;
+    if (in.short_cut) return {CutGo::hold, kWhyShortNoTeleport};
+    if (in.guard) return {CutGo::hold, in.guard};
+    if (in.max_m > 0 && in.dist_m > in.max_m) return {CutGo::hold, kWhyFarNoTeleport};
+    return o;
+}
+inline CutGoOut CutFollowNextMove(const CutGoIn& in) {
     switch (in.here) {
         case CutNetHere::present: return {CutGo::start, "the network is here"};
         case CutNetHere::never: return {CutGo::hold, "the network is here but cannot be started"};
@@ -3418,7 +3454,10 @@ inline CutAnsMsg CutAskVerdict(const CutAskIn& in, std::uint32_t ask_no) {
 // written but Sam's position). If no cutscene of its own begins within cut_pull_fire_s, Sam goes back where he was. The two
 // copies are then linked by the cut follow (the host's CUTPLAN; the guest's held play fact set made into it at once).
 inline constexpr double kCutPullTryMs = 1000;        // a transient refusal is tried again at 1 Hz ...
-inline constexpr double kCutPullRetryMs = 10000;     // ... for the partner's lead-in at most (from its begin), then given up
+// ... until this long after the partner's begin, then given up. GitHub issue #27: 4 s (was 10 s): a pull that waited for a menu,
+// a load or a save to end no longer lands seconds later (the kind 1 root wait, cut_pull_root_ms 3 s, and the plan wait,
+// kCutPlanLateMs + 1 s, fit in it).
+inline constexpr double kCutPullRetryMs = 4000;
 inline constexpr double kCutPullNearM = 2.0;         // this close to the place already: its own trigger fires by itself
 inline constexpr double kCutPullPoseMs = 1500;       // the partner's pose used must be this close to its cut's begin
 inline constexpr double kCutPullHeadingMs = 1000;    // its heading: its move over the last second before the begin
@@ -3509,6 +3548,11 @@ struct CutPullIn {
     // and the key leaves it so: her CUTASK names only a row her relay armed (the hand-kept beats 40-49 since v1.0.3, pulled by
     // CUTASK with the key 0 too; rows 189-194 with cut_arm_beats), so it is unchanged.
     bool beats = false;
+    // GitHub issue #27: `short_cut` the cutscene is shorter than cut_short_s (CutShort: its root's or the CUTASK row's length;
+    // an in-game lead-in, kind 2, has none and is never short): nobody is moved for it. `guard` MoveGuardWhy's refusal (a
+    // private room on either side, or one left under 10 s ago; nullptr: none): no pull, given up at once (never made later).
+    bool short_cut = false;
+    const char* guard = nullptr;
 };
 // The pull's Scene / mission refusal (nullptr: none).
 inline const char* PullSceneWhy(const CutPullIn& in) {
@@ -3615,6 +3659,8 @@ inline CutPullVerdict CutPullGate(const CutPullIn& in) {
     } else if (in.released) {
         return {PullStep::no, "the partner plays it alone now (its hold ended)"};
     }
+    if (in.short_cut) return {PullStep::no, "a short cutscene (under cut_short_s): nobody is moved for it"};
+    if (in.guard) return {PullStep::no, in.guard};
     if (in.partner_down) return {PullStep::no, "the partner is down (death, Game Over, the Seam, Knot Space or a faint)"};
     if (in.partner_boss) return {PullStep::no, "the partner is in a boss battle"};
     if (in.partner_room) return {PullStep::no, "the partner is in its private room"};
@@ -3636,6 +3682,57 @@ inline CutPullVerdict CutPullGate(const CutPullIn& in) {
     if (!wait) return {PullStep::go, "go"};
     if (in.age_ms > in.give_up_ms) return {PullStep::no, wait};
     return {PullStep::wait, wait};
+}
+
+// ---------------------------------------------------------------- GitHub issue #27: fewer teleports
+// (docs/coop-session.md "Fewer teleports (issue #27)")
+// A cutscene shorter than cut_short_s (`short_s`, 0 off) moves nobody: `len_s` its length (storycat::RootSeconds /
+// DemoRowSeconds; < 0 not known: long, as an in-game lead-in that runs into a story demo).
+inline bool CutShort(double len_s, int short_s) { return short_s > 0 && len_s >= 0 && len_s < static_cast<double>(short_s); }
+inline constexpr int kCutShortMaxS = 120;
+// The move guard (move_room_guard=1): no automatic move of this game's Sam (the pull, the plan's teleport, the fast travel
+// follow, the teleports to the partner after a load or a faint, the section arrival's placement) while either game is in a
+// private room, for kMoveRoomAfterMs after either left one, or while either plays a private-room passage (the lift, the room's
+// own cutscenes) and kMoveRoomAfterMs after it. The issue: a guest out of her safe house got a pending move of minutes before.
+inline constexpr double kMoveRoomAfterMs = 10000;
+struct MoveGuardIn {
+    bool on = false;                  // move_room_guard
+    bool local_room = false;          // this game's game state has PrivateRoom / DirectIntoPrivateRoom / StayPrivateRoom
+    double local_left_ago_ms = -1;    // since this game left its room (-1: not this session)
+    bool partner_room = false;        // the partner's room visit runs (its kPoseRoom poses) or its CUT says kFlagInRoom
+    double partner_left_ago_ms = -1;  // since the partner's newest visit ended (-1: none)
+    bool passage = false;             // either game plays a private-room passage now (storycat::RootRoomPassage)
+    double passage_ago_ms = -1;       // since the newest one ended (-1: none)
+};
+inline const char* MoveGuardWhy(const MoveGuardIn& in) {
+    if (!in.on) return nullptr;
+    if (in.local_room) return "this game is in its private room (move_room_guard)";
+    if (in.partner_room) return "the partner is in its private room (move_room_guard)";
+    if (in.passage) return "a private room's lift or room cutscene plays (move_room_guard)";
+    auto recent = [](double ago) { return ago >= 0 && ago < kMoveRoomAfterMs; };
+    if (recent(in.local_left_ago_ms)) return "this game left its private room under 10 s ago (move_room_guard)";
+    if (recent(in.partner_left_ago_ms)) return "the partner left its private room under 10 s ago (move_room_guard)";
+    if (recent(in.passage_ago_ms)) return "a private room's lift or room cutscene ended under 10 s ago (move_room_guard)";
+    return nullptr;
+}
+// The guest's pending fast travel follow of the host's is dropped (never made later) when her own room state changed since his
+// FAST (she entered or left her private room: her own trip, or a safe house) or she is in her room now; move_room_guard only.
+inline bool FastFollowRoomDrop(bool on, bool local_room_now, unsigned room_edges_at_follow, unsigned room_edges_now) {
+    return on && (local_room_now || room_edges_now != room_edges_at_follow);
+}
+// The story follow's teleport to the host after its load (and the New Game / Game Over ones): skipped when she is already within
+// story_follow_near_m (`near_m`, 0: always) of him. dist_m < 0: not known (the teleport goes as before).
+inline bool StoryTpNear(double dist_m, double near_m) { return near_m > 0 && dist_m >= 0 && dist_m <= near_m; }
+// Review fix (#27 with decision (b)): a teleport she expects (her own Game Over reload, the host's Retry, New Game together) is
+// never dropped by the move guard: it waits while the guard refuses (he rests in his private room, or left it under 10 s ago)
+// and goes once the guard clears, up to kGuardHoldMaxMs after it was first refused; only then dropped. Any other guarded move
+// (the story follow's teleport) is dropped at once, as before.
+enum class GuardedTp : std::uint8_t { go, hold, drop };
+inline constexpr double kGuardHoldMaxMs = 300000;
+inline GuardedTp GuardedTpStep(bool refused, bool expected, double held_ms) {
+    if (!refused) return GuardedTp::go;
+    if (!expected) return GuardedTp::drop;
+    return held_ms >= 0 && held_ms < kGuardHoldMaxMs ? GuardedTp::hold : GuardedTp::drop;
 }
 
 // Where the pull puts Sam: the partner's pose at its cut's begin, lead_m on along its heading (its move over the second before;

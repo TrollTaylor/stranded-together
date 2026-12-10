@@ -6,6 +6,10 @@ the collectors DB was spawned, logged, photographed and removed. The animation c
 surveyed too. This page answers "which characters exist, and can they walk?" for the launcher's character
 selection.
 
+This page is about the **hologram** partner (`partner_body=holo`). The real character bodies the launcher offers
+(80 of them since 2026-12-08: every human body on the 77-joint layout in every outfit) are listed, with the six that
+are not offered, in docs/real-partner-body.md section 48.
+
 ## Short answer
 
 | Wanted | Usable item | HashId | Notes |

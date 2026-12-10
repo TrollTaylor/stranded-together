@@ -448,12 +448,9 @@ bool MockModel::clear_session(std::string& error_out) {
     return true;
 }
 
-// Like the real model: each pick (host and guest alike) is Sam or Fragile (porter suit), or any offered
-// character with the Debug option "Allow other characters"; without it another key is not taken.
+// Like the real model: each pick (host and guest alike) is any offered character; an unknown key is not taken.
 namespace {
-bool Selectable(const std::string& key, bool allow_others) {
-    return allow_others || core::IsBasicCharacter(core::CharacterPickOrDefault(key, std::string()));
-}
+bool Selectable(const std::string& key, bool) { return !core::CharacterPickOrDefault(key, std::string()).empty(); }
 }  // namespace
 void MockModel::set_my_character(const std::string& key) {
     if (Selectable(key, debug_.allow_other_characters)) my_character_ = core::CharacterPickOrDefault(key, core::kGuestCharacter);
@@ -468,18 +465,18 @@ void MockModel::set_local_test_guest_character(const std::string& key) {
     if (Selectable(key, debug_.allow_other_characters)) guest_character_ = core::CharacterPickOrDefault(key, core::kGuestCharacter);
 }
 std::string MockModel::my_character() const {
-    return core::PickCharacter(my_character_, debug_.allow_other_characters, core::kGuestCharacter);
+    return core::PickCharacter(my_character_, core::kGuestCharacter);
 }
 std::string MockModel::host_character() const {
-    return core::PickCharacter(host_character_, debug_.allow_other_characters, core::kHostCharacter);
+    return core::PickCharacter(host_character_, core::kHostCharacter);
 }
 
 LocalTestView MockModel::local_test() const {
     LocalTestView v;
     v.host_pad = host_pad_;
     v.fps = fps_;
-    v.host_character = core::PickCharacter(local_host_character_, debug_.allow_other_characters, core::kHostCharacter);
-    v.guest_character = core::PickCharacter(guest_character_, debug_.allow_other_characters, core::kGuestCharacter);
+    v.host_character = core::PickCharacter(local_host_character_, core::kHostCharacter);
+    v.guest_character = core::PickCharacter(guest_character_, core::kGuestCharacter);
     if (local_start_ < 0.0) return v;
     const double t = now() - local_start_;
     v.running = true;

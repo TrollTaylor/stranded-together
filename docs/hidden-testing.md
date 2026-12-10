@@ -430,8 +430,12 @@ ini <key>=<value>            an extra session.ini line, for every game of the ru
                              and its review; cut_relay
                              is a launcherini test switch too, for its run), story_guest_order_mirror (issue #2
                              extra D2; story_follow_quicksave is a launcherini test switch too, for its run),
-                             cut_room_together, cut_room_return (issue #2 extra D1; both default 0),
-                             cut_movie_follow (issue #2 extra D3; default 0 since the D1-D4 review),
+                             cut_short_s, move_room_guard, story_follow_near_m, move_fade (GitHub issue
+                             #27; the D1 keys cut_room_together, cut_room_return, cut_room_exit were removed
+                             with it and are refused now),
+                             cut_movie_follow (issue #2 extra D3; default 1 again since run 20261208-191626),
+                             friendly_fire, ff_melee (friendly fire; the host's launcher key and the
+                             FHIT relay; both are launcherini test switches too: `@host ini friendly_fire=1`),
                              guest_save_refuse (round 33 S1: 0 lets a host-save guest's game save into
                              its scratch copy again; the save guard's guest scenarios set @guest ini
                              guest_save_refuse=0), the boss probe key boss_probe (round 34 P0a: needs
@@ -528,6 +532,15 @@ supervisor then takes `screenshot zz-final` and sends `quit`.
   1-16 in mirror mode (idle and two walk frames each); each body's `waitlog` names only that body,
   because the regex searches the whole log, and is optional, so a body that never loads does not end
   the tour.
+* `real-body-tour-new.txt` (2026-12-08, every character; docs/real-partner-body.md section 48; role host, `launcherini
+  local-test`, `@host ini my_character=porter`, `@host ini head_cover=1`, `-SeedSaves complete-100 -GuestSeed profile-only`):
+  ids 17-86 worn in turn as the HOST's self view (`self_view 1 <id> 4`, one `?waitlog` and one frame each, about 3.4 s a
+  body) with Sam's cap and glasses worn and his camera turned to his front, then the head cover on the porter: `C1` covered,
+  `C2` after `gear 41 0` (cap and glasses back on both screens), `C3` after `gear 41 1`; the guest's `self_view 15 1`
+  meter says whether her screen got any head prop of his. A body is offered (body_table.cpp) only after its
+  `[self] showing '<key>'` line and a frame of it drawn in Sam's pose (Sam slides off the platform mid-tour, so later
+  frames show him resting or climbing). Passed: run `20261209-092405`. The story pack is no good for this tour: its
+  Continue puts Sam in the Seam (run `20261209-091150`, which still proved ids 17-51 load, validate and latch).
 * `self-view.txt` (role solo, `my_character=fragile`, `self_character=1`): the self view
   (docs/real-partner-body.md section 8): standing, looking at the camera, walking and running towards
   and away from the camera as Fragile; a game hide reason simulated (`self_view 2 26 1`: the body goes,
@@ -2047,6 +2060,15 @@ gate passed).
   since round 35): `20261206-010917` FAIL on that stale regex, **`20261206-011034` PASS** (109 steps, 101 s). Review fix (not
   rerun: the line is logged by the action itself, checked in `011034`'s host log): `tgt melee face 64` is a `waitnew` right after
   `enemy_tgt 8` (the old `waitlog` matched the periodic line from 11.5 s, before any arm).
+- `two-games-enemy-melee-diag` (GitHub issue #30; `launcherini local-test`, `ini enemy_owner=0`; about 140 s; areas
+  `enemy-mirror`, `enemy-hits`, `enemy-melee`; [enemy-sync.md](enemy-sync.md) 40):
+  `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-melee-diag -SeedSaves complete-100 -GuestSeed profile-only -Id <id>`.
+  MULE Camp Southwest of Lake Knot City (the complete-100 seed: the camp is in area 200), the melee diagnostic (`enemy_sync
+  14`) on each game: H the host's own pad X punches at his own MULE (the vanilla reference), A her pad X punches at the mirror
+  she faces with the separation off (`enemy_sync 15 0`), B with it on (`enemy_sync 15 1`): B passes with her Sam never inside
+  0.5 m of a mirror's pelvis at her queries and at least one separation push; her real punches still sent as HITs and applied
+  on the host; no FAULT, no OTGC write. Runs: `20261209-170716` PASS (B: 69 pushes, p05 0.60 m), `20261209-171719` PASS (the
+  default on; B: 248 pushes, never inside; 3 HITs sent, 3 applied).
 - `two-games-enemy-pause` (round 45, M11 G94 + G95; `launcherini local-test`, the defaults; about 100 s; areas `enemy-pause`,
   `enemy-own`, `partner-body`; [enemy-sync.md](enemy-sync.md) 38):
   `pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-pause -SeedSaves complete-100 -GuestSeed profile-only -Id <id>`.
@@ -4070,6 +4092,33 @@ Sam by id (`dev_cargo 3 1`), drawn as 31 DeadBodyBag, disposed (D1-D3). The bomb
 * Not run: a pull by the game's own controls, riding a carrier, a trike tow, cargo on a carrier, a fresh deploy, an older peer, a
   real host world reload or a link reconnect with a new link session (the dev op stands in for both).
 
+## Carrier ride (`two-games-carrier-ride`, `carrier-ride-probe`; [coop-session.md](coop-session.md) "Carrier ride")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-carrier-ride -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, `ini carrier_ride=1`; `# covers: carriers`).
+* Steps: A. `[config] carrier_sync=1 carrier_ride=1` and `carrier ride on (` both; the partner's CAPS3. B. His dev deploy and pull
+  (`carriers 2 3000`, `carriers 3 1`); her mirror (`the host's frames: pulled by Sam`); she stands beside it (`carriers 7 0`) and
+  pulls her copy (`carriers 3 1`): `not claimed (the puller owns it)`, no CLAIM for 3 s. C. His `carriers 3 0`: her CLAIM, his
+  grant, her `granted: hers`, his mirror. D. His pull of his copy while hers: `the puller owns it, her frames move it`, no
+  take-over; both let go: her RELEASE, his `the host's again`. E. Her `carriers 8 1`, his `carriers 2 3000 1` (marked new):
+  `drawn with our spare carrier .. her sandbox only`, `a spare carrier of hers`, the spare's mirror. No FAULTED / FAILED / OTGC
+  WRITE.
+* Results: run 1 FAIL (her copy not yet realized at her pull: the dev tow held it; the line now takes either hold); run 2 FAIL (a
+  `waitnew` for a line written 47 ms after the step before began; now `waitlog`); run 3 FAIL (a `sed -i` edit left the file
+  unchanged); `20261209-104802-two-games-carrier-ride` PASS (90 s) and, on the final build (17/17 byte checks),
+  `20261209-110429-two-games-carrier-ride` PASS: as the steps; the spare 0x012009 (unrealized, 4162 m off) drew his 0x012011;
+  saves unchanged, 0 game-server writes.
+* Regression: `two-games-carrier-pull` with the key at 0: runs `20261209-105005` and `20261209-105209` FAIL on step D's races (his
+  epoch-0 frame reached her before her stale frame reached him, so no `BACK again`; her grant before a `waitnew` began); the
+  scenario now takes either order and `waitlog`s her epoch-3 grant: `20261209-105428-two-games-carrier-pull` PASS.
+* Probe (`carrier-ride-probe`, `# select: probe`): the game's own ride. Runs `20261209-101215` .. `103339` FAIL on its last check
+  (`our Sam rides`): X / Y taps and holds beside his own dev-placed carrier, her mirrored copy (asleep, then awake with
+  `carriers 10 1`) and the save's carrier never mounted; `cart targeting: candidates 0` beside each (her awake copy was a
+  candidate for 2 s while his pull moved it); the dev-placed carrier is not drawn (screenshots); the 100% save's carriers are
+  all stored (the nearest is in the start terminal's garage); its Sam carries none (the tools radial, both pages).
+* Not run: a ride (SEAT, the partner body on the seat and its error, the seat's drift, her stick against the mirror, the detach
+  after a ride, the slide after a let-go on a slope), a real deploy from the cargo menu, a towed carrier's rank.
+
 ## Round 44 M10 G82 + G85: garages and online vehicles (`two-games-garage`; [coop-session.md](coop-session.md) "Garages and online vehicles")
 
 * Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-garage -SeedSaves complete-100 -GuestSeed
@@ -4978,6 +5027,41 @@ Sam by id (`dev_cargo 3 1`), drawn as 31 DeadBodyBag, disposed (D1-D3). The bomb
   #1749549058 each processed once, one info-log line each; in the race the live read said "on his Sam" (one owner). Saves
   unchanged, 0 game-server writes, stats guard on in both.
 
+## GitHub issue #32: the net probe (`two-games-net-probe`; [world-sync.md](world-sync.md) "The connecting icon (#32)")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-net-probe -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, `ini net_probe=1` (a launcher ini test switch; the review fix
+  took `ini gate_host_vanilla=1` out: that key is back to default 0, never exercised by this run), `start story 14 control
+  200`: postgame Episode 15; `# covers: gate world-sync`).
+* Steps: both games `net probe ON (<role>)` and the gate on; the login state logged once read; `world_sync 13` on each game
+  (one at a time: `waitnew` counts from the previous step); the host walks 6 s, turns, walks 6 s, `?action
+  teleport_to_partner` (optional: refused in a cutscene) and both stand 20 s; `world_sync 13`: `mirroring leaks 0` on both and
+  the host's `net probe gate (host): icon off`. nolog: `still ON`, `mirroring flag leaked`, `net probe OFF`, `OTGC WRITE`.
+* `20261209-182507-two-games-net-probe` PASS (45 steps, 92 s): host login 1 -> 2 -> 5 -> 7 with the icon ON 0.4 s (cause: a login
+  attempt) and OFF at 7; guest 0 -> 2 -> 5 -> 6 -> 7, ON 0.4 s; then the host's login 7 -> 3 when she joined (one account for
+  both test games), no new attempt, the icon stays off; no still-on, mirroring leaks 0 on both; saves unchanged, 0 writes.
+  `20261209-182130` FAIL (the scenario: both `waitnew` after one `@both` action), `20261209-182316` FAIL (the prologue save:
+  the walk ran into a cutscene and the teleport was refused). Not covered: a real safe-house exit (the room exit is not
+  scriptable) and a vanilla structure call inside a mod scope (`gate_host_vanilla`: ctest only, so it stays default 0).
+  This run proves the probe, not a fix: #32 is instrumented (the probe names the cause in a user's log), not fixed.
+
+## GitHub issue #31: her copy follows his piece (`two-games-cargo-follow`; [coop-session.md](coop-session.md) "Her copy follows his piece")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-follow -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, `@guest ini cargo_follow=1` (a launcher ini test switch);
+  `# covers: world-cargo`). complete-100, not story-pack: the piece is a MaterialSmall (NameCode 0x0E3E8A4D = 238979661) lying in
+  complete-100's world at (-1259.25, 353.36, 353.27), so in both worlds.
+* Steps: the guest at `mknot-road` (about 75 m away), the host 2.6 m from the piece; `world_cargo 4`: its first place known, 1
+  piece of hers there. A. The host's `dev_cargo 10 238979661 1` (the nearest on the ground) + `dev_cargo 3`: her copy found
+  where his first lay and hidden there. B. He goes 4 m east of her and drops it (`dev_cargo 2`): her copy moved there, read
+  back within 1 m; B1-B4 screenshots. C. Her `dev_cargo 10 238979661 1` + `dev_cargo 3` (within 10 m) and `dev_cargo 4`: on her
+  Sam; the follow says hers. D. At the first place `world_cargo 4`: 0 pieces of that NameCode. No FAILED / NOT / `MORE than
+  1 m` lines, no prop of his piece by her, no "cannot be handed over" line in her info log.
+* `20261209-174850-two-games-cargo-follow` PASS (87 steps, 94 s): her slot #1505 hidden at (-1259.25, 353.36, 353.27), moved to
+  (-1212.82, 292.01, 360.91), read back 0.000 m (the entity too, 3.5 m from her Sam); hers on her Sam; 0 left at the first place;
+  saves unchanged, 0 writes, stats guard on. `20261209-174515` / `174658` FAIL at step A's ground adopt (the scenario: `+0x80`
+  of a ground piece is not 0; then a wrong decimal NameCode), nothing of the follow.
+
 ## Round 43 M9 G68: world cargo (`two-games-world-cargo`; [coop-session.md](coop-session.md) "World cargo")
 
 * Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-world-cargo -SeedSaves complete-100 -GuestSeed
@@ -5641,6 +5725,9 @@ Also: `tools\Test-Package.ps1` on a scratch package (`tools\package.ps1 -NoBuild
 
 ## GitHub issue #2 extra D1: the private room together (`room-together-wakeup`; [coop-session.md](coop-session.md) "Private room together (D1)")
 
+**Removed for GitHub issue #27**: the feature, its keys, `dev_room` and the `room-together-*` scenarios are gone (the runs
+below are the record; `20261208-093321` / `20261208-094509` stay in protected-runs.txt).
+
 * R1, solo, story pack point 13 (Episode 2, area 100, Orders 5 and 6 running; Sam in a distribution centre's terminal room,
   2 m from room point 104): `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios room-together-wakeup -SeedSaves
   story-pack -NoBuild -Id d1-room-wakeup`. `dev_room -1` (the status), then `dev_room 0` (the nearest room point).
@@ -5657,6 +5744,42 @@ Also: `tools\Test-Package.ps1` on a scratch package (`tools\package.ps1 -NoBuild
   and R2 (`two-games-room-together`) was not written or run.
 * Both runs: saves unchanged, no `[gate] OTGC WRITE` (an OTGC read only), no crash dump. The game stays in PrivateRoom
   until the run ends (in a product session the watch's stall asks the resync, the session's own load).
+* 2026-12-08 resume, all with `-Id issue-2-room`, `launcherini local-test`, saves unchanged, no `[gate] OTGC WRITE`:
+  * `room-together-route-t` (story-pack, Route T): `20261208-160524` FAIL (PrivateRoom, nothing drawn, STALL +30 s).
+  * `room-together-route-s` (story-pack): `20261208-161420` FAIL (Route S, the request alone), `20261208-162632` FAIL
+    (bit 0: the flow never started), `20261208-162241` FAIL (bits 3: Sam at the origin in a grey void). The scenario now
+    runs Route S2 (`dev_room 0 2 4`, the room Scene's facts first); not run yet:
+    `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios room-together-route-s -SeedSaves story-pack -GuestSeed
+    profile-only -Id issue-2-room`.
+  * `room-together-probe` (complete-100, `-GuestSeed profile-only`): the guest's own lift entry on South Knot City's pad
+    with the probe (`dev_room -3`), then the scripted exit (`dev_room -2`). R0 (the probe) worked every time; the exit
+    FAILED and crashed her game about 3 s after the post (a minidump each time; the scenario's `nolog [crash] minidump
+    written` guard): `20261208-162947` (exit v1), `20261208-182428`, `20261208-182930` (`@guest ini self_character=0`)
+    and `20261208-183911` (`@guest ini room_outfit=suit`) (exit v2). No run is protected: none passed.
+
+## GitHub issue #27: fewer teleports (`two-games-cutscene-pull-far`, `two-games-cutscene-short`, `two-games-move-fade`; [coop-session.md](coop-session.md) "Fewer teleports (issue #27)")
+
+All with `-Id issue-27-teleport`, story pack, `-GuestSeed profile-only`, `launcherini local-test`; saves unchanged, no
+`[gate] OTGC WRITE`, 0 game-server writes in each.
+
+* `two-games-cutscene-pull-far` (the default keys, `ini cut_rows=0`): the host walks in on row 16 cs02_s00850 (30 s) with
+  the guest at the spawn. `20261209-115622` PASS: `cut pull: not for the host's cut #1: the place is farther than
+  cut_pull_max_m (the place 942 m from here, the cutscene 30 s)`, no teleport of hers. Before it, the host's `move_fade 1`
+  test cover: 23/23 byte checks, the game's fade state 1 -> 2 (black, +0.03 s) -> 3 (fading in, +0.73 s) -> 0 (+1.76 s).
+* `two-games-cutscene-short` (`ini cut_short_s=60`, so the 30 s row counts as short): `20261209-115800` FAIL (scenario only:
+  the held line's distance is to the scene origin, 859 m), `20261209-115917` PASS: `cut follow: held: a short cutscene
+  (under cut_short_s): no teleport, she plays it only when near (cs02_s00850, 30 s; 859 m away)`, no pull, no teleport.
+* `two-games-move-fade` (two-games-story-follow with `ini move_fade=1`, `ini story_follow_near_m=0`): `20261209-120532`
+  PASS: `[move] fade: cover #1 (story follow): FadeOutScreen(Black, Immediately)`, the teleport, `FadeInScreen(Black,
+  Middle) 0.70 s after the move`; the guest's screenshot `02-guest-covered` is the game's own black (its HUD lines stay).
+* Regressions: `20261209-120032-two-games-story-follow` PASS (`story follow: no teleport to the host: she is 0.0 m from him
+  already`; the story scenarios now accept that line or the teleport), `20261209-120204-two-games-cutscene-follow-kind1`
+  PASS (the 859 m plan teleport of the 30 s row kept), `20261209-121038-two-games-cutscene-follow-kind1` PASS (the same
+  with `move_fade=1`: covered, faded in 0.72 s later, linked), `20261209-120318-two-games-flashback-follow` PASS (now also
+  the move guard's lines: refused in either room and 10 s after leaving, then allowed again, on both games).
+* The scenarios whose config line said `cut_pull_max_m=0` now accept any value; the far pulls
+  (`two-games-cutscene-pull-kind1`, `-pull-beat`, `-relay-kind1`, `-relay-script`, `-relay-script-alone`) set
+  `ini cut_pull_max_m=0` (not rerun for this issue).
 
 ## GitHub issue #2 extra D3: flashback movies together (`flashback-lab`, `two-games-flashback-follow`; [coop-session.md](coop-session.md) "Flashback movies together (D3)")
 
@@ -5684,6 +5807,25 @@ Also: `tools\Test-Package.ps1` on a scratch package (`tools\package.ps1 -NoBuild
 * `20261208-104318-two-games-flashback-follow` PASS (81 steps, 108 s): the same with the guest's new gate (her room
   playable: StayPrivateRoom bit 39, seen as 0x8000000008 in both earlier runs; no menu or terminal bit). `cut_movie_follow`
   defaults to 1 from this run (until the D1-D4 review below put it back to 0).
+
+### 2026-12-08: the set gate and the default back to 1 (devdash `issue-2-flashback`)
+
+A vanilla flashback plays only as Sam leaves the room, and the room's own exit tail lifts him out after it (scratchpad r8
+`flashback.md`); the crash of run 20261208-111900 (ds.exe+0x282D327) is a flashback set while Sam's SequenceComponent was
+bound to that exit tail. Built: the set gate (Sam bound, or the room's exit facts), the exit-path op
+`dev_flashback <row> <cliff> 1`, the after-movie log lines. Runs, one at a time:
+`pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios <name> -SeedSaves story-pack [-GuestSeed profile-only] -Id issue-2-flashback`.
+
+| Run (`build-testenv\runs\`) | Result and cause |
+|---|---|
+| `20261208-190514-flashback-lab` | FAIL: 29/29 byte checks, but the idle room's Sam has NO SequenceComponent (read as unreadable, so the gate was shut) and `sqn_common_change_clothes` is not registered in the idle room (the exit-path op cannot run there). Fixed: no component is free (event 2's own test starts with it); the exit op refuses without the network. |
+| `20261208-190750-flashback-lab` | FAIL on the scenario only: a `waitnew` missed a status line logged in the same tick as the one before it. |
+| **`20261208-190903-flashback-lab`** | **PASS** (46 steps, 77 s): Sam free in the idle room (gate open); `dev_flashback 6 0 1` refused (no change-clothes network); `dev_flashback 2 0` played 8.1 s; Sam bound during the movie and again from +1.3 s after it (+0x50 set, +0x78 0) until the lift; the second `dev_flashback` refused by the gate (`her Sam is bound to a sequence`); `term_exitprivateroom` 1 and the lift at +18.1 s. Saves unchanged. |
+| **`20261208-191626-two-games-flashback-follow`** | **PASS** (90 steps, 204 s), NO `ini cut_movie_follow` (the default 1 through the launcher ini): her follow 0.0 s in, the same movie bddd3a49, his skip relayed; both Sams bound from +1.3 s after the movie; his second `dev_flashback` refused by the gate; both left their rooms by their own lift 17.9 s after the movie; no crash dump; saves unchanged, 0 OTGC writes. `cut_movie_follow` defaults to 1 from this run. |
+| **`20261208-191919-two-games-story-follow`** | **PASS** (55 steps, 87 s): regression with the default 1; the scenario now uses `launcherini local-test` (the launcher's ini writes the `host_save=1` and `dev_tools=1` it set by hand). |
+
+Not proven: the host's REAL leaving flashback (his exit prompt; no hidden run can press it, and the change-clothes network the
+exit-path op needs is not registered in the idle room), so his side is proven on the play path only.
 
 ## GitHub issue #2 D1-D4 review fixes (final runs; [coop-session.md](coop-session.md) "Review fixes (D1-D4)")
 
@@ -5747,3 +5889,74 @@ changed only the arming of rows 189-194 (now `cut_arm_beats`, default 0), which 
   (state 0x800080000 ...)` and the guest's Sam body hidden at once in the same tick; guest: his Fragile body hidden at his first
   hidden pose, then the pull's forced rule (`... the self view is off (the mod started this game's copy of a cutscene: the pull
   ...)`). Screenshots `02` / `03` of both windows: Sams only. The host's self_voice let a cutscene talk through (`passed 1`).
+
+## Friendly fire (`two-games-ff-shots`, `two-games-ff-off`, `two-games-ff-melee`, probe `two-games-ff-probe`; [coop-session.md](coop-session.md) "Friendly fire")
+
+The host's launcher toggle: `@host ini friendly_fire=1` is the line the launcher's **Friendly fire** box writes (the launcher
+side is `launcher_core_tests` FriendlyFireSettings). All four on the 100% save:
+`pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios <name> -SeedSaves complete-100 -GuestSeed profile-only -Id friendly-fire`
+(complete-100, not story-pack: the assault rifle and two-games-shots' outcrop). Area `friendly-fire` in test-areas.txt.
+
+* `two-games-ff-shots`: the rule on in both games over CAPS3; on the outcrop at -1153.4, 338.0 placed as two-games-shots
+  places them (at `mknot-road` her rifle does not fire, as two-games-shots found); C her rounds kept on his Sam, C' his on
+  hers (his stamina is gone after C: `dev_refill`, B, the rifle again); then apply tests 0x117 / 0x10B / 0x16D (logs only).
+* `two-games-ff-off`: no key for the host, `@guest ini friendly_fire=1` (ignored); both `rule off`, her rounds dropped.
+* `two-games-ff-melee`: `ff_melee=1` on both (now the default); A his real pad X at 1.5 m from her body (the query lane's
+  hit, FHIT, her stamina), B hers on his (he stands 3 m in front of her first, so she is placed on the road), C a test FHIT
+  6 m off: dodged.
+* `two-games-ff-probe` (`# select: probe`, `@host ini enemy_phit_probe=1`): pad X at 3 / 1.5 / 0.8 m, RT, B and X with LT,
+  the ephit watch and the ff probe on.
+
+| Run (`build-testenv\runs\`) | Result and cause |
+|---|---|
+| `20261208-195440-two-games-ff-shots` | FAIL: the probe's pad X at the outcrop's edge took a rope down the cliff; her rounds went into the ground. The apply tests struck our Sam (kept 1) with no health drop: 0x117 / 0x10B are stun attacks. |
+| `20261208-200132-two-games-ff-shots` | FAIL: the stamina watch shows the apply: 0x117 -16 stamina per strike with any owner, 0x10B -7.3, a MULE punch 0x16D -0.7; the host's punches at 1 m reached no OnHit on her body (no `[ff] probe:` line); the goto put him on a rock 10 m above her. |
+| `20261208-200722-two-games-ff-melee` | FAIL: the new query lane saw no query: pad X at 1 m from her body made no punch. |
+| **`20261208-201135-two-games-ff-probe`** | **PASS** (probe): X at 3 m a punch in the air (lane misses, gap 1.8-2.5 m); at 1.5 m the punch steps in and hits (gap -0.18 m), FHIT sent, her stamina 1000 -> 984; at 0.8 m, RT and B no punch query; X with LT punches (misses at 0.26 m+). |
+| `20261208-201337-two-games-ff-melee` | FAIL at B: A passed; her placement after his punches put her on a structure above him. |
+| **`20261208-201606-two-games-ff-melee`** | **PASS** (70 steps): his punch caught (gap -0.15 m), FHIT #1, her stamina 1000 -> 984; her punch (gap -0.03 m), his stamina 999.8 -> 983.8 -> 967.8; a strike 6 m off refused as dodged. `ff_melee` defaults to 1 from this run. |
+| `20261208-201958`, `-202238-two-games-ff-shots` | FAIL: at `mknot-road` her rifle never fired (captured 0). |
+| `20261208-202520-two-games-ff-shots` | FAIL on the scenario: C passed (kept 6) but a `waitnew` missed the status line the action had already written. |
+| `20261208-202725`, `-202956-two-games-ff-shots` | FAIL at C': C passed (his stamina 1000 -> 941.8); he sat down / caught his breath and could not fire. |
+| **`20261208-203228-two-games-ff-shots`** | **PASS** (100 steps): the rule on in both (`[ff] friendly fire on (the host's setting; the partner's CAPS3)`), her rounds kept on his Sam (kept 7, stamina 1000 -> 941.8), his on hers (kept 5, stamina -> 956.3). |
+| `20261208-203547-two-games-ff-off` | FAIL on the scenario: the guest's status shows `key 0` (the guest's key is never the rule; its start line says it was ignored). |
+| **`20261208-203750-two-games-ff-off`** | **PASS** (59 steps): `[ff] start (guest): this game's own friendly_fire key is ignored`, both `rule off`, her rounds dropped on his Sam (our Sam 7, kept 0). |
+
+All runs: saves unchanged, 0 game-server writes (OTGC reads only), the Steam stats guard on.
+
+## GitHub issue #28: her skeleton and accessories against her body (`two-games-exo-track`; [real-partner-body.md](real-partner-body.md) section 49)
+
+`pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-exo-track -SeedSaves complete-100 -GuestSeed profile-only -Id issue-28-accessories`
+(the launcher's Local test files; the host plays Cliff with the self view on, the guest Fragile). complete-100, not the
+story pack: its Sam wears the speed skeleton, the story pack's Sam is not in the porter suit, so there is no skeleton to
+read. Both games put on the cap and glasses (`gear 14`), turn the meters on (`self_view 15 1`), then run and turn on
+`mknot-road` in phases: `exo_track` 0, 15, 8, 1, then 15 with the all-terrain, power and support skeletons (`gear 28`),
+then the guest's self view as the porter and the host's as Deadman. Read the `[exo-meter]` and `[gear] drawn vs anchor`
+lines a phase (between the scenario's phase markers).
+
+| Run | Result |
+|---|---|
+| `20261209-160710-two-games-exo-track` | FAIL on the scenario: the host had no self view (`self_character=1` added). |
+| **`20261209-160915-two-games-exo-track`** | **PASS** (228 steps), the measurement: the partner carrier 0.00 cm; the self carrier's pose 0.00 cm but its placement 14-28 cm off in 3-23% of moving frames, every spike the tick's placement (fixes 1, 2 and 4 alone do not change it). |
+| **`20261209-161955-two-games-exo-track`** | **PASS** (206 steps), before / after: the self carrier at exo_track 0 max 15.3 / 23.8 cm (host / guest), 56 / 72 frames over 3 cm; at 15 and at 8 alone max 1.9-2.1 cm, none over 3 cm; the same with every skeleton type and the porter and Deadman self views. |
+
+Both passes: saves unchanged, 0 game-server writes; exo_track=15 is the default from here (config.hpp cites the run).
+
+## GitHub issue #29: her own cosmetics across loads (`two-games-guest-cosmetics`, `two-games-guest-cosmetics-body`; [coop-session.md](coop-session.md) "Her own cosmetics across loads")
+
+`pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-cosmetics,two-games-guest-cosmetics-body -SeedSaves story-pack -GuestSeed profile-only -Id issue-29-cosmetics`
+(the launcher's Local test files; the second names the guest's pick `my_character=fragile` as the launcher writes it). The
+guest sets her look with the hidden-test writes into her own sandboxed Sam's inventory (`gear 23`, `gear 15`, `gear 14 13 1`,
+`real_outfit 4 7 0`), the host fakes a story change and saves (`story_follow 9`, `story_save 1`): her story follow loads his
+save, which gives her Sam his look; then Teleport to partner.
+
+| Run | Result |
+|---|---|
+| `20261209-123622` / `20261209-124728-two-games-guest-cosmetics` | FAIL on the scenario: the host's STJ1 copy was awaited after her restore (it came before), and the cap put-on step (no cap entry at story point 11). Her restore itself was right (`3 of 3 written`, `(ok)`). |
+| `20261209-124957-two-games-guest-cosmetics` | interrupted (the session ended); restored with Restore-TestRun.ps1, saves unchanged. |
+| `20261209-153734-two-games-guest-cosmetics` | FAIL only on the optional cap put-on step (an optional step's miss fails the run); now it accepts `no entry of that type`. |
+| **`20261209-154121-two-games-guest-cosmetics`** | **PASS** (69 steps): `byte checks ... 6/6 (ok)`; world #1 `no look of hers yet: this world's is taken as hers`; her look `glasses A lens 5 frame 3 ... cap colour 9 ... worn: glasses A` in the 2 s snapshot and right before the load (`snapshot (before the load (story_follow))`); world #2 `her look restored (round 1): glasses A lens 5, cap colour 9, glasses A on: 3 of 3 written into her Sam's inventory (her sandbox only)`, `after the restore (round 1): her look is back ... (ok)`; the memory read `now matches her snapshot`; the host's `[outfit] the partner's outfit` from `cap 0 glasses A lens 0` (his look, the load) to `cap 9 glasses A lens 5` (hers); after Teleport to partner still `now matches her snapshot`. Fragile's pick kept `suit colour 5` on the host's copy before and after. |
+| **`20261209-154246-two-games-guest-cosmetics-body`** | **PASS** (63 steps): a Fragile id 3 guest (`[suit] guest: her character is 'fragile', not Fragile: no remembered suit colour pick (her Sam's own suit colour is kept across the host's loads by guest_cosmetics=1 ...)`); `her look restored (round 1): glasses A lens 5, cap colour 9, suit colour 7, glasses A on: 4 of 4 written`, back `(ok)`; the host's copy `suit colour 0 cap 0` after the load, then `suit colour 7 cap 9 glasses A lens 5`; the teleport keeps it. |
+
+Both: saves unchanged, 0 game-server writes, the guest's saves redirected; guest_cosmetics=1 is the default from here
+(config.hpp cites both runs).

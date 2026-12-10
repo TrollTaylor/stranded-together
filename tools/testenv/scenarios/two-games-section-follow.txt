@@ -76,7 +76,7 @@ waitlog 10 \[coop\] host: story follow offer \(manualsave[0-9]+, section end\): 
 @guest waitlog 120 \[coop\] guest: story follow: in the host's world #1 again \(save #2\)
 @guest waitplayer 60
 @guest waitlog 25 \[coop\] guest: story follow verified
-@guest waitlog 20 \[coop\] guest: story follow: teleport to the host \(debug action #[0-9]+: Teleport to partner\)
+@guest waitlog 20 \[coop\] guest: story follow: (teleport to the host \(debug action #[0-9]+: Teleport to partner\)|no teleport to the host: she is [0-9.]+ m from him already)
 wait 3000
 @both action scene 7
 screenshot 03-host-after

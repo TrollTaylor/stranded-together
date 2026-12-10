@@ -1,0 +1,93 @@
+# Friendly fire, step 2 (docs/coop-session.md "Friendly fire"; friendly_fire.hpp): the FHIT relay for melee. Two games on the
+# launcher's own Local test files; the host's file gets friendly_fire=1 (what the launcher's "Friendly fire" box writes) and both
+# get ff_melee=1 (the relay's key, default 0 until this run passes).
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-ff-melee -SeedSaves complete-100 -GuestSeed profile-only -Id friendly-fire
+#   rule: both "[ff] friendly fire on (the host's setting", both query lanes ready.
+#   A: the host 1.5 m in front of her body (shots 3 1.5 0; probe run 20261208-201135: at 0.8-1 m pad X made no punch, at 1.5 m
+#      the punch's step reached her body, gap -0.18 m), empty hands, real pad X punches: his query lane catches his own
+#      punch on her body ("[ff] query: our Sam's attack 0x117 ... a hit (FHIT)"), sends FHIT, and her game applies it to her
+#      own Sam ("[ff] FHIT applied #n attack 0x117 (melee): ... (hurt: stamina)": the punch is a stun attack, 300 stun).
+#   B: the same the other way: her punches on his body, his own Sam hurt (her probe on: run 20261208-201337 saw no query of
+#      hers with the lane's miss lines off).
+#   C: a test FHIT 6 m east of where the host sees her (friendly_fire 3 0x117 6): her game refuses it as dodged (the 4 m gate).
+# covers: friendly-fire
+role host
+graphics low
+timeout 420
+launcherini local-test
+@host ini friendly_fire=1
+@host ini ff_melee=1
+@guest ini ff_melee=1
+start control 200
+waitlog 10 \[world\] world sync ON \(host\)
+waitlog 5 \[ff\] start \(host\): friendly_fire=1: the rule on once the guest's CAPS3 say she knows it; melee relay ff_melee=1
+@guest waitlog 5 \[ff\] start \(guest\): the host decides \(CAPS3\); melee relay ff_melee=1
+waitlog 5 \[ff\] query lane ready
+@guest waitlog 5 \[ff\] query lane ready
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+waitlog 60 \[ff\] friendly fire on \(the host's setting
+@guest waitlog 60 \[ff\] friendly fire on \(the host's setting
+@both goto mknot-road
+wait 4000
+waitlog 30 \[sync\] partner body: real
+@guest waitlog 30 \[sync\] partner body: real
+?action dev_god 0
+?@guest action dev_god 0
+waitlog 10 \[ff\] query lane armed
+@guest waitlog 10 \[ff\] query lane armed
+# ---- A: the host punches her body
+action shots 3 1.5 0
+wait 2500
+action friendly_fire 0
+@guest action friendly_fire 0
+pad X 150
+pad none 900
+pad X 150
+pad none 900
+pad X 150
+pad none 900
+pad X 150
+pad none 1500
+screenshot 01-host-punches
+@guest screenshot 01-guest-punched
+waitlog 3 \[ff\] query: our Sam's attack 0x11[7-9] \(melee; sphere r [0-9.]+\) at the partner body: gap -?[0-9.]+ m: a hit \(FHIT\)
+waitlog 3 \[ff\] FHIT sent #[0-9]+ attack 0x11[7-9] \(melee\)
+@guest waitlog 5 \[ff\] FHIT applied #[0-9]+ attack 0x11[7-9] \(melee\): health [0-9.]+ -> [0-9.]+, stamina [0-9.]+ -> [0-9.]+ \(hurt
+action friendly_fire 0
+@guest action friendly_fire 0
+# ---- B: her punches on his body
+# (run 20261208-201337 placed her 1.5 m in front of his body after his punches had turned him: onto a structure above him;
+# now he stands 3 m in front of her first, facing her, so his front is the flat road she came from)
+wait 2000
+action shots 3 3.0 0
+wait 2500
+@guest action shots 3 1.5 0
+wait 2500
+@guest action friendly_fire 2 1
+@guest pad X 150
+@guest pad none 900
+@guest pad X 150
+@guest pad none 900
+@guest pad X 150
+@guest pad none 900
+@guest pad X 150
+@guest pad none 1500
+screenshot 02-host-punched
+@guest screenshot 02-guest-punches
+@guest waitlog 3 \[ff\] (probe \(query\)|query): our Sam's attack 0x11[7-9] \(melee; sphere r [0-9.]+\) at the partner body: gap -?[0-9.]+ m: a hit \(FHIT\)
+@guest waitlog 3 \[ff\] FHIT sent #[0-9]+ attack 0x11[7-9] \(melee\)
+waitlog 5 \[ff\] FHIT applied #[0-9]+ attack 0x11[7-9] \(melee\): health [0-9.]+ -> [0-9.]+, stamina [0-9.]+ -> [0-9.]+ \(hurt
+@guest action friendly_fire 2 0
+@guest action friendly_fire 0
+# ---- C: a strike far from her Sam: dodged
+action friendly_fire 3 0x117 6
+@guest waitnew 5 \[ff\] FHIT refused #[0-9]+ attack 0x117 \(melee\): dodged \(our Sam is over 4 m from the strike\)
+action friendly_fire 0
+@guest action friendly_fire 0
+nolog \[ff\] FHIT FAULT
+@guest nolog \[ff\] FHIT FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

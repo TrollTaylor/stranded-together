@@ -88,6 +88,31 @@ struct PuppetCand {
 bool PopPuppetCand(PuppetCand* out) noexcept;  // game thread: the next one, false when none
 void PuppetCounts(std::uint32_t* tested, std::uint32_t* lost) noexcept;
 
+// Friendly fire (friendly_fire.hpp): a second lane on the same sphere / capsule detours. FfInstall puts them in (byte-checked; any
+// role); while armed (SetFfTarget: our Sam and the partner body's root) they test our own Sam's melee queries (the owner our Sam,
+// an attack ffrules::KindOfAttack classes) against a human-sized capsule at the root and write each, hit or miss, to a lock-free
+// ring ff's tick drains (PopFfCand; the same record as the puppet's).
+bool FfInstall(const char** why) noexcept;
+bool FfHooksIn() noexcept;
+void SetFfTarget(bool armed, std::uintptr_t sam, const double (&root)[3]) noexcept;
+bool PopFfCand(PuppetCand* out) noexcept;
+void FfCounts(std::uint32_t* tested, std::uint32_t* lost) noexcept;
+
+// Issue #30 (docs/enemy-sync.md "Issue #30: her punches on a mirror"): the melee diagnostic's lane on the same sphere / capsule
+// detours (enemy_sync 14, hidden runs). MdInstall puts them in (byte-checked); while armed (SetMdSam: our Sam's entity) every
+// attack query whose owner is our Sam goes, unchanged, to a lock-free ring enemy_sync drains (PopMdQuery). Never changes a query.
+struct MdQuery {
+    std::uint16_t attack = 0;
+    bool capsule = false;
+    double a[3] = {}, b[3] = {};  // the sphere's centre (b = a), or the capsule's axis
+    float radius = 0;
+    double age_ms = 0;
+};
+bool MdInstall(const char** why) noexcept;
+void SetMdSam(bool armed, std::uintptr_t sam) noexcept;
+bool PopMdQuery(MdQuery* out) noexcept;
+void MdCounts(std::uint32_t* tested, std::uint32_t* lost) noexcept;
+
 }  // namespace st::ephit
 
 namespace st::ecombat {

@@ -234,6 +234,9 @@ enum class Action : std::uint8_t {
     // Round 42 (M8 G62, guest_kit.cpp; docs/debug-actions.md "Guest kit"): 0 status and a census of her kit on Sam; 1 snapshot now,
     // 2 the after-load pass now (dev tools or a hidden run, a host_save=1 guest)
     guest_kit,
+    // GitHub issue #29 (guest_cosmetics.cpp; docs/debug-actions.md "Guest cosmetics"): 0 status (her look now, read from memory, and
+    // her snapshot); 1 snapshot now, 2 the restore now (dev tools or a hidden run, a host_save=1 guest)
+    guest_cosmetics,
     // Round 42 (M8 G63, res_ledger.cpp; docs/debug-actions.md "Resource ledger"): 0 status (his / her crystals, the spends sent,
     // paid, short); 1 resend the newest answered spend (guest: the host answers "seen before"); 2 <n> a test spend of n crystals
     resource_ledger,
@@ -322,14 +325,16 @@ enum class Action : std::uint8_t {
     // GitHub issue #2 r5 stage 1 (story_jump.hpp; docs/dev-tools.md "Scene conditions"): v[0] = op: 0 the mirror allow-list with this
     // game's values (read only), 1 <index> <value> set one (sandbox tier; the guest: lab tier in a hidden run), 2 <index> one fact
     story_fact,
-    // GitHub issue #2 extra D1 (room_together.cpp; docs/dev-tools.md "Dev room"): v[0] = a construction point id (0: the room point of
-    // this area nearest Sam): the game's own WakeupPrivateRoomStateById puts Sam in that point's private room (dev tools, sandboxed
-    // saves only); -1: the status (byte checks, the room flow, the nearest room point, the story room rows pending) to the log
-    dev_room,
     // GitHub issue #2 extra D3 (movie_follow.cpp; docs/dev-tools.md "Dev flashback"): v[0] 1..25 a flashback table row played in this
     // game's own private room through the room's flashback network (its three facts set; dev tools, sandboxed saves only), v[1] the
     // cliff bool; -1 / 0: the status to the log
     dev_flashback,
+    // Friendly fire (friendly_fire.hpp; docs/debug-actions.md "Friendly fire"): v[0] = op: 0 the status line; hidden runs or dev tools:
+    // 1 <attack> [owner] the apply test on our own Sam, 2 <0|1> the capture probe (60 s), 3 <attack> a test FHIT to the partner
+    friendly_fire,
+    // GitHub issue #27 (move_fade.hpp; docs/debug-actions.md "Move fade"): v[0] = op: 0 the status line (move_fade, the byte checks,
+    // the game's fade state); 1 a test cover now (hidden runs or dev tools): the game's own fade to black, faded in 0.7 s later
+    move_fade,
     count
 
 };

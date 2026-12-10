@@ -1,0 +1,89 @@
+# Head cover of the older bodies (review fix, 2026-12-09; docs/real-partner-body.md section 48): ids 4..15 were offered by
+# real-body-tour-all before Sam's cap and glasses were worn in a tour, so their body_fit.hpp head-cover flags were never chosen
+# from a frame. Every body of ids 4..15 worn as the HOST's self view in turn (`self_view 1 <id> 4`) with Sam's cap
+# (accessory type 15) and glasses (type 13) worn and the host's camera turned to his front, as real-body-tour-new did for
+# ids 17..86. The frames show what each model's own head wears against Sam's cap and glasses (body_fit.hpp `cover`).
+# Each wait is optional (?), so one body that never loads does not end the tour.
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios real-body-tour-cover -SeedSaves complete-100 -GuestSeed profile-only -Id r9-fixer
+# covers: partner-body self-view gear
+role host
+graphics low
+timeout 600
+launcherini local-test
+start control 200
+@both goto mknot-road
+wait 5000
+@guest action self_view 15 1
+@guest pad none 2400 ly=32767
+wait 1500
+action gear 14 15 1
+action gear 14 13 1
+wait 2500
+pad none 1300 rx=32767
+@guest pad none 1300 rx=32767
+wait 2500
+action gear 41 2
+screenshot 00-host-front
+# id 4: diehardman (Die-Hardman)
+action self_view 1 4 4
+?waitlog 30 \[self\] (showing 'diehardman' in place of Sam|body 'diehardman' will not be tried|self view off: body 'diehardman')
+wait 2500
+screenshot 04-diehardman
+# id 5: cliff (Cliff Unger)
+action self_view 1 5 4
+?waitlog 30 \[self\] (showing 'cliff' in place of Sam|body 'cliff' will not be tried|self view off: body 'cliff')
+wait 2500
+screenshot 05-cliff
+# id 6: porter_plain (Bridges porter (no suit))
+action self_view 1 6 4
+?waitlog 30 \[self\] (showing 'porter_plain' in place of Sam|body 'porter_plain' will not be tried|self view off: body 'porter_plain')
+wait 2500
+screenshot 06-porter_plain
+# id 7: deadman (Deadman)
+action self_view 1 7 4
+?waitlog 30 \[self\] (showing 'deadman' in place of Sam|body 'deadman' will not be tried|self view off: body 'deadman')
+wait 2500
+screenshot 07-deadman
+# id 8: heartman (Heartman)
+action self_view 1 8 4
+?waitlog 30 \[self\] (showing 'heartman' in place of Sam|body 'heartman' will not be tried|self view off: body 'heartman')
+wait 2500
+screenshot 08-heartman
+# id 9: mama (Mama)
+action self_view 1 9 4
+?waitlog 30 \[self\] (showing 'mama' in place of Sam|body 'mama' will not be tried|self view off: body 'mama')
+wait 2500
+screenshot 09-mama
+# id 10: lockne (Lockne)
+action self_view 1 10 4
+?waitlog 30 \[self\] (showing 'lockne' in place of Sam|body 'lockne' will not be tried|self view off: body 'lockne')
+wait 2500
+screenshot 10-lockne
+# id 11: amelie (Amelie)
+action self_view 1 11 4
+?waitlog 30 \[self\] (showing 'amelie' in place of Sam|body 'amelie' will not be tried|self view off: body 'amelie')
+wait 2500
+screenshot 11-amelie
+# id 12: higgs (Higgs)
+action self_view 1 12 4
+?waitlog 30 \[self\] (showing 'higgs' in place of Sam|body 'higgs' will not be tried|self view off: body 'higgs')
+wait 2500
+screenshot 12-higgs
+# id 13: guard (Bridges guard)
+action self_view 1 13 4
+?waitlog 30 \[self\] (showing 'guard' in place of Sam|body 'guard' will not be tried|self view off: body 'guard')
+wait 2500
+screenshot 13-guard
+# id 14: medic (Bridges medic)
+action self_view 1 14 4
+?waitlog 30 \[self\] (showing 'medic' in place of Sam|body 'medic' will not be tried|self view off: body 'medic')
+wait 2500
+screenshot 14-medic
+# id 15: sam_mule (Sam (MULE suit))
+action self_view 1 15 4
+?waitlog 30 \[self\] (showing 'sam_mule' in place of Sam|body 'sam_mule' will not be tried|self view off: body 'sam_mule')
+wait 2500
+screenshot 15-sam_mule
+action self_view 0
+wait 2500
+screenshot 99-sam-again

@@ -2345,6 +2345,32 @@ void TestPauseKeep() {
     CHECK(!PauseNoticeDue(true, 5000, true, false, 59999) && PauseNoticeDue(true, 5000, true, false, 60000));
     CHECK(std::strstr(PauseNoticeText(1), "partner paused") && std::strstr(PauseNoticeText(2), "host paused"));
 }
+void TestSeparate() {
+    const double her[3] = {10, 20, 5};
+    double t[3] = {10.3, 20, 5.2};
+    CHECK(std::fabs(Separate(her, 0, t) - 0.3) < 1e-9);
+    CHECK(std::fabs(t[0] - 10.6) < 1e-9 && std::fabs(t[1] - 20) < 1e-9 && t[2] == 5.2);  // pushed along the line, its height kept
+    double far[3] = {10, 20.7, 5};
+    CHECK(Separate(her, 0, far) == 0 && far[1] == 20.7);  // already clear
+    double above[3] = {10.1, 20, 6.5};
+    CHECK(Separate(her, 0, above) == 0 && above[0] == 10.1);  // another level (a ledge)
+    double same[3] = {10, 20, 5};
+    CHECK(std::fabs(Separate(her, 1.5707963267948966, same) - kSeparateM) < 1e-9);  // on top of her: ahead of her facing (+y)
+    CHECK(std::fabs(same[0] - 10) < 1e-9 && std::fabs(same[1] - 20.6) < 1e-9);
+    double diag[3] = {10.3, 20.4, 5};
+    CHECK(std::fabs(Separate(her, 0, diag) - 0.1) < 1e-9);  // 0.5 m off: out to 0.6 m on the same line
+    CHECK(std::fabs(diag[0] - 10.36) < 1e-9 && std::fabs(diag[1] - 20.48) < 1e-9);
+    // review fix: only a standing, conscious mirror is kept out of her body
+    CHECK(SeparateApplies(true, 0, false, false, 0));
+    CHECK(!SeparateApplies(false, 0, false, false, 0));                                         // no host frame
+    CHECK(!SeparateApplies(true, static_cast<std::uint8_t>(Defeat::faint), false, false, 0));   // knocked out on the host
+    CHECK(!SeparateApplies(true, static_cast<std::uint8_t>(Defeat::sleep), false, false, 0));   // asleep
+    CHECK(!SeparateApplies(true, static_cast<std::uint8_t>(Defeat::restrained), false, false, 0));  // tied
+    CHECK(!SeparateApplies(true, 0, true, false, 0));                                           // dead
+    CHECK(!SeparateApplies(true, 0, false, true, 0));                                           // a sequence holds it (grab, carry)
+    CHECK(!SeparateApplies(true, 0, false, false, static_cast<std::uint8_t>(Defeat::other)));   // down in her merged outcome
+}
+
 void TestCampAlert() {
     AlertCampIn c;
     c.cp_phase = 3, c.members = 5, c.mirrors = 5, c.hers = 0, c.her_dist_m = 40, c.since_sent_ms = 1e18;
@@ -2905,6 +2931,7 @@ int main() {
     TestHitSources();
     TestPauseKeep();
     TestCampAlert();
+    TestSeparate();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -107,7 +107,7 @@ waitlog 15 \[enemy\] guest Fragile down \(.*\): holding [0-9]+
 @guest waitnew 30 \[enemy\] mirror on id=
 waitlog 10 \[coop\] host: the partner is down \(ask #1\)
 waitlog 30 \[enemy\] guest Fragile back: resuming
-@guest waitlog 60 \[coop\] guest: story follow: teleport to the host \(debug action
+@guest waitlog 60 \[coop\] guest: story follow: (teleport to the host \(debug action|no teleport to the host: she is [0-9.]+ m from him already)
 wait 2500
 @both action log_positions
 @guest screenshot 06-guest-back-b

@@ -8,12 +8,13 @@
 # #2, the host's world stays #1 (the counter split: no "a new world" on the host); STORY (kind 9) precedes the OFFER. The
 # guest's gate opens after 3 s clear, the load runs, the guest is in the host's world #1 again, the story verifies against
 # STORY and the guest is teleported to the host.
+# 2026-12-08 (issue #2 D3 regression): launcherini local-test, so the launcher-generated ini is what is tested (it writes
+# host_save=1 and dev_tools=1 on both, the lines this scenario set before; cut_movie_follow is the default 1 now).
 # covers: story-follow host-save
 role host
 graphics low
 timeout 360
-ini host_save=1
-ini dev_tools=1
+launcherini local-test
 waitready 90
 @guest waitready 120
 waitlog 120 \[overlay\] input attached
@@ -55,7 +56,7 @@ waitlog 10 \[coop\] host: offer #2 \(xfer [0-9]+\): manualsave[0-9]+ for story f
 @guest waitlog 180 \[coop\] guest: story follow: in the host's world #1 again \(save #2\)
 @guest waitplayer 60
 @guest waitlog 25 \[coop\] guest: story follow verified \(episode
-@guest waitlog 20 \[coop\] guest: story follow: teleport to the host \(debug action #[0-9]+: Teleport to partner\)
+@guest waitlog 20 \[coop\] guest: story follow: (teleport to the host \(debug action #[0-9]+: Teleport to partner\)|no teleport to the host: she is [0-9.]+ m from him already)
 wait 5000
 @both action story_follow 0
 @guest waitlog 5 \[coop\] story follow: guest: story follow gate idle; loaded world #1; last verify: verified

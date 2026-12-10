@@ -227,6 +227,7 @@ add_library(st_mod SHARED
   native/mod/order_relay.cpp
   native/mod/cargo_strip.cpp
   native/mod/guest_kit.cpp
+  native/mod/guest_cosmetics.cpp
   native/mod/res_ledger.cpp
   native/mod/bb_state.cpp
   native/mod/partner_map.cpp
@@ -255,8 +256,9 @@ add_library(st_mod SHARED
   native/mod/sub_relay.cpp
   native/mod/cut_follow.cpp
   native/mod/cut_mirror.cpp
-  native/mod/room_together.cpp
   native/mod/movie_follow.cpp
+  native/mod/move_fade.cpp
+  native/mod/friendly_fire.cpp
   native/mod/cut_diff.cpp
   native/mod/automation.cpp
 
@@ -459,6 +461,14 @@ target_compile_options(st_gear_odra_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_gear_odra_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_gear_odra_tests COMMAND st_gear_odra_tests)
 
+# ---- Per-body fit rows (native/mod/body_fit.hpp): head offsets, head cover, the Odradek anchor, hood and boots per character body,
+# with defaults derived from body_table.cpp (docs/real-partner-body.md section 46).
+add_executable(st_body_fit_tests tests/body_fit_tests.cpp native/mod/body_table.cpp)
+target_include_directories(st_body_fit_tests PRIVATE native/mod)
+target_compile_options(st_body_fit_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_body_fit_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_body_fit_tests COMMAND st_body_fit_tests)
+
 # ---- The partner's Odradek animates, the pure part (native/mod/odra_pose_rules.hpp, round 29 O2): the skeletons, the sender's gate
 # and schedule, the routing, the playback bracket and stale rule, the arm's FK, the body on its tip, the FK check (section 12.10).
 add_executable(st_odra_pose_tests tests/odra_pose_tests.cpp)
@@ -504,18 +514,18 @@ target_include_directories(st_cut_mirror_rules_tests PRIVATE native/mod)
 target_compile_options(st_cut_mirror_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_cut_mirror_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_cut_mirror_rules_tests COMMAND st_cut_mirror_rules_tests)
-# GitHub issue #2 extra D1 (native/mod/room_together_rules.hpp): the private room together's entry, watch, way back, link window
-add_executable(st_room_together_rules_tests tests/room_together_rules_tests.cpp)
-target_include_directories(st_room_together_rules_tests PRIVATE native/mod)
-target_compile_options(st_room_together_rules_tests PRIVATE ${ST_WARNINGS})
-target_compile_definitions(st_room_together_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
-add_test(NAME st_room_together_rules_tests COMMAND st_room_together_rules_tests)
 # GitHub issue #2 extra D3 (native/mod/movie_follow_rules.hpp): the flashback follow's table, MOVIE, the host's track, the guest's decision, the watch
 add_executable(st_movie_follow_rules_tests tests/movie_follow_rules_tests.cpp)
 target_include_directories(st_movie_follow_rules_tests PRIVATE native/mod)
 target_compile_options(st_movie_follow_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_movie_follow_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_movie_follow_rules_tests COMMAND st_movie_follow_rules_tests)
+# Friendly fire (native/mod/ff_rules.hpp): the host's rule over CAPS3, FHIT's wire, the send limiter, the victim's gate
+add_executable(st_ff_rules_tests tests/ff_rules_tests.cpp)
+target_include_directories(st_ff_rules_tests PRIVATE native/mod)
+target_compile_options(st_ff_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_ff_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_ff_rules_tests COMMAND st_ff_rules_tests)
 add_executable(st_enemy_census_tests tests/enemy_census_tests.cpp)
 target_include_directories(st_enemy_census_tests PRIVATE native/mod)
 target_compile_options(st_enemy_census_tests PRIVATE ${ST_WARNINGS})
@@ -689,6 +699,15 @@ target_include_directories(st_kit_rules_tests PRIVATE native/mod)
 target_compile_options(st_kit_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_kit_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_kit_rules_tests COMMAND st_kit_rules_tests)
+
+# ---- The guest's own cosmetics across loads of the host's save, the pure part (native/mod/cosmetics_rules.hpp; GitHub issue
+# #29): who keeps them (the host_save=1 guest on her sandbox, any character), the plan (bytes, accessories off before on),
+# the snapshot refresh (held fields), the watch (settle, verify rounds, snapshots, a respawn), the file.
+add_executable(st_cosmetics_rules_tests tests/cosmetics_rules_tests.cpp)
+target_include_directories(st_cosmetics_rules_tests PRIVATE native/mod)
+target_compile_options(st_cosmetics_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_cosmetics_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_cosmetics_rules_tests COMMAND st_cosmetics_rules_tests)
 
 # ---- The host pays for what the guest spends, the pure part (native/mod/ledger_rules.hpp; round 42 M8 G63): the gate, the
 # LDG1 codec, each spend id once, the clamp at zero, the piece match (never over-debit), the resend rule, the text.

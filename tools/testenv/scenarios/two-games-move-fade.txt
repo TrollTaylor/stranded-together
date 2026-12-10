@@ -1,0 +1,76 @@
+# GitHub issue #27 (docs/coop-session.md "Fewer teleports (issue #27)"; move_fade.cpp): move_fade=1 over a real automatic move.
+# two-games-story-follow with ini move_fade=1 and story_follow_near_m=0 (so the guest's teleport to the host after the story
+# follow's load is made even though the load put her beside him). Must show: the guest's 23 fade byte checks ok, her cover
+# made right before the teleport (the game's own FadeOutScreen, Black, Immediately), the teleport, then the game's own
+# FadeInScreen (Black, Middle) 0.7 s later and the fade's state back to none; no fault. Saves unchanged, no OTGC write. Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-move-fade -SeedSaves story-pack -GuestSeed profile-only -Id issue-27-teleport
+# covers: story-follow host-save cut-follow
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini move_fade=1
+ini story_follow_near_m=0
+waitready 90
+@guest waitready 120
+waitlog 120 \[overlay\] input attached
+@guest waitlog 120 \[overlay\] input attached
+waitlog 10 \[coop\] host-held save session ON \(host
+@guest waitlog 10 \[coop\] host-held save session ON \(guest
+waitlog 10 \[config\] story_follow=1 story_follow_wait_s=120 story_guest_lock=[0-9] story_warn=1
+wait 22000
+waitlog 30 \[link\] CONNECTED
+pad A 150
+waitlog 30 \[coop\] host: title Continue
+@guest waitlog 120 \[coop\] guest: wrote the host's save #1 as manualsave5
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 30 \[coop\] host: story follow on: after a story change the game's own next save is offered to the partner \(none is forced\)
+wait 6000
+@both action story 0
+screenshot 01-host-start
+@guest screenshot 01-guest-start
+# ---- the fake story change, then the sandbox save that is offered
+log HOST: A FAKE STORY CHANGE, THEN A SAVE
+action story_follow 9
+waitlog 5 \[coop\] test: a fake story change \(#1\)
+waitlog 10 \[coop\] host: story changed \(episode -?[0-9]+, [0-9]+ completed, done crc 0x[0-9A-F]{8}, TEST: faked\): the game's next save is offered
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 15 \[coop\] host: story follow: your save manualsave[0-9]+ has the new story
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #2, world #1, episode
+waitlog 10 \[coop\] host: STORY for offer #2 \(xfer [0-9]+\): episode -?[0-9]+, main [0-9]+, sub [0-9]+ done, done crc 0x[0-9A-F]{8}, world #1
+waitlog 10 \[coop\] host: offer #2 \(xfer [0-9]+\): manualsave[0-9]+ for story follow, [0-9]+ bytes
+@guest waitlog 60 \[coop\] guest: offer #2 \(xfer [0-9]+\) from the host: manualsave[0-9]+ for story follow
+@guest waitlog 5 \[coop\] guest: the host's story for offer #2 \(xfer [0-9]+\): episode -?[0-9]+, main [0-9]+, sub [0-9]+ done, done crc 0x[0-9A-F]{8}, world #1
+@guest waitlog 120 \[coop\] guest: the host's story moved on: its save #2 is loaded once your game is clear for 3 s
+@guest waitlog 30 \[coop\] guest: story follow: loading the host's save #2 after [0-9.]+ s \(clear for 3 s\)
+@guest screenshot 02-guest-syncing
+@guest waitlog 120 \[coop\] guest: wrote the host's save #2 as manualsave
+@guest waitlog 180 \[coop\] guest: story follow: in the host's world #1 again \(save #2\)
+@guest waitplayer 60
+@guest waitlog 25 \[coop\] guest: story follow verified \(episode
+@guest waitlog 20 \[move\] fade: cover #1 \(story follow\): FadeOutScreen\(Black, Immediately\): the state [12] (fading out|black); faded in
+@guest waitlog 5 \[coop\] guest: story follow: teleport to the host \(debug action #[0-9]+: Teleport to partner\) from [0-9]+ m
+@guest screenshot 02-guest-covered
+@guest waitlog 10 \[move\] fade: cover #1 \(story follow\): FadeInScreen\(Black, Middle\) 0\.[0-9]+ s after the move
+
+wait 5000
+@both action story_follow 0
+@guest waitlog 5 \[coop\] story follow: guest: story follow gate idle; loaded world #1; last verify: verified
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+nolog \[coop\] host: story follow: a new world
+nolog \[coop\] host: story follow OFF
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[move\] fade: .*(FAULTED|byte check FAILED|NOT faded in)
+@guest waitlog 1 \[move\] fade: 23/23 byte checks ok
+@guest waitlog 1 \[move\] fade on \(move_fade=1
+@guest nolog \[coop\] guest: story follow not verified
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+@guest quit
+wait 3000
+quit

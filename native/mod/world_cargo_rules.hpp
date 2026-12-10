@@ -848,4 +848,218 @@ inline const char* WhereText(Where w) noexcept {
 // the hand-over grants only a piece on the ground or in his shared vehicle), -1 not readable.
 inline int HeldNowOf(Where w) noexcept { return w == Where::on_sam ? 1 : w == Where::unknown ? -1 : 0; }
 
+// ---------------------------------------------------------------- GitHub issue #31: her own copy follows the host's piece
+// (the guest of a host_save=1 session, session.ini cargo_follow; docs/coop-session.md "Her copy follows his piece"). Both worlds
+// come from the host's save, so a piece lying on the ground (lost cargo, a drop before the session) lies in her sandbox too, at
+// the same place (the twin rule: the same NameCode within kTwinM). When the host picks his up, carries it and puts it down (drops
+// or throws it) elsewhere, her copy would still lie where it was and his piece would be a collision-off prop she cannot take.
+// Instead her OWN copy follows his: the place where his piece first lay in his census (its origin) is remembered; while he carries
+// it her copy is hidden where it lies (out of her census); when he puts it down her copy is moved to his piece's place (the game's
+// own baggage transform setter) and shown: a real piece she can pick up, no prop of his there. Picked up again by him: hidden
+// again, followed again. Picked up by her: hers (her sandbox only; his world never changes: his piece simply stays his, its prop
+// is not drawn while it lies where she took hers). Never the host's world: his side keeps props. Pure part; world_cargo.cpp
+// does the game side (tests/world_cargo_rules_tests.cpp).
+inline constexpr unsigned kFollowMax = 32;
+inline constexpr double kFollowMoveM = 0.3;  // his piece moved this far from where hers was put: hers is put there again
+enum class FollowSt : std::uint8_t {
+    watch = 0,  // his piece lies where it first lay (hers, if any, lies there too: the twin rule; nothing moves)
+    parked,     // he carries it: her copy hidden where it lies, out of her census
+    placed,     // he put it down elsewhere: her copy moved to his piece's place and shown; his prop is not drawn
+    hers,       // she picked her copy up: never followed again (his prop not drawn while his piece lies where she took hers)
+    lost,       // no copy of hers at the origin (or it went): his piece is a prop as before
+};
+inline const char* FollowText(FollowSt s) noexcept {
+    switch (s) {
+        case FollowSt::watch: return "where it first lay";
+        case FollowSt::parked: return "carried by the host (her copy hidden)";
+        case FollowSt::placed: return "her copy at his piece's place";
+        case FollowSt::hers: return "her copy taken by her";
+        case FollowSt::lost: return "no copy of hers";
+    }
+    return "?";
+}
+struct Follow {
+    bool used = false;
+    std::uint16_t host_idx = 0;  // his piece: the slot in his world and its NameCode (the census' idx and code)
+    std::uint32_t code = 0;
+    std::uint16_t sid = 0;
+    float origin[3] = {};  // where his piece lay when his census first had it on the ground
+    FollowSt st = FollowSt::watch;
+    int her_idx = -1;      // her copy's slot (-1: not matched)
+    float target[3] = {};  // where her copy was put last (placed)
+    float taken[3] = {};   // hers: where her copy lay when she took it
+    double seen_ms = 0;    // his census had it last
+    unsigned places = 0;
+};
+// Her copy as read now from her world (its slot, her_idx).
+struct HerView {
+    bool known = false;  // the slot is in use with the follow's NameCode
+    bool taken = false;  // on her Sam or on any holder (not on the ground any more)
+    float pos[3] = {};
+};
+enum class FollowDo : std::uint8_t {
+    none = 0,
+    search,   // find her copy: a piece of that NameCode on the ground within kTwinM of the origin (then step again)
+    park,     // hide her copy (st -> parked)
+    place,    // put her copy at his piece's place and show it (st -> placed; target = his place)
+    release,  // she took her copy: show it again (st -> hers)
+    gone,     // her copy is not in her world any more (st -> lost)
+};
+inline const char* FollowDoText(FollowDo d) noexcept {
+    switch (d) {
+        case FollowDo::none: return "none";
+        case FollowDo::search: return "search";
+        case FollowDo::park: return "park";
+        case FollowDo::place: return "place";
+        case FollowDo::release: return "release";
+        case FollowDo::gone: return "gone";
+    }
+    return "?";
+}
+// One step of one follow. `p`: his piece in his current census (nullptr: not in it: out of his census, delivered, in a vehicle:
+// nothing changes). `her`: her copy read now (only when her_idx >= 0). The caller carries the action out and then calls
+// FollowDone (or FollowSearched after a search). Pure decision: the state changes in FollowDone.
+inline FollowDo FollowStep(const Follow& f, const Piece* p, const HerView& her) noexcept {
+    if (!f.used || f.st == FollowSt::lost) return FollowDo::none;
+    if (f.st == FollowSt::hers) return FollowDo::none;  // FollowCovers / FollowNoteHers handle it
+    if (f.her_idx >= 0) {
+        if (!her.known) return FollowDo::gone;
+        if (her.taken) return FollowDo::release;
+    }
+    if (!p) return FollowDo::none;
+    const bool held = (p->flags & kHeld) != 0;
+    if (held) {
+        if (f.st == FollowSt::parked) return FollowDo::none;
+        return f.her_idx < 0 ? FollowDo::search : FollowDo::park;
+    }
+    if (f.st == FollowSt::watch && Dist(p->pos, f.origin) <= kTwinM) return FollowDo::none;  // never moved: the twin rule
+    if (f.her_idx < 0) return FollowDo::search;
+    if (f.st != FollowSt::placed || Dist(p->pos, f.target) > kFollowMoveM) return FollowDo::place;
+    return FollowDo::none;
+}
+// The action was carried out (ok) or failed (her copy is left as it is: lost, his piece a prop as before).
+inline void FollowDone(Follow& f, FollowDo d, bool ok, const Piece* p) noexcept {
+    switch (d) {
+        case FollowDo::park: f.st = ok ? FollowSt::parked : FollowSt::lost; break;
+        case FollowDo::place:
+            if (ok && p) {
+                f.st = FollowSt::placed, ++f.places;
+                std::memcpy(f.target, p->pos, sizeof(f.target));
+            } else f.st = FollowSt::lost;
+            break;
+        case FollowDo::release:  // where her copy lay when she took it: his place (placed) or the origin
+            std::memcpy(f.taken, f.st == FollowSt::placed ? f.target : f.origin, sizeof(f.taken));
+            f.st = FollowSt::hers;
+            break;
+        case FollowDo::gone: f.st = FollowSt::lost, f.her_idx = -1; break;
+        default: break;
+    }
+}
+// The search's result: her copy's slot (-1: none there: lost, his piece a prop as before).
+inline void FollowSearched(Follow& f, int her_idx) noexcept {
+    if (her_idx < 0) f.st = FollowSt::lost;
+    f.her_idx = her_idx;
+}
+// His piece is not drawn as a prop for her: her copy lies at its place (placed), or she took her copy where his still lies (hers).
+inline bool FollowCovers(const Follow& f, const Piece& p) noexcept {
+    if (!f.used || f.host_idx != p.idx || f.code != p.code || (p.flags & kHeld)) return false;
+    if (f.st == FollowSt::placed) return Dist(p.pos, f.target) <= kTwinM;
+    if (f.st == FollowSt::hers) return Dist(p.pos, f.taken) <= kTwinM;
+    return false;
+}
+struct Follows {
+    Follow f[kFollowMax];
+    unsigned evicted = 0;
+    Follow* Find(std::uint16_t host_idx, std::uint32_t code) noexcept {
+        for (Follow& x : f)
+            if (x.used && x.host_idx == host_idx && x.code == code) return &x;
+        return nullptr;
+    }
+    // Her slot is a parked copy (her census and her twin list leave it out).
+    bool Parked(int her_idx, std::uint32_t code) const noexcept {
+        for (const Follow& x : f)
+            if (x.used && x.st == FollowSt::parked && x.her_idx == her_idx && x.code == code) return true;
+        return false;
+    }
+    // Her slot is already some follow's copy (a search never takes it twice).
+    bool Bound(int her_idx) const noexcept {
+        for (const Follow& x : f)
+            if (x.used && x.her_idx == her_idx && her_idx >= 0 && x.st != FollowSt::lost && x.st != FollowSt::hers) return true;
+        return false;
+    }
+    // One census of the host's: each piece on the ground seen for the first time gets its origin (a full table drops the oldest
+    // entry that has nothing of hers bound: watch or lost). Returns the count added.
+    unsigned Learn(const Piece* p, unsigned n, double now_ms) noexcept {
+        unsigned added = 0;
+        for (unsigned i = 0; i < n; ++i) {
+            Follow* x = Find(p[i].idx, p[i].code);
+            if (x) {
+                x->seen_ms = now_ms;
+                if (p[i].sid) x->sid = p[i].sid;
+                continue;
+            }
+            if (p[i].flags & kHeld) continue;  // first seen on his Sam: no origin known
+            // Review fix: first seen on the ground after it was on his Sam this session (kFromSam: he dropped, threw or spilled it):
+            // where it lies is his drop spot, not where the save has it, so no copy of hers can lie there; no origin, no follow.
+            if (p[i].flags & kFromSam) continue;
+            Follow* slot = nullptr;
+            for (Follow& y : f)
+                if (!y.used) {
+                    slot = &y;
+                    break;
+                }
+            if (!slot) {
+                for (Follow& y : f)
+                    if ((y.st == FollowSt::watch && y.her_idx < 0) || y.st == FollowSt::lost)
+                        if (!slot || y.seen_ms < slot->seen_ms) slot = &y;
+                if (!slot) continue;
+                ++evicted;
+            }
+            *slot = Follow{};
+            slot->used = true, slot->host_idx = p[i].idx, slot->code = p[i].code, slot->sid = p[i].sid, slot->seen_ms = now_ms;
+            std::memcpy(slot->origin, p[i].pos, sizeof(slot->origin));
+            ++added;
+        }
+        return added;
+    }
+    // Her world was loaded again: her slots are not valid any more and her copies lie where her save has them (back at the
+    // origin): every follow starts again from watch (his pieces' origins stay: his world did not change).
+    void HerWorldReset() noexcept {
+        for (Follow& x : f)
+            if (x.used) x.st = FollowSt::watch, x.her_idx = -1, x.places = 0;
+    }
+    void Clear() noexcept {
+        for (Follow& x : f) x = Follow{};
+    }
+    unsigned Count(FollowSt s) const noexcept {
+        unsigned n = 0;
+        for (const Follow& x : f) n += (x.used && x.st == s) ? 1u : 0u;
+        return n;
+    }
+};
+
+// One piece of her world the copy search looks at (SearchHer reads them from her baggage array; the choice is pure).
+struct HerCand {
+    int idx = -1;
+    std::uint32_t code = 0;
+    float pos[3] = {};
+    bool lying = false;  // in use, on no holder, not held, not delivered
+    bool hers = false;   // it was on her Sam earlier this session (her own census memo): a piece she carried, dropped or threw
+};
+// Review fix: her copy of his piece is only a piece the save put there: the nearest lying piece of that NameCode within kTwinM
+// of his piece's origin that she never had on her Sam this session (her own cargo, dropped next to his, is never taken over)
+// and that no other follow has. -1: none.
+inline int PickHerCopy(const HerCand* c, unsigned n, std::uint32_t code, const float origin[3], const Follows& fs) noexcept {
+    int best = -1;
+    double bd = kTwinM;
+    for (unsigned i = 0; i < n; ++i) {
+        const HerCand& x = c[i];
+        if (!x.lying || x.hers || x.code != code || x.idx < 0 || !Finite3(x.pos)) continue;
+        const double d = Dist(x.pos, origin);
+        if (d > bd || fs.Bound(x.idx)) continue;
+        bd = d, best = x.idx;
+    }
+    return best;
+}
+
 }  // namespace st::wcargorules

@@ -125,6 +125,12 @@ inline std::uint8_t AnchorJoint(bool drawn_as_fragile, int force) noexcept {
     if (force >= 0 && force < 77) return static_cast<std::uint8_t>(force);
     return drawn_as_fragile ? kJointSpine5 : kJointShoulderL;
 }
+// 2026-12-08 (docs/real-partner-body.md section 48): the auto joint comes from the body's fit row (body_fit.hpp `odra`: the
+// shoulder on Sam's Skeleton object, the chest on a body with its own skeleton copy); anything but 5 / 35 means the shoulder.
+inline std::uint8_t AnchorJointFor(std::uint8_t fit_joint, int force) noexcept {
+    if (force >= 0 && force < 77) return static_cast<std::uint8_t>(force);
+    return fit_joint == kJointSpine5 ? kJointSpine5 : kJointShoulderL;
+}
 
 // Sam's HLP_Odradek (sam_body skeleton helpers, index 35 = JNT_L_B_000_Shoulder; decoded offline, static-Q5Q6): the arm's
 // place in joint 35's frame. The axes as decoded (three vectors); which of rows / columns the game means is what the run's

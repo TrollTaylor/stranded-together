@@ -1,0 +1,72 @@
+# Friendly fire OFF (docs/coop-session.md "Friendly fire"; friendly_fire.hpp): the host leaves the launcher's box unticked (no
+# friendly_fire line in his ini), the guest's own file says friendly_fire=1, which her game must ignore (the host decides). His
+# CAPS3 carry the rule bit without the on bit (0x1F here: 0x10 set, 0x20 clear): both games off. C of two-games-ff-shots: her replayed rounds on his Sam are dropped
+# (our Sam >= 1, kept 0), as before friendly fire existed.
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-ff-off -SeedSaves complete-100 -GuestSeed profile-only -Id friendly-fire
+# covers: friendly-fire shots
+role host
+graphics low
+timeout 360
+launcherini local-test
+@guest ini friendly_fire=1
+start control 200
+waitlog 10 \[world\] world sync ON \(host\)
+waitlog 5 \[shots\] ON: Enqueue hooked, Sam filter on, NPC drop on, drop at the bullet on
+@guest waitlog 5 \[shots\] ON: Enqueue hooked, Sam filter on, NPC drop on, drop at the bullet on
+waitlog 5 \[ff\] start \(host\): friendly_fire=0: off
+@guest waitlog 5 \[ff\] start \(guest\): this game's own friendly_fire key is ignored: the host decides \(CAPS3\)
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+@guest waitlog 60 \[ff\] the partner knows the friendly-fire rule \(CAPS3 0x1F\)
+waitlog 60 \[ff\] the partner knows the friendly-fire rule \(CAPS3 0x[0-9A-F]+\)
+@both goto mknot-road
+wait 4000
+waitlog 30 \[link\] combat parts: ours 0x[0-9A-F]{2} theirs 0x[0-9A-F]{2}: fire on
+@guest waitlog 30 \[link\] combat parts: ours 0x[0-9A-F]{2} theirs 0x[0-9A-F]{2}: fire on
+waitlog 30 \[sync\] partner body: real
+@guest waitlog 30 \[sync\] partner body: real
+?action dev_god 0
+?@guest action dev_god 0
+# ---- both draw the rifle (the wheel's upper left)
+@both pad dpad_right 600 keep
+@both pad dpad_right 900 lx=-23170 ly=23170 rx=-23170 ry=23170 keep
+@both pad dpad_right 400 keep
+@both pad none 0
+wait 2000
+# ---- to the outcrop, placed as two-games-shots stands before its B and C (at mknot-road her rifle does not fire: runs
+# 20261124-112720 / -114027, and here 20261208-201958 / -202238; 20261208-195440 / -200132 put her 4 m from him right after the
+# goto and she ended below the rock he stood on): her 8 m behind his right shoulder, him 7 m at her right side
+@both goto -1153.4 338.0
+wait 4000
+@guest action shots 3 8 135
+wait 2500
+action shots 3 7 90
+wait 2500
+# ---- C: the guest fires at the host: the rule is off, so his game drops her replayed rounds on his Sam
+action shots 0
+@guest action shots 3 4 0
+wait 2500
+@guest action shots 9 0 0
+@guest action shots 4 2 1
+@guest waitnew 45 \[shots\] camera aimed #[0-9]+ at the partner body \(steered
+@guest pad none 900 lt=255 rt=255 keep
+screenshot 01-host-under-fire
+@guest screenshot 01-guest-fires-at-host
+@guest pad none 0
+wait 2500
+@guest action shots 0
+action shots 0
+waitlog 3 \[shots\] status: .*replay hits dropped: our Sam [1-9][0-9]* \(dummy-owner hits seen in tests [0-9]+\), NPCs [0-9]+, kept 0;
+action friendly_fire 0
+@guest action friendly_fire 0
+waitlog 3 \[ff\] status: ff \(host\): rule off \(key 0
+@guest waitlog 3 \[ff\] status: ff \(guest\): rule off \(key 0, partner CAPS3 0x1F\)
+nolog \[shots\] FAULT
+@guest nolog \[shots\] FAULT
+nolog \[shots\] replay hit on our Sam: kept
+nolog \[ff\] friendly fire on
+@guest nolog \[ff\] friendly fire on
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

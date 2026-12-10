@@ -1,0 +1,100 @@
+# Carrier ride (docs/coop-session.md "Floating carriers", docs/hidden-testing.md "Carrier ride"), carrier_ride=1 on both games,
+# hidden, on the launcher's own Local test files. The parts a hidden run can drive with the dev stand-ins (the game's own ride
+# prompt never targets a dev-deployed carrier: carrier-ride-probe); the ride itself (SEAT, the partner body on the puller's carrier,
+# the detach after a ride) is not in this run:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-carrier-ride -SeedSaves complete-100 -GuestSeed profile-only
+# A. Both games: carrier_ride=1, `carrier ride on (`, the partner's CAPS3 (kCap3CarrierRide).
+# B. The puller owns: the host deploys and pulls (dev ops: the game's cart attach with his Sam as the puller); the guest pulls her
+#    copy of it too (her own world's cart attach, the same rank): `not claimed (the puller owns it)`, no CLAIM.
+# C. He lets go: her pull outranks nothing of his now: her CLAIM, his grant, his mirror (the carrier is hers).
+# D. He pulls his copy again while she owns it (the same rank): no take-over (`the puller owns it, her frames move it`); both let
+#    go: her RELEASE, his BACK.
+# E. Her spares: she draws the host's fresh carriers with a spare of her sandbox (`carriers 8 1` forces it: the dev deploy is no
+#    real fresh deploy, her world has the same carrier); he deploys one marked new this session (`carriers 2 3000 1`): his rest
+#    frames carry kFlagFresh; her `drawn with our spare carrier`, `(a spare carrier of hers)`, her mirror of the spare.
+# Pass: every step; no FAULTED / FAILED line; no OTGC write; the run's own checks (saves unchanged, 0 game-server writes).
+# covers: carriers
+role host
+graphics low
+timeout 420
+launcherini local-test
+ini carrier_ride=1
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] carrier_sync=1 carrier_ride=1
+@guest waitlog 5 \[config\] carrier_sync=1 carrier_ride=1
+waitlog 5 \[carriers\] host: carrier ride on \(
+@guest waitlog 5 \[carriers\] guest: carrier ride on \(
+waitlog 30 \[scene\] partner caps3
+@guest waitlog 30 \[scene\] partner caps3
+goto mknot-road
+@guest goto -1213.21 291.45 0
+wait 6000
+@guest waitlog 30 \[carriers\] guest: the partner takes CAR1 in our world
+# ---- B. the host pulls; her pull of her copy is not claimed
+log B: HOST PULLS, GUEST PULLS HER COPY
+@guest log B: HOST PULLS, GUEST PULLS HER COPY
+action carriers 2 3000
+waitnew 10 \[carriers\] host: dev deploy: carrier 0x[0-9A-F]+ .*placed 3 m beside our Sam ok
+wait 2000
+action carriers 3 1
+waitnew 5 \[carriers\] host: dev pull on: carrier 0x[0-9A-F]+
+@guest waitlog 15 \[carriers\] guest: mirror of carrier 0x[0-9A-F]+ started \(the host's frames: pulled by Sam
+@guest action carriers 7 0 2.2
+wait 2500
+@guest action carriers 3 1
+@guest waitnew 5 \[carriers\] guest: dev pull on: carrier 0x[0-9A-F]+
+@guest waitlog 10 \[carriers\] guest: carrier 0x[0-9A-F]+ (pulled by Sam|dev tow) here while the host's frames say pulled by Sam: not claimed \(the puller owns it\)
+wait 3000
+@guest nolog \[carriers\] guest: CLAIM carrier
+screenshot B-host
+@guest screenshot B-guest
+# ---- C. he lets go: hers
+log C: HOST LETS GO
+@guest log C: HOST LETS GO
+action carriers 3 0
+waitnew 5 \[carriers\] host: dev pull off: carrier 0x[0-9A-F]+
+@guest waitlog 15 \[carriers\] guest: CLAIM carrier 0x[0-9A-F]+ .*sent
+waitlog 15 \[carriers\] host: the guest claims carrier 0x[0-9A-F]+ .*granted \(epoch [0-9]+\)
+@guest waitlog 10 \[carriers\] guest: carrier 0x[0-9A-F]+ granted: hers
+waitlog 15 \[carriers\] host: mirror of carrier 0x[0-9A-F]+ started
+@guest pad none 4000 ly=32767
+# ---- D. his pull of his copy while she owns it: no take-over at the same rank; both let go
+log D: HOST PULLS HIS COPY
+@guest log D: HOST PULLS HIS COPY
+action carriers 7 0 2.0
+wait 1500
+action carriers 3 1
+waitnew 5 \[carriers\] host: dev pull on: carrier 0x[0-9A-F]+
+waitlog 10 \[carriers\] host: his Sam: (pulled by Sam|dev tow) his copy of carrier 0x[0-9A-F]+ while the guest's frames say (pulled by Sam|dev tow) .*the puller owns it, her frames move it
+wait 2000
+nolog \[carriers\] host: takes carrier 0x[0-9A-F]+ back from the guest
+action carriers 3 0
+@guest action carriers 3 0
+@guest waitnew 5 \[carriers\] guest: dev pull off: carrier 0x[0-9A-F]+
+@guest waitlog 15 \[carriers\] guest: RELEASE carrier 0x[0-9A-F]+ .*sent
+waitlog 10 \[carriers\] host: the guest released carrier 0x[0-9A-F]+ .*the host's again
+# ---- E. her spares for the host's fresh carriers
+log E: SPARES
+@guest log E: SPARES
+@guest action carriers 8 1
+@guest waitnew 5 \[carriers\] guest: dev: the host's fresh carriers are drawn with a spare of hers \(forced\)
+action carriers 2 3000 1
+waitnew 10 \[carriers\] host: dev deploy: carrier 0x[0-9A-F]+ marked new this session
+@guest waitlog 20 \[carriers\] guest: the host's carrier 0x[0-9A-F]+ \(new this session, at .*\) has no copy here: drawn with our spare carrier 0x[0-9A-F]+ .*her sandbox only
+@guest waitlog 10 \[carriers\] guest: the host's carrier 0x[0-9A-F]+ matches ours \(a spare carrier of hers
+@guest waitlog 10 \[carriers\] guest: mirror of carrier 0x[0-9A-F]+ started \(.*a spare carrier of hers\)
+@guest action carriers 9
+action carriers 9
+@guest action carriers 8 0
+@both action carriers 0
+nolog \[carriers\].*FAULTED
+nolog \[carriers\].*FAILED
+@guest nolog \[carriers\].*FAULTED
+@guest nolog \[carriers\].*FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

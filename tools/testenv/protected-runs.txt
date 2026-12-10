@@ -419,7 +419,8 @@
 20261208-084511-two-games-order-mirror           # PASS: the same plus his own save followed and verified with Order 3; story_guest_order_mirror=2 from here
 20261208-085336-two-games-follow-save            # PASS regression with story_guest_order_mirror=2 (Order 39 not mirrored: episode 4)
 20261208-085501-two-games-guest-lock             # PASS regression with story_guest_order_mirror=2
-# GitHub issue #2 extra D1 (the private room together): docs/coop-session.md "Private room together (D1)"
+# GitHub issue #2 extra D1 (the private room together): docs/coop-session.md "Private room together (D1), removed" (the
+# feature and its keys were removed for GitHub issue #27; these runs are kept as the record of why the wake-up path failed)
 20261208-093321-room-together-wakeup            # FAIL: WakeupPrivateRoomStateById from the field: PrivateRoom, HUD gone, no room load (key stays 0)
 20261208-094509-room-together-wakeup            # FAIL: the same with the flow record dump and the 30 s no-progress STALL (key stays 0)
 # GitHub issue #2 extra D3 (flashback movies together): docs/coop-session.md "Flashback movies together (D3)"
@@ -438,3 +439,48 @@
 20261208-113419-two-games-story-follow           # PASS: final regression after the D1-D4 review fixes
 20261208-113553-two-games-cutscene-mirror        # PASS: final regression after the D1-D4 review fixes
 20261208-113749-two-games-cutscene-force-follow  # PASS: final regression after the D1-D4 review fixes (cut_arm_beats=0)
+# GitHub issue #2 extra D3, 2026-12-08 builder (the set gate, cut_movie_follow default 1): docs/coop-session.md "Flashback movies together (D3)"
+20261208-190514-flashback-lab                    # FAIL: 29/29 checks; the idle room's Sam has NO SequenceComponent (read as unreadable then; now free) and the change-clothes network is not registered in the idle room
+20261208-190750-flashback-lab                    # FAIL: scenario only (a waitnew missed a status line logged in the same tick)
+20261208-190903-flashback-lab                    # PASS: the set gate in game: Sam free in the idle room, bound through the movie and the exit tail (+1.3 s), dev_flashback refused by it, term_exitprivateroom 1 at the lift; the exit-path op refused (no change-clothes network)
+20261208-191626-two-games-flashback-follow       # PASS: default 1, launcher ini only: her follow 0.0 s in, same movie, skip relayed, both lifted out +17.9 s, second dev_flashback refused by the gate, no crash; cut_movie_follow=1 from here
+20261208-191919-two-games-story-follow           # PASS: regression with cut_movie_follow default 1, launcher ini (launcherini local-test from here)
+# Friendly fire toggle, 2026-12-08 builder (friendly_fire host-only launcher key, default 0; ff_melee default 1): docs/coop-session.md "Friendly fire"
+20261208-201135-two-games-ff-probe               # PASS (probe): the host's real pad X at 1.5 m reached her body in the query lane (gap -0.18 m), FHIT sent, her stamina 1000 -> 984; at 0.8-1 m pad X made no punch
+20261208-201606-two-games-ff-melee               # PASS: both players' real punches caught by the query lane, sent as FHIT, applied on the other game's own Sam (stamina 1000 -> 984 / 999.8 -> 983.8 -> 967.8); a strike 6 m off refused as dodged; ff_melee=1 from here
+20261208-203228-two-games-ff-shots               # PASS: friendly_fire=1 in the host's ini only, the rule on in both games over CAPS3; her replayed rounds kept on his Sam (kept 7, stamina 1000 -> 941.8), his on hers (kept 5, stamina -> 956.3); apply tests 0x117 / 0x10B / 0x16D
+20261208-203750-two-games-ff-off                 # PASS: no friendly_fire for the host, friendly_fire=1 in the guest's ini ignored ("the host decides"); both rule off; her replayed rounds dropped on his Sam (our Sam 7, kept 0)
+20261209-091150-real-body-tour-new-a               # PARTIAL (story pack, Sam in the Seam): ids 17-51 stream in, validate (77 joints) and latch; frames useless (all-characters, real-partner-body.md section 48)
+20261209-092405-real-body-tour-new                 # PASS: every id 17-86 shown as the host's self view and latched; frames: 64 offered, 5 draw nothing (20 21 38 43 45), 68 out of frame; head cover C1-C3 hidden / shown / hidden on the host, guest got the props only between C2 and C3; head_cover=1 from here
+# Carrier ride (the parts a hidden run can drive; the ride itself is not proven: carrier_ride stays 0)
+20261209-104802-two-games-carrier-ride           # PASS (carrier_ride=1 both): caps3 0x40; the puller owns: her pull of her copy of his pulled carrier not claimed (same rank), his let-go -> her CLAIM granted (epoch 1), his mirror; his pull of his copy while hers: no take-over (same rank); RELEASE -> epoch 2; her forced spare 0x012009 drew his fresh 0x012011 (her sandbox only); saves unchanged, 0 writes
+20261209-110429-two-games-carrier-ride           # PASS (the final build, 17/17 byte checks incl. the cart targeting's two): the same steps as 20261209-104802; saves unchanged, 0 writes
+20261209-105428-two-games-carrier-pull            # PASS (regression with carrier_ride=0; step D's two races accepted either way: runs 20261209-105005 / 105209 failed only on the order of his BACK again vs his epoch-0 frame, and on her grant before a waitnew)
+# GitHub issue #27 (teleporting to the other player randomly): docs/coop-session.md "Fewer teleports (issue #27)"
+20261209-115622-two-games-cutscene-pull-far      # PASS: the host's 30 s row 942 m away: her pull refused (cut_pull_max_m 120), no teleport; the move_fade test cover none -> black -> fading in -> none, 23/23 byte checks; cut_pull_max_m=120 from here
+20261209-115800-two-games-cutscene-short         # FAIL: scenario only (her distance is to the scene origin, 859 m, not 942 m); the hold itself was right
+20261209-115917-two-games-cutscene-short         # PASS: cut_short_s=60 over the 30 s row 16: her follow held (no teleport), no pull; cut_short_s=15 from here
+20261209-120032-two-games-story-follow           # PASS regression: after the load she was 0.0 m from him: no teleport (story_follow_near_m=30 from here)
+20261209-120204-two-games-cutscene-follow-kind1  # PASS regression (the 30 s row's CUTPLAN teleport, 859 m, kept; move_fade still 0)
+20261209-120318-two-games-flashback-follow       # PASS regression + the move guard on both (refused in either room and 10 s after, then allowed again); move_room_guard=1 from here
+20261209-120532-two-games-move-fade              # PASS: move_fade=1 over the story follow's teleport: the game's own fade to black, placed, faded in 0.70 s later; move_fade=1 from here
+20261209-121038-two-games-cutscene-follow-kind1  # PASS regression with move_fade=1 (default): the plan teleport covered, faded in 0.72 s later, linked
+# GitHub issue #29 (cosmetics forced on a load of the other player's game): docs/coop-session.md "Her own cosmetics across loads"
+20261209-154121-two-games-guest-cosmetics        # PASS: Fragile porter-suit guest: glasses A lens 5, cap colour 9, glasses A on; story follow -> her look restored (3 of 3 writes, round 1 ok), the host's STJ1 copy cap 9 / lens 5, teleport: kept; guest_cosmetics=1 from here
+20261209-154246-two-games-guest-cosmetics-body   # PASS: Fragile id 3 guest: the same plus suit colour 7 (4 of 4 writes), the host's STJ1 copy suit colour 7; teleport: kept; saves unchanged, 0 writes
+# GitHub issue #28 (her skeleton and accessories against her body): docs/real-partner-body.md section 49
+20261209-160915-two-games-exo-track             # PASS: the measurement: partner carrier 0.00 cm; self carrier pose 0.00 but placement 14-28 cm spikes, all the tick's placement
+20261209-161955-two-games-exo-track             # PASS: before/after: self carrier max 15-24 cm (56-72 frames >3 cm) at exo_track 0 -> 1.9-2.4 cm, none >3 cm at 15 and 8; all skeleton types, porter/Deadman; exo_track=15 from here
+# GitHub issue #30 (her punches on a mirror): docs/enemy-sync.md section 40
+20261209-164802-two-games-enemy-melee-diag      # PASS: the diagnostic: a MULE has no CapsuleComponent; pelvis on the actor (p95 0.04 m); her Sam 0.27-0.39 m from a mirror's pelvis while punching (inside it)
+20261209-165359-two-games-enemy-melee-diag      # PASS: no PhysicsCharacterMover in any of a MULE's 50 components or the entity: nothing to sync
+20261209-165748-two-games-enemy-melee-diag      # PASS: the host reference: his own melee never inside his MULE (p05 2.70 m); hers inside 0.5 m twice
+20261209-170716-two-games-enemy-melee-diag      # PASS: separation A/B: B 69 pushes, her Sam never inside (p05 0.60 m); 4 HITs sent, 4 applied; enemy_mirror_separate=1 from here
+20261209-171719-two-games-enemy-melee-diag      # PASS: the final build, the default on: B 248 pushes, never inside, centre to pelvis p50 0.64 m (A 3.48); 3 HITs sent, 3 applied; saves unchanged, 0 writes
+20261209-174850-two-games-cargo-follow  # PASS (GitHub issue #31, cargo_follow default 1): his pick-up hid her copy of the save piece where it lay, his drop 75 m away moved hers there (read back 0.000 m), her pick-up of it by her, 0 pieces left at the first place in her world; saves unchanged, 0 writes, stats guard on
+# GitHub issue #32 ("Connecting message stuck on host"): docs/world-sync.md "The connecting icon (#32)"
+20261209-182507-two-games-net-probe     # PASS: net_probe + gate_host_vanilla on both games: the icon ON 0.4 s during the login attempt, OFF at login 7; no still-on, mirroring leaks 0; 0 writes, saves unchanged
+# v1.0.6 release check (2026-12-09): the cutscene mirror, far pull limit and short gate on the final build
+20261209-194156-two-games-cutscene-mirror
+20261209-194346-two-games-cutscene-pull-far
+20261209-194454-two-games-cutscene-short

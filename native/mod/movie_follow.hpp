@@ -10,7 +10,12 @@
 // Never called: PlayMovie 0x143634F70, the movie menu page, GameMovie Play / Stop, the movie player. Never written: the host's
 // world, GameMovie, any real save, the game server.
 // dev_flashback (dev tools, sandboxed saves only): the same fact sets on demand in this game's own private room (the solo proof),
-// and the status (-1 / 0).
+// or the room's exit path (v2 1), and the status (-1 / 0).
+// A vanilla flashback plays as Sam LEAVES his room (the change-clothes exit network), and the room's own exit tail lifts him out
+// after it (scratchpad r8 flashback.md): the guest who follows the host's flashback is lifted out with him by her own room's
+// exit (both games' lift cut-ins sqCs50S00911 within a second, run 20261208-104318). No flashback is ever set while her Sam is
+// bound to a sequence or her own room exit runs (the crash at ds.exe+0x282D327, run 20261208-111900), nor within 45 s of the
+// last room movie's end.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +40,10 @@ bool Takes() noexcept;
 // Debug action "Dev flashback" (game thread): v0 -1 / 0 the status to the log (read only but for a StreamingRef to the room's
 // fact core); v0 1..25 the table row (movie_follow_rules.hpp kFlashbacks, 1-based) played here as the guest's follow does it,
 // v1 the cliff bool (0 / 1). Dev tools on a sandboxed save, this game in its own private room.
+// v2 1 (dev_flashback <row> <cliff> 1): the room's EXIT path instead, the host's REAL leaving flashback: the EnumFact entry,
+// ldfn_is_enabled_specified_flashback 1 and ldf_common_play_exit_privateroom 1, so the change-clothes network changes the suit
+// and the room graph plays the flashback, then lifts this game out of its room (the vanilla exit). Every set refuses while Sam
+// is bound to a sequence or the room's exit runs (SetBlock: the crash of run 20261208-111900).
 bool DevCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 }  // namespace st::moviefollow

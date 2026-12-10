@@ -1097,9 +1097,13 @@ void SandboxRules() {
           "scenario ini: cut_pull_beats allowed, over the launcher ini too (issue #2 extra D4)");
     Check(te::ScenarioIniKeyAllowed("cut_arm_beats") && te::LauncherIniOverrideAllowed("cut_arm_beats") && !te::ScenarioIniKeyAllowed("cut_arm_beat"),
           "scenario ini: cut_arm_beats allowed, over the launcher ini too (issue #2 extra D4 review fix)");
-    Check(te::ScenarioIniKeyAllowed("cut_room_together") && te::LauncherIniOverrideAllowed("cut_room_together") &&
-              te::ScenarioIniKeyAllowed("cut_room_return") && te::LauncherIniOverrideAllowed("cut_room_return") && !te::ScenarioIniKeyAllowed("cut_room"),
-          "scenario ini: cut_room_together / cut_room_return allowed, over the launcher ini too (issue #2 extra D1)");
+    Check(!te::ScenarioIniKeyAllowed("cut_room_together") && !te::ScenarioIniKeyAllowed("cut_room_return") && !te::ScenarioIniKeyAllowed("cut_room_exit"),
+          "scenario ini: the removed private room together keys are refused (issue #2 extra D1 removed for issue #27)");
+    Check(te::ScenarioIniKeyAllowed("cut_short_s") && te::LauncherIniOverrideAllowed("cut_short_s") && te::ScenarioIniKeyAllowed("move_room_guard") &&
+              te::LauncherIniOverrideAllowed("move_room_guard") && te::ScenarioIniKeyAllowed("story_follow_near_m") &&
+              te::LauncherIniOverrideAllowed("story_follow_near_m") && te::ScenarioIniKeyAllowed("move_fade") && te::LauncherIniOverrideAllowed("move_fade") &&
+              !te::ScenarioIniKeyAllowed("cut_short"),
+          "scenario ini: cut_short_s / move_room_guard / story_follow_near_m / move_fade allowed, over the launcher ini too (issue #27)");
     Check(te::ScenarioIniKeyAllowed("cut_movie_follow") && te::LauncherIniOverrideAllowed("cut_movie_follow") && !te::ScenarioIniKeyAllowed("cut_movie"),
           "scenario ini: cut_movie_follow allowed, over the launcher ini too (issue #2 extra D3)");
     Check(te::ScenarioIniKeyAllowed("story_guest_order_mirror") && te::LauncherIniOverrideAllowed("story_guest_order_mirror") &&
@@ -1107,6 +1111,13 @@ void SandboxRules() {
           "scenario ini: story_guest_order_mirror allowed, over the launcher ini too (issue #2 extra D2)");
     Check(te::LauncherIniOverrideAllowed("story_follow_quicksave") && !te::LauncherIniOverrideAllowed("story_follow"),
           "launcher ini: story_follow_quicksave may be overridden (issue #2 extra D2's run), story_follow not");
+    Check(te::LauncherIniOverrideAllowed("friendly_fire") && te::LauncherIniOverrideAllowed("ff_melee") && !te::LauncherIniOverrideAllowed("friendly"),
+          "launcher ini: friendly_fire / ff_melee may be overridden (the friendly-fire runs)");
+    Check(te::ScenarioIniKeyAllowed("friendly_fire") && te::ScenarioIniKeyAllowed("ff_melee"), "scenario ini: friendly_fire / ff_melee allowed");
+    Check(te::ScenarioIniKeyAllowed("cargo_follow") && te::LauncherIniOverrideAllowed("cargo_follow") && !te::ScenarioIniKeyAllowed("cargo_follo"),
+          "cargo_follow (GitHub issue #31) is a scenario ini key and a launcher ini test switch");
+    Check(te::LauncherIniOverrideAllowed("carrier_ride") && te::ScenarioIniKeyAllowed("carrier_ride") && !te::LauncherIniOverrideAllowed("carrier_rid"),
+          "carrier_ride may be set on the launcher's files and in a scenario ini (the carrier ride runs)");
     Check(te::ScenarioIniKeyAllowed("cut_relay") && te::LauncherIniOverrideAllowed("cut_relay") && !te::LauncherIniOverrideAllowed("cut_relay_wait"),
           "scenario ini: cut_relay allowed over the launcher ini too (issue #2 extra D4's run)");
     Check(te::ScenarioIniKeyAllowed("mission_watch") && te::ScenarioIniKeyAllowed("mission_hold") && te::LauncherIniOverrideAllowed("mission_hold") &&

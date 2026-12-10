@@ -40,6 +40,8 @@ const char* OffReason() noexcept;
 void SetSyncOn(bool on) noexcept;
 
 // RAII: the mod's own game calls (MirrorCreate, the removals the mod applies): every online call made inside drops.
+// GitHub #32: the flag is thread-local and a structured exception caught by an __except up the stack may skip the
+// destructor; it is made leak-proof by ResetMirroring (every world_share tick and every __except around a scope).
 struct ScopeMirroring {
     ScopeMirroring() noexcept;
     ~ScopeMirroring();
@@ -47,6 +49,17 @@ struct ScopeMirroring {
     ScopeMirroring& operator=(const ScopeMirroring&) = delete;
 };
 bool Mirroring() noexcept;  // this thread is inside a ScopeMirroring
+// GitHub #32: this thread is outside every ScopeMirroring now (the start of a tick, an __except that may have skipped a
+// scope's destructor). A non-zero flag found here is a leak: logged ("[gate] mirroring flag leaked ...") and cleared.
+void ResetMirroring(const char* where) noexcept;
+std::uint32_t MirroringLeaks() noexcept;
+
+// GitHub #32: once per game frame from world_share's Tick (the game thread, every role, world sync on or off): the leak
+// check (ResetMirroring) and the net probe (net_probe=1): the game's own "connecting" HUD icon and its inputs (the login
+// state and its attempt flag, the online-inventory counter, the facility slot), logged on change ("[gate] net: ...").
+void Tick(double now_ms) noexcept;
+// "[gate] net probe: ..." (world_sync 13 and the counts line): the icon now, its ON count, total and longest time on.
+void LogNetProbe(const char* when) noexcept;
 
 // A construction point (pool address) the mod made or removed on the host: its online calls drop.
 void NoteModCp(std::uintptr_t cp) noexcept;

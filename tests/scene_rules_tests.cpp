@@ -91,7 +91,7 @@ void TestCaps() {
     EncodeCaps(3, kCap2Hey, b, sizeof(b));
     HelloMsg hr;
     CHECK(!DecodeHello(b, kScnCapsSize, hr));
-    CHECK(ScnSizeOf(kScnCaps) == kScnCapsSize && ScnSizeOf(kScnLike) == kScnLikeSize && ScnSizeOf(kScnLook) == kScnLookSize && ScnSizeOf(kScnSets) == kScnSetsSize && ScnSizeOf(22) == 0);
+    CHECK(ScnSizeOf(kScnCaps) == kScnCapsSize && ScnSizeOf(kScnLike) == kScnLikeSize && ScnSizeOf(kScnLook) == kScnLookSize && ScnSizeOf(kScnSets) == kScnSetsSize && ScnSizeOf(23) == 0);
     static_assert(kCap2Known == (kCap2Hey | kCap2WorldCargo | kCap2Handover | kCap2Delivery | kCap2VehicleCargo | kCap2MuleTheft | kCap2Bots |
                                  kCap2Carriers | kCap2VehicleBattery | kCap2Garage | kCap2OnlineVehicles | kCap2WorldPods | kCap2Roads | kCap2EnemyIdtab |
                                  kCap2EnemyCorpse | kCap2EnemyCarry | kCap2EnemyMelee | kCap2EnemyAlert | kCap2TruckRam | kCap2Throw | kCap2BtSense |
@@ -297,7 +297,7 @@ void TestCutRelayWire() {
     a.verdict = kAnsWait;
     a.ask_no = 0;
     CHECK(EncodeCutAns(1, a, b, sizeof(b)) == 0);
-    CHECK(ScnSizeOf(kScnCutAsk) == 60 && ScnSizeOf(kScnCutAns) == 16 && ScnSizeOf(22) == 0);
+    CHECK(ScnSizeOf(kScnCutAsk) == 60 && ScnSizeOf(kScnCutAns) == 16 && ScnSizeOf(23) == 0);
     // the cap: the last free caps2 bit (bit 30 is another fix's), and the CAPS message still carries it
     static_assert(kCap2CutRelay == 0x80000000u && (kCap2Known & kCap2CutRelay) != 0, "the cut relay's caps2 bit");
     std::uint32_t c = 0;
@@ -494,9 +494,9 @@ void TestReserved() {
         CHECK(!DecodeStoryTag(b, n, r));
     }
     // an unknown type
-    std::uint8_t u[12] = {'S', 'C', 'N', '1', 1, 22, 0, 0, 0, 0, 0, 0};
+    std::uint8_t u[12] = {'S', 'C', 'N', '1', 1, 23, 0, 0, 0, 0, 0, 0};  // (22 is FHIT since friendly fire)
     ScnHeader h;
-    CHECK(!DecodeScnHeader(u, sizeof(u), h) && ScnSizeOf(22) == 0);
+    CHECK(!DecodeScnHeader(u, sizeof(u), h) && ScnSizeOf(23) == 0);
     u[5] = kScnCaps3;  // type 17 is CAPS3 since issue #2 r5 stage 3: a 12-byte one is not a CAPS3
     CHECK(!DecodeScnHeader(u, sizeof(u), h));
     u[5] = kScnCutAsk;  // type 15 is CUTASK since GitHub issue #2: a 12-byte one is not a CUTASK
@@ -798,8 +798,34 @@ void TestCutFollow() {
     g.scene_known = true;
     g.radius_m = 400;
     CHECK(CutFollowNext(g).go == CutGo::teleport);
+    // GitHub issue #27: a short row's teleport (and a guarded one) is held, never made; its other steps are unchanged
+    g.short_cut = true;
+    CHECK(CutFollowNext(g).go == CutGo::hold && CutFollowNext(g).why == kWhyShortNoTeleport);
+    g.short_cut = false;
+    g.guard = "this game left its private room under 10 s ago (move_room_guard)";
+    CHECK(CutFollowNext(g).go == CutGo::hold && CutFollowNext(g).why == g.guard);
+    g.guard = nullptr;
+    // review fix (#27): cut_follow_max_m (0 = no limit, the default: a long row follows from any distance)
+    CHECK(g.max_m == 0 && CutFollowNext(g).go == CutGo::teleport);
+    g.max_m = g.dist_m + 1;  // within the cap: teleported
+    CHECK(CutFollowNext(g).go == CutGo::teleport);
+    g.max_m = g.dist_m - 1;  // farther: held, never made
+    CHECK(CutFollowNext(g).go == CutGo::hold && CutFollowNext(g).why == kWhyFarNoTeleport);
+    g.max_m = 0;
+    g.guard = "this game left its private room under 10 s ago (move_room_guard)";
+    g.here = CutNetHere::present;  // its network is here: it starts, nothing is moved for it
+    CHECK(CutFollowNext(g).go == CutGo::start);
+    g.short_cut = true;
+    CHECK(CutFollowNext(g).go == CutGo::start);
+    g.short_cut = false;
+    g.guard = nullptr;
+    g.here = CutNetHere::absent;
+    CHECK(CutFollowNext(g).go == CutGo::teleport);
     g.dist_m = 400;  // within its radius: it streams in by itself
     CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.short_cut = true;  // a wait is no teleport: unchanged
+    CHECK(CutFollowNext(g).go == CutGo::wait);
+    g.short_cut = false;
     g.radius_m = 10;  // a small radius: at least 40 m
     g.dist_m = 40;
     CHECK(CutFollowNext(g).go == CutGo::wait);
@@ -2598,6 +2624,60 @@ void TestCutPull() {
     in.partner_down = true;
     CHECK(CutPullGate(in).step == PullStep::no);
     in.partner_down = false;
+    // GitHub issue #27: a short cutscene, the move guard, the distance cap
+    in.short_cut = true;
+    CHECK(CutPullGate(in).step == PullStep::no && std::strncmp(CutPullGate(in).why, "a short cutscene (under cut_short_s)", 36) == 0);
+    in.short_cut = false;
+    in.guard = "the partner is in its private room (move_room_guard)";
+    CHECK(CutPullGate(in).step == PullStep::no && CutPullGate(in).why == in.guard);
+    in.guard = nullptr;
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.max_m = 100;  // 112 m: refused
+    CHECK(CutPullGate(in).step == PullStep::no && std::strcmp(CutPullGate(in).why, "the place is farther than cut_pull_max_m") == 0);
+    in.dist_m = 99;
+    CHECK(CutPullGate(in).step == PullStep::go);
+    in.dist_m = 112;
+    in.max_m = 0;
+    CHECK(CutPullGate(in).step == PullStep::go);
+    // CutShort: the length known and under the gate; 0 off; a lead-in (-1) never short
+    CHECK(CutShort(10, 15) && !CutShort(15, 15) && !CutShort(29.5, 15) && !CutShort(-1, 15) && !CutShort(10, 0) && CutShort(0, 15));
+    // GuardedTpStep (review fix: her death / the host's Retry teleport waits for the guard, the story follow's is dropped)
+    CHECK(GuardedTpStep(false, false, 0) == GuardedTp::go && GuardedTpStep(false, true, 0) == GuardedTp::go);
+    CHECK(GuardedTpStep(true, false, 0) == GuardedTp::drop);
+    CHECK(GuardedTpStep(true, true, 0) == GuardedTp::hold && GuardedTpStep(true, true, kGuardHoldMaxMs - 1) == GuardedTp::hold);
+    CHECK(GuardedTpStep(true, true, kGuardHoldMaxMs) == GuardedTp::drop);
+    CHECK(GuardedTpStep(false, true, kGuardHoldMaxMs + 5000) == GuardedTp::go);  // the guard cleared: goes, however long it waited
+    // MoveGuardWhy
+    {
+        MoveGuardIn m;
+        CHECK(MoveGuardWhy(m) == nullptr);
+        m.local_room = m.partner_room = m.passage = true;  // off: nothing refused
+        CHECK(MoveGuardWhy(m) == nullptr);
+        m.on = true;
+        CHECK(std::strncmp(MoveGuardWhy(m), "this game is in its private room", 32) == 0);
+        m.local_room = false;
+        CHECK(std::strncmp(MoveGuardWhy(m), "the partner is in its private room", 34) == 0);
+        m.partner_room = false;
+        CHECK(std::strncmp(MoveGuardWhy(m), "a private room's lift", 21) == 0);
+        m.passage = false;
+        CHECK(MoveGuardWhy(m) == nullptr);
+        m.local_left_ago_ms = 9999;
+        CHECK(std::strncmp(MoveGuardWhy(m), "this game left its private room", 31) == 0);
+        m.local_left_ago_ms = 10000;
+        CHECK(MoveGuardWhy(m) == nullptr);
+        m.partner_left_ago_ms = 0;
+        CHECK(std::strncmp(MoveGuardWhy(m), "the partner left its private room", 33) == 0);
+        m.partner_left_ago_ms = -1;
+        m.passage_ago_ms = 5000;
+        CHECK(std::strncmp(MoveGuardWhy(m), "a private room's lift or room cutscene ended", 44) == 0);
+        m.passage_ago_ms = 12000;
+        CHECK(MoveGuardWhy(m) == nullptr);
+    }
+    // FastFollowRoomDrop: her room state changed since his FAST, or she is in it now; the guard on only
+    CHECK(!FastFollowRoomDrop(true, false, 2, 2) && FastFollowRoomDrop(true, false, 2, 3) && FastFollowRoomDrop(true, true, 2, 2));
+    CHECK(!FastFollowRoomDrop(false, true, 2, 5));
+    // StoryTpNear: within story_follow_near_m (0: always teleported; unknown distance: teleported)
+    CHECK(StoryTpNear(0, 30) && StoryTpNear(30, 30) && !StoryTpNear(30.1, 30) && !StoryTpNear(-1, 30) && !StoryTpNear(5, 0));
     in.partner_boss = true;
     CHECK(CutPullGate(in).step == PullStep::no);
     in.partner_boss = false;
@@ -3208,7 +3288,9 @@ void TestResyncWire() {
     std::uint32_t c2 = 0;
     CHECK(!DecodeCaps(b, n, c2));  // a CAPS3 is no CAPS
     CHECK(EncodeCaps3(1, 0, b, kScnCaps3Size - 1) == 0);
-    static_assert(kCap3Known == 15 && kCap3FactMirror == 1 && kCap3Resync == 2 && kCap3Force == 4 && kCap3MovieFollow == 8, "the caps3 bits");
+    static_assert(kCap3Known == 0x7F && kCap3FactMirror == 1 && kCap3Resync == 2 && kCap3Force == 4 && kCap3MovieFollow == 8 &&
+                      kCap3FriendlyFireRule == 0x10 && kCap3FriendlyFireOn == 0x20 && kCap3CarrierRide == 0x40,
+                  "the caps3 bits");
     // RESYNC
     ResyncMsg m;
     m.cut_no = 0x01020304u;

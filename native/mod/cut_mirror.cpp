@@ -11,7 +11,6 @@
 #include "config.hpp"
 #include "coop_session.hpp"
 #include "cut_follow.hpp"
-#include "room_together.hpp"
 #include "log.hpp"
 #include "partner_source.hpp"
 #include "scene_rules.hpp"
@@ -779,7 +778,6 @@ void GuestEval(double now) noexcept {
                 if (cat::kMFactOwners[k].fact != i) continue;
                 const int row = cat::kMFactOwners[k].row;
                 in.owner_followed = in.owner_followed || cutfollow::RowFollowBusy(row, now);
-                in.owner_room = in.owner_room || roomtogether::OwnerHeld(row, now);  // GitHub issue #2 extra D1
                 if (f.cls != kMClsF || !rising || row < 0 || row >= cat::kDemoCount) continue;
                 in.owner_net_running = in.owner_net_running || NetState(row) == 2;
                 const HisCut& c = g_g.cuts[row];

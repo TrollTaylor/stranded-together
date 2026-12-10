@@ -326,9 +326,22 @@ bool NativeActs() noexcept {
     return g_np_enabled.load(std::memory_order_relaxed) && g_on.load(std::memory_order_relaxed) && !g_stop.load(std::memory_order_relaxed);
 }
 
+// Carrier ride (read only): the ride action's slot 1 request, the floating carrier's ride prompt (CartPrompt).
+std::atomic<std::int32_t> g_cart_icon{0};
+std::atomic<std::uint32_t> g_cart_id{0}, g_cart_crossed{0};
+std::atomic<unsigned> g_cart_calls{0};
+std::atomic<std::uintptr_t> g_cart_action{0};
+
 void H_Icon(std::uintptr_t a, int slot, std::uint8_t* req) {
     const std::uint8_t latch = *reinterpret_cast<std::uint8_t*>(a + kAFlags) & 0x20;
     o_icon(a, slot, req);
+    if (slot == 1 && req && *reinterpret_cast<std::uint64_t*>(a) == g_ride_vt) {
+        g_cart_icon.store(*reinterpret_cast<std::int32_t*>(req), std::memory_order_relaxed);
+        g_cart_id.store(*reinterpret_cast<std::uint32_t*>(req + 0x98), std::memory_order_relaxed);
+        g_cart_crossed.store(req[0x09], std::memory_order_relaxed);
+        g_cart_calls.fetch_add(1, std::memory_order_relaxed);
+        g_cart_action.store(a, std::memory_order_relaxed);
+    }
     if ((slot != 3 && slot != 6) || !req || *reinterpret_cast<std::uint64_t*>(a) != g_ride_vt || !NativeActs()) return;
     g_np_icon_calls.fetch_add(1, std::memory_order_relaxed);
     g_np_action.store(a, std::memory_order_relaxed);
@@ -3000,6 +3013,17 @@ bool PassengerTarget(game::WorldTransform* target) noexcept {
     }
     return true;
 }
+
+bool CartPrompt(std::int32_t* icon, std::uint32_t* id, bool* crossed, unsigned* calls) noexcept {
+    const unsigned n = g_cart_calls.load(std::memory_order_relaxed);
+    if (icon) *icon = g_cart_icon.load(std::memory_order_relaxed);
+    if (id) *id = g_cart_id.load(std::memory_order_relaxed);
+    if (crossed) *crossed = g_cart_crossed.load(std::memory_order_relaxed) != 0;
+    if (calls) *calls = n;
+    return n != 0;
+}
+
+std::uintptr_t CartAction() noexcept { return g_cart_action.load(std::memory_order_relaxed); }
 
 std::uintptr_t RideVehicle() noexcept {
     if (g_d.accepted) return g_d.entity;

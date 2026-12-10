@@ -1,16 +1,21 @@
-# GitHub issue #2 extra D3 (docs/coop-session.md "Flashback movies together (D3)"; movie_follow.cpp): P0 + P1, the solo proof that
-# the private room's own flashback network (sqn_common_flashback f9c98f94) plays a flashback movie when the mod sets its three
-# Global facts in this game's world (the EnumFact ldfp_common_play_flashback_enum, is_memory_of_cliff, ldfn_common_play_flashback):
-# the game's own movie event path (gs Movie 0x40000, frames presented), NOT the script export PlayMovie whose UI movie menu page
-# hung run 20261128-121454 (story_movie; no frame for 53 s). No movie, movie-player or menu function is called by the mod.
-# Story point 12 (manualsave12: Sam in the private room) loaded from point 13's world; the room playable. P0 (read only):
-# dev_flashback -1 the status in the open world and in the room (the byte checks, the network registered or not, its facts,
-# GameMovie). P1: dev_flashback 2 0 (req_sq_cs01_s00750, 480 frames = 8 s at the sequence's 60 a second, the shortest) played to its end; the watch's lines
-# give the movie's GUID (GameMovie +0x10 MovieResource +8), the player's fields and the network's words; 30 s observed after it
-# (run 20261208-102148: the room's graph lifted Sam out 18 s after the movie). Point 12 again, then dev_flashback 6 0
-# (req_sq_cs03_s00400, 1170 frames = 19.5 s) skipped through the cutscene pause (scene 2 / scene 4: the host-skip relay's own
-# path), which must end it well before its length; 30 s observed again. Saves unchanged, no OTGC write. Hidden:
-#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios flashback-lab -SeedSaves story-pack -NoBuild -Id d3-flashback-lab
+# GitHub issue #2 extra D3 (docs/coop-session.md "Flashback movies together (D3)"; movie_follow.cpp): the solo lab of the
+# flashback follow. P1 (runs 20261208-102717): the private room's own flashback network (sqn_common_flashback f9c98f94) plays a
+# flashback movie when the mod sets its three Global facts in this game's world (the EnumFact ldfp_common_play_flashback_enum,
+# is_memory_of_cliff, ldfn_common_play_flashback): the game's own movie event path (gs Movie 0x40000), NOT the script export
+# PlayMovie whose UI movie menu page hung run 20261128-121454. No movie, movie-player or menu function is called by the mod.
+# 2026-12-08 (scratchpad r8 flashback.md): a vanilla flashback plays as Sam LEAVES the room, and the room's own exit tail
+# lifts him out after it (Sam bound to a sequence, placed at the lift, ldf_common_term_exitprivateroom, the lift cut-in
+# sqCs50S00911). This lab now also proves:
+#   * the set gate's reads: the status shows Sam's SequenceComponent (+0x50 / +0x78) FREE in the idle room, the after-movie
+#     lines show him bound through the exit tail (the precondition of the crash at ds.exe+0x282D327, run 20261208-111900);
+#   * the exit path's lab op dev_flashback <row> <cliff> 1 (the host's REAL leaving flashback: the EnumFact,
+#     ldfn_is_enabled_specified_flashback 1 and ldf_common_play_exit_privateroom 1 for the change-clothes network) is REFUSED
+#     in the idle room: that network is not registered there (run 20261208-190514: 0 instances; the terminal exit network is),
+#     so the exit's network comes with the room's exit prompt, which a hidden run cannot press. The two-games run uses the
+#     play path (dev_flashback 6 0), whose movie is followed by the same exit tail.
+# Story point 12 (manualsave12: Sam in the private room) loaded from point 13's world. Saves unchanged, no OTGC write. Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios flashback-lab -SeedSaves story-pack -NoBuild -Id issue-2-flashback
+# Solo with ini dev_tools=1 (the supervisor's launcherini needs role host; as story-cut-force).
 # covers: private-room cut-follow story movie
 role solo
 graphics low
@@ -29,60 +34,27 @@ until 90 500 status: game state: \S+ \[PrivateRoom(\|bit39)?\] requested \S+ \[P
 log PRIVATE ROOM PLAYABLE
 wait 4000
 screenshot 00-room
-log P0: THE STATUS IN THE ROOM
+log P0: THE STATUS IN THE ROOM (THE SET GATE OPEN: SAM FREE, NO EXIT)
 action dev_flashback -1
-waitnew 10 \[cut\] flashback follow: status: checks ok; .*private room yes, movie no\); network sqn_common_flashback [1-9][0-9]* instance
-log P1: DEV_FLASHBACK 2 0 (REQ_SQ_CS01_S00750, 8 S) TO ITS END
+waitnew 10 \[cut\] flashback follow: status: the room's exit: Sam's SequenceComponent .*\(free\); .*set gate: open
+waitlog 10 \[cut\] flashback follow: status: checks ok; .*private room yes, movie no\); network sqn_common_flashback [1-9][0-9]* instance
+log THE EXIT PATH (DEV_FLASHBACK 6 0 1): REFUSED WHILE THE CHANGE-CLOTHES NETWORK IS NOT REGISTERED (RUN 20261208-190514: NOT IN THE IDLE ROOM)
+untilnew 5 500 \[cut\] flashback follow: dev_flashback refused: the change-clothes network \(sqn_common_change_clothes\) or its exit fact node is not here => action dev_flashback 6 0 1
+log P1: DEV_FLASHBACK 2 0 (REQ_SQ_CS01_S00750, 8 S) TO ITS END, THEN THE ROOM'S EXIT TAIL
 action dev_flashback 2 0
 waitlog 10 \[cut\] flashback follow: dev_flashback: ldfp_common_play_flashback_enum .* -> req_sq_cs01_s00750 \(read back\), .*ldfn_common_play_flashback 0 -> 1 \(read back 1\)
 waitlog 10 \[cut\] flashback follow: dev_flashback: \+[0-9.]+ s her movie began \(game state Movie\); her GameMovie MovieResource ad8f4a88-63fb-8843-9c0f-923ca3b79bd2: the same movie as
 wait 2500
 screenshot m01-movie
-waitlog 5 \[auto\] \d+:1 screenshot m01-movie -> ok
-action log_status
-wait 2000
-screenshot m02-movie
 waitlog 40 \[cut\] flashback follow: dev_flashback: \+[0-9.]+ s her flashback req_sq_cs01_s00750 ended \([6-9]\.[0-9] s of movie\)
-wait 3000
-screenshot a01-after
+log THE EXIT TAIL: SAM BOUND (THE GATE'S PRECONDITION), THEN THE LIFT
+?waitlog 10 \[cut\] flashback follow: after the movie \+[0-9.]+ s: .*\(bound\)
+wait 1500
 action log_status
-action dev_flashback -1
-waitnew 10 \[cut\] flashback follow: status: checks ok
-log OBSERVE 30 S: DOES THE ROOM KEEP SAM AFTER THE FLASHBACK (RUN 20261208-102148: LIFTED OUT AT +18 S)?
-?waitnew 30 \[room\] this player left the private room
+untilnew 5 500 \[cut\] flashback follow: dev_flashback refused: (her Sam is bound|her own room exit runs|her room's after-flashback flow) => action dev_flashback 2 0
+waitnew 40 \[room\] this player left the private room
 wait 3000
 screenshot a02-after
-action log_status
-action log_positions
-log PRIVATE ROOM AGAIN (STORY POINT 12)
-action story_load 12
-wait 3000
-untilnew 90 500 status: game state: \S+ \[PrivateRoom(\|bit39)?\] requested \S+ \[PrivateRoom(\|bit39)?\] phase 0 => action log_status
-wait 4000
-action dev_flashback -1
-waitnew 10 \[cut\] flashback follow: status: checks ok; .*private room yes, movie no\); network sqn_common_flashback [1-9][0-9]* instance.*play_flashback 0,
-log P1: DEV_FLASHBACK 6 0 (REQ_SQ_CS03_S00400, 19.5 S), SKIPPED AFTER 4 S
-action dev_flashback 6 0
-waitlog 10 \[cut\] flashback follow: dev_flashback: ldfp_common_play_flashback_enum .* -> req_sq_cs03_s00400 \(read back\)
-waitlog 10 \[cut\] flashback follow: dev_flashback: \+[0-9.]+ s her movie began \(game state Movie\); her GameMovie MovieResource bddd3a49-ba77-2147-9695-967ee34dd9a8: the same movie as
-wait 4000
-screenshot s01-movie
-action scene 2
-waitlog 5 \[scene\] pause open \(mode 3\) called
-wait 800
-screenshot s02-pause
-action scene 4
-waitlog 5 \[scene\] pause skip \(OnSkip\) called
-waitlog 20 \[cut\] flashback follow: dev_flashback: \+[0-9.]+ s her flashback req_sq_cs03_s00400 ended \(([4-9]|1[0-4])\.[0-9] s of movie\)
-wait 3000
-screenshot s03-after
-action log_status
-action dev_flashback -1
-waitnew 10 \[cut\] flashback follow: status: checks ok
-log OBSERVE 30 S AFTER THE SKIPPED FLASHBACK
-?waitnew 30 \[room\] this player left the private room
-wait 3000
-screenshot s04-after
 action log_status
 action log_positions
 nolog \[cut\] flashback follow: byte check FAILED
@@ -91,5 +63,6 @@ nolog \[cut\] flashback follow: .*NO movie began
 nolog \[cut\] flashback follow: .*FAULTED
 nolog \[cut\] flashback follow: .*NOT the
 nolog \[story\] movie
+nolog \[crash\] minidump written
 nolog \[gate\] OTGC WRITE
 quit

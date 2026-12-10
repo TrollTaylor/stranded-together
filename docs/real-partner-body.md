@@ -1,7 +1,7 @@
 # Real partner body: a solid character that plays the other player's real animation
 
 **Status (2026-11-16): experimental; works in hidden echo runs and between two games over the link, all
-16 bodies offered.** It is behind `session.ini partner_body=real`. The launcher writes `partner_body=real`
+16 bodies offered; since 2026-12-08, 80 of 86 (section 48).** It is behind `session.ini partner_body=real`. The launcher writes `partner_body=real`
 by default (Debug option, section 5) since the two-game and fallback runs passed; a session.ini without
 the key still gets the hologram, and the mod falls back to the hologram on its own when the real body
 cannot be shown. A solid cutscene-actor body loads by path and GUID in 0.01-3 s. A
@@ -106,7 +106,9 @@ object (not scaled). Latch, rest pelvis / leg (thigh + shin) ratio against Sam (
 1.049, Deadman 0.986 / 0.964, Mama and Lockne 0.995 / 1.022, Amelie 0.975 / 0.991, Heartman 0.619 / 1.049
 (see 3.2 step 3). Players can pick only
 offered bodies, and a receiver shows only offered bodies for the peer (section 5). To offer another body,
-append it to `real-body-tour-all` (or use `real_spawn` with mirror 1), look at the frames, then set the flag.
+append it to `real-body-tour-new` (or use `self_view 1 <id> 4`), look at the frames, then set the flag.
+Ids 17-86 (2026-12-08): every other body on the 77-joint layout and every outfit variant; 64 of them are
+offered since `real-body-tour-new` run `20261209-092405` (section 48).
 
 Each body is a `DSControlledEntity` [V, runs above]:
 - Sam: 8 components (DSFacialRig, DSCoverAndAnimModel, DSCoverModel, ArtPartsVariation, ArtPartsData,
@@ -474,7 +476,7 @@ The mod and the launcher (docs/launcher.md) both follow these rules:
 | Rule | Mod (`body_choice.cpp`, `player_sync.cpp`) |
 |---|---|
 | `session.ini my_character=<body key>` is the character THIS player appears as on the other player's screen. | `ChooseOwn`. It is sent as STJ1 `body_id`. A missing or unknown key is `sam`. A known key that is not offered is sent as asked, and the receiver shows Sam for it. |
-| Each player, host or guest, picks Sam (`sam`, id 1) or Fragile in her porter suit (`fragile_suit`, id 16); both may pick the same one. By default the host is Sam and the guest Fragile. | Launcher: the Host tab's and the Join tab's "Your character", and the local test's two pickers, always offer Sam and Fragile; the other characters only with the Debug option "Allow other characters" (docs/launcher.md). The writer writes `my_character` for every role. Mod: `ChooseOwn(my_character)` has no role test (since the character choice, 2026-12-07; before, a host was forced to Sam and logged `my_character=<key> ignored`). A hand-written session.ini without the key still sends `sam`. |
+| Each player, host or guest, picks any offered character; both may pick the same one. By default the host is Sam and the guest Fragile (`fragile_suit`, id 16). | Launcher: the Host tab's and the Join tab's "Your character", and the local test's two pickers, offer every offered body: "Recommended" (Sam, Fragile (porter suit), Porter) on top, then "All characters (experimental)" sorted by name (since 2026-12-08, section 48; no Debug gate: the old "Allow other characters" option is retired, docs/launcher.md). The writer writes `my_character` for every role. Mod: `ChooseOwn(my_character)` has no role test (since the character choice, 2026-12-07; before, a host was forced to Sam and logged `my_character=<key> ignored`). A hand-written session.ini without the key still sends `sam`. |
 | The host keeps every host job whichever character he plays. | The host save, the story follow, CUTPLAN, the pull and the New Game co-start follow `role`, never the body. Everything keyed on the character follows `ChooseOwn`'s key: the self view, the partner body, the hood, boots and Odradek, the Hey and the partner voice, `self_voice=auto` (section 8), Fragile's textures (section 29.3: the sender is whoever plays Fragile) and the remembered suit colour pick (only a Fragile guest has one: a Sam guest's own suit colour byte is never rewritten). |
 | Cutscenes always show Sam, on both screens. | The self view and the partner hide share one detector (section 43; room_outfit_rules.hpp `CutsceneState`), keyed on the body, so a Fragile host is handled like a Fragile guest. |
 | The receiver shows the peer's `body_id`, not its own config. | `ChoosePartner`. The peer's id is shown if it is offered. Otherwise (unknown, 0, not offered, or no STJ1 frame yet) Sam is shown. |
@@ -598,7 +600,8 @@ docs/hidden-testing.md.
    ring accepts them, the first-joint wait's own timer, the launcher's Hologram notes) only
    `two-games-real` was run again (section 1, final run); `two-games-real-fallback` (now with `nolog`
    checks), `echo-real-100` and a two-game run with a newly offered id were not.
-2. **More characters: done for the table.** All 16 ids passed `real-body-tour-all` and are offered (section 2).
+2. **More characters: done for the table.** All 16 ids passed `real-body-tour-all` and are offered (section 2);
+   ids 17-86 followed on 2026-12-08 (section 48: 80 of 86 offered).
    Not checked per character: collision size, and how a female body looks playing Sam's motion over time.
 3. **Gear: done for what the game draws as plain entities** (section 12, v0.8). Copies of the sender's own
    gear entities (by resource, STR1), its gear parts and the backpack's parts, synced over the link (STC1
@@ -3229,6 +3232,12 @@ First milestone (still valid unless struck above):
 - **Not run**: two vehicles at once, carts and floating carriers (logged once as another parent type, not sent), long
   drives (the outside drives were 15-25 m: the terrain there is rocks and slopes). Link stalls (3 s and 12 s) and the
   partner's pause now hold the copy (second milestone).
+- **The partner on a floating carrier** (carrier ride, session.ini `carrier_ride=1`, default 0; coop-session.md "Carrier
+  ride"): the rider's game sends SEAT (her Sam's place and rotation in the carrier's frame); the puller's game takes the
+  partner body's target from `carshare::RiderTarget` before the passenger seat and the vehicle seat in player_sync: its own
+  carrier (read fresh each tick) times that seat, a tick ahead along the carrier's velocity; the body's measured distance to
+  the seat goes to the ride summary (`the partner body on its seat p50 / p95 / max`). **Not run**: no hidden run has had
+  Sam ride a carrier (the game's ride prompt never targets a dev-placed carrier), so the body on the seat is unmeasured.
 - **No collision** with the partner's hologram copies (proven for Sam on foot, 22.10); ~~the solid copies collide~~
   (22.11: their collision is off on each copy, walked and driven through).
 - ~~Two of the same vehicle~~ (second milestone: the copy is hidden while it overlaps the watcher's own vehicle of the same
@@ -5429,6 +5438,10 @@ the partner only logs. A partner's gazer kill waits ("held: Sam rides as a passe
 dropped. The partner's trouble marks are drawn the same way whether either of them rides.
 
 ## 25. Vehicle hits (`session.ini partner_vehicle_damage`, default 1, with `vehicle_sync=5`; design milestone M4)
+
+(Friendly fire, the host's launcher toggle `friendly_fire`, does not change this section: vehicles keep this per-player key.
+Bullets, melee, tackles, cargo and blasts on the partner body are docs/coop-session.md "Friendly fire": the attacker's game
+catches its own Sam's strike on this body (enemy_phit's query lane, enemy_combat's OnHit) and the victim's game applies it.)
 
 "When the vehicle collides with players it should damage them and knock them down like an NPC enemy driven vehicle";
 "they can collide with players and other player vehicles too". `native/mod/partner_tackle.{hpp,cpp}` (the game side),
@@ -8329,6 +8342,19 @@ online gate ok.
 - A guest who plays Sam also has the pick on, so her own Sam now wears her pick (the host already showed it).
 - The cap and glasses preview entities hang on the figure's hidden skeleton, as in the cargo menu.
 
+### 40.6 The rest of her look, and every character (GitHub issue #29)
+
+The pick above keeps only the porter-suit Fragile's suit colour. Issue #29 ("Loading into other player's game forcing
+cosmetics"): every load of the host's save also gave her Sam the host's glasses and cap colours and the cap / glasses he
+wore, so the cap and glasses drawn on her character (her self view, and the head items on the host's screen through her STJ1
+outfit) became his. guest_cosmetics.cpp (docs/coop-session.md "Her own cosmetics across loads") now keeps the whole look
+(inventory `+0x4BDC..+0x4BE1` and the head cosmetics' worn flags) for the host_save=1 guest, whatever her character: the
+role decides, not the body key. For the `fragile_suit` guest the suit colour byte stays this section's pick
+(`suitcol::GuestPickOn`); for every other character (Sam, Fragile id 3, every other body) it is part of her look and comes
+back after each load too, so a colour pick survives a follow load for every body. Runs `20261209-154121-two-games-guest-cosmetics`
+(porter-suit Fragile: her glasses and cap back, the pick's `suit colour 5` kept on the host's copy) and
+`20261209-154246-two-games-guest-cosmetics-body` (Fragile id 3: `suit colour 7` back, on the host's copy too).
+
 ## 41. The suit rig: what joins Sam's gear to Fragile (round 20 stage 3; `session.ini exo_rig`, default 1)
 
 The user: the BB pod and the backpack frame on Fragile hang next to her, with nothing between them and her body. On Sam the
@@ -9150,7 +9176,8 @@ The report (Local test, the prologue): neither player's cutscene reached the oth
   network of hers. A set made and dropped again within one 250 ms pass before the watch first sees its network waiting passes
   through as before.
 - **The pull** (GitHub issue #2 part A, both roles; `cut_pull` 1, `cut_pull_fire_s` 5, `cut_pull_lead_m` 0.75,
-  `cut_pull_max_m` 0, `cut_follow_stream_s` 15; docs/coop-session.md "Cutscenes together"). cut_follow.cpp `PullTick` (game
+  `cut_pull_max_m` 120 since GitHub issue #27 (was 0), `cut_follow_stream_s` 15; docs/coop-session.md "Cutscenes together",
+  "Fewer teleports (issue #27)"). cut_follow.cpp `PullTick` (game
   thread, both roles): a 96-entry trail of the partner's newest pose; when the partner's cut state (SCN1) turns on with kind 2
   and this game plays none, `scenerules::CutPullGate` (go / wait / no, its reason logged once) and `CutPullPlace` (the pose at
   the begin plus lead along the heading: his move over the last second when it is 0.2 m or more, else his facing row), then
@@ -9200,3 +9227,143 @@ The report (Local test, the prologue): neither player's cutscene reached the oth
   in the guest's follow: run `20261208-035444`) now run them in a session, each behind its own key. Stage 6
   (`cut_follow_area_s`) keeps a plan open across her area arrival (run `20261208-045656`). Stage 7 (`cut_arm_script`)
   holds her own set of the script-set rows for 20 s (runs `20261208-054416`, `20261208-054620`).
+
+## 48. All characters: fit rows and the head cover (2026-12-08; `session.ini head_cover`, default 1)
+
+**The user's decision (2026-12-08):** offer every body on the 77-joint human layout (`BE39C83F`), every outfit variant
+of every character included (flashback, war, naked, wet, tar, injured), labelled "Character (outfit)". Only true
+duplicates (the same art-part set: they look identical) are collapsed; non-humans, other skeletons (Aloy, Jackie,
+the Creator, BB, animals, robots), the corpse and AI entities are left out, and so is any body that fails its tour.
+Cutscenes always show Sam (room_outfit_rules.hpp `ShowsSam` unchanged: the Sam variants count as "not Sam" there, so
+the real Sam plays). Both players may pick the same character.
+
+**The table.** `body_table.cpp` ids 17-86 (append only). 80 of the 86 ids are offered: 1-16 as before and 64 new ones.
+
+| Offered (64) | 17 sam_wear, 18 sam_private, 19 sam_private_v01, 22 sam_naked, 23 sam_mule_flutter, 24 sam_child, 25 fragile_aged, 26 fragile_naked, 27 fragile_v01, 28 diehardman_fbk, 29 cliff_fbk, 30 cliff_vietnam, 31 cliff_tar, 32 cliff_naked, 33 deadman_lab, 34 deadman_wet, 35 deadman_v01, 36 deadman_v02, 37 mama_v01, 39 lockne_ben, 40 amelie_red, 41 amelie_wet, 42 amelie_v02, 44 amelie_bridget, 46 higgs_porter, 47 higgs_tar, 48 higgs_amelie, 49 bridget, 50 bridget_young, 51 lisa, 52 porter_v01, 53 porter_v02, 54 bridges_captain, 55 bridges_captain_v01, 56 bridges_member, 57 bridges_member_v01, 58 bridges_driver, 59 bridges_driver_v01, 60 bridges_driver_ntm, 61 guard_fbk, 62 medic_v01, 63 doctor, 64 doctor_f, 65 security, 66 security_v01, 67 security_v02, 69 security_v03, 70 security_v04, 71 demens, 72 demens_v01, 73 prepper, 74 prepper_f, 75 prepper_f_v01, 76-79 soldier_ww1 (+ v02-v04), 80-84 soldier_ww2 (+ v01-v04), 85 soldier_vietnam, 86 soldier_afghan |
+|---|---|
+| Not offered: draw nothing (5) | 20 sam_private_wet, 21 sam_private_tar, 38 mama_particle, 43 amelie_gold, 45 higgs_gold. Each streamed in, validated (77 joints) and latched, and the `[self] showing` line came, but the frame shows only Sam's gear around an empty body: their wet, tar, particle and gold materials need the cutscene's own effect, which the self view does not drive. |
+| Not offered: untested (1) | 68 security_v02b (the `apv` entity of security_v02's mesh): it showed and latched, but Sam had slid out of the frame. Not refused; it needs one frame. |
+
+The launcher's labels come from the table (`Body::label`, e.g. "Cliff (Vietnam war, tar)"). `sam_child` latches at the
+pelvis clamp 0.750 (legs 0.710): its frame stands on the platform with Sam's boots, but its feet may sit a little off on
+slopes.
+
+**The fit rows (`native/mod/body_fit.hpp`, ctest `st_body_fit_tests`).** One row per body id replaces the four
+Fragile-only checks (the head offsets `ST_FGL_HEAD`, the Odradek chest anchor, "hoodless", her own boots):
+- `head`: the 8 head items' offsets in the head joint's frame (glasses 0-3, caps 4-7). The Fragile rows (3, 16, 25,
+  26, 27) carry her old numbers bit for bit. A body on Sam's own Skeleton needs none ("fit not needed"); another
+  own-skeleton body keeps the v0.11 head lift.
+- `odra`: the Odradek anchor joint. Derived when the row says 0: joint 35 (left shoulder, Sam's) on Sam's skeleton,
+  joint 5 (chest) on a body with its own skeleton. `gear 40 <mode> <joint>` still forces one.
+- `hoodless`: the rain hood is not drawn (Fragile's rows; derived: the key starts with `fragile`).
+- `feet`: `kFeetOwn` only for fragile_suit (her own boots); the rest wear Sam's boots scaled.
+- `cover`: see below.
+
+**The head cover (`head_cover`, default 1; `gear 41 <0/1/2>`: off / on / status).** On a character whose own mesh
+covers its head, Sam's cap and glasses are hidden on both screens:
+- the other screen: the sender skips a covered head item in the gear entity walk (`HeadCovered`), so no prop is made;
+- this screen: the self view hides Sam's real accessory entities with the boots' byte-checked entity hide
+  (`kEntSetHidden`, `SamBootsHideOk`; a miss turns off only this) and shows them again when the self view or the cover
+  goes. Log: `[cover] Sam's cap00 <p> hidden: 'porter' covers its own head`, `[cover] ... shown again`,
+  `[cover] head cover on|off: ...`.
+Rows with `kCoverAll`: the porter (2) and porter_v01/v02 (52, 53: his cap and headset), guard_fbk (61), security
+65-70, demens 71-72 and the soldiers 76-86 (helmets). Chosen from the tour frames: on those Sam's cap pokes through or
+vanishes inside the helmet. Review fix (2026-12-09): the older bodies 4-15 had never been toured with Sam's cap and
+glasses worn (real-body-tour-all, before the head cover, used no gear), so `real-body-tour-cover` run `20261209-190200`
+toured them the same way: Die-Hardman (4, his mask) and Higgs (12, hood and mask) get `kCoverAll`; the plain porter (6:
+a headset, no cap of his own), the guard (13), Cliff, Deadman, Heartman, Mama, Lockne, Amelie, the medic and Sam in the
+MULE suit wear Sam's cap and glasses. The drivers 58-60 are bareheaded in run 092405's frames (no row); id 60's label
+"Bridges driver (no helmet?)" is now "Bridges driver (variant 2)". Bareheaded bodies (Bridges crews, doctors, preppers,
+the story characters) wear Sam's cap and glasses like Sam.
+
+**The launcher.** "Your character" (Host, Join, both local-test pickers): "Recommended" (Sam (porter suit), Fragile
+(porter suit), Porter) then "All characters (experimental)", sorted by character then outfit; no Debug gate
+(docs/launcher.md).
+
+**Runs.**
+- `real-body-tour-new` run `20261209-092405` (complete-100, host as the porter with head_cover=1): **pass**, 317
+  steps, 0 failed. Every id 17-86 logged `[self] showing '<key>' in place of Sam`; latch ratios 0.975-1.060 (Sam's
+  skeleton 1.000; sam_child 0.750). Frames 17-28 stand on the platform; Sam then slides down the slope, so 29-70
+  rest or lie and 71-86 climb, and each body follows that pose. Head cover: `C1` (on) the porter's own grey cap only,
+  `C2` (`gear 41 0`) Sam's yellow cap and glasses back on him, `C3` (`gear 41 1`) gone again; the guest (clock 6.4 s
+  behind) had the partner's two head props only between C2 and C3.
+- `20261209-091150` (story pack): ids 17-51 load, validate and latch, but its Continue puts Sam in the Seam, so its
+  frames show nothing. Not relied on for `offered`.
+
+**Not done: the per-model tuning of decision (c)** (stated plainly, review fix 2026-12-09). The user asked for
+per-model head-item offsets and Odradek anchors tuned in grouped runs. Only Fragile's rows (3, 16, 25-27) have tuned head
+offsets. Every other body on its own skeleton copy (about 40 offered ids: Die-Hardman, Cliff and all his outfits,
+Deadman, Mama, Lockne, Amelie, Higgs, Bridget, Lisa, the woman doctor, the women preppers, Sam as a child) keeps the
+v0.11 head lift, which slides on a moving head, and its Odradek hangs on the derived chest joint (5), which no frame has
+checked close up. Run `20261209-190200` shows the gap: Sam's cap sits low over Cliff's eyes. These bodies stay under
+"All characters (experimental)" until grouped tuning runs give each head rig its own row.
+
+**Not checked in game.** A close-up visual check of the head offsets and the Odradek anchor on each own-skeleton body
+(the contact sheets show Sam's cap on the head and the Odradek on the chest at a distance only), id 68, and any of the
+new bodies as the partner over the link in a two-game run (the self view and the partner body load the same table
+entry the same way).
+
+## 49. Her skeleton and accessories against her body (GitHub issue #28, 2026-12-09; `session.ini exo_track`, default 15)
+
+**The report.** On Fragile the accessories, mainly the skeletons, lag behind her; with the speed skeleton, every second
+or two the skeleton bends out of place and goes back.
+
+**The meter first.** `self_view 15 1` (hidden runs only) now also measures the exo carrier (section 32) every frame
+against the body it is on, on both slots: `[exo-meter] self|partner (exo_track N): n frames, n moving: drawn cm mean/max
+(>3, >8; n with its placement), pose ..., root placed ...; not updated, its own pose, forced, capture apart, other frame,
+unreadable; updates, writes (refused, torn, not ready, wpm; written again), forced; list republished n (shape n); spikes
+n` once a second, plus up to 6 spike lines a second (150 a slot a run) for frames over 3 cm with the cause: whether the
+game updated the carrier this frame, whether our pose went on in that update, which placement it drew (the tick's, the
+body update's, Sam's update's or its own update's) and how old, her step, and whether the gear list was republished.
+"Drawn" compares ten skeleton joints (hips, legs, knees, feet) in the world: the carrier's placement times its model
+against the body's drawn world times the body's model; "pose" the same joints in each one's root frame (the pose alone);
+"root placed" the carrier's root against hers. The other accessories (backpack, cargo, the partner's cap and glasses
+props) stay in the `[gear] drawn vs anchor` lines, without the carrier.
+
+**What it found** (run `20261209-160915-two-games-exo-track`, 60 fps, about 800 moving frames a 10 s phase, both screens):
+- The partner carrier (her skeleton on the other player's screen): drawn 0.00 cm, max under 0.6 cm, no spikes.
+- The self carrier (your own skeleton on your own Fragile): the pose always 0.00 cm; never not updated, never its own
+  idle pose, never forced, no torn or skipped writes, no capture apart. But its placement spiked: drawn max 14-28 cm,
+  33-97 frames over 3 cm and 3-17 over 8 cm a phase while running; with the porter as the self view up to 28 cm, 194 over
+  3 cm. Every spike: `placement the tick's, 1-9 ms before its update; list republished 0`.
+- The cause: the carrier updates before the self body in a frame (and before Sam), so it draws the placement the tick
+  gave it: the self body's world extrapolated from the body-update records (section 26.7). The self body itself draws the
+  world its own update gives it (follow 4, section 38: Sam's world now plus his last step). On uneven frame steps
+  (running straight, her step 4-11 cm a frame) the two disagree by up to a step or two, in bursts: the skeleton jumps off
+  her and back. Not the pose, not torn writes, not republishes.
+- The partner's other props: their extrapolation history was reset by every republish (the partner's list is republished
+  about 60 times a second; its shape rarely changes): up to 10 cm, 19-28 frames over 3 cm a phase.
+
+**The fixes** (`session.ini exo_track`, a mask; `self_view 25 <mask>` at run time):
+- 1: the gear placement history keyed on the list's shape (entity, model, guid, joint, parent), not on every publish: a
+  republish with the same props keeps the extrapolation history.
+- 2: the carrier's root joint in its own pose (from the body's pose array) and the carrier placed on her world as it is.
+- 4: an update without a fresh pose (not ready, torn) writes the carrier's last pose again instead of leaving its own.
+- 8: the self carrier placed in its own update on the world the self body takes in that frame: the same computation as
+  the body's follow 4 placement (`CalcSelfWorld`: Sam's world now, his track, the step rule, the frame's dt), through the
+  same byte-checked setter, with its root in its pose (implies 2). Only from a frame's update (not a forced one), only with
+  follow 4 and Sam as the source.
+
+**Before / after** (run `20261209-161955-two-games-exo-track`, the same runs and turns on both games, PASS 206 steps):
+
+| Phase | Self carrier, host: drawn mean / max, >3 cm, >8 cm | guest | Partner carrier |
+|---|---|---|---|
+| exo_track 0 (v1.0.5) | 0.87 / 15.32, 56, 8 | 1.03 / 23.81, 72, 14 | 0.00 / 0.28 |
+| 15 | 0.03 / 1.94, 0, 0 | 0.07 / 2.09, 0, 0 | 0.00 / 0.36 |
+| 8 alone | 0.04 / 2.02, 0, 0 | 0.05 / 1.88, 0, 0 | 0.00 / 0.21 |
+| 1 alone | 0.78 / 9.91, 33, 1 | 0.98 / 19.35, 61, 6 | 0.00 / 0.39 |
+| 15, all-terrain | 0.03 / 1.72, 0, 0 | 0.06 / 1.67, 0, 0 | 0.00 / 0.14 |
+| 15, power | 0.05 / 1.59, 0, 0 | 0.04 / 1.54, 0, 0 | 0.00 / 0.12 |
+| 15, support | 0.02 / 1.50, 0, 0 | 0.03 / 1.52, 0, 0 | 0.00 / 0.04 |
+| 15, guest self view porter / host Deadman | 0.01 / 1.41, 0, 0 | 0.04 / 2.40, 0, 0 | 0.00 / 0.14 |
+
+Out of 344-841 moving frames a phase; in all phases the pose 0.00, no torn or skipped writes (one not-ready update in the
+support phase, its last pose written again). The other accessories at 15: the partner's props max 4.8-6.3 cm with 3-18
+frames over 3 cm (0: 8.0-10.1 cm, 19-28), the partner's cap and glasses props under 3.4 cm, the self view's props under
+6.2 cm (one frame over 3 cm), Sam's cap and glasses on her head 0.00. Saves unchanged, 0 game-server writes.
+
+**Defaults.** `exo_track=15` from here (config.hpp cites the run); 0 is v1.0.5's behaviour.
+
+**Not checked in game.** The skeleton at frame rates other than 60 (two-game runs run at 60), vehicles and the carried or
+seated cases (the step rule hands those to the plain copy, the same as the body), and a per-body fit of the skeleton for
+non-Sam bodies (fix E of the plan, later: the carrier follows the body's joints as before).

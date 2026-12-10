@@ -1,0 +1,141 @@
+# Carrier ride, probes P1 / P2 (docs/coop-session.md "Floating carriers", docs/hidden-testing.md "Carrier ride"): which pad button
+# gets Sam on a floating carrier by the game's own ride (the ride action's slot 1 prompt, logged as "the game's cart ride prompt"),
+# on his own awake carrier (H0) and on the guest's mirrored copy of the host's pulled carrier, held asleep (P1a) and left awake near
+# her Sam (P1b); does the game's parent carry her Sam while the host's frames move the copy (her seat's drift in the carrier's
+# frame), does her stick fight the mirror (P2), and is she still her copy's puller after getting off (P3). Observational: the
+# presses are plain steps, the checks come at the end. Two games on the launcher's own Local test files, carrier_ride=1 on both.
+# H00 first stands the host beside the save's nearest carrier (carriers 7 -2 / -1). Results so far (runs 20261209-101215 ..
+# 103339, all FAIL on the last check): no X / Y press or hold ever mounted; the ride action's cart targeting (logged as 'cart
+# targeting') listed 0 candidates beside his own dev-placed carrier and beside the save's carrier, which is stored in the
+# terminal's garage (inside the start room); a dev-placed carrier is not drawn on screen; her awake copy was a candidate for 2 s
+# only while his pull moved it. Sam carries no carrier in the 100% save (tools radial pages 1 and 2).
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios carrier-ride-probe -SeedSaves complete-100 -GuestSeed profile-only -Id carrier-ride
+# select: probe
+# covers: carriers
+role host
+graphics low
+timeout 480
+launcherini local-test
+ini carrier_ride=1
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] carrier_sync=1 carrier_ride=1
+waitlog 5 \[carriers\] host: carrier ride on \(
+@guest waitlog 5 \[carriers\] guest: carrier ride on \(
+waitlog 30 \[scene\] partner caps3
+@guest waitlog 30 \[scene\] partner caps3
+# ---- H00: the host beside a carrier of the save itself realized at its own place near his start: X, Y, held Y, held X
+log H00: HOST SAVE CARRIER
+wait 4000
+action carriers 1 0
+action carriers 7 -2 6
+@guest action carriers 7 -2 8
+wait 12000
+action carriers 1 300
+@guest action carriers 1 300
+action carriers 7 -1 1.6
+wait 3000
+screenshot H00a-host-beside-save-carrier
+pad X 150
+wait 3000
+action carriers 1 20
+pad Y 150
+wait 3000
+action carriers 1 20
+screenshot H00b-host-after-y
+pad Y 1500
+wait 3000
+action carriers 1 20
+pad X 1500
+wait 3000
+action carriers 1 20
+screenshot H00c-host-after-holds
+wait 6000
+@guest waitlog 30 \[carriers\] guest: the partner takes CAR1 in our world
+# ---- H0: the host on his own carrier (awake, not mirrored): X, then X again (off), then Y, Y
+log H0: HOST OWN CARRIER
+action carriers 7 -1 1.6
+wait 2500
+screenshot H0a-host-beside
+pad X 150
+wait 3500
+screenshot H0b-host-after-x
+action carriers 1 20
+pad X 150
+wait 3500
+action carriers 7 -1 1.1
+wait 2500
+pad X 150
+wait 3500
+action carriers 1 20
+pad Y 150
+wait 3500
+screenshot H0c-host-after-y
+action carriers 1 20
+pad Y 150
+wait 3500
+action carriers 1 20
+# ---- P1: the host pulls (dev pull: the game's attach + the dev tow); the guest gets on her mirrored copy
+log P1: HOST PULLS, GUEST RIDES
+@guest log P1: HOST PULLS, GUEST RIDES
+action carriers 3 1
+waitnew 5 \[carriers\] host: dev pull on: carrier 0x[0-9A-F]+
+@guest waitlog 15 \[carriers\] guest: mirror of carrier 0x[0-9A-F]+ started
+@guest action carriers 7
+wait 2500
+@guest action carriers 1 20
+@guest screenshot P1a-guest-beside-asleep
+@guest pad X 150
+wait 3500
+@guest pad Y 150
+wait 3500
+@guest log P1b: AWAKE NEAR
+@guest action carriers 10 1
+@guest action carriers 7
+wait 2500
+@guest action carriers 1 20
+@guest screenshot P1b-guest-beside-awake
+@guest pad X 150
+wait 3500
+@guest action carriers 1 20
+@guest screenshot P1c-guest-after-x
+log P1: HOST WALKS
+pad none 5000 ly=32767 keep
+@guest screenshot P1d-guest-moving
+screenshot P1d-host-moving
+pad none 5000 ly=32767 keep
+pad none 0
+wait 1500
+@guest action carriers 9
+action carriers 9
+# ---- P2: her stick while she rides (does her copy's ride mover fight the mirror?)
+log P2: GUEST STICK
+@guest log P2: GUEST STICK
+@guest pad none 3000 lx=32767
+@guest pad none 3000 ly=32767
+wait 1000
+@guest screenshot P2-guest-after-stick
+@guest action carriers 9
+@guest action carriers 4
+# ---- P3: getting off
+log P3: GUEST GETS OFF
+@guest log P3: GUEST GETS OFF
+@guest pad X 150
+wait 3500
+@guest action carriers 1 20
+@guest screenshot P3-guest-off
+action carriers 3 0
+@both action carriers 0
+@guest action carriers 9
+action carriers 9
+nolog \[carriers\].*FAULTED
+nolog \[carriers\].*FAILED
+@guest nolog \[carriers\].*FAULTED
+@guest nolog \[carriers\].*FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest waitlog 5 \[carriers\] guest: our Sam rides carrier
+@guest quit
+wait 3000
+quit

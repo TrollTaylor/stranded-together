@@ -25,6 +25,8 @@
 #include "enemy_rules.hpp"
 #include "enemy_sync.hpp"
 #include "enemy_wire.hpp"
+#include "ff_rules.hpp"
+#include "friendly_fire.hpp"
 #include "game_actions.hpp"
 #include "link.hpp"
 #include "log.hpp"
@@ -189,6 +191,11 @@ std::atomic<unsigned> g_owned_lethal{0}, g_owned_lethal_logged{0};
 // swung or thrown that only the cargo rule called hers, and the hits of hers by source (melee, ram, cargo)
 std::atomic<unsigned> g_a_notours_logged{0}, g_a_thrown{0}, g_a_src[5] = {};
 std::atomic<unsigned> g_a_blast{0};  // round 46 (M12 G101): her throwable's blast named hers by throwrules::ThrowOurs
+// Friendly fire (friendly_fire.hpp): the partner body whose hits by our Sam go to ff::NoteCaught (0 none; set on the game thread),
+// the probe's switch and its bounded log
+std::atomic<std::uintptr_t> g_ff_body{0};
+std::atomic<bool> g_ff_probe{false};
+std::atomic<unsigned> g_ff_logged{0}, g_ff_seen{0}, g_ff_ours{0};
 // G92 review fixes: her push 0x15E is body contact (erules::PushAttack), never sent: the pushes dropped as contact
 std::atomic<unsigned> g_a_contact{0}, g_contact_logged{0};
 // A bounded multi-producer ring, one consumer (the game thread; Vyukov's bounded queue).
@@ -501,13 +508,47 @@ bool OursFor(Cap& c, std::uintptr_t e, int force) noexcept {
     c.src = static_cast<std::uint8_t>(erules::HitSourceOf(c.attack, t_bullet != 0, (c.flags & ewire::kHitOurVehicle) != 0));
     return ours;
 }
+// Friendly fire (any thread, inside HitGuarded): a hit on the partner body. Ours (our Sam, his weapon or part, a case or a grenade
+// of ours by OursFor's rules) of an attack the relay carries goes to ff::NoteCaught; the hit itself passes (false).
+bool FfBodyHit(Cap& c, std::uintptr_t e, int depth) noexcept {
+    g_ff_seen.fetch_add(1, std::memory_order_relaxed);
+    const bool ours = OursFor(c, e, 0);
+    const bool blast = ours && (throwrules::PlayerThrowAttack(c.attack) || c.attack == throwrules::kElectricZone);
+    const ffrules::FhitKind fk = ffrules::KindOfAttack(c.attack, blast);
+    const bool take = ours && fk != ffrules::FhitKind::none && !erules::PushAttack(c.attack);
+    if (g_ff_probe.load(std::memory_order_relaxed) && g_ff_logged.fetch_add(1, std::memory_order_relaxed) < 60) {
+        const char* an = c.attacker ? mem::RttiName(mem::RttiOf(c.attacker)) : nullptr;
+        LogLater("[ff] probe: a hit on the partner body (depth %d, %s): attack 0x%X (%s) serial 0x%X amount %.1f lethal %d, attacker %p %s (ours %d: Sam %d, "
+                 "weapon/part %d, vehicle %d; P+0x20 0x%X), ctx %s, point (%.2f, %.2f, %.2f) valid %d: %s",
+                 depth, t_bullet ? "a bullet" : "OnHit", c.attack, ffrules::KindName(fk), c.serial, static_cast<double>(c.amount), c.lethal ? 1 : 0,
+                 reinterpret_cast<void*>(c.attacker), an ? an : "?", ours ? 1 : 0, (c.flags & ewire::kHitAttackerSam) ? 1 : 0,
+                 (c.flags & ewire::kHitOurWeapon) ? 1 : 0, (c.flags & ewire::kHitOurVehicle) ? 1 : 0, c.attacker_id, c.ctx_ok ? "ok" : "unreadable",
+                 c.point[0], c.point[1], c.point[2], c.have_point ? 1 : 0, take ? "caught (FHIT)" : "not relayed");
+    }
+    if (!take) return false;
+    g_ff_ours.fetch_add(1, std::memory_order_relaxed);
+    ff::Caught k;
+    k.attack = c.attack;
+    k.kind = static_cast<std::uint8_t>(fk);
+    k.flags = c.lethal ? ffrules::kFhitLethal : 0;
+    k.amount = c.amount;
+    if (c.have_point) {
+        for (int i = 0; i < 3; ++i) k.pos[i] = static_cast<float>(c.point[i]);
+    } else {
+        WorldTransform bx{};
+        if (ReadXf(e, bx)) k.pos[0] = static_cast<float>(bx.pos.x), k.pos[1] = static_cast<float>(bx.pos.y), k.pos[2] = static_cast<float>(bx.pos.z + 1.0);
+    }
+    ff::NoteCaught(k);
+    return false;
+}
 // A hit on an entity (OnHit: the receiver; the MULE handler: its entity). True: a mirror's (dropped).
 bool HitBody(std::uintptr_t receiver, std::uintptr_t di, std::uintptr_t entity, std::uint8_t kind) noexcept {
     const std::uintptr_t e = entity ? entity : ReceiverEntity(receiver);
     if (!e) return false;
     std::uint32_t id = 0, oid = 0;
-    int depth = -1, wdepth = -1, bdepth = -1, odepth = -1;
+    int depth = -1, wdepth = -1, bdepth = -1, odepth = -1, fdepth = -1;
     const std::uintptr_t w = g_watch.load(std::memory_order_relaxed);
+    const std::uintptr_t fb = kind == ewire::kKindDirect ? 0 : g_ff_body.load(std::memory_order_relaxed);  // friendly fire: OnHit only
     const std::uintptr_t be = g_boss_entity.load(std::memory_order_relaxed);  // round 35 S1: 0 unless her Cliff copy is frozen
     const bool og = g_owned_guard.load(std::memory_order_relaxed);           // round 45 (M11 G90): an enemy she owns
     std::uintptr_t p = e;
@@ -516,15 +557,17 @@ bool HitBody(std::uintptr_t receiver, std::uintptr_t di, std::uintptr_t entity, 
         if (wdepth < 0 && w && NearKey(p, w)) wdepth = d;
         if (bdepth < 0 && be && NearKey(p, be)) bdepth = d;
         if (odepth < 0 && og && esync::OwnedIdOf(p, &oid)) odepth = d;
+        if (fdepth < 0 && fb && NearKey(p, fb)) fdepth = d;
         if (depth >= 0 && (wdepth >= 0 || !w)) break;
     }
-    if (depth < 0 && wdepth < 0 && bdepth < 0 && odepth < 0) return false;
+    if (depth < 0 && wdepth < 0 && bdepth < 0 && odepth < 0 && fdepth < 0) return false;
     Cap c;
     ReadHit(di, c);
     if (wdepth >= 0 && erules::AttackOk(c.attack)) g_watch_attack.store(c.attack, std::memory_order_relaxed);
     if (wdepth >= 0) LogWatch(kind == ewire::kKindDirect ? "at the MULE handler" : "at OnHit", w, c, wdepth, receiver);
     if (depth < 0 && bdepth >= 0) return BossHitBody(c, e, bdepth, kind);  // round 35 S1: the shared Cliff's copy
     if (depth < 0 && odepth >= 0) return OwnedLethalBody(c, oid, kind);    // round 45 (M11 G90): her lethal round on one she owns: dropped
+    if (depth < 0 && fdepth >= 0) return FfBodyHit(c, e, fdepth);          // friendly fire: our strike on the partner body (it passes)
     if (depth < 0) return false;  // watched only: the hit passes
     // a frozen mirror: never the game's here (the host decides)
     const std::uint32_t pid = g_player_id.load(std::memory_order_relaxed);
@@ -601,7 +644,7 @@ void H_OnHit(std::uintptr_t receiver, std::uintptr_t di) {
     if (!t_applying) etarget::NoteOnHit(receiver, di);  // round 27 M3 (H3): our Sam's hits on a MULE (atomics only; off unless the pick is on)
     if (!t_applying && !g_stop.load(std::memory_order_relaxed) &&
         (esync::AnyFrozen() || g_watch.load(std::memory_order_relaxed) || g_boss_entity.load(std::memory_order_relaxed) ||
-         g_owned_guard.load(std::memory_order_relaxed))) {
+         g_owned_guard.load(std::memory_order_relaxed) || g_ff_body.load(std::memory_order_relaxed))) {
         const int r = HitGuarded(receiver, di, 0, 0);
         if (r > 0) return;  // a mirror's: dropped (captured when hers)
         if (r < 0) DetourFault("the OnHit detour");
@@ -2450,6 +2493,14 @@ bool IsOnHitReceiver(std::uintptr_t receiver) noexcept {
     return mem::Q(mem::Q(receiver) + 0x10) == A(kOnHit);
 }
 void MarkBullet(bool on) noexcept { t_bullet = on ? 1 : 0; }
+void SetFfBody(std::uintptr_t body, bool probe) noexcept {
+    if (probe && !g_ff_probe.load(std::memory_order_relaxed)) g_ff_logged.store(0, std::memory_order_relaxed);
+    g_ff_probe.store(probe, std::memory_order_relaxed);
+    g_ff_body.store(body, std::memory_order_relaxed);
+}
+bool FfHooked() noexcept {
+    return g_installed && (g_groups & kGOnHit) && g_g2.load(std::memory_order_relaxed) && !g_stop.load(std::memory_order_relaxed);
+}
 void CountBullet(bool passed) noexcept { (passed ? g_b_pass : g_b_noent).fetch_add(1, std::memory_order_relaxed); }
 
 std::uint8_t HostDefeat(std::uint32_t id) noexcept {

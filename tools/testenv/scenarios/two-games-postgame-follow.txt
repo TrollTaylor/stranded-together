@@ -50,7 +50,7 @@ waitlog 10 \[coop\] host: follow save: done after [0-9.]+ s: your save autosave[
 waitlog 10 \[coop\] host: story follow offer \(autosave[0-9]+, post-game return\): load #[0-9]+
 @guest waitlog 60 \[coop\] guest: story follow verified
 log GUEST: FOLLOWED (POST-GAME RETURN)
-@guest waitlog 30 \[coop\] guest: story follow: teleport to the host
+@guest waitlog 30 \[coop\] guest: story follow: (teleport to the host|no teleport to the host: she is [0-9.]+ m from him already)
 wait 3000
 action section_content 0
 waitlog 5 \[content\] section_content: host on; .*post-game on: roll off, 1 roll\(s\), 1 return\(s\), 0 given up; stand-in off

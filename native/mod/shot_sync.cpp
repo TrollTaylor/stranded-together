@@ -24,6 +24,7 @@
 #include "partner_source.hpp"
 #include "real_body.hpp"
 #include "enemy_combat.hpp"
+#include "friendly_fire.hpp"
 #include "enemy_rules.hpp"
 #include "enemy_sync.hpp"
 #include "npc_damage.hpp"
@@ -781,7 +782,7 @@ void LogDamage(const char* who, const samdmg::View& v, int how, int slot, const 
 erules::DamageIn PolicyIn(std::uint8_t kind) noexcept {
     erules::DamageIn d;
     d.replay = true, d.kind = kind;
-    d.friendly_fire = g_cfg.shots_friendly_fire;
+    d.friendly_fire = ff::BulletsHurt();  // the host's friendly-fire rule (shots_friendly_fire: a dev override only)
     d.enemy_hurt = g_cfg.enemy_shots_hurt;
     d.test_nofilter = g_test_nofilter.load(std::memory_order_relaxed);
     d.nohurt_once = g_et_armed.load(std::memory_order_relaxed) && g_et_nohurt.load(std::memory_order_relaxed);
@@ -825,7 +826,7 @@ samdmg::Verdict SamFilter(const samdmg::View& v) {
     }
     if (keep) {
         if (kind == shotw::kReplayKindTest) g_kept_test.fetch_add(1, std::memory_order_relaxed), LogDamage("our Sam", v, how, slot, "kept (test: no filter)");
-        else g_kept_ff.fetch_add(1, std::memory_order_relaxed), LogDamage("our Sam", v, how, slot, "kept (shots_friendly_fire=1)");
+        else g_kept_ff.fetch_add(1, std::memory_order_relaxed), LogDamage("our Sam", v, how, slot, ff::On() ? "kept (friendly fire)" : "kept (shots_friendly_fire=1, a dev override)");
         return samdmg::Verdict::keep;
     }
     g_drop_sam_ref.fetch_add(1, std::memory_order_relaxed);
@@ -2616,6 +2617,26 @@ void Install(const Config& config) noexcept {
 }
 
 bool Active() noexcept { return g_on.load(); }
+bool g_ff_forced = false;  // ForFriendlyFire turned shots on over shots_sync=0
+bool ForFriendlyFire(bool rule_on) noexcept {
+    if (rule_on) {
+        if (g_on.load()) return true;
+        if (g_cfg.shots_sync && !g_ff_forced) return false;  // off for another reason (a check, a fault): not forced on
+        if (!g_hooked || g_stopped.load()) return false;
+        g_on.store(true);
+        g_off[0] = 0;
+        g_ff_forced = true;
+        Log("[shots] on for friendly fire (the host's rule; shots_sync=0 here): the partner's shots are replayed so their bullets can hit our Sam, ours are sent");
+        return true;
+    }
+    if (g_ff_forced) {
+        g_ff_forced = false;
+        g_on.store(false);
+        std::snprintf(g_off, sizeof(g_off), "shots_sync=0 (friendly fire off again)");
+        Log("[shots] off again (friendly fire off; shots_sync=0 here)");
+    }
+    return g_on.load();
+}
 
 // Round 46 (M12 G102): the shots' classification of the item in our hand (the maser gun was unclassified: whether its rounds
 // go through the bullet Enqueue this module captures). partner_gear's 100 ms read names the weapon in a hand; the rounds

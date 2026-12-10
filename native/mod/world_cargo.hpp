@@ -31,7 +31,8 @@ bool Takes() noexcept;
 // Game thread, every tick (player_sync.cpp): the census out, the partner's in, the props, the table.
 void Tick(double now_ms) noexcept;
 // Debug action "World cargo" (debug_actions.cpp; game thread): 0 status; 1 the census in the log; 2 [sid] the guest's request
-// for a host piece (the nearest prop, or sid); 3 <0|1> the host's table-only test grant (dev tools and redirected saves only).
+// for a host piece (the nearest prop, or sid); 3 <0|1> the host's table-only test grant (dev tools and redirected saves only);
+// 4 the guest's follows (GitHub issue #31, cargo_follow: her own copy of a piece follows the host's; world_cargo_rules.hpp Follows).
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 // ---- the request / grant API (G69's hand-over builds on it; game thread)

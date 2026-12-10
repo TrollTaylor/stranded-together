@@ -16,7 +16,6 @@
 #include "loc_rules.hpp"
 #include "log.hpp"
 #include "room_outfit_rules.hpp"
-#include "room_together_rules.hpp"
 #include "sandbox.hpp"
 #include "scene_rules.hpp"
 #include "story_rules.hpp"
@@ -140,6 +139,12 @@ Config LoadConfig(const std::wstring& dir) {
             c.cargo_cond = ParseBool(v);
             continue;
         }
+        // Friendly fire (friendly_fire.hpp), outside the else-if chain (C1061): the host's rule (a guest's is logged and ignored)
+        if (k == "friendly_fire" || k == "ff_melee") {
+            if (k == "friendly_fire") c.friendly_fire = ParseBool(v), c.friendly_fire_set = true;
+            else c.ff_melee = ParseBool(v);
+            continue;
+        }
         // Round 34 F / G keys (boss_sync.hpp, boss_buff.hpp), outside the else-if chain (C1061)
         if (k == "boss_sync" || k == "boss_status_banner" || k == "boss_hits_lethal" || k == "boss_buff" || k == "boss_buff_test_partner" ||
             k == "boss_share" || k == "boss_link_census") {
@@ -184,6 +189,12 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "fragile_logo") {
             c.fragile_logo = ParseBool(v);
+            continue;
+        }
+        if (k == "exo_track") {  // issue #28 (section 49)
+            const int m = std::atoi(v.c_str());
+            if (m >= 0 && m <= 15 && !v.empty()) c.exo_track = m;
+            else Log("[config] exo_track=%s is not 0..15: %d", v.c_str(), c.exo_track);
             continue;
         }
         // Round 32 keys (section 43; roomoutfit::ParseSelfCutscene: unit-tested).
@@ -282,6 +293,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.enemy_truck_rams = ParseBool(v);
             continue;
         }
+        if (k == "enemy_mirror_separate") {  // issue #30: her mirrors kept out of her Sam's body
+            c.enemy_mirror_separate = ParseBool(v);
+            continue;
+        }
         if (k == "enemy_hit_feedback") {  // round 45 M11 G97: the MULE she hits posed first (the host) and her feedback line (the guest)
             c.enemy_hit_feedback = ParseBool(v);
             continue;
@@ -338,6 +353,14 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "gate_test_late") {  // M1 (round 36): online_gate.cpp, hidden runs only
             c.gate_test_late = ParseBool(v);
+            continue;
+        }
+        if (k == "gate_host_vanilla") {  // GitHub #32: online_gate.cpp, the host's vanilla structures always register / drain
+            c.gate_host_vanilla = ParseBool(v);
+            continue;
+        }
+        if (k == "net_probe") {  // GitHub #32: online_gate.cpp, the game's 'connecting' icon probe (read only)
+            c.net_probe = ParseBool(v);
             continue;
         }
         if (k == "guest_stats") {  // M1 G03: steam_stats.cpp (a host-held save guest; hidden runs always block)
@@ -470,14 +493,29 @@ Config LoadConfig(const std::wstring& dir) {
             c.cut_arm_script = ParseBool(v);
             continue;
         }
-        if (k == "cut_room_together") {  // GitHub issue #2 extra D1: her own private room with the host's
-            const int m = st::roomtogether::ClampMode(std::atoi(v.c_str()));
-            if (m < 0) Log("[config] cut_room_together=%s is not 0..1: %d", v.c_str(), c.cut_room_together);
-            else c.cut_room_together = m;
+        if (k == "cut_follow_max_m") {  // review fix (#27): the story cutscene follow's teleport from at most this far (0: no limit)
+            const double m = std::atof(v.c_str());
+            c.cut_follow_max_m = std::isfinite(m) ? (m < 0 ? 0 : m > 20000 ? 20000 : m) : 0;
             continue;
         }
-        if (k == "cut_room_return") {  // GitHub issue #2 extra D1: her Sam back after her room
-            c.cut_room_return = ParseBool(v);
+        if (k == "cut_short_s") {  // GitHub issue #27: a shorter cutscene moves nobody
+            const int s = std::atoi(v.c_str());
+            if (s < 0 || s > 120) Log("[config] cut_short_s=%s is not 0..120: %d", v.c_str(), c.cut_short_s);
+            else c.cut_short_s = s;
+            continue;
+        }
+        if (k == "move_room_guard") {  // GitHub issue #27: no automatic move around a private room
+            c.move_room_guard = ParseBool(v);
+            continue;
+        }
+        if (k == "story_follow_near_m") {  // GitHub issue #27: no teleport after a story follow's load when this near
+            const double m = std::atof(v.c_str());
+            if (!std::isfinite(m) || m < 0 || m > 200) Log("[config] story_follow_near_m=%s is not 0..200: %.0f", v.c_str(), c.story_follow_near_m);
+            else c.story_follow_near_m = m;
+            continue;
+        }
+        if (k == "move_fade") {  // GitHub issue #27: the game's own screen fade around an automatic move
+            c.move_fade = ParseBool(v);
             continue;
         }
         if (k == "cut_movie_follow") {  // GitHub issue #2 extra D3: the host's private-room flashbacks in her own room
@@ -563,6 +601,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.world_cargo = ParseBool(v);
             continue;
         }
+        if (k == "cargo_follow") {  // GitHub issue #31: world_cargo.cpp (her own copy follows the host's piece)
+            c.cargo_follow = ParseBool(v);
+            continue;
+        }
         if (k == "handover") {  // round 43 (M9 G69): handover.cpp (one of the host's pieces carried by the guest as a proxy)
             c.handover = ParseBool(v);
             continue;
@@ -593,6 +635,10 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "carrier_sync") {  // round 44 (M10 G76): carrier_share.cpp (the floating carriers shared: CAR1, claims, mirrors)
             c.carrier_sync = ParseBool(v);
+            continue;
+        }
+        if (k == "carrier_ride") {  // carrier ride: carrier_share.cpp (ranked holds, SEAT, the detach after a ride, her spare copies)
+            c.carrier_ride = ParseBool(v);
             continue;
         }
         if (k == "vehicle_battery_sync") {  // round 44 (M10 G83): vehicle_battery.cpp (the VOWN owner's battery, VBT1)
@@ -693,6 +739,11 @@ Config LoadConfig(const std::wstring& dir) {
         if (k == "guest_kit") {  // round 42 M8 G62: guest_kit.cpp (her own kit across loads of the host's save)
             if (v == "0" || v == "1" || v == "2") c.guest_kit = v[0] - '0';
             else Log("[config] guest_kit=%s is not 0..2: %d", v.c_str(), c.guest_kit);
+            continue;
+        }
+        if (k == "guest_cosmetics") {  // GitHub issue #29: guest_cosmetics.cpp (her own cosmetics across loads of the host's save)
+            if (v == "0" || v == "1" || v == "2") c.guest_cosmetics = v[0] - '0';
+            else Log("[config] guest_cosmetics=%s is not 0..2: %d", v.c_str(), c.guest_cosmetics);
             continue;
         }
         if (k == "bb_state") {  // round 42 M8 G64: bb_state.cpp (the partner's BB on the partner body's pod)
@@ -852,6 +903,10 @@ Config LoadConfig(const std::wstring& dir) {
             }
             if (k == "odradek_gear") {
                 c.odradek_gear = ParseBool(v);
+                continue;
+            }
+            if (k == "head_cover") {
+                c.head_cover = ParseBool(v);
                 continue;
             }
             if (k == "odradek_pose") {
@@ -1317,13 +1372,14 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] cut_pull=%d cut_pull_max_m=%.0f cut_pull_fire_s=%d cut_pull_lead_m=%.2f cut_follow_stream_s=%d cut_rows=%d cut_pull_kind1=%d cut_pull_root_ms=%d "
         "cut_active_gate=%d cut_follow_back=%d cut_resync=%d cut_resync_lock_s=%d cut_resync_stuck_s=%d cut_resync_all=%d cut_skip_relay_test=%d "
         "cut_mirror=%d cut_mirror_hz=%d cut_mirror_flags=%d cut_mirror_int=%d cut_mirror_success=%d cut_force=%d cut_follow_area_s=%d cut_arm_script=%d "
-        "cut_relay_script_s=%d cut_follow_area_early=%d cut_pull_beats=%d cut_room_together=%d cut_room_return=%d cut_movie_follow=%d cut_arm_beats=%d",
+        "cut_relay_script_s=%d cut_follow_area_early=%d cut_pull_beats=%d cut_movie_follow=%d cut_arm_beats=%d cut_short_s=%d cut_follow_max_m=%.0f move_room_guard=%d "
+        "story_follow_near_m=%.0f move_fade=%d",
         c.cut_pull ? 1 : 0, c.cut_pull_max_m, c.cut_pull_fire_s, c.cut_pull_lead_m, c.cut_follow_stream_s, c.cut_rows, c.cut_pull_kind1 ? 1 : 0,
         c.cut_pull_root_ms, c.cut_active_gate ? 1 : 0, c.cut_follow_back ? 1 : 0, c.cut_resync ? 1 : 0, c.cut_resync_lock_s, c.cut_resync_stuck_s,
         c.cut_resync_all ? 1 : 0, c.cut_skip_relay_test ? 1 : 0, c.cut_mirror, c.cut_mirror_hz, c.cut_mirror_flags ? 1 : 0, c.cut_mirror_int ? 1 : 0,
         c.cut_mirror_success ? 1 : 0, c.cut_force ? 1 : 0, c.cut_follow_area_s, c.cut_arm_script ? 1 : 0, c.cut_relay_script_s,
-        c.cut_follow_area_early ? 1 : 0, c.cut_pull_beats ? 1 : 0, c.cut_room_together, c.cut_room_return ? 1 : 0,
-        c.cut_movie_follow ? 1 : 0, c.cut_arm_beats ? 1 : 0);
+        c.cut_follow_area_early ? 1 : 0, c.cut_pull_beats ? 1 : 0, c.cut_movie_follow ? 1 : 0, c.cut_arm_beats ? 1 : 0, c.cut_short_s, c.cut_follow_max_m,
+        c.move_room_guard ? 1 : 0, c.story_follow_near_m, c.move_fade ? 1 : 0);
     Log("[config] newgame_together=%d newgame_together_wait_s=%d newgame_together_adopt=%d newgame_together_auto=%d", c.newgame_together ? 1 : 0,
         c.newgame_together_wait_s, c.newgame_together_adopt ? 1 : 0, c.newgame_together_auto ? 1 : 0);
     Log("[config] cut_diff=%d cut_diff_lock_s=%d", c.cut_diff ? 1 : 0, c.cut_diff_lock_s);
@@ -1345,13 +1401,14 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] throw_sync=%d war_gimmicks=%d", c.throw_sync ? 1 : 0, c.war_gimmicks ? 1 : 0);  // round 47 (M13 G111): war_gimmicks
     Log("[config] section_content=%d postgame_follow=%d", c.section_content ? 1 : 0, c.postgame_follow ? 1 : 0);  // round 47 (M13 G112 + G113)
     Log("[config] world_cargo=%d", c.world_cargo ? 1 : 0);
+    Log("[config] cargo_follow=%d", c.cargo_follow ? 1 : 0);
     Log("[config] handover=%d", c.handover ? 1 : 0);
     Log("[config] delivery=%d", c.delivery ? 1 : 0);
     Log("[config] store_guard=%d", c.store_guard ? 1 : 0);
     Log("[config] mule_theft=%d", c.mule_theft ? 1 : 0);
     Log("[config] mule_guard=%d", c.mule_guard ? 1 : 0);
     Log("[config] bot_sync=%d", c.bot_sync ? 1 : 0);
-    Log("[config] carrier_sync=%d", c.carrier_sync ? 1 : 0);
+    Log("[config] carrier_sync=%d carrier_ride=%d", c.carrier_sync ? 1 : 0, c.carrier_ride ? 1 : 0);
     Log("[config] vehicle_battery_sync=%d vehicle_battery_guest_charge=%d", c.vehicle_battery_sync ? 1 : 0, c.vehicle_battery_guest_charge ? 1 : 0);
     Log("[config] garage_sync=%d garage_guard=%d vehicle_online_share=%d", c.garage_sync ? 1 : 0, c.garage_guard ? 1 : 0, c.vehicle_online_share ? 1 : 0);
     Log("[config] vehicle_cargo=%d", c.vehicle_cargo ? 1 : 0);
@@ -1359,6 +1416,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] order_relay=%d order_track_mirror=%d", c.order_relay ? 1 : 0, c.order_track_mirror ? 1 : 0);
     Log("[config] strip_order_cargo=%d", c.strip_order_cargo);
     Log("[config] guest_kit=%d", c.guest_kit);
+    Log("[config] guest_cosmetics=%d", c.guest_cosmetics);
     Log("[config] resource_ledger=%d", c.resource_ledger);
     Log("[config] bb_state=%d", c.bb_state);
     Log("[config] sub_relay=%d", c.sub_relay ? 1 : 0);
@@ -1376,6 +1434,11 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] exo_rig=%d exo_rig_extra=%d", c.exo_rig ? 1 : 0, c.exo_rig_extra);
     Log("[config] shots_sync=%d shots_muzzle=%d shots_sound=%d shots_friendly_fire=%d shots_npc_drop=%d shots_hit_drop=%d shots_bt_drop=%d", c.shots_sync ? 1 : 0,
         c.shots_muzzle ? 1 : 0, c.shots_sound, c.shots_friendly_fire ? 1 : 0, c.shots_npc_drop ? 1 : 0, c.shots_hit_drop ? 1 : 0, c.shots_bt_drop ? 1 : 0);
+    if (c.role == Role::guest)
+        Log("[config] friendly_fire=%d%s", c.friendly_fire ? 1 : 0,
+            c.friendly_fire_set ? " ignored on the guest: the host decides (CAPS3)" : " (the guest follows the host's rule over the link)");
+    else
+        Log("[config] friendly_fire=%d (%s)", c.friendly_fire ? 1 : 0, c.role == Role::host ? "the host's rule: the guest follows it" : "no partner: off");
     Log("[config] enemy_sync=%d%s freeze=%s radius=%.0f poses=%d place_far=%d shots=%d hurt=%d sound=%d guard=%d", c.enemy_sync ? 1 : 0,
         c.enemy_sync_set ? "" : " (default: on with host_save=1)", c.enemy_freeze == 1 ? "occupied" : "not built (off)", c.enemy_mirror_radius, c.enemy_pose_count,
         c.enemy_place_far ? 1 : 0, c.enemy_shots ? 1 : 0, c.enemy_shots_hurt ? 1 : 0, c.enemy_shots_sound ? 1 : 0, c.enemy_mirror_guard ? 1 : 0);
@@ -1402,6 +1465,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] enemy_phit_probe=%d", c.enemy_phit_probe ? 1 : 0);
     Log("[config] enemy_partner_melee=%d enemy_melee_face=%d enemy_melee_more=%d enemy_hit_feedback=%d", c.enemy_partner_melee, c.enemy_melee_face ? 1 : 0,
         c.enemy_melee_more ? 1 : 0, c.enemy_hit_feedback ? 1 : 0);
+    Log("[config] enemy_mirror_separate=%d", c.enemy_mirror_separate ? 1 : 0);
     Log("[config] odradek_probe=%d", c.odradek_probe ? 1 : 0);
     Log("[config] boss_probe=%d boss_probe_zero_amount=%d", c.boss_probe ? 1 : 0, c.boss_probe_zero_amount ? 1 : 0);
     {
@@ -1422,6 +1486,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] enemy_hits_lethal_section=%d boss_watch=%d boss_fallback=%d", c.enemy_hits_lethal_section ? 1 : 0, c.boss_watch ? 1 : 0,
         c.boss_fallback ? 1 : 0);
     Log("[config] odradek_gear=%d", c.odradek_gear ? 1 : 0);
+    Log("[config] head_cover=%d", c.head_cover ? 1 : 0);
     Log("[config] odradek_pose=%d", c.odradek_pose ? 1 : 0);
     Log("[config] odradek_scan_sync=%d", c.odradek_scan_sync ? 1 : 0);
     Log("[config] enemy_take_know=%d enemy_take_know_secs=%.0f enemy_take_camp=%d enemy_ticket_return=%d enemy_single_hold_vehicle=%d "

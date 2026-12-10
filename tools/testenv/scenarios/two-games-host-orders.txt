@@ -67,7 +67,7 @@ waitlog 10 \[orders\] host's own: .*Order 39 \(main, id 320\)
 @guest screenshot 02b-guest-undertaken
 ?@guest waitlog 10 \[orders\] guest: the name of id 320:
 @guest waitlog 60 \[coop\] guest: story follow verified \(episode .*orders in progress here: .*Order 39 \(main, id 320\)
-@guest waitlog 30 \[coop\] guest: story follow: teleport to the host
+@guest waitlog 30 \[coop\] guest: story follow: (teleport to the host|no teleport to the host: she is [0-9.]+ m from him already)
 @guest waitplayer 60
 wait 3000
 screenshot 02-host-order39

@@ -633,6 +633,152 @@ void TestWhere() {
     CHECK(std::strcmp(WhereText(Where::shared_vehicle), "in his shared vehicle") == 0);
 }
 
+// GitHub issue #31: her own copy follows the host's piece.
+void TestFollow() {
+    static Follows fs;
+    fs = Follows{};
+    // his census: piece #7 (code 90) on the ground at (100, 0, 0) and #8 first seen on his Sam (no origin)
+    Piece his[2] = {P(7, 90, 100, 0, 0), P(8, 91, 5, 0, 0, kHeld)};
+    his[0].sid = 4;
+    CHECK(fs.Learn(his, 2, 1000) == 1);
+    Follow* f = fs.Find(7, 90);
+    CHECK(f && f->st == FollowSt::watch && f->her_idx < 0 && f->sid == 4 && f->origin[0] == 100);
+    CHECK(!fs.Find(8, 91));
+    CHECK(fs.Learn(his, 2, 2000) == 0 && f->seen_ms == 2000);  // seen again: nothing new
+    HerView none;
+    // untouched (the twin rule): nothing
+    CHECK(FollowStep(*f, &his[0], none) == FollowDo::none);
+    CHECK(FollowStep(*f, nullptr, none) == FollowDo::none);
+    // he picks it up: search for her copy first
+    Piece held = his[0];
+    held.flags = kHeld, held.pos[0] = 101;
+    CHECK(FollowStep(*f, &held, none) == FollowDo::search);
+    FollowSearched(*f, 33);
+    CHECK(f->her_idx == 33 && fs.Bound(33) && !fs.Bound(34));
+    HerView her;
+    her.known = true, her.pos[0] = 100.3f;
+    CHECK(FollowStep(*f, &held, her) == FollowDo::park);
+    FollowDone(*f, FollowDo::park, true, &held);
+    CHECK(f->st == FollowSt::parked && fs.Parked(33, 90) && !fs.Parked(33, 91) && !fs.Parked(34, 90));
+    CHECK(FollowStep(*f, &held, her) == FollowDo::none);   // still carried
+    CHECK(FollowStep(*f, nullptr, her) == FollowDo::none);  // out of his census: stays hidden
+    // he throws it down 40 m away: hers is put there
+    Piece down = his[0];
+    down.pos[0] = 140;
+    CHECK(FollowStep(*f, &down, her) == FollowDo::place);
+    CHECK(!FollowCovers(*f, down));
+    FollowDone(*f, FollowDo::place, true, &down);
+    CHECK(f->st == FollowSt::placed && f->target[0] == 140 && f->places == 1 && !fs.Parked(33, 90));
+    CHECK(FollowCovers(*f, down));  // no prop of his there
+    her.pos[0] = 140.1f;
+    CHECK(FollowStep(*f, &down, her) == FollowDo::none);
+    Piece rolled = down;
+    rolled.pos[0] = 140.2f;  // within kFollowMoveM: not again
+    CHECK(FollowStep(*f, &rolled, her) == FollowDo::none);
+    rolled.pos[0] = 141;  // it rolled on in his world: again
+    CHECK(FollowStep(*f, &rolled, her) == FollowDo::place);
+    FollowDone(*f, FollowDo::place, true, &rolled);
+    CHECK(f->places == 2 && FollowCovers(*f, rolled));
+    Piece far = rolled;
+    far.pos[0] = 150;
+    CHECK(!FollowCovers(*f, far));
+    // he picks it up again: hidden again (no search: her copy is known)
+    held.pos[0] = 141;
+    CHECK(FollowStep(*f, &held, her) == FollowDo::park);
+    FollowDone(*f, FollowDo::park, true, &held);
+    CHECK(f->st == FollowSt::parked);
+    CHECK(!FollowCovers(*f, held));  // held pieces are never props anyway
+    // he puts it down again; then she takes hers
+    down.pos[0] = 160;
+    CHECK(FollowStep(*f, &down, her) == FollowDo::place);
+    FollowDone(*f, FollowDo::place, true, &down);
+    her.taken = true;
+    CHECK(FollowStep(*f, &down, her) == FollowDo::release);
+    FollowDone(*f, FollowDo::release, true, &down);
+    CHECK(f->st == FollowSt::hers && f->taken[0] == 160 && !fs.Bound(33));
+    CHECK(FollowCovers(*f, down));  // his still lies where she took hers: no prop of it for her
+    CHECK(FollowStep(*f, &down, her) == FollowDo::none);
+    CHECK(FollowStep(*f, &held, her) == FollowDo::none);  // never followed again
+    Piece moved = down;
+    moved.pos[0] = 170;
+    CHECK(!FollowCovers(*f, moved));  // he moved his: a prop again (she has hers)
+    // a failed place: lost, his piece a prop as before
+    Follow g;
+    g.used = true, g.code = 5, g.her_idx = 2, g.st = FollowSt::parked;
+    Piece gp = P(1, 5, 0, 0, 0);
+    CHECK(FollowStep(g, &gp, her) == FollowDo::release);  // her.taken still set
+    her.taken = false;
+    CHECK(FollowStep(g, &gp, her) == FollowDo::place);
+    FollowDone(g, FollowDo::place, false, &gp);
+    CHECK(g.st == FollowSt::lost && FollowStep(g, &gp, her) == FollowDo::none);
+    // no copy of hers at the origin: lost
+    Follow h;
+    h.used = true, h.code = 6;
+    Piece hp = P(2, 6, 0, 0, 0, kHeld);
+    CHECK(FollowStep(h, &hp, none) == FollowDo::search);
+    FollowSearched(h, -1);
+    CHECK(h.st == FollowSt::lost && FollowStep(h, &hp, none) == FollowDo::none);
+    // her copy went from her world (a slot reused): gone
+    Follow q;
+    q.used = true, q.code = 7, q.her_idx = 9, q.st = FollowSt::placed;
+    CHECK(FollowStep(q, &gp, none) == FollowDo::gone);
+    FollowDone(q, FollowDo::gone, true, nullptr);
+    CHECK(q.st == FollowSt::lost && q.her_idx == -1);
+    // moved without being seen carried (out of his census meanwhile): a search, then placed
+    Follow w;
+    w.used = true, w.code = 8;
+    Piece wp = P(3, 8, 50, 0, 0);
+    CHECK(FollowStep(w, &wp, none) == FollowDo::search);  // origin (0,0,0), his piece at 50 m
+    // her world loaded again: every follow starts again, his origins kept
+    fs.HerWorldReset();
+    CHECK(f->st == FollowSt::watch && f->her_idx == -1 && f->origin[0] == 100 && fs.Count(FollowSt::watch) == 1);
+    // a full table drops the oldest entry with nothing of hers bound
+    fs.Clear();
+    Piece many[kFollowMax];
+    for (unsigned i = 0; i < kFollowMax; ++i) many[i] = P(static_cast<std::uint16_t>(100 + i), 1000 + i, static_cast<float>(i), 0, 0);
+    CHECK(fs.Learn(many, kFollowMax, 1) == kFollowMax);
+    fs.f[0].st = FollowSt::parked, fs.f[0].her_idx = 4;  // the oldest has her copy hidden: kept
+    fs.f[1].seen_ms = 0;                                  // the oldest without: dropped
+    Piece more = P(500, 77, 9, 9, 9);
+    CHECK(fs.Learn(&more, 1, 5) == 1 && fs.evicted == 1 && fs.Find(500, 77) && fs.Find(100, 1000) && !fs.Find(101, 1001));
+    CHECK(std::strcmp(FollowText(FollowSt::placed), "her copy at his piece's place") == 0 && std::strcmp(FollowDoText(FollowDo::park), "park") == 0);
+}
+
+// Review fix (#31): the follow never takes over her own cargo. Both players dump the same material (one NameCode) at one spot.
+void TestFollowNotHers() {
+    static Follows fs;
+    fs = Follows{};
+    // his piece he carried in and dropped there: first seen on the ground with kFromSam: no origin, no follow at all
+    Piece dropped = P(12, 300, 50, 0, 0, kFromSam);
+    CHECK(fs.Learn(&dropped, 1, 1000) == 0 && !fs.Find(12, 300));
+    Piece picked = P(12, 300, 50, 0, 0, kHeld);  // he picks it up again: nothing follows
+    CHECK(fs.Learn(&picked, 1, 2000) == 0 && !fs.Find(12, 300));
+    // a save piece of his (never on his Sam) at (0, 0, 0): a follow; her own piece of that NameCode dropped right on that spot
+    Piece save = P(13, 300, 0, 0, 0);
+    CHECK(fs.Learn(&save, 1, 3000) == 1);
+    const float origin[3] = {0, 0, 0};
+    HerCand c[3];
+    c[0].idx = 40, c[0].code = 300, c[0].lying = true, c[0].hers = true;  // hers, 0.1 m off: never taken
+    c[0].pos[0] = 0.1f;
+    CHECK(PickHerCopy(c, 1, 300, origin, fs) == -1);
+    c[1].idx = 41, c[1].code = 300, c[1].lying = true;  // the save's copy, 0.8 m off: taken
+    c[1].pos[0] = 0.8f;
+    CHECK(PickHerCopy(c, 2, 300, origin, fs) == 41);
+    c[2] = c[1], c[2].idx = 42, c[2].pos[0] = 0.3f;  // a nearer save copy wins
+    CHECK(PickHerCopy(c, 3, 300, origin, fs) == 42);
+    c[2].code = 301;  // another NameCode never
+    CHECK(PickHerCopy(c, 3, 300, origin, fs) == 41);
+    c[1].lying = false;  // held, on a holder: never
+    CHECK(PickHerCopy(c, 3, 300, origin, fs) == -1);
+    c[1].lying = true, c[1].pos[0] = 2.0f;  // past kTwinM: never
+    CHECK(PickHerCopy(c, 3, 300, origin, fs) == -1);
+    c[1].pos[0] = 0.8f;
+    Follow* f = fs.Find(13, 300);
+    CHECK(f != nullptr);
+    if (f) f->her_idx = 41, f->st = FollowSt::parked;  // already another follow's: never twice
+    CHECK(PickHerCopy(c, 2, 300, origin, fs) == -1);
+}
+
 int main() {
     TestGate();
     TestQuat();
@@ -649,6 +795,8 @@ int main() {
     TestRequestIds();
     TestDuplicateAnswers();
     TestWhere();
+    TestFollow();
+    TestFollowNotHers();
     std::printf("world_cargo_rules: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

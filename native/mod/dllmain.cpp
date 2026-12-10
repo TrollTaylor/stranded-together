@@ -23,6 +23,7 @@
 #include "enemy_l1_probe.hpp"
 #include "enemy_target.hpp"
 #include "enemy_phit.hpp"
+#include "friendly_fire.hpp"
 #include "truck_v3.hpp"
 #include "enemy_sync.hpp"
 #include "shot_sync.hpp"
@@ -37,6 +38,7 @@
 #include "story_jump.hpp"
 #include "story_lock.hpp"
 #include "cargo_strip.hpp"
+#include "guest_cosmetics.hpp"
 #include "guest_kit.hpp"
 #include "res_ledger.hpp"
 #include "bb_state.hpp"
@@ -84,8 +86,8 @@
 #include "order_timers.hpp"
 #include "scene_sync.hpp"
 #include "cut_follow.hpp"
+#include "move_fade.hpp"
 #include "movie_follow.hpp"
-#include "room_together.hpp"
 #include "boss_probe.hpp"
 #include "boss_puppet.hpp"
 #include "boss_share.hpp"
@@ -466,6 +468,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::ecombat::Install(cfg); // enemy sync P2 (docs/enemy-sync.md 9): her hits on the host's enemies: the OnHit and MULE handler detours
     st::etarget::Install(cfg); // round 27 M2 / M3 (docs/enemy-sync.md 16): the partner stimulus / target pick keys (all off by default)
     st::ephit::Install(cfg);   // round 28 P1 / E2 (docs/enemy-sync.md 17 / 20): the attack probe; with enemy_partner_melee its detours go in now (after vhit's checks)
+    st::ff::Install(cfg);      // friendly fire (friendly_fire.hpp): the host's rule over CAPS3; FHIT rides enemy_combat's OnHit detour
     // round 28 P2 (truck_v3.hpp): the truck controller probe, read-only (key default 0); round 29 T2: STO1's handler and the capsule's
     // byte checks for the seated mirrors (vehicle_mule_v3 and vehicle_mule_seat)
     st::truckv3::Install(cfg.vehicle_truck_probe, cfg.vehicle_mule_v3 && cfg.vehicle_mule_seat);
@@ -482,6 +485,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::bbstate::Install(cfg);     // round 42 G64 (bb_state): this game's BB to the partner (BBS1), the partner's on its pod only (read only, byte-checked)
     st::ledger::Install(cfg);      // round 42 G63 (resource_ledger, host_save=1): the host pays for what the guest spends (byte-checked, world_share's detours)
     st::guestkit::Install(cfg);    // round 42 G62 (guest_kit, guest, host_save=1): her own kit across loads of the host's save (byte-checked, nothing hooked)
+    st::guestcos::Install(cfg, mod_dir);  // GitHub issue #29 (guest_cosmetics, guest, host_save=1): her own cosmetics across loads (byte-checked, nothing hooked)
     st::ping::Install(cfg);  // round 41 G60 (ping_relay): a new map marker pings the partner (her native marker 15 s / his info log)
     st::throws::Install(cfg);  // round 46 (throw_sync): throwables streamed and drawn as props (one byte-checked detour)
     st::war::Install(cfg);     // round 47 (M13 G111, war_gimmicks): the war sections' launchers frozen on her side, the census (one byte-checked detour)
@@ -505,7 +509,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::ordertimers::Install(cfg);  // round 39 G46 (order_relay, cutscene_sync): the order timers in ORD1; the guest's timer hold (its update hooked) and sync
     st::cutfollow::Install(cfg);  // round 33 S3 (cut_follow, host_save=1): the host's network start detours (story_jump's checks first)
     st::moviefollow::Install(cfg);  // GitHub issue #2 extra D3 (cut_movie_follow): the host's private-room flashbacks in her own room (nothing hooked)
-    st::roomtogether::Install(cfg);  // GitHub issue #2 extra D1 (cut_room_together): her own private room with the host's (nothing hooked)
+    st::movefade::Install(cfg);     // GitHub issue #27 (move_fade): the game's own screen fade over an automatic move (nothing hooked)
     st::bosssync::Install(cfg);   // round 34 F / G (boss_sync=1, host or guest or a hidden run): the boss buff's byte checks and applier detours
     st::bossshare::Install(cfg);  // round 35 S1 (boss_share=1, host or guest): the shared Cliff's byte checks (nothing hooked)
     st::bossprobe::Install(cfg);  // round 34 P0a (boss_probe=1 with dev tools): the read-only amount / stun detours, byte-checked

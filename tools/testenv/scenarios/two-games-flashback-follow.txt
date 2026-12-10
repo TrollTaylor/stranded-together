@@ -1,20 +1,24 @@
 # GitHub issue #2 extra D3 (docs/coop-session.md "Flashback movies together (D3)"; movie_follow.cpp; cut_movie_follow): P2, the
-# host's private-room flashback plays in the guest's own private room. The host loads the story pack's private room
-# (manualsave12, story_load 12); the guest's story follow brings her into HER own private room (his save, her copy). The host's
-# flashback is made in HIS sandboxed world by the lab op (dev_flashback 6 0: req_sq_cs03_s00400, 1170 frames = 19.5 s; his room's
-# rest cannot be pressed from a hidden run: injected pad input does not reach the room's prompts). His game, read only, sees
-# PrivateRoom + Movie with his GameMovie's MovieResource bddd3a49 and sends MOVIE (CAPS3 kCap3MovieFollow); her game sets the same
-# three facts in HER world and her own sqn_common_flashback plays the same sequence and movie (kind 3, root
-# sq_cs03_s00400_SequenceNode_Sequence on both). Then the host skips (scene 2 / scene 4): the skip reaches her (the host-skip
-# relay by the same root, or the follow's own skip through her cutscene pause 1.5 s after his MOVIE end). Saves unchanged, no
-# OTGC write, 0 game-server writes on both. Hidden:
-#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-flashback-follow -SeedSaves story-pack -GuestSeed profile-only -NoBuild -Id d3-flashback-follow
+# host's private-room flashback plays in the guest's own private room, and both ride the lift out after it. The host loads the
+# story pack's private room (manualsave12, story_load 12); the guest's story follow brings her into HER own private room (his
+# save, her copy). The host's flashback is made in HIS sandboxed world by the lab op (dev_flashback 6 0: req_sq_cs03_s00400,
+# 1170 frames = 19.5 s; his room's exit prompt cannot be pressed from a hidden run, and the exit path dev_flashback 6 0 1 is
+# refused in the idle room: the change-clothes network is not registered there, run 20261208-190514). His game, read only, sees
+# PrivateRoom + Movie with his GameMovie's MovieResource bddd3a49 and sends MOVIE (CAPS3 kCap3MovieFollow); her game sets the
+# same three facts in HER world (her Sam free: no SequenceComponent; no exit running: the set gate) and her own
+# sqn_common_flashback plays the same sequence and movie (root sq_cs03_s00400_SequenceNode_Sequence on both). Then the host
+# skips (scene 2 / scene 4): the skip reaches her. After the movie each room runs the game's own exit tail (a vanilla flashback
+# is part of leaving the room, scratchpad r8 flashback.md): Sam bound and placed at the lift, then the lift cut-in on BOTH
+# games. A second dev_flashback right after the first is refused (the set gate: Sam bound; or the 45 s window), so the crash of
+# run 20261208-111900 cannot recur. 2026-12-08: NO ini cut_movie_follow override: the default (1) is what is tested, through
+# the launcher-generated ini. Saves unchanged, no OTGC write, 0 game-server writes on both. Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-flashback-follow -SeedSaves story-pack -GuestSeed profile-only -Id issue-2-flashback
+# 2026-12-09 (GitHub issue #27): the move guard's lines (both rooms refused, allowed again after leaving) are checked too.
 # covers: private-room cut-follow cutscene story movie host-save
 role host
 graphics low
 timeout 480
 launcherini local-test
-ini cut_movie_follow=1
 start control 200
 @guest waitlog 120 \[coop\] guest: in the world after
 waitlog 60 \[vshare\] host: world ready
@@ -29,11 +33,15 @@ action story_load 12
 @guest waitnew 150 \[coop\] guest: in the world after
 until 40 500 status: game state: \S+ \[PrivateRoom(\|bit39)?\] requested \S+ \[PrivateRoom(\|bit39)?\] phase 0 => action log_status
 @guest until 40 500 status: game state: \S+ \[PrivateRoom(\|bit39)?\] requested \S+ \[PrivateRoom(\|bit39)?\] phase 0 => action log_status
+# GitHub issue #27: the move guard (move_room_guard=1, the default) sees both rooms: no automatic move of either Sam now
+waitlog 10 \[scene\] move guard: automatic moves refused: (this game|the partner) is in its private room \(move_room_guard\)
+@guest waitlog 10 \[scene\] move guard: automatic moves refused: (this game|the partner) is in its private room \(move_room_guard\)
 wait 4000
 action dev_flashback -1
-waitnew 10 \[cut\] flashback follow: status: checks ok; .*private room yes, movie no\); network sqn_common_flashback [1-9][0-9]* instance.*play_flashback 0,
+waitlog 10 \[cut\] flashback follow: status: checks ok; .*private room yes, movie no\); network sqn_common_flashback [1-9][0-9]* instance.*play_flashback 0,
 @guest action dev_flashback -1
-@guest waitnew 10 \[cut\] flashback follow: status: checks ok; .*private room yes, movie no\); network sqn_common_flashback [1-9][0-9]* instance.*play_flashback 0,
+@guest waitlog 10 \[cut\] flashback follow: status: checks ok; .*private room yes, movie no\); network sqn_common_flashback [1-9][0-9]* instance.*play_flashback 0,
+@guest waitlog 5 \[cut\] flashback follow: status: the room's exit: Sam's SequenceComponent .*\(free\); .*set gate: open
 screenshot 00-host-room
 @guest screenshot 00-guest-room
 log HOST: DEV_FLASHBACK 6 0 (HIS FLASHBACK REQ_SQ_CS03_S00400 IN HIS SANDBOXED WORLD)
@@ -64,25 +72,26 @@ waitlog 5 \[cut\] flashback follow: host: his flashback #1 req_sq_cs03_s00400 en
 ?@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid ad298577-d68d-b64c-861d-3da5387f8f19.*\): skipping here too
 @guest waitlog 10 \[cut\] flashback follow: the host's flashback #1 req_sq_cs03_s00400 ended after [0-9.]+ s \(skipped\)
 @guest waitlog 20 \[cut\] flashback follow: her follow: \+[0-9.]+ s her flashback req_sq_cs03_s00400 ended \(([0-9]|1[0-6])\.[0-9] s of movie\)
-# D1-D4 review fixes: after a flashback her room runs in PrivateRoom|Cutscene|bit39 (0x8000000048), no cutscene there (RoomBlock);
-# but a second flashback set in the room's after-flashback flow CRASHED both games at its end (run 20261208-111900:
-# ds.exe+0x282D327, host and guest alike). So neither dev_flashback nor the follow sets one for 45 s after a room movie ended
-# (kAfterFlashbackMs): the host's second dev_flashback right now is refused, nothing is sent.
+# After the movie: the game's own exit tail on both (Sam bound from about 1.3 s after it, run 20261208-190903). The host's
+# second dev_flashback right now is refused by the set gate (Sam bound) or the 45 s window; nothing is sent.
+?waitlog 10 \[cut\] flashback follow: after the movie \+[0-9.]+ s: .*\(bound\)
+?@guest waitlog 10 \[cut\] flashback follow: after the movie \+[0-9.]+ s: .*\(bound\)
 wait 1500
-@both action log_status
-?@guest waitnew 5 \[debug\] status: game state: 0x8000000048
-log HOST: DEV_FLASHBACK 2 0 RIGHT AFTER THE FIRST (REFUSED: THE AFTER-FLASHBACK WINDOW)
-untilnew 5 500 \[cut\] flashback follow: dev_flashback refused: her room's after-flashback flow still runs => action dev_flashback 2 0
-wait 3000
+log HOST: DEV_FLASHBACK 2 0 RIGHT AFTER THE FIRST (REFUSED: THE SET GATE OR THE AFTER-FLASHBACK WINDOW)
+untilnew 5 500 \[cut\] flashback follow: dev_flashback refused: (her Sam is bound|her own room exit runs|her room's after-flashback flow still runs) => action dev_flashback 2 0
+wait 1500
 screenshot 02-host-after
 @guest screenshot 02-guest-after
 @both action log_status
-action dev_flashback -1
-waitnew 10 \[cut\] flashback follow: status: checks ok
-@guest action dev_flashback -1
-@guest waitnew 10 \[cut\] flashback follow: status: checks ok
-log OBSERVE 25 S (RUN 20261208-102717: THE ROOM LIFTS SAM OUT ~18 S AFTER A FLASHBACK MADE WHILE AWAKE)
-wait 25000
+log BOTH LIFTED OUT BY THEIR OWN ROOM'S EXIT (RUN 20261208-104318: THE LIFT CUT-INS 0.6 S APART)
+waitlog 40 \[room\] this player left the private room
+@guest waitlog 40 \[room\] this player left the private room
+?waitlog 5 \[cut\] flashback follow: after the movie \+[0-9.]+ s: .*term_exitprivateroom 1
+?@guest waitlog 5 \[cut\] flashback follow: after the movie \+[0-9.]+ s: .*term_exitprivateroom 1
+# GitHub issue #27: the guard holds 10 s after the rooms were left, then allows the moves again (both games)
+waitnew 30 \[scene\] move guard: automatic moves allowed again
+@guest waitlog 30 \[scene\] move guard: automatic moves allowed again
+wait 2000
 screenshot 03-host-later
 @guest screenshot 03-guest-later
 @both action log_status

@@ -110,6 +110,12 @@ bool JustRode(std::uintptr_t vehicle_entity) noexcept;
 bool PassengerTarget(game::WorldTransform* target) noexcept;
 // The vehicle entity the partner rides in as our passenger (driver side), or our Sam rides in (passenger side); 0 none.
 std::uintptr_t RideVehicle() noexcept;
+// Carrier ride (carrier_share.cpp's probe; read only): what the game's ride action offers on its slot 1, the floating carrier's
+// ride prompt (the icon provider fills the request: icon 11, target id +0x98, cross-out +0x09). False: the provider was never
+// asked for slot 1 (or the native prompt detours are not installed).
+bool CartPrompt(std::int32_t* icon, std::uint32_t* id, bool* crossed, unsigned* calls) noexcept;
+// ... and the ride action the provider was asked for slot 1 (0: none yet; read only, for the probe's context read).
+std::uintptr_t CartAction() noexcept;
 
 // ---- for M4 (partner_tackle): the passenger thrown off in a crash takes the game's own hit and knock-down (decision D3-3).
 // Called on the game thread right after the crash exit placed our Sam beside the vehicle and turned his capsule on:

@@ -21,6 +21,12 @@ constexpr float kSidebarWidth = 204.0f;
 // Debug > Partner body = Hologram: shown next to every "you appear as" choice, because a hologram
 // game sends no joint frames and so never shows its character to the partner.
 constexpr const char* kHologramNote = "Partner body is Hologram (Debug page): your partner sees you as a hologram.";
+// Friendly fire (session.ini friendly_fire=1, the host's rule; docs/coop-session.md "Friendly fire").
+constexpr const char* kFriendlyFireOnNote = "You and your partner can hurt each other with gunfire and fists, full damage. Other attacks "
+                                            "(tackles, thrown cargo, grenade blasts) use the same path but are not tested yet. Your "
+                                            "partner's game follows your choice. Vehicles keep their own option (Debug page).";
+constexpr const char* kFriendlyFireOffNote = "Your partner's attacks never hurt you, and yours never hurt them. Your partner's game "
+                                             "follows your choice.";
 // Debug > "Host holds the save" off (session.ini host_save=0): the features that need the shared save are off in the game.
 constexpr const char* kHostSaveOffNote =
     "Host holds the save is off (Debug page): no waiting screen, no shared vehicles, no riding together, no vehicle hits. "
@@ -201,12 +207,12 @@ bool SliderIntField(const char* id, const char* label, int* value, int lo, int h
     return changed;
 }
 
-// The character list (Host, Join, both local-test games): core::CharacterChoices, by their labels: Sam
-// and Fragile (porter suit), or every offered body of native/mod/body_table.cpp with the Debug option
-// "Allow other characters". Returns true when another character was picked (*key is set to its key).
-// open: open the list now (the screenshot scene that shows it).
-bool CharacterCombo(const char* id, std::string* key, float logical_width, bool enabled, bool allow_others, bool open = false) {
-    const std::vector<core::CharacterChoice> choices = core::CharacterChoices(allow_others);
+// The character list (Host, Join, both local-test games): core::CharacterChoices, by their labels, in two sections:
+// "Recommended" (Sam, Fragile (porter suit), Porter) and "All characters (experimental)" (every other offered body of
+// native/mod/body_table.cpp, sorted by label; 2026-12-08, the user's decision: no Debug gate). Returns true when another
+// character was picked (*key is set to its key). open: open the list now (the screenshot scene that shows it).
+bool CharacterCombo(const char* id, std::string* key, float logical_width, bool enabled, bool open = false) {
+    const std::vector<core::CharacterChoice> choices = core::CharacterChoices();
     const std::string current = core::CharacterLabel(*key);
     bool picked = false;
     const Font f(GetFonts().regular, kSmall + 1.0f);
@@ -216,12 +222,20 @@ bool CharacterCombo(const char* id, std::string* key, float logical_width, bool 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, Px(8.0f, 8.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Px(10.0f, 8.0f));
     ImGui::SetNextItemWidth(Px(logical_width));
-    // The list is the offered bodies: no height cap, so it never scrolls. All 16 fit the window at
-    // scale 1 (screenshot scene 38-play-join-characters); a longer table would need a cap here.
+    // About 80 bodies: the open list is capped at about 14 rows and scrolls (screenshot scene 38-play-join-characters).
     if (open) ImGui::OpenPopupEx(ImHashStr("##ComboPopup", 0, ImGui::GetID(id)));   // BeginCombo's own popup id
     if (!enabled) ImGui::BeginDisabled();
-    if (ImGui::BeginCombo(id, current.c_str(), ImGuiComboFlags_HeightLargest)) {
+    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, Px(14.0f * 33.0f)));
+    if (ImGui::BeginCombo(id, current.c_str(), ImGuiComboFlags_None)) {
+        bool any_top = false, rest_shown = false;
         for (const core::CharacterChoice& c : choices) {
+            if (c.recommended && !any_top) {
+                ImGui::SeparatorText("Recommended");
+                any_top = true;
+            } else if (!c.recommended && !rest_shown) {
+                ImGui::SeparatorText("All characters (experimental)");
+                rest_shown = true;
+            }
             const bool selected = c.key == *key;
             if (ImGui::Selectable(c.label.c_str(), selected) && !selected) {
                 *key = c.key;
@@ -246,7 +260,7 @@ constexpr const char* kPickNeedsRealNote = "Needs Real partner body (Debug).";
 // under it. Greyed out with Hologram. Returns true when another character was picked (*key is set to its key).
 bool CharacterRow(const char* id, std::string* key, bool enabled, const DebugOptions& o, bool open = false) {
     const float row_y = ImGui::GetCursorPosY();
-    const bool picked = CharacterCombo(id, key, 220.0f, enabled && o.real_partner_body, o.allow_other_characters, open);
+    const bool picked = CharacterCombo(id, key, 220.0f, enabled && o.real_partner_body, open);
     ImGui::SameLine(0.0f, Px(14.0f));
     ImGui::SetCursorPosY(row_y + Px(1.0f));
     if (o.real_partner_body)
@@ -783,6 +797,14 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
         std::string character = model_.host_character();
         if (CharacterRow("##hostcharacter", &character, !session, model_.debug_options())) model_.set_host_character(character);
     }
+    Gap(2.0f);
+    // Friendly fire: the host's session rule (session.ini friendly_fire=1, written for the host only; the guest's game follows
+    // it over the link). Saved when ticked, like the Debug page's options.
+    {
+        DebugOptions o = model_.debug_options();
+        if (Checkbox("Friendly fire##hostff", &o.friendly_fire, !session)) model_.set_debug_options(o);
+        Text(o.friendly_fire ? kFriendlyFireOnNote : kFriendlyFireOffNote, col::kTextFaint, kSmall, nullptr, 0.0f);
+    }
     Gap(4.0f);
     const bool can = ui::CanHost(phase, checks);
     if (Button("Host game", ButtonKind::primary, ImVec2(190.0f, 46.0f), can, Icon::play, true)) {
@@ -915,6 +937,8 @@ void LauncherUi::JoinTab(Phase phase) {
                 "and your own saves are never opened. Your settings, graphics and key bindings from co-op are kept for the next "
                 "co-op game.",
                 kSmall, 0.0f, col::kTextDim);
+        // Friendly fire is a session rule: the host's game decides and this game follows it (no key of the guest's own).
+        Text("Friendly fire is the host's choice.", col::kTextFaint, kSmall, nullptr, 0.0f);
     }
     Gap(6.0f);
     if (Button("Join game", ButtonKind::primary, ImVec2(190.0f, 46.0f), view.can_join && ui::CanStartSession(phase), Icon::play, true)) {
@@ -1581,6 +1605,12 @@ void LauncherUi::DebugSavesTab(Phase phase) {
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(9.0f));
     bool pad = lt.host_pad;
     if (Checkbox("Pads on the host too", &pad, !lt.running)) model_.set_local_test_host_pad(pad);
+    ImGui::SameLine(0.0f, Px(14.0f));
+    {
+        // Friendly fire: the host game's rule (its host.ini friendly_fire=1); the guest game follows it over the link.
+        DebugOptions ff = model_.debug_options();
+        if (Checkbox("Friendly fire##localff", &ff.friendly_fire, !lt.running)) model_.set_debug_options(ff);
+    }
     Gap(2.0f);
     {
         // v0.23: both games' frame rate (the game's own limit in each sandbox's settings.cfg, and the mod's frame_cap).
@@ -1598,7 +1628,6 @@ void LauncherUi::DebugSavesTab(Phase phase) {
     // Each game's my_character: the quickest way to see a chosen character (each in the other's window). Sam or Fragile
     // (porter suit) for either game, the same one for both if you like; greyed out with Hologram (no pose hook).
     const bool real = model_.debug_options().real_partner_body;
-    const bool allow_others = model_.debug_options().allow_other_characters;
     for (int game = 0; game < 2; ++game) {
         Gap(2.0f);
         const bool host_game = game == 0;
@@ -1616,7 +1645,7 @@ void LauncherUi::DebugSavesTab(Phase phase) {
         ImGui::SetCursorPosX(std::fmax(ImGui::GetCursorPosX(), label_at.x + label_w) + Px(10.0f));
         ImGui::SetCursorPosY(row_y);
         std::string character = host_game ? lt.host_character : lt.guest_character;
-        if (CharacterCombo(host_game ? "##hostgamecharacter" : "##guestcharacter", &character, 200.0f, !lt.running && real, allow_others)) {
+        if (CharacterCombo(host_game ? "##hostgamecharacter" : "##guestcharacter", &character, 200.0f, !lt.running && real)) {
             if (host_game) model_.set_local_test_host_character(character);
             else model_.set_local_test_guest_character(character);
         }
@@ -1796,15 +1825,11 @@ void LauncherUi::DebugOptionsTab(Phase phase) {
         // session.ini shots_sync: the partner's gunfire on this screen (docs/enemy-sync.md 7.5).
         Gap(2.0f);
         committed |= Checkbox("Show my partner's gunfire", &o.partner_gunfire, true);
-        Text(o.partner_gunfire ? "Your partner's shots appear on your screen with the muzzle flash, tracer and impacts. They are visual only: "
-                                 "they never hurt you, your vehicles, cargo, structures or enemies, though the noise can still alert enemies."
-                               : "Your partner's shots are not shown on your screen.",
-             col::kTextFaint, kSmall, nullptr, 0.0f);
-        // Launcher-only: which characters Host, Join and the local test offer (Sam and Fragile always).
-        Gap(2.0f);
-        committed |= Checkbox("Allow other characters", &o.allow_other_characters, true);
-        Text(o.allow_other_characters ? "Host, Join and the local test offer every character (experimental), for either player."
-                                      : "Each player, host or guest, plays Sam or Fragile in her porter suit (both may pick the same).",
+        Text(o.partner_gunfire ? "Your partner's shots appear on your screen with the muzzle flash, tracer and impacts. They hurt you only "
+                                 "when the host turned on friendly fire; they never hurt your vehicles, cargo, structures or enemies, "
+                                 "though the noise can still alert enemies."
+                               : "Your partner's shots are not shown on your screen. While the host has friendly fire on, they are "
+                                 "shown anyway, so that they can hit you.",
              col::kTextFaint, kSmall, nullptr, 0.0f);
     }
     Gap(4.0f);
@@ -2268,7 +2293,7 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
         play_tab_ = ui::PlayTab::join;
         copy_into(MockModel::PartnerCode());
         break;
-    case ui::Scene::play_join_characters: {   // the character list open (Debug option "Allow other characters")
+    case ui::Scene::play_join_characters: {   // the character list open: Recommended, then All characters (experimental)
         play_tab_ = ui::PlayTab::join;
         copy_into(MockModel::PartnerCode());
         DebugOptions o;
@@ -2278,7 +2303,7 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
         open_character_list_ = true;
         break;
     }
-    case ui::Scene::debug_options_characters: {   // the Debug option that brings the other characters back, on
+    case ui::Scene::debug_options_characters: {   // Debug > Options at PARTNER BODY (2026-12-08: no "Allow other characters" box any more)
         DebugOptions o;
         o.allow_other_characters = true;
         mock.set_debug_options(o);

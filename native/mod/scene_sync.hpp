@@ -17,6 +17,7 @@
 #include <cstdint>
 
 #include "config.hpp"
+#include "ff_rules.hpp"
 #include "game_api.hpp"
 #include "movie_follow_rules.hpp"
 #include "scene_rules.hpp"
@@ -124,6 +125,9 @@ bool PeerTakesBots() noexcept;
 // carrier_sync=1 and host_save=1 there), and VBT1, the VOWN owner's battery (kCap2VehicleBattery). Nothing is sent otherwise
 // (an older build: logged).
 bool PeerTakesCarriers() noexcept;
+// Carrier ride (game thread; carrier_share.cpp): the partner takes CAR1 and its CAPS3 say kCap3CarrierRide (carrier_ride=1 there):
+// SEAT goes to it and the ranked holds apply. Nothing is sent otherwise.
+bool PeerTakesCarrierRide() noexcept;
 bool PeerTakesVehicleBattery() noexcept;
 // Round 44 (M10 G82 / G85, game thread for the first, any thread for the second): the partner takes PARK, the host's parking census
 // (its scene CAPS has kCap2Garage; garage_sync=1 and host_save=1 there), and mirrors the host's online vehicles
@@ -242,6 +246,10 @@ struct CutSync {
     std::uint16_t guest_area = 0xFFFF;
 };
 CutSync GetCutSync() noexcept;
+// GitHub issue #27 (any thread; move_room_guard=1, docs/coop-session.md "Fewer teleports (issue #27)"): why no automatic move of
+// this game's Sam may be made now (either game in a private room, or out of one under 10 s ago, or a lift / room cutscene on
+// either), as of the last scene tick; nullptr: none (or the key off). Every automatic move refuses and drops itself on it.
+const char* MoveGuard() noexcept;
 // Sends the host's CUTPLAN (game thread). false and why: not sent (no partner taking CUTPLAN, the link, the encoder).
 bool SendCutPlan(const scenerules::CutPlanMsg& m, const char** why) noexcept;
 // GitHub issue #2 (cut_follow.cpp, game thread): the guest's CUTASK, the host's CUTANS (false and why: not sent: no partner
@@ -263,6 +271,10 @@ bool SendFactReq(std::uint32_t crc, const char** why) noexcept;
 // host's MOVIE to her. false: not sent (`why`).
 bool PeerTakesMovie() noexcept;
 bool SendMovie(const moviefollow::MovieMsg& m, const char** why) noexcept;
+// Friendly fire (game thread; friendly_fire.cpp): the partner's CAPS3 say kCap3FriendlyFireRule on this link session, and FHIT
+// (SCN1 type 22: our Sam's strike on the partner body) to it. false: not sent (`why`).
+bool PeerTakesFhit() noexcept;
+bool SendFhit(const ffrules::FhitMsg& m, const char** why) noexcept;
 // Debug action "scene" (debug_actions.cpp; game thread): 0 the state once; 1 <1|0> the probe; hidden runs or dev_tools:
 // 2 [mode] open the cutscene pause (DemoPause, mode default 3), 3 close it (OnContinue), 4 skip (OnSkip, while it is open);
 // 5 / 6 pause / resume (Stage C); 7 the linear section state once (Stage E, any mode).

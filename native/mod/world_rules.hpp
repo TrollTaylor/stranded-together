@@ -287,6 +287,8 @@ private:
 
 // ---------------------------------------------------------------- the online gate
 // Whether an online call (RegisterNew, the removal drain, telemetry, the materials upload) is dropped.
+// GitHub #32: which of the structure service's calls is asked about (the host's vanilla rule below covers reg and drain).
+enum class GateCall : std::uint8_t { other = 0, reg, drain, telemetry, upload };
 struct GateIn {
     int role = 0;              // 0 solo, 1 host, 2 guest
     bool sync_on = false;      // world sync on in this game
@@ -297,12 +299,23 @@ struct GateIn {
     bool mirroring = false;    // inside the mod's own game call (thread-local)
     bool guest_locked = false; // the gate went in for a world-sync guest: her world is a copy of the host's save for the
                                // whole session, even after world sync stopped (a fault, the co-op session ending)
+    GateCall call = GateCall::other;
+    bool host_vanilla = false; // GitHub #32 (gate_host_vanilla=1): the host's vanilla structures' own calls always pass
 };
+// GitHub #32: on the host, a known structure of his own world that is neither the mod's (NoteModCp) nor offline (the mod's
+// creations all carry the offline bit, and both createObject builders refuse it) registers and drains as in vanilla, even
+// inside the mod's own call (a leaked or too-wide ScopeMirroring can then never keep the host's own builds and removals
+// off the server). Telemetry and the materials upload inside the mod's call stay dropped (the guest's materials never
+// reach the server under the host's account).
+inline bool HostVanillaPasses(const GateIn& g) noexcept {
+    return g.host_vanilla && g.role == 1 && (g.call == GateCall::reg || g.call == GateCall::drain) && g.cp_known && !g.cp_mod && !g.cp_offline;
+}
 inline bool GateDrops(const GateIn& g) noexcept {
     if (g.automation) return true;
     if (g.role == 2 && g.guest_locked) return true;  // never reopened by a stop: her copies carry the host's server ids
     if (!g.sync_on) return false;
     if (g.role == 2) return true;  // the guest's world is a copy of the host's save: it never talks to the server
+    if (HostVanillaPasses(g)) return false;
     if (g.mirroring) return true;
     if (g.cp_known && (g.cp_offline || g.cp_mod)) return true;
     return false;
@@ -314,6 +327,65 @@ inline bool GateDropsRealUse(GateIn g) noexcept {
     g.automation = false;
     return GateDrops(g);
 }
+
+// GitHub #32: the game's own "connecting" HUD icon (EDSUISaveLoadIconType NETWORK_CONNECTING = bit 2 of the SaveLoadIconHUD
+// state's mask +0x20, drawn by DSUISaveLoadIconHUDLogic 0x1430AC4D0). Its writer, the HUD manager's per-frame 0x1430AC3E0:
+//   on = (DSNetLoginManager +0x309 "a login attempt is running" && not on the HUD page 0x15)
+//        || (the online-inventory counter **([0x147C0AFF8]+0x58) > 0 && the construction manager has a facility slot set
+//            (+0x56A6A0, 11 weak slots of 0x18; set when Sam uses a facility's terminal / a shelter, cleared on leaving))
+// The probe (online_gate.cpp, net_probe=1) samples those inputs read-only; NetCause names which side holds the icon on.
+struct NetSample {
+    bool icon = false;      // the mask's bit 2 as the game wrote it this frame
+    int login = -1;         // DSNetLoginManager +0x38 (7 = logged in), -1 unreadable
+    int login_busy = -1;    // +0x309 (1 = a login attempt is running), -1 unreadable
+    int pending = -1;       // the online-inventory counter, -1 unreadable
+    int slot = -1;          // the first facility slot set (0..10), -1 none / unreadable
+};
+enum class NetCause : std::uint8_t { none, login, facility, other };
+inline NetCause NetCauseOf(const NetSample& s) noexcept {
+    if (!s.icon) return NetCause::none;
+    if (s.login_busy == 1) return NetCause::login;
+    if (s.pending > 0 && s.slot >= 0) return NetCause::facility;
+    return NetCause::other;
+}
+inline const char* NetCauseName(NetCause c) noexcept {
+    switch (c) {
+        case NetCause::none: return "off";
+        case NetCause::login: return "a login attempt is running (DSNetLoginManager +0x309)";
+        case NetCause::facility: return "online inventory operations pending at a facility slot";
+        default: return "neither input read set (the game's rule changed?)";
+    }
+}
+// The icon's ON / OFF transitions and a "still on" warning every kStillMs while it stays on (the stuck case of #32).
+struct NetIconWatch {
+    static constexpr double kStillMs = 60000;
+    enum class Ev : std::uint8_t { none, on, off, still };
+    bool on = false;
+    double since = 0, next_still = 0;
+    std::uint32_t ons = 0, stills = 0;
+    double total_ms = 0, longest_ms = 0, last_ms = 0;  // last_ms: the ON period that just ended
+    Ev Step(bool icon, double now) noexcept {
+        if (icon && !on) {
+            on = true, since = now, next_still = now + kStillMs;
+            ++ons;
+            return Ev::on;
+        }
+        if (!icon && on) {
+            on = false;
+            const double d = now - since;
+            total_ms += d, last_ms = d;
+            if (d > longest_ms) longest_ms = d;
+            return Ev::off;
+        }
+        if (on && now >= next_still) {
+            next_still = now + kStillMs;
+            ++stills;
+            return Ev::still;
+        }
+        return Ev::none;
+    }
+    double OnFor(double now) const noexcept { return on ? now - since : 0; }
+};
 
 // M1 (round 36): whether an OTGC WRITE request (OtgcWriteName) is stopped at the game's request send (0x1432B3CC0).
 // Real use: a host_save guest's game never writes (her world is a copy of the host's save and her account must not carry

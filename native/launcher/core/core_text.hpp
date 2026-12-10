@@ -152,6 +152,10 @@ struct SessionIni {
     // Shots (docs/enemy-sync.md 7.5): the partner's gunfire replayed on THIS player's screen (visual only). The mod's default is
     // on: only shots_sync=0 is written.
     bool shots_sync = true;
+    // Friendly fire (docs/coop-session.md "Friendly fire"): the host's session rule. friendly_fire=1 is written only for a host
+    // and only when on (the mod's default is off); a guest's game follows the host's rule over the link (CAPS3) and ignores
+    // its own key, so a guest file never gets it. Parsed strictly (0 / 1).
+    bool friendly_fire = false;
     // Fragile's textures (docs/textures.md): the folder of the player's edited PNGs (UTF-8, absolute; "" = not written).
     // The launcher writes it for every session; the mod of the player who is Fragile (porter suit) reads its .manifest.txt.
     std::string textures_dir;
@@ -186,6 +190,7 @@ inline constexpr char kHostCharacter[] = "sam";   // the host's default pick (Ho
 struct CharacterChoice {
     std::string key;     // session.ini my_character (body_table key, lower case)
     std::string label;   // body_table label, shown in the launcher
+    bool recommended = false;   // the list's "Recommended" section (body_table kRecommended: Sam, Fragile (porter suit), Porter)
 };
 std::vector<CharacterChoice> OfferedCharacters();   // in body_table (id) order; Sam first
 bool IsOfferedCharacter(const std::string& key);    // exactly the key of an offered body
@@ -194,20 +199,22 @@ std::string CharacterKeyOrSam(const std::string& key);
 std::string CharacterLabel(const std::string& key);   // CharacterKeyOrSam's label
 
 // The pick, the same for every role. Each player (the host on Host and the local test's host; the
-// guest on Join, the local test's guest, echo and solo) plays Sam or Fragile in her porter suit; both
-// may pick the same one. Every other offered body comes only with the Debug option "Allow other
-// characters" (DebugOptions::allow_other_characters, launcher-only, never in session.ini).
+// guest on Join, the local test's guest, echo and solo) plays any offered character; both may pick the
+// same one. 2026-12-08 (the user's decision): every character is selectable, no Debug gate any more
+// (DebugOptions::allow_other_characters is still read and saved, and does nothing).
 // Cutscenes always show Sam on both screens (the mod's rule, whatever the pick).
 inline constexpr char kGuestCharacter[] = "fragile_suit";   // the guest's default pick (Join, the local test's guest)
-// Sam or Fragile (porter suit), exactly the key: selectable without the Debug option.
+// Sam or Fragile (porter suit), exactly the key: the two defaults.
 bool IsBasicCharacter(const std::string& key);
+// Sam, Fragile (porter suit) or the porter: the list's "Recommended" section (body_table kRecommended).
+bool IsRecommendedCharacter(const std::string& key);
 // The stored pick (any case) -> an offered key, or `fallback` for anything else.
 std::string CharacterPickOrDefault(const std::string& key, const std::string& fallback);
-// The character a player plays: CharacterPickOrDefault(key, fallback) when that is Sam or Fragile
-// (porter suit) or the option is on; `fallback` otherwise.
-std::string PickCharacter(const std::string& key, bool allow_others, const std::string& fallback);
-// The list the launcher shows: Sam and Fragile (porter suit), or every offered body (Sam first).
-std::vector<CharacterChoice> CharacterChoices(bool allow_others);
+// The character a player plays: CharacterPickOrDefault(key, fallback).
+std::string PickCharacter(const std::string& key, const std::string& fallback);
+// The list the launcher shows: "Recommended" first (Sam, Fragile (porter suit), Porter, in that order), then every other
+// offered body ("All characters (experimental)"), sorted by label (so each character's outfits sit together).
+std::vector<CharacterChoice> CharacterChoices();
 
 // ---- link-status.json -----------------------------------------------------------
 // link-status.json -> object, or null when it is not v1, has no state or

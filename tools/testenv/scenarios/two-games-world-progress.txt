@@ -58,7 +58,7 @@ log HOST: LOW-PRIORITY OFFER
 @guest waitlog 120 \[coop\] guest: story follow verified \(episode
 @guest waitlog 5 \[coop\] guest: story follow: world progress matches the host's \(stars [0-9]+ at [0-9]+ places
 log GUEST: FOLLOWED, WORLD PROGRESS MATCHES
-@guest waitlog 60 \[coop\] guest: story follow: teleport to the host
+@guest waitlog 60 \[coop\] guest: story follow: (teleport to the host|no teleport to the host: she is [0-9.]+ m from him already)
 wait 5000
 action story 4
 waitlog 10 \[story\] world progress: stars [0-9]+ at [0-9]+ places

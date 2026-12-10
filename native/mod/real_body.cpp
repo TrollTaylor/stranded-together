@@ -37,6 +37,7 @@
 #include "game_actions.hpp"
 #include "room_outfit_rules.hpp"
 #include "self_load_rules.hpp"
+#include "body_fit.hpp"
 #include "face_sync.hpp"
 #include "hood_fold.hpp"
 #include "enemy_l1_probe.hpp"
@@ -279,11 +280,11 @@ struct BodySlot {
     std::uint32_t forced = 0, forced_skipped = 0, forced_failed = 0;
     std::uint32_t prev_forced = 0, prev_skipped = 0;
     bool forced_off = false;
-    std::uint32_t refused = 0;  // bit per body id that failed to load / validate in THIS slot (this session)
+    selfload::BodyBits refused;  // bit per body id that failed to load / validate in THIS slot (this session)
     // GitHub issue #1 (self_load_rules.hpp), the self slot only: the refusals load failures made (a new world forgets them),
     // the load failures counted towards body_load_tries, whether the spawner's resource was resident when it started (the
     // stall detector) and whether the last failed poll was a stall (SelfTick then respawns after 0.25 s, not 10 s).
-    std::uint32_t refused_transient = 0;
+    selfload::BodyBits refused_transient;
     selfload::FailCount fails;
     bool resident_at_start = false;
     bool last_stall = false;
@@ -432,12 +433,8 @@ struct HeadgearRow {
 // over her brow, 3.6 put the brim on her eyes), cap01 the Santa hat 3.5 cm (its white band sat a forehead above her brows
 // at 5.0, the user's "a little high"), cap02 the headcrab 4.0 cm, cap03 the hair ornament 3.8 cm (on her hair at the back,
 // not floating). The glasses keep 1.1 cm up, 0.4 cm back (the user: fine). Both Fragile bodies share fgl_head_def.
-#define ST_FGL_HEAD {{0, -4, 11}, {0, -4, 11}, {0, -4, 11}, {0, -4, 11}, {0, -12, 42}, {0, -12, 35}, {0, -12, 40}, {0, -12, 38}}
-constexpr HeadgearRow kHeadgearRows[] = {
-    {3, ST_FGL_HEAD},   // fragile (demo_fgl_new): fgl_head_def
-    {16, ST_FGL_HEAD},  // fragile_suit (demo_fgl_body_suiti): fgl_head_def
-};
-#undef ST_FGL_HEAD
+// 2026-12-08 (section 48): the rows live in body_fit.hpp (bodyfit::For, one fit row per body id; Fragile's values unchanged).
+static_assert(bodyfit::kItems == kHeadItems && bodyfit::kFirstCap == kHeadItemFirstCap, "body_fit.hpp keeps the head item order");
 std::atomic<bool> g_hg_cfg{true};  // session.ini self_headgear / `self_view 10 <0/1>`
 std::atomic<int> g_hg_row{-1};     // the self body's row (FitOn), -1 none
 std::atomic<int> g_hg_mm[kHeadItems][3] = {};  // the offsets in use (the row's, or `self_view 8/9`)
@@ -506,6 +503,18 @@ GearHistSet g_gear_hist_w[2];              // the writer's copy, under g_gear_hi
 std::atomic<bool> g_gear_hist_busy[2] = {};  // a forced update colliding with the game's: that record is skipped
 std::atomic<std::uint32_t> g_gear_body_pl[2] = {}, g_gear_xtrap[2] = {}, g_gear_xplain[2] = {};
 std::atomic<std::uint32_t> g_gear_xbody{0};  // self slot ticks placed on the body's extrapolated world
+// Issue #28 (docs/real-partner-body.md section 49): how the accessories track her body, session.ini `exo_track` /
+// `self_view 25 <mask>`. Bit 1: the extrapolation history is kept over a republish that changes no prop and no anchor (only
+// offsets moved: the shape generation below), not started again. Bit 2: the exo carrier's root joint is in its own pose (the
+// same composed array as its other joints, in its own update) and the carrier is placed on the body's world, not on the
+// body's joint 0 of another moment. Bit 4: the carrier never draws its own (demo idle) pose: an update of it without a fresh
+// pose writes the last pose written again. Bit 8: the self view's carrier placed in its own update on the world the self body
+// takes in that frame (PlaceSelfCarrier).
+std::atomic<int> g_exo_fix{0};
+std::atomic<std::uint32_t> g_gear_sgen[2] = {};  // the shape generation: bumped only when a prop or an anchor changes
+std::atomic<std::uint32_t> g_gear_pubs[2] = {}, g_gear_spubs[2] = {};  // republishes, of them shape changes (the meter)
+std::atomic<std::uintptr_t> g_xt_rooted[2] = {};  // the carrier entity whose last pose write had its root in it (bit 2), else 0
+std::atomic<std::uint32_t> g_self_body_frame{0};  // the capture frame of the self body's last pose write (the game's update)
 
 // Gear skinned poses (partner_gear.cpp publishes them): the partner's backpack pose written onto our
 // copies of it (the backpack prop, the rain cover ...) in their own model updates, after the original
@@ -1320,11 +1329,12 @@ bool JointFrame(const float (&m)[4][4], double (&p)[3], float (&r)[3][3]) {
 // prop's offset. The tick-time meters ([headgear], `Sam vs body`) cannot see this: at tick time everything agrees.
 constexpr std::uintptr_t kEntStampStart = 0x250, kEntStampEnd = 0x258;
 constexpr std::uintptr_t kStampStartSite = 0x234D7A9, kStampEndSite = 0x234DA87;
-enum GearPlaceKind : int { kPlaceTick = 0, kPlaceBody = 1, kPlaceSam = 2 };
+enum GearPlaceKind : int { kPlaceTick = 0, kPlaceBody = 1, kPlaceSam = 2, kPlaceExo = 3 };  // kPlaceExo: the self carrier in its own update (issue #28)
 struct GmPlace {
     std::uint64_t tsc = 0;
     int kind = 0;
     double p[3] = {};
+    float r[3][3] = {};  // issue #28: the rotation too (the exo carrier's joints drawn from it)
 };
 constexpr unsigned kGmRing = 8;
 struct GmRing {
@@ -1345,13 +1355,14 @@ void GmLock() {
     while (g_gm_lock.exchange(true, std::memory_order_acquire)) _mm_pause();
 }
 void GmUnlock() { g_gm_lock.store(false, std::memory_order_release); }
-void GmRecPlace(int slot, unsigned i, int kind, const double (&p)[3]) {
+void GmRecPlace(int slot, unsigned i, int kind, const Xf& x) {
     const std::uint64_t t = __rdtsc();
     GmLock();
     GmRing& r = g_gm_ring[slot][i];
     GmPlace& d = r.e[r.n++ % kGmRing];
     d.tsc = t, d.kind = kind;
-    std::memcpy(d.p, p, sizeof(d.p));
+    std::memcpy(d.p, x.p, sizeof(d.p));
+    std::memcpy(d.r, x.r, sizeof(d.r));
     GmUnlock();
 }
 void GmRecBody(int slot, const Xf& w) {
@@ -1374,9 +1385,13 @@ unsigned PlaceGear(int slot, const Xf& world, std::uintptr_t mb, const std::uint
     if (!g_fn_setwt || !mb || g_gear_n[slot].load(std::memory_order_acquire) == 0) return 0;
     // the list's generation before the list: PublishGear bumps it before and after writing, so a record never pairs a
     // list with the generation of a later one
-    const std::uint32_t gen = g_gear_gen[slot].load(std::memory_order_acquire);
+    // issue #28 (bit 1): the history keyed on the shape generation, which a republish of moved offsets does not bump
+    const std::uint32_t gen = (g_exo_fix.load(std::memory_order_relaxed) & 1) ? g_gear_sgen[slot].load(std::memory_order_acquire)
+                                                                                : g_gear_gen[slot].load(std::memory_order_acquire);
     static thread_local GearSet set;
     if (!g_gear[slot].Read(set) || set.n == 0 || set.n > kMaxGearProps) return 0;
+    // issue #28 (bit 2): the exo carrier whose pose carries its own root is placed on the body's world itself
+    const std::uintptr_t rooted = g_xt_rooted[slot].load(std::memory_order_acquire);
     Xf w[kMaxGearProps];
     bool have[kMaxGearProps] = {};
     unsigned placed = 0;
@@ -1418,6 +1433,8 @@ unsigned PlaceGear(int slot, const Xf& world, std::uintptr_t mb, const std::uint
         if (g.parent >= 0) {
             if (static_cast<unsigned>(g.parent) >= i || !have[g.parent]) continue;
             anchor = w[g.parent];
+        } else if (rooted && g.e == rooted) {
+            anchor = xbody ? xworld : world;  // its root joint is in its pose (issue #28): the body's world for this frame
         } else {
             if (g.joint >= kJ) continue;
             float m[4][4];
@@ -1462,7 +1479,7 @@ unsigned PlaceGear(int slot, const Xf& world, std::uintptr_t mb, const std::uint
             return placed;
         }
         ++placed;
-        if (meter) GmRecPlace(slot, i, kind, put.p);
+        if (meter) GmRecPlace(slot, i, kind, put);
         if (hw) {
             gearx::Rec r;
             gearx::ToLocal(world.p, world.r, put.p, put.r, r.p, r.r);
@@ -1937,6 +1954,65 @@ void DrawnRecord(const float* rl) {
     }
 }
 
+// The self body's world for this frame as its own update computes it (follow mode 4; the rule below): Sam's world now, his
+// track, the step decision and the picked candidate. Also the self exo carrier's own update (issue #28, exo_track 8): it
+// runs before the self body's in a frame and before Sam's, so it computes the very world the body is about to take. False:
+// Sam's world unreadable. No game call, no counter.
+struct SelfWorldCalc {
+    std::int64_t qnow = 0;
+    PackedWt now{};
+    SamTrack t;
+    selfpred::In in;
+    selfpred::Out o_new, o_old;
+    Xf cand[kPmCand];
+    int pick_i = 0;
+    PackedWt w{};  // the picked world, as the setter takes it
+};
+bool CalcSelfWorld(std::uintptr_t sam, float dt_body, SelfWorldCalc& c) {
+    alignas(8) std::uint8_t a[kWorldBytes + 4] = {};
+    if (!ReadWorldTwice(sam, a)) return false;
+    c.qnow = Qpc();
+    std::memcpy(&c.now, a, kWorldBytes);
+    const PackedWt& now = c.now;
+    SamTrack& t = c.t;
+    if (!g_sam_track.Read(t)) t.n = 0;
+    std::uintptr_t parent = 0;
+    selfpred::In& in = c.in;
+    in = selfpred::In{};
+    in.carried = g_sam_carried.load(std::memory_order_relaxed);
+    in.seated = !Rd(sam + kEntParent, parent) || parent != 0;
+    in.records = static_cast<int>(t.n);
+    in.frame_ms = g_frame_ms.load(std::memory_order_relaxed);
+    in.dt_body = std::isfinite(dt_body) && dt_body > 0 && dt_body < 1 ? dt_body : 0;
+    float m[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    if (t.n >= 1) {
+        in.age_ms = static_cast<double>(c.qnow - t.cur.qpc) / g_qpc_per_ms;
+        double d2 = 0;
+        for (int k = 0; k < 3; ++k) d2 += (now.p[k] - t.cur.p[k]) * (now.p[k] - t.cur.p[k]);
+        in.moved_m = std::sqrt(d2);
+    }
+    if (t.n >= 2) {
+        in.span_ms = static_cast<double>(t.cur.qpc - t.prev.qpc) / g_qpc_per_ms;
+        for (int k = 0; k < 3; ++k) in.dp[k] = t.cur.p[k] - t.prev.p[k];
+        in.dt_sam = t.cur.dtsum;
+        selfpred::RotStep(t.prev.r, t.cur.r, m);
+    }
+    if (t.n >= 3) {
+        in.span2_ms = static_cast<double>(t.prev.qpc - t.prev2.qpc) / g_qpc_per_ms;
+        for (int k = 0; k < 3; ++k) in.dp_prev[k] = t.prev.p[k] - t.prev2.p[k];
+    }
+    c.o_new = selfpred::Decide(in), c.o_old = selfpred::Decide(in, true);
+    for (Xf& x : c.cand) std::memcpy(x.p, now.p, sizeof(x.p)), std::memcpy(x.r, now.r, sizeof(x.r));
+    if (c.o_new.why == selfpred::Why::step) selfpred::Apply(now.p, now.r, in.dp, m, c.o_new.k, c.cand[0].p, c.cand[0].r);
+    if (c.o_old.why == selfpred::Why::step) selfpred::Apply(now.p, now.r, in.dp, m, c.o_old.k, c.cand[1].p, c.cand[1].r);
+    c.pick_i = g_pred_rule.load(std::memory_order_relaxed) != 0 ? 0 : 1;
+    const Xf& pick = c.cand[c.pick_i];
+    c.w = now;
+    std::memcpy(c.w.p, pick.p, sizeof(c.w.p));
+    std::memcpy(c.w.r, pick.r, sizeof(c.w.r));
+    return true;
+}
+
 // The body's own update, before its pose write (follow mode 4): this frame's world for the body. Sam already updated in
 // this frame (his newest record is under half a frame old): his world now is this frame's, copied as is. Otherwise his
 // world now plus his last per-frame step, scaled by this frame's dt against his last frame's (selfpred::Decide: no step
@@ -1956,53 +2032,20 @@ void PredictSelfWorld(float dt_body) {
         g_pm_drop.store(true, std::memory_order_relaxed);
         return;
     }
-    alignas(8) std::uint8_t a[kWorldBytes + 4] = {};
-    if (!ReadWorldTwice(sam, a)) {
+    static thread_local SelfWorldCalc sc;
+    if (!CalcSelfWorld(sam, dt_body, sc)) {
         g_pred_skip_read.fetch_add(1, std::memory_order_relaxed);
         g_pm_drop.store(true, std::memory_order_relaxed);
         return;
     }
-    const std::int64_t qnow = Qpc();
-    PackedWt now;
-    std::memcpy(&now, a, kWorldBytes);
-    SamTrack t;
-    if (!g_sam_track.Read(t)) t.n = 0;
-    std::uintptr_t parent = 0;
-    selfpred::In in;
-    in.carried = g_sam_carried.load(std::memory_order_relaxed);
-    in.seated = !Rd(sam + kEntParent, parent) || parent != 0;
-    in.records = static_cast<int>(t.n);
-    in.frame_ms = g_frame_ms.load(std::memory_order_relaxed);
-    in.dt_body = std::isfinite(dt_body) && dt_body > 0 && dt_body < 1 ? dt_body : 0;
-    float m[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-    if (t.n >= 1) {
-        in.age_ms = static_cast<double>(qnow - t.cur.qpc) / g_qpc_per_ms;
-        double d2 = 0;
-        for (int k = 0; k < 3; ++k) d2 += (now.p[k] - t.cur.p[k]) * (now.p[k] - t.cur.p[k]);
-        in.moved_m = std::sqrt(d2);
-    }
-    if (t.n >= 2) {
-        in.span_ms = static_cast<double>(t.cur.qpc - t.prev.qpc) / g_qpc_per_ms;
-        for (int k = 0; k < 3; ++k) in.dp[k] = t.cur.p[k] - t.prev.p[k];
-        in.dt_sam = t.cur.dtsum;
-        selfpred::RotStep(t.prev.r, t.cur.r, m);
-    }
-    if (t.n >= 3) {
-        in.span2_ms = static_cast<double>(t.prev.qpc - t.prev2.qpc) / g_qpc_per_ms;
-        for (int k = 0; k < 3; ++k) in.dp_prev[k] = t.prev.p[k] - t.prev2.p[k];
-    }
-    const selfpred::Out o_new = selfpred::Decide(in), o_old = selfpred::Decide(in, true);
-    Xf cand[kPmCand];
-    for (Xf& x : cand) std::memcpy(x.p, now.p, sizeof(x.p)), std::memcpy(x.r, now.r, sizeof(x.r));
-    if (o_new.why == selfpred::Why::step) selfpred::Apply(now.p, now.r, in.dp, m, o_new.k, cand[0].p, cand[0].r);
-    if (o_old.why == selfpred::Why::step) selfpred::Apply(now.p, now.r, in.dp, m, o_old.k, cand[1].p, cand[1].r);
-    const bool rule_new = g_pred_rule.load(std::memory_order_relaxed) != 0;
-    const int pick_i = rule_new ? 0 : 1;
-    const selfpred::Out& o = rule_new ? o_new : o_old;
-    const Xf& pick = cand[pick_i];
-    PackedWt w = now;
-    std::memcpy(w.p, pick.p, sizeof(w.p));
-    std::memcpy(w.r, pick.r, sizeof(w.r));
+    const std::int64_t qnow = sc.qnow;
+    const PackedWt& now = sc.now;
+    const SamTrack& t = sc.t;
+    const selfpred::In& in = sc.in;
+    const Xf(&cand)[kPmCand] = sc.cand;
+    const int pick_i = sc.pick_i;
+    const selfpred::Out& o = pick_i == 0 ? sc.o_new : sc.o_old;
+    PackedWt w = sc.w;
     if (!CallSetWt(self_e, &w)) {
         g_pred_fail.fetch_add(1, std::memory_order_relaxed);
         g_self_follow.store(3, std::memory_order_relaxed);  // never again from a detour this run
@@ -2415,6 +2458,7 @@ void ApplyBody(BodySlot& b, std::uintptr_t sm, bool live) {
     ct.applies.fetch_add(1, std::memory_order_relaxed);
     if (live) (from_menu ? g_menu_last_apply : g_self_last_apply).store(GetTickCount64(), std::memory_order_relaxed);
     if (live && !from_menu) g_self_applied.Write(c);  // the fit hangs Sam's gear on this same pose
+    if (live && !from_menu && !t_forcing) g_self_body_frame.store(c.frame, std::memory_order_relaxed);  // issue #28's meter
     // her drawn head for Sam's head items (section 26.8): only the game's own updates (a forced one from the tick is not
     // what this frame draws)
     if (live && !from_menu && !t_forcing && g_hms_n.load(std::memory_order_relaxed)) HeadRecord(b, owner, Field<std::uintptr_t>(hdr, kHdrModel));
@@ -2650,8 +2694,19 @@ struct ExoTarget {
     std::uint32_t forced = 0, forced_skipped = 0;
     bool forced_off = false;
     std::atomic<bool> want_pose{false};  // partner_gear: the carrier is meant to be seen (its body shown): forced updates only then
+    // issue #28 (the meter, section 49): every call of its update (game and forced), body not ready, unreadable locals, the
+    // last pose written again (bit 4), the TSC of the last write and the capture it came from (the self slot)
+    std::atomic<std::uint32_t> calls{0}, not_ready{0}, rd_fail{0}, rewrites{0};
+    std::atomic<std::uint64_t> ok_tsc{0};
+    std::atomic<std::uint32_t> ok_frame{0};
 };
 ExoTarget g_xt[2];
+// The last pose written onto each carrier (bit 4: written again by an update that has no fresh one).
+struct ExoLastPose {
+    std::uintptr_t e = 0;
+    Joint j[kJ];
+};
+SeqLock<ExoLastPose> g_xt_last[2];
 std::atomic<bool> g_xt_faulted{false};
 // The self carrier's source (`gear 27 3 / 4`): 1 (default) Sam's newest capture, what the self body's own update takes next:
 // the carrier updates before the self body in a frame (run 20261122-181504, running 9 m: pose 0.00 cm with it, 1-3 cm
@@ -2659,17 +2714,73 @@ std::atomic<bool> g_xt_faulted{false};
 std::atomic<int> g_xt_self_src{1};
 
 // The self body's pose (the same capture the body shows, or the one it takes next).
-bool ComposeSelf(Joint (&cur)[kJ]) {
+bool ComposeSelf(Joint (&cur)[kJ], std::uint32_t* frame = nullptr) {
     static thread_local Capture c;
     const bool newest = g_xt_self_src.load(std::memory_order_relaxed) == 1 && g_self_src.load(std::memory_order_acquire) == 0;
     if (!(newest ? g_capture : g_self_applied).Read(c) || c.frame == 0) return false;
     ComposeLive(g_me, c, cur);
+    if (frame) *frame = c.frame;
     return true;
 }
 
-void ApplyExoPose(int x, std::uintptr_t sm) {
+// The carrier's locals written and its pose steps run (false: not written; a fault turns the carriers off for the session).
+bool WriteExoPose(ExoTarget& t, std::uintptr_t sm, std::uintptr_t pose, std::uintptr_t lb, const Joint (&cur)[kJ]) {
+    SIZE_T wrote = 0;
+    if (!WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(lb), cur, sizeof(cur), &wrote) || wrote != sizeof(cur)) {
+        t.wpm.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    std::int32_t bounds_on = 0;
+    Rd(sm + kSmBoundsOn, bounds_on);
+    if (!CallPoseFns(sm, pose, bounds_on != 0)) {
+        g_xt_faulted.store(true, std::memory_order_seq_cst);  // never again this session
+        g_xt[0].sm.store(0, std::memory_order_seq_cst);
+        g_xt[1].sm.store(0, std::memory_order_seq_cst);
+        return false;
+    }
+    return true;
+}
+
+// Issue #28 (exo_track 8): the self carrier placed in its own update on the self body's world for this frame. The carrier
+// updates before the self body and before Sam in a frame (the meter: it always drew the tick's placement), and what an entity
+// draws is the world it has after its own update (the self body's own follow-4 placement is drawn the same way): so it is put
+// where the self body's update is about to put her, computed from the same inputs (CalcSelfWorld, the dt of this frame). Its
+// root joint is in its pose (rooted), so that world is its placement as it is. Not from a forced update (the tick: not a
+// frame's update). The same exported setter as every placement (byte-checked at PublishGear); the carrier's identity was
+// checked by the caller.
+std::atomic<std::uint32_t> g_xt_self_placed{0}, g_xt_self_place_fail{0};
+void PlaceSelfCarrier(std::uintptr_t te, float dt) {
+    const std::uintptr_t sam = g_sam_e.load(std::memory_order_acquire);
+    if (!sam || !g_fn_setwt || g_qpc_per_ms <= 0) return;
+    static thread_local SelfWorldCalc c;
+    if (!CalcSelfWorld(sam, dt, c)) {
+        g_xt_self_place_fail.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    PackedWt w = c.w;
+    if (!CallSetWt(te, &w)) {
+        g_xt_self_place_fail.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    g_xt_self_placed.fetch_add(1, std::memory_order_relaxed);
+    if (!g_gm_on.load(std::memory_order_relaxed)) return;
+    // the meter: this placement in the carrier's ring (kind 3)
+    static thread_local GearSet set;
+    if (!g_gear[1].Read(set) || set.n > kMaxGearProps) return;
+    for (unsigned i = 0; i < set.n; ++i) {
+        if (set.p[i].e != te) continue;
+        Xf x;
+        std::memcpy(x.p, w.p, sizeof(x.p));
+        std::memcpy(x.r, w.r, sizeof(x.r));
+        GmRecPlace(1, i, kPlaceExo, x);
+        break;
+    }
+}
+
+void ApplyExoPose(int x, std::uintptr_t sm, float dt) {
     ExoTarget& t = g_xt[x];
     if (g_xt_faulted.load(std::memory_order_relaxed)) return;
+    t.calls.fetch_add(1, std::memory_order_relaxed);
     const std::uintptr_t te = t.e.load(std::memory_order_acquire), tvt = t.e_vt.load(std::memory_order_relaxed),
                          tskel = t.skel.load(std::memory_order_relaxed);
     std::uintptr_t id[2] = {};
@@ -2690,41 +2801,68 @@ void ApplyExoPose(int x, std::uintptr_t sm) {
         t.rejects.fetch_add(1, std::memory_order_relaxed);
         return;
     }
+    const int fix = g_exo_fix.load(std::memory_order_relaxed);
     BodySlot& b = g_slots[x];
-    if (b.latch_state.load(std::memory_order_acquire) != 1 || !b.apply_on.load(std::memory_order_acquire) || !b.sm.load(std::memory_order_acquire)) {
-        t.rejects.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
     static thread_local Joint body[kJ];
-    if (!(x == 0 ? ComposePartner(b, body, false) : ComposeSelf(body))) {
+    static thread_local Joint cur[kJ];
+    std::uint32_t frame = 0;
+    bool fresh = true;
+    if (b.latch_state.load(std::memory_order_acquire) != 1 || !b.apply_on.load(std::memory_order_acquire) || !b.sm.load(std::memory_order_acquire)) {
+        t.not_ready.fetch_add(1, std::memory_order_relaxed);
+        fresh = false;
+    } else if (!(x == 0 ? ComposePartner(b, body, false) : ComposeSelf(body, &frame))) {
         t.torn.fetch_add(1, std::memory_order_relaxed);
+        fresh = false;
+    }
+    if (!fresh) {
+        // issue #28 (bit 4): the game's update has just put its own (demo idle) pose on the carrier; without a fresh pose the
+        // last one written goes back on, so the pieces never bend away from her for a frame
+        static thread_local ExoLastPose lp;
+        if (!(fix & 4) || !g_xt_last[x].Read(lp) || lp.e != te) return;
+        if (!WriteExoPose(t, sm, pose, lb, lp.j)) return;
+        t.rewrites.fetch_add(1, std::memory_order_relaxed);
+        t.ok_tsc.store(__rdtsc(), std::memory_order_relaxed);
         return;
     }
-    static thread_local Joint cur[kJ];
-    if (!mem::Read(lb, cur, sizeof(cur))) return;
-    cur[0].q[0] = cur[0].q[1] = cur[0].q[2] = 0, cur[0].q[3] = 1;
-    cur[0].t[0] = cur[0].t[1] = cur[0].t[2] = 0;
+    if (!mem::Read(lb, cur, sizeof(cur))) {
+        t.rd_fail.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    // Its root: identity (placed on the body's joint 0), or (issue #28, bit 2) the body's own root joint from the same composed
+    // pose (placed on the body's world): the pieces' pose and the part of their placement that moves with her root then come
+    // from one array at one moment.
+    // exo_track 8 (the self carrier placed in its own update) needs its root in its pose
+    const bool place_self = x == 1 && (fix & 8) && !t_forcing && g_self_follow.load(std::memory_order_relaxed) == 4 &&
+                            g_self_src.load(std::memory_order_acquire) == 0;
+    const bool rooted = (fix & 2) != 0 || place_self;
+    if (rooted) {
+        const Joint& r = body[t.bj[0]];
+        std::memcpy(cur[0].q, r.q, sizeof(cur[0].q));
+        std::memcpy(cur[0].t, r.t, 3 * sizeof(float));
+        std::memcpy(cur[0].s, r.s, 3 * sizeof(float));
+    } else {
+        cur[0].q[0] = cur[0].q[1] = cur[0].q[2] = 0, cur[0].q[3] = 1;
+        cur[0].t[0] = cur[0].t[1] = cur[0].t[2] = 0;
+    }
     for (unsigned k = 1; k < kJ; ++k) {
         const Joint& s = body[t.bj[k]];
         std::memcpy(cur[k].q, s.q, sizeof(cur[k].q));
         std::memcpy(cur[k].t, s.t, 3 * sizeof(float));
         std::memcpy(cur[k].s, s.s, 3 * sizeof(float));
     }
-    SIZE_T wrote = 0;
-    if (!WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(lb), cur, sizeof(cur), &wrote) || wrote != sizeof(cur)) {
-        t.wpm.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-    std::int32_t bounds_on = 0;
-    Rd(sm + kSmBoundsOn, bounds_on);
-    if (!CallPoseFns(sm, pose, bounds_on != 0)) {
-        g_xt_faulted.store(true, std::memory_order_seq_cst);  // never again this session
-        g_xt[0].sm.store(0, std::memory_order_seq_cst);
-        g_xt[1].sm.store(0, std::memory_order_seq_cst);
-        return;
-    }
+    if (!WriteExoPose(t, sm, pose, lb, cur)) return;
+    g_xt_rooted[x].store(rooted ? te : 0, std::memory_order_release);
+    if (place_self) PlaceSelfCarrier(te, dt);
     t.applies.fetch_add(1, std::memory_order_relaxed);
     t.last_apply.store(GetTickCount64(), std::memory_order_relaxed);
+    t.ok_tsc.store(__rdtsc(), std::memory_order_relaxed);
+    t.ok_frame.store(frame, std::memory_order_relaxed);
+    if (fix & 4) {
+        static thread_local ExoLastPose keep;
+        keep.e = te;
+        std::memcpy(keep.j, cur, sizeof(keep.j));
+        g_xt_last[x].Write(keep);
+    }
 }
 
 // ---------------------------------------------------------------- the enemy pose slots (docs/enemy-sync.md 8; P1-0's probe on slot 7)
@@ -2946,7 +3084,7 @@ void Detour(void* sm, float dt) {
         g_inflight.fetch_add(1, std::memory_order_seq_cst);
         if (g_xt[x].sm.load(std::memory_order_seq_cst) == s) {
             if (!t_forcing) g_xt[x].game_updates.fetch_add(1, std::memory_order_relaxed);
-            ApplyExoPose(x, s);
+            ApplyExoPose(x, s, dt);
         }
         g_inflight.fetch_sub(1, std::memory_order_seq_cst);
         return;
@@ -3352,16 +3490,16 @@ void ResetSlot(BodySlot& b) {
 }
 
 void Refuse(BodySlot& slot, const bodies::Body* b, const char* why, bool transient = false) {
-    if (!b || b->id >= 32) return;
-    if (!(slot.refused & (1u << b->id))) {
+    if (!b) return;
+    if (!slot.refused.Has(b->id)) {
         if (transient)
             Log("[%s] body '%s' will not be tried again in this slot until a new world loads (%s, %u failed loads)", slot.tag, b->key, why,
                 static_cast<unsigned>(slot.fails.n));
         else
             Log("[%s] body '%s' will not be tried again in this slot this session (%s)", slot.tag, b->key, why);
     }
-    slot.refused |= 1u << b->id;
-    if (transient) slot.refused_transient |= 1u << b->id;
+    slot.refused.Set(b->id);
+    if (transient) slot.refused_transient.Set(b->id);
 }
 
 // GitHub issue #1 (self_load_rules.hpp): the self view's load keys (session.ini self_keep_load, body_load_tries, body_stall_ms).
@@ -3578,7 +3716,7 @@ BeginResult BeginSlot(BodySlot& slot, const bodies::Body& body, const game::Worl
         Set(why, cap, "%s", g_hook ? g_fn.why : "pose hook not installed (partner_body=real or pose_hook=1 at start)");
         return BeginResult::unavailable;
     }
-    if (body.id < 32 && (slot.refused & (1u << body.id))) {
+    if (slot.refused.Has(body.id)) {
         Set(why, cap, "body '%s' was refused earlier", body.key);
         return BeginResult::failed;
     }
@@ -3934,12 +4072,12 @@ const char* FitOn() {
     sh.pelvis_off_ok = g_me.pelvis_off_ok ? 1 : 0;
     if (!g_fit_shape.Write(sh)) return "off (the shape could not be published)";
     {
-        int row = -1;
-        for (unsigned i = 0; i < sizeof(kHeadgearRows) / sizeof(kHeadgearRows[0]); ++i)
-            if (g_me.body && kHeadgearRows[i].body_id == g_me.body->id) row = static_cast<int>(i);
+        // the body's fit row (body_fit.hpp): its tuned head offsets, if any; without them the head lift stays
+        const bodyfit::Fit fit = g_me.body ? bodyfit::For(g_me.body->id, g_me.body->flags) : bodyfit::Fit{};
+        const int row = fit.head_row ? static_cast<int>(fit.body_id) : -1;
         if (row >= 0 && !g_hg_tuned.load())
             for (int c = 0; c < kHeadItems; ++c)
-                for (int k = 0; k < 3; ++k) g_hg_mm[c][k].store(kHeadgearRows[row].mm[c][k]);
+                for (int k = 0; k < 3; ++k) g_hg_mm[c][k].store(fit.head[c][k]);
         g_hg_row.store(row, std::memory_order_seq_cst);
     }
     g_lift_reset.store(true, std::memory_order_seq_cst);  // the head lift is measured again on this body
@@ -4046,7 +4184,7 @@ const bodies::Body* RoomLook(const bodies::Body* base, std::uintptr_t sam, std::
     const std::uint8_t id = roomoutfit::WantedBodyId(in);
     if (id == base->id) return base;
     const bodies::Body* b = bodies::FindById(id);
-    if (!b || (slot && b->id < 32 && (slot->refused & (1u << b->id)))) return base;
+    if (!b || (slot && slot->refused.Has(b->id))) return base;
     return b;
 }
 
@@ -4260,7 +4398,7 @@ bool MenuTick(std::uintptr_t sam, double now_ms) {
     // The body normally lives on from the field; it is spawned on the figure when it does not.
     if (g_me.phase == Phase::idle) {
         const bodies::Body* look = menu_look;
-        if (now_ms < g_self_retry_ms || (look->id < 32 && (g_me.refused & (1u << look->id)))) return true;
+        if (now_ms < g_self_retry_ms || g_me.refused.Has(look->id)) return true;
         game::WorldTransform at{};
         if (!game::TryGetTransform(reinterpret_cast<game::Entity*>(v.e), &at)) return true;
         char why[200] = {};
@@ -4457,11 +4595,11 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
     if (!sam) {
         if (g_self_noplayer_since == 0) g_self_noplayer_since = now_ms > 0 ? now_ms : 1;
     } else {
-        if (selfload::NewWorld(g_self_noplayer_since, now_ms) && (g_me.refused_transient || g_me.fails.n || g_self_off_transient)) {
+        if (selfload::NewWorld(g_self_noplayer_since, now_ms) && (g_me.refused_transient.Any() || g_me.fails.n || g_self_off_transient)) {
             const bool on_again = g_self_off_transient && !g_self_on && g_self_body;
             const unsigned fails = g_me.fails.n;
             g_me.refused = selfload::RefusedAfterNewWorld(g_me.refused, g_me.refused_transient);
-            g_me.refused_transient = 0;
+            g_me.refused_transient = selfload::BodyBits{};
             selfload::Forget(g_me.fails);
             g_self_off_transient = false;
             if (on_again) {
@@ -4619,7 +4757,7 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
     if (g_me.phase == Phase::idle) {
         if (now_ms < g_self_retry_ms) return;
         const bodies::Body* look = SelfLook();
-        if (look->id < 32 && (g_me.refused & (1u << look->id))) {
+        if (g_me.refused.Has(look->id)) {
             if (look != g_self_body) {
                 Log("[self] room outfit: '%s' was refused: '%s' stays", look->key, g_self_body->key);
                 g_self_look = nullptr;
@@ -4627,7 +4765,7 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
             }
             Log("[self] self view off: body '%s' was refused", g_self_body->key);
             g_self_on = false;
-            g_self_off_transient = (g_me.refused_transient & (1u << look->id)) != 0;  // issue #1: a new world turns it on again
+            g_self_off_transient = g_me.refused_transient.Has(look->id);  // issue #1: a new world turns it on again
             return;
         }
         game::WorldTransform at{};
@@ -5817,8 +5955,8 @@ Phase GetPhase() noexcept { return g_p.phase; }
 Owner GetOwner() noexcept { return g_p.owner; }
 const char* PhaseName() noexcept { return g_p.phase == Phase::live ? "live" : g_p.phase == Phase::loading ? "loading" : "idle"; }
 const bodies::Body* CurrentBody() noexcept { return g_p.body; }
-bool Refused(std::uint8_t id) noexcept { return id < 32 && (g_p.refused & (1u << id)); }
-void ResetRefused() noexcept { g_p.refused = 0; }
+bool Refused(std::uint8_t id) noexcept { return g_p.refused.Has(id); }
+void ResetRefused() noexcept { g_p.refused = selfload::BodyBits{}; }
 
 game::Entity* LiveEntity() noexcept {
     if (g_p.phase != Phase::live || !holo::SpawnAlive(g_p.spawn)) return nullptr;
@@ -5847,14 +5985,27 @@ void PublishGear(GearSlot slot, const GearProp* props, unsigned n) noexcept {
     if (!g_fn_setwt && mem::CodeMatches(mem::Base() + kSetWorldTransform, "48 85 C9 74 1C 53 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ?? 33 D2 48 8B CB E8"))
         g_fn_setwt = mem::Base() + kSetWorldTransform;
     static GearSet set;
+    static GearSet shape[2];  // the last list's props and anchors (issue #28: the shape generation)
     set.n = props && g_fn_setwt ? (n < kMaxGearProps ? n : kMaxGearProps) : 0;
     for (unsigned k = 0; k < set.n; ++k) set.p[k] = props[k];
+    bool same = set.n != 0 && shape[i].n == set.n;
+    for (unsigned k = 0; same && k < set.n; ++k) {
+        const GearProp &a = shape[i].p[k], &c = set.p[k];
+        same = a.e == c.e && a.e_vt == c.e_vt && a.guid == c.guid && a.joint == c.joint && a.parent == c.parent;
+    }
+    shape[i] = set;
+    g_gear_pubs[i].fetch_add(1, std::memory_order_relaxed);
+    if (!same) {
+        g_gear_spubs[i].fetch_add(1, std::memory_order_relaxed);
+        g_gear_sgen[i].fetch_add(1, std::memory_order_acq_rel);
+    }
     g_gear_gen[i].fetch_add(1, std::memory_order_acq_rel);  // the extrapolation's history starts again (section 26.7)
     if (set.n == 0) {
         // Unpublish, then wait until no detour can still be placing the old list.
         g_gear_n[i].store(0, std::memory_order_seq_cst);
         g_gear[i].Write(set);
         g_gear_gen[i].fetch_add(1, std::memory_order_acq_rel);
+        g_gear_sgen[i].fetch_add(1, std::memory_order_acq_rel);
         const ULONGLONG until = GetTickCount64() + 50;
         while (g_inflight.load(std::memory_order_seq_cst) != 0 && GetTickCount64() < until) SwitchToThread();
         if (g_inflight.load(std::memory_order_seq_cst) != 0)
@@ -5863,6 +6014,7 @@ void PublishGear(GearSlot slot, const GearProp* props, unsigned n) noexcept {
     }
     g_gear[i].Write(set);
     g_gear_gen[i].fetch_add(1, std::memory_order_acq_rel);
+    if (!same) g_gear_sgen[i].fetch_add(1, std::memory_order_acq_rel);
     g_gear_n[i].store(set.n, std::memory_order_release);
 }
 
@@ -5932,7 +6084,197 @@ std::uint64_t g_gm_tsc0 = 0;
 std::int64_t g_gm_qpc0 = 0;
 double g_gm_next_ms = 0;
 std::atomic<int> g_gm_sites{-1};  // -1 not checked, 0 mismatch, 1 ok
+// Issue #28's exo meter (docs/real-partner-body.md section 49): every frame, the exo carrier as it was drawn against her body as
+// it was drawn. Pose: the carrier's joints in its root frame against hers in her root frame (its model matrices now, the
+// tick runs before this frame's updates). Drawn: each joint in the world, the carrier's from the placement it had when its own
+// update ran (the meter's ring), hers from her world in her update. Root placed: the same for the root alone. Per frame also
+// whether the game updated the carrier at all, whether our pose went on in that update (else it drew its own demo pose),
+// whether a forced update of this tick replaced what was drawn, and (the self slot) whether it drew another capture than
+// her body did.
+struct XmStat {
+    std::uint32_t frames = 0, scored = 0, placed_n = 0, d3 = 0, d8 = 0, p3 = 0, p8 = 0, l3 = 0, l8 = 0;
+    std::uint32_t noupd = 0, own = 0, forced = 0, capmis = 0, other = 0, nohdr = 0, spikes = 0;
+    double dsum = 0, dmx = 0, psum = 0, pmx = 0, lsum = 0, lmx = 0;
+};
+struct XmPrev {
+    std::uint32_t calls = 0, applies = 0, rejects = 0, torn = 0, not_ready = 0, wpm = 0, rewrites = 0, forced = 0, pubs = 0, spubs = 0;
+};
+XmStat g_xm[2];
+XmPrev g_xm_sec[2];  // the counters at the last per-second line
+std::uint32_t g_xm_tick_forced[2] = {}, g_xm_tick_pubs[2] = {}, g_xm_tick_spubs[2] = {};
+std::uint64_t g_xm_last_sc[2] = {};
+std::uintptr_t g_xm_last_e[2] = {};
+double g_xm_prev_p[2][3] = {};
+float g_xm_prev_r[2][3][3] = {};
+bool g_xm_prev_ok[2] = {};
+double g_xm_last_spike_ms[2] = {};
+unsigned g_xm_spike_logs[2] = {}, g_xm_spike_sec[2] = {};
+// hips, spine, chest, both legs (thigh, knee, foot), the head: where the skeleton pieces and the rig sit
+constexpr unsigned kXmJ[] = {1, 3, 5, 61, 62, 63, 66, 67, 68, 31};
 }  // namespace
+
+// A model matrix's point relative to the frame (p0, r0), in that frame's axes.
+void RelPos(const float (&m)[4][4], const double (&p0)[3], const float (&r0)[3][3], double (&o)[3]) {
+    for (int k = 0; k < 3; ++k) {
+        double v = 0;
+        for (int c = 0; c < 3; ++c) v += (static_cast<double>(m[3][c]) - p0[c]) * r0[k][c];
+        o[k] = v;
+    }
+}
+// A model point in the world: the frame (p, rows r) times the point.
+void ModelWorld(const double (&p)[3], const float (&r)[3][3], const float (&m)[4][4], double (&o)[3]) {
+    for (int k = 0; k < 3; ++k) o[k] = p[k] + m[3][0] * r[0][k] + m[3][1] * r[1][k] + m[3][2] * r[2][k];
+}
+double DistCm(const double (&a)[3], const double (&b)[3]) {
+    return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])) * 100.0;
+}
+
+// One slot's frame (the tick, before its own placements): `br` her world in her update of the frame, `mb` her model matrices,
+// `xi` the carrier's index in the published list (-1 none), `ring` its placements, `Sb` her update's start stamp.
+void ExoMeterFrame(int s, const BodySlot& b, const GmBody& br, std::uintptr_t mb, int xi, const GmRing* ring, std::uint64_t Sb, std::uint64_t half,
+                   double now_ms) {
+    ExoTarget& t = g_xt[s];
+    XmStat& st = g_xm[s];
+    const std::uint32_t pubs = g_gear_pubs[s].load(std::memory_order_relaxed), spubs = g_gear_spubs[s].load(std::memory_order_relaxed);
+    const std::uint32_t dpub = pubs - g_xm_tick_pubs[s], dspub = spubs - g_xm_tick_spubs[s];
+    g_xm_tick_pubs[s] = pubs, g_xm_tick_spubs[s] = spubs;
+    const bool forced_now = t.forced != g_xm_tick_forced[s];
+    g_xm_tick_forced[s] = t.forced;
+    const std::uintptr_t xe = t.e.load(std::memory_order_acquire), xsm = t.sm.load(std::memory_order_acquire);
+    if (!xe || !xsm || xi < 0 || Q(xe) != t.e_vt.load()) return;
+    if (xe != g_xm_last_e[s]) {
+        g_xm_last_e[s] = xe;
+        g_xm_last_sc[s] = 0;
+        g_xm_prev_ok[s] = false;
+    }
+    ++st.frames;
+    // her motion since the last frame (her world in her updates): moving or turning
+    bool moving = false;
+    double step_cm = 0, turn_deg = 0;
+    if (g_xm_prev_ok[s]) {
+        step_cm = DistCm(br.w.p, g_xm_prev_p[s]);
+        turn_deg = selfpred::RotAngleDeg(g_xm_prev_r[s], br.w.r);
+        moving = step_cm > 0.5 || turn_deg > 0.5;
+    }
+    std::memcpy(g_xm_prev_p[s], br.w.p, sizeof(br.w.p));
+    std::memcpy(g_xm_prev_r[s], br.w.r, sizeof(br.w.r));
+    g_xm_prev_ok[s] = true;
+    const std::uint64_t Sc = Q(xe + kEntStampStart), Ec = Q(xe + kEntStampEnd);
+    const bool updated = Sc != 0 && Sc != g_xm_last_sc[s];
+    g_xm_last_sc[s] = Sc;
+    if (forced_now) {  // its model now is this tick's forced update, not what was drawn
+        ++st.forced;
+        return;
+    }
+    if (!updated && moving) ++st.noupd;
+    const bool this_frame = updated && (Sc > Sb ? Sc - Sb : Sb - Sc) <= half;
+    if (updated && !this_frame) ++st.other;
+    const std::uint64_t ok = t.ok_tsc.load(std::memory_order_relaxed);
+    const bool ours = updated && ok >= Sc && (Ec < Sc || ok <= Ec);
+    if (updated && !ours) ++st.own;
+    const std::uint32_t cf = t.ok_frame.load(std::memory_order_relaxed), bf = g_self_body_frame.load(std::memory_order_relaxed);
+    const bool capmis = s == 1 && ours && cf != bf;
+    if (capmis) ++st.capmis;
+    std::uint8_t hdr[kPoseSize];
+    std::uintptr_t pose = 0;
+    if (!ReadPoseHdr(xsm, hdr, &pose) || Field<std::uintptr_t>(hdr, kHdrSkel) != t.skel.load() ||
+        Field<std::uintptr_t>(hdr, kHdrModelEnd) - Field<std::uintptr_t>(hdr, kHdrModel) != kJ * 0x40ull) {
+        ++st.nohdr;
+        return;
+    }
+    const std::uintptr_t cmb = Field<std::uintptr_t>(hdr, kHdrModel);
+    float c0[4][4], b0[4][4];
+    double cp0[3], bp0[3];
+    float cr0[3][3], br0[3][3];
+    if (b.inv[0] >= kJ || !mem::Read(cmb, c0, sizeof(c0)) || !JointFrame(c0, cp0, cr0) || !mem::Read(mb + 0x40ull * b.inv[0], b0, sizeof(b0)) ||
+        !JointFrame(b0, bp0, br0)) {
+        ++st.nohdr;
+        return;
+    }
+    // the placement it drew with: the newest one stamped before its update of this frame started
+    // (exo_track 8: the self carrier's own placement inside its update, which it draws)
+    const GmPlace* used = nullptr;
+    if (this_frame && ring) {
+        const unsigned cnt = ring->n < kGmRing ? ring->n : kGmRing;
+        const GmPlace* own_pl = nullptr;
+        for (unsigned k = 0; k < cnt; ++k) {
+            const GmPlace& d = ring->e[k];
+            if (d.tsc < Sc && (!used || d.tsc > used->tsc)) used = &d;
+            if (d.kind == kPlaceExo && d.tsc >= Sc && (Ec < Sc || d.tsc <= Ec) && (!own_pl || d.tsc > own_pl->tsc)) own_pl = &d;
+        }
+        if (own_pl) used = own_pl;
+    }
+    double pose_cm = 0, drawn_cm = 0, root_cm = 0;
+    for (unsigned j : kXmJ) {
+        float cm[4][4], bm[4][4];
+        if (b.inv[j] >= kJ || !mem::Read(cmb + 0x40ull * j, cm, sizeof(cm)) || !mem::Read(mb + 0x40ull * b.inv[j], bm, sizeof(bm))) continue;
+        double rc[3], rb[3];
+        RelPos(cm, cp0, cr0, rc);
+        RelPos(bm, bp0, br0, rb);
+        pose_cm = (std::max)(pose_cm, DistCm(rc, rb));
+        if (used) {
+            double cw[3], bw[3];
+            ModelWorld(used->p, used->r, cm, cw);
+            ModelWorld(br.w.p, br.w.r, bm, bw);
+            drawn_cm = (std::max)(drawn_cm, DistCm(cw, bw));
+        }
+    }
+    if (used) {
+        double cw[3], bw[3];
+        ModelWorld(used->p, used->r, c0, cw);
+        ModelWorld(br.w.p, br.w.r, b0, bw);
+        root_cm = DistCm(cw, bw);
+    }
+    if (!moving) return;
+    ++st.scored;
+    st.psum += pose_cm, st.pmx = (std::max)(st.pmx, pose_cm), st.p3 += pose_cm > 3.0, st.p8 += pose_cm > 8.0;
+    if (used) {
+        ++st.placed_n;
+        st.dsum += drawn_cm, st.dmx = (std::max)(st.dmx, drawn_cm), st.d3 += drawn_cm > 3.0, st.d8 += drawn_cm > 8.0;
+        st.lsum += root_cm, st.lmx = (std::max)(st.lmx, root_cm), st.l3 += root_cm > 3.0, st.l8 += root_cm > 8.0;
+    }
+    const double worst = used ? drawn_cm : pose_cm;
+    if (worst <= 3.0) return;
+    ++st.spikes;
+    const double since = g_xm_last_spike_ms[s] > 0 ? now_ms - g_xm_last_spike_ms[s] : -1.0;
+    g_xm_last_spike_ms[s] = now_ms;
+    if (g_xm_spike_logs[s] >= 150 || g_xm_spike_sec[s] >= 6) return;
+    ++g_xm_spike_logs[s], ++g_xm_spike_sec[s];
+    static const char* const kKind[4] = {"the tick's", "the body update's", "Sam's update's", "its own update's"};
+    const double age = used && g_gm_tsc_ms > 0 ? (static_cast<double>(Sc) - static_cast<double>(used->tsc)) / g_gm_tsc_ms : -1.0;
+    Log("[exo-meter] %s spike at %.0f ms (%.0f ms since the last): drawn %.1f cm (pose %.1f, root placed %.1f); the carrier %s, our pose in "
+        "its update %s, capture %u / body %u; placement %s, %.1f ms before its update; her step %.1f cm %.1f deg; list republished %u (shape %u) "
+        "since the last tick",
+        s ? "self" : "partner", now_ms, since, used ? drawn_cm : -1.0, pose_cm, used ? root_cm : -1.0,
+        !updated ? "not updated" : this_frame ? "updated" : "updated in another frame", !updated ? "-" : ours ? "yes" : "NO (its own pose)", cf, bf,
+        used ? kKind[used->kind >= 0 && used->kind < 4 ? used->kind : 0] : "none", age, step_cm, turn_deg, dpub, dspub);
+}
+
+// The exo meter's line a second per slot.
+void ExoMeterLog() {
+    for (int s = 0; s < 2; ++s) {
+        XmStat& x = g_xm[s];
+        const ExoTarget& t = g_xt[s];
+        XmPrev now;
+        now.calls = t.calls.load(), now.applies = t.applies.load(), now.rejects = t.rejects.load(), now.torn = t.torn.load();
+        now.not_ready = t.not_ready.load(), now.wpm = t.wpm.load(), now.rewrites = t.rewrites.load(), now.forced = t.forced;
+        now.pubs = g_gear_pubs[s].load(), now.spubs = g_gear_spubs[s].load();
+        XmPrev& p = g_xm_sec[s];
+        if (x.frames)
+            Log("[exo-meter] %s (exo_track %d): %u frames, %u moving: drawn cm mean %.2f max %.2f (>3 %u, >8 %u; %u with its placement), pose mean %.2f "
+                "max %.2f (>3 %u, >8 %u), root placed mean %.2f max %.2f (>3 %u, >8 %u); not updated %u, its own pose %u, forced %u, capture apart %u, "
+                "other frame %u, unreadable %u; updates %u, writes %u (refused %u, torn %u, not ready %u, wpm %u; written again %u), forced %u; "
+                "list republished %u (shape %u); spikes %u",
+                s ? "self" : "partner", g_exo_fix.load(), x.frames, x.scored, x.placed_n ? x.dsum / x.placed_n : 0, x.dmx, x.d3, x.d8, x.placed_n,
+                x.scored ? x.psum / x.scored : 0, x.pmx, x.p3, x.p8, x.placed_n ? x.lsum / x.placed_n : 0, x.lmx, x.l3, x.l8, x.noupd, x.own, x.forced,
+                x.capmis, x.other, x.nohdr, now.calls - p.calls, now.applies - p.applies, now.rejects - p.rejects, now.torn - p.torn,
+                now.not_ready - p.not_ready, now.wpm - p.wpm, now.rewrites - p.rewrites, now.forced - p.forced, now.pubs - p.pubs, now.spubs - p.spubs,
+                x.spikes);
+        p = now;
+        x = XmStat{};
+        g_xm_spike_sec[s] = 0;
+    }
+}
 
 // The two stamp sites the meter reads (Entity::Update's rdtsc writes into the entity).
 bool GearMeterSites(char* why, std::size_t cap) {
@@ -6016,8 +6358,15 @@ void GearMeterTick(double now_ms) noexcept {
             w[i] = Compose(anchor, p3, gp.r);
             have[i] = true;
         }
+        // issue #28: the exo carrier (its own meter; not one of the accessories below)
+        int xi = -1;
+        const std::uintptr_t xe = g_xt[s].sm.load(std::memory_order_acquire) ? g_xt[s].e.load(std::memory_order_acquire) : 0;
+        for (unsigned i = 0; xe && i < set.n; ++i)
+            if (set.p[i].e == xe) xi = static_cast<int>(i);
+        ExoMeterFrame(s, b, br, mb, xi, xi >= 0 ? &rings[xi] : nullptr, Sb, half, now_ms);
         for (unsigned i = 0; i < set.n; ++i) {
             const GearProp& gp = set.p[i];
+            if (static_cast<int>(i) == xi) continue;
             if (!gp.e || !have[i] || Q(gp.e) != gp.e_vt) continue;
             const std::uint64_t Sp = Q(gp.e + kEntStampStart);
             if (!Sp || Sp == g_gm_last_sp[s][i]) continue;
@@ -6055,6 +6404,7 @@ void GearMeterTick(double now_ms) noexcept {
     }
     if (now_ms < g_gm_next_ms) return;
     g_gm_next_ms = now_ms + 1000;
+    ExoMeterLog();
     for (int s = 0; s < 2; ++s) {
         GmStat& st = g_gm_st[s];
         if (st.n || st.other || st.nobody)
@@ -6194,6 +6544,7 @@ void ClearExoCarrier(GearSlot slot) noexcept {
     t.spawn = holo::Spawn{};
     t.last_apply.store(0);
     t.want_pose.store(false, std::memory_order_relaxed);
+    g_xt_rooted[slot == GearSlot::self ? 1 : 0].store(0, std::memory_order_release);
 }
 bool SetExoCarrier(GearSlot slot, const holo::Spawn* sp, char* why, std::size_t cap) noexcept {
     if (why && cap) why[0] = 0;
@@ -6253,9 +6604,9 @@ std::uintptr_t ExoCarrierEntity(GearSlot slot) noexcept {
 }
 void ExoCounters(GearSlot slot, char* out, std::size_t cap) noexcept {
     const ExoTarget& t = g_xt[slot == GearSlot::self ? 1 : 0];
-    std::snprintf(out, cap, "exo carrier %p: %u pose writes (%u refused, %u torn, %u wpm), %u forced updates (%u skipped: hidden)%s",
-                  reinterpret_cast<void*>(t.e.load()), t.applies.load(), t.rejects.load(), t.torn.load(), t.wpm.load(), t.forced, t.forced_skipped,
-                  g_xt_faulted.load() ? ", FAULTED: off" : "");
+    std::snprintf(out, cap, "exo carrier %p: %u pose writes (%u refused, %u torn, %u not ready, %u wpm; %u written again), %u forced updates (%u skipped: hidden)%s",
+                  reinterpret_cast<void*>(t.e.load()), t.applies.load(), t.rejects.load(), t.torn.load(), t.not_ready.load(), t.wpm.load(),
+                  t.rewrites.load(), t.forced, t.forced_skipped, g_xt_faulted.load() ? ", FAULTED: off" : "");
 }
 bool PartnerOutfit(wire::Outfit* out) noexcept {
     if (!g_have_partner_outfit || !out) return false;
@@ -6796,6 +7147,12 @@ void ConfigureSelfHeadgear(bool on) noexcept {
     g_hg_cfg.store(on);
     Log("[self] headgear %s (session.ini self_headgear)", on ? "on: Sam's cap and glasses get offsets of their own for the character's head (no head lift)"
                                                             : "off: the head lift (v0.11)");
+}
+void ConfigureExoTrack(int mask) noexcept {
+    g_exo_fix.store(mask & 15);
+    Log("[gear] exo_track=%d (issue #28, section 49): the placement history kept over offset republishes %s, the exo carrier's root in its own "
+        "pose %s, its last pose written again %s, the self carrier placed in its own update %s", mask & 15, mask & 1 ? "on" : "off",
+        mask & 2 ? "on" : "off", mask & 4 ? "on" : "off", mask & 8 ? "on" : "off");
 }
 void ConfigureSelfFeet(bool on) noexcept {
     g_feet_cfg.store(on);
@@ -7346,8 +7703,8 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
             static char path[160], guid[40];
             std::snprintf(path, sizeof(path), "%s", r.path.c_str());
             std::snprintf(guid, sizeof(guid), "%s", GuidText(r.guid).c_str());
-            static bodies::Body control{31, "control", "collectors item (control)", path, guid};
-            g_p.refused &= ~(1u << 31);
+            static bodies::Body control{255, "control", "collectors item (control)", path, guid, false, 0};  // id 255: no table body
+            g_p.refused.Clear(255);
             if (g_p.owner == Owner::partner) {
                 Set(msg, cap, "the partner owns the body slot");
                 return false;
@@ -7514,6 +7871,16 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
                 Log("[gear] %s", msg);
                 return true;
             }
+            if (v[0] == 25) {  // self_view 25 <mask>: issue #28's accessory tracking (section 49; session.ini exo_track)
+                const int mask = static_cast<int>(v[1]) & 15;
+                g_exo_fix.store(mask);
+                Set(msg, cap, "accessory tracking (exo_track) %d: the placement history kept over offset republishes %s, the exo carrier's root in its "
+                    "own pose (placed on her world) %s, its last pose written again when an update has no fresh one %s, the self carrier placed in "
+                    "its own update on her world for the frame %s", mask, mask & 1 ? "on" : "off", mask & 2 ? "on" : "off", mask & 4 ? "on" : "off",
+                    mask & 8 ? "on" : "off");
+                Log("[gear] %s", msg);
+                return true;
+            }
             if (v[0] == 15) {  // hidden tests only: self_view 15 <0/1>: the drawn-vs-anchor meter (section 26.7)
                 if (v[1] != 0) {
                     char why[160] = "";
@@ -7602,10 +7969,8 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
             g_self_off_transient = false;
             g_self_retry_ms = 0;
             // issue #1: turned on by hand, the body is tried again (its refusal kept SelfTick turning the view off at once)
-            if (b->id < 32) {
-                g_me.refused &= ~(1u << b->id);
-                g_me.refused_transient &= ~(1u << b->id);
-            }
+            g_me.refused.Clear(b->id);
+            g_me.refused_transient.Clear(b->id);
             selfload::Forget(g_me.fails);
             g_me.tag = "self";
             Set(msg, cap, "self view on: '%s' in place of Sam (follow %d)", b->key, g_self_follow.load());

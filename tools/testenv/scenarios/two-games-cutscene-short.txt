@@ -1,0 +1,68 @@
+# GitHub issue #27 ("Teleporting to other player randomly"; docs/coop-session.md "Fewer teleports (issue #27)"), the short
+# cutscene probe: two-games-cutscene-follow-kind1 with ini cut_short_s=60, so its row (cs02_s00850, row 16, 29.5 s) counts as
+# short (no 60 s row with a known walk-in is in the story pack's points 10-15; the gate is the same at 15 s for a 10 s row).
+# The host walks in with the guest at the spawn 942 m away; his CUTPLAN comes as before. Must show: her pull refused (the host's
+# plan leads it, or 'a short cutscene'), her follow HELD with 'a short cutscene (under cut_short_s): no teleport' (the row's
+# name, its length and her distance in the line), no teleport of hers at all; his own cutscene plays, his skip ends it.
+# Every other key is the default (cut_pull_max_m 120, move_room_guard 1). Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-short -SeedSaves story-pack -GuestSeed profile-only -Id issue-27-teleport
+# covers: cut-follow cutscene story host-save
+role host
+graphics low
+timeout 420
+launcherini local-test
+ini cut_short_s=60
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[config\] .*cut_short_s=60 cut_follow_max_m=0 move_room_guard=1
+@guest waitlog 5 \[scene\] cut short gate on \(cut_short_s=60
+waitlog 5 \[scene\] cut follow on \(host: .*cut relay on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner caps \(caps2 0x[89A-F][0-9A-F]{7}\)
+waitlog 60 \[scene\] partner caps \(caps2 0x[89A-F][0-9A-F]{7}\)
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+action log_positions
+@guest action log_positions
+screenshot 01-host-start
+@guest screenshot 01-guest-start
+log HOST: TO THE WALK-IN PLACE (THE GUEST STAYS 942 M AWAY)
+action dev_goto -215.7 375.1 0
+waitlog 45 \[scene\] cut begin #[0-9]+ at -?[0-9.]+ -?[0-9.]+ -?[0-9.]+ \(kind 1;
+waitlog 10 \[scene\] cut #[0-9]+ root f10ef6d6-61c3-0d42-927a-aafbf62d68fd: sqCs02S00850 \(story, mission 60, row 16 cs02_s00850\)
+@guest waitlog 10 \[scene\] cut pull: not for the host's cut #[0-9]+: (the host's plan leads it|a short cutscene)
+waitlog 15 \[scene\] cut follow: host started network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: the host plays network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact
+@guest waitlog 15 \[scene\] cut follow: held: a short cutscene \(under cut_short_s\): no teleport, she plays it only when near \(cs02_s00850, 30 s; [0-9]{3,4} m away\)
+wait 4000
+@guest action log_positions
+screenshot 03-host-playing
+@guest screenshot 03-guest-stays
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+wait 5000
+screenshot 04-host-after
+@guest screenshot 04-guest-after
+@guest nolog \[scene\] cut follow: teleported
+@guest nolog \[scene\] cut pull: .*teleported to its trigger place
+@guest nolog \[game\] teleport: placed
+@both action scene 1 0
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

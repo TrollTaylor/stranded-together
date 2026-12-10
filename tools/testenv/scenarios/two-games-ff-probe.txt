@@ -1,0 +1,78 @@
+# Friendly fire probe (logs only; friendly_fire.hpp): does the host's real punch query at all next to her body, and does the
+# query lane see it? Run 20261208-200722 (two-games-ff-melee) pressed pad X three times at 1 m from her body: no query of his
+# reached the lane (hits 0, misses 0), Sam spoke a line and his Odradek flags toggled instead. Here, with the ephit watch on
+# (every new site / attacker / attack combination: "[phit] new: ...") and the ff probe (every lane query, hit or miss):
+#   pad X at 3 m, 1.5 m and 0.8 m from her body, pad RT and pad B at 0.8 m, then pad X with LT held (the aim stance).
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-ff-probe -SeedSaves complete-100 -GuestSeed profile-only -Id friendly-fire
+# select: probe
+# (enemy_phit_probe=1 on the host: the ephit watch)
+# covers: friendly-fire
+role host
+graphics low
+timeout 360
+launcherini local-test
+@host ini friendly_fire=1
+@host ini ff_melee=1
+@host ini enemy_phit_probe=1
+@guest ini ff_melee=1
+start control 200
+waitlog 10 \[world\] world sync ON \(host\)
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+waitlog 60 \[ff\] friendly fire on \(the host's setting
+@both goto mknot-road
+wait 4000
+waitlog 30 \[sync\] partner body: real
+waitlog 10 \[ff\] query lane armed
+action friendly_fire 2 1
+action enemy_tgt 14 1 90
+log X AT 3 M
+action shots 3 3.0 0
+wait 2500
+pad X 150
+pad none 900
+pad X 150
+pad none 900
+screenshot 01-x-3m
+log X AT 1.5 M
+action shots 3 1.5 0
+wait 2500
+pad X 150
+pad none 900
+pad X 150
+pad none 900
+screenshot 02-x-1.5m
+log X AT 0.8 M
+action shots 3 0.8 0
+wait 2500
+pad X 150
+pad none 900
+pad X 150
+pad none 900
+screenshot 03-x-0.8m
+log RT AT 0.8 M
+pad none 150 rt=255
+pad none 900
+pad none 150 rt=255
+pad none 900
+log B AT 0.8 M
+pad B 150
+pad none 900
+log X WITH LT
+pad none 600 lt=255 keep
+pad X 150 lt=255 keep
+pad none 600 lt=255 keep
+pad X 150 lt=255 keep
+pad none 600 lt=255 keep
+screenshot 04-x-with-lt
+pad none 0
+wait 1500
+action friendly_fire 0
+action enemy_tgt 14 0
+action friendly_fire 2 0
+nolog \[ff\] FHIT FAULT
+@guest nolog \[ff\] FHIT FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

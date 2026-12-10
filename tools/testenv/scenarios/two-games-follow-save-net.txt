@@ -52,7 +52,7 @@ waitlog 5 \[coop\] host: story follow offer \(autosave[0-9]+\): load #[0-9]+, wo
 waitlog 60 \[coop\] host: the partner's RESULT for load #[0-9]+: ok .*[0-9.]+ s since the offer
 waitlog 10 \[orders\] host: the story follow no longer waits for your save
 @guest waitlog 10 \[orders\] host: no longer waiting for his save
-@guest waitlog 30 \[coop\] guest: story follow: teleport to the host
+@guest waitlog 30 \[coop\] guest: story follow: (teleport to the host|no teleport to the host: she is [0-9.]+ m from him already)
 wait 3000
 @both action story_follow 0
 waitlog 5 \[coop\] story follow: host: follow save idle \(1 request\(s\), 0 refused

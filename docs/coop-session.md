@@ -59,8 +59,9 @@ the title page is up without the label for 2 s or no title page came 45 s after 
 * **The guest's progress is not kept:** the guest plays a disposable copy of the host's world (orders, deliveries,
   grade, likes, equipment, materials, structures, story flags: gone at the host's next load and at the session's end;
   round 42 G62: her own kit on Sam - weapons, equipment, throwables, tools, supplies - is put back after each load of his
-  save within a session, "Her own kit across loads"; round 42 G63: what she pays at a structure - chiral crystals,
-  materials - is taken once from the host's stock, so it does not refill, "The host pays for what she spends").
+  save within a session, "Her own kit across loads"; GitHub issue #29: her own cosmetics - glasses and cap colours, the
+  glasses, cap or hat she wears, her suit colour - come back after each load too, "Her own cosmetics across loads";
+  round 42 G63: what she pays at a structure - chiral crystals, materials - is taken once from the host's stock, so it does not refill, "The host pays for what she spends").
   The guest spawns as a copy of the host's Sam at save time. Settings and controls changed during co-op stay in the
   co-op folder for the next co-op session. The guest's real saves are never touched. The guest has no save of its own
   (round 33): its game does not save (the pause menu's Save is greyed out as in a flashback, its autosaves are dropped
@@ -1156,7 +1157,9 @@ banner, the round 32 hold). Details, the wire and every log line: docs/real-part
   (up to 10 s from the partner's begin) for a known position, an area change, getting up or a placement gate, and ends when
   this game's world changes meanwhile (a load: `not for ...: this game's world changed while it waited`). A pull from
   farther than 300 m gets 10 s more to fire before Sam is put back (the scene streams in first). `cut_pull_max_m`
-  (0: no limit) caps the distance. The host also pulls on a CUTASK his probe answers `wait` (the fallback when her cut
+  (default 120 since GitHub issue #27; 0: no limit) caps the distance, and since that issue a transient refusal is given up
+  after 4 s, a cutscene under `cut_short_s` pulls nobody and the move guard refuses any pull near a private room ("Fewer
+  teleports (issue #27)"). The host also pulls on a CUTASK his probe answers `wait` (the fallback when her cut
   state does not reach him; it takes over a pull at her begin that is still waiting, for example for a menu, which would
   give up 10 s after her begin while her hold waits up to `cut_relay_wait_s`: `[scene] cut pull: the guest's cut #N: the
   pull for it is taken over by CUTASK #n`). The guest's follow teleport now uses place mode 4 m behind the host's trigger
@@ -2019,7 +2022,77 @@ tools' world gate), `cargo_strip.cpp` (`OrderPieces`, `MirrorDelete`), `coop_ses
   not in the story pack); the cut_diff discount; an order whose start area or episode differs (unit tests); a fail of a
   mirrored order in her world.
 
-#### Private room together (D1) (GitHub issue #2 extra D1: keys `cut_room_together`, `cut_room_return`)
+#### Fewer teleports (issue #27) (GitHub issue #27 "Teleporting to other player randomly")
+
+The report: the guest was teleported to the host out of the blue, mostly right after leaving a private room or a safe house,
+and for cutscenes far away or only a few seconds long. The causes: pending moves (the fast travel follow, the story follow's
+teleport, a cut pull with no distance limit, the host's plan) waited while she was in her room (`game::PlacementGate`) and
+fired the moment she left it; the pull had no distance limit and retried for 10 s. What changed (keys in `config.hpp`):
+
+* **The private room together is removed** (`room_together.cpp`, its rules and tests, the keys `cut_room_together`,
+  `cut_room_exit`, `cut_room_return`, the dev op `dev_room`, the `room-together-*` scenarios). It never had a working entry
+  route (section below), and its link window and exit were the room-side moves of this issue. The flashback follow
+  (`cut_movie_follow`, D3 below) moves no Sam and stays on.
+* **`cut_pull_max_m` 120** (was 0, no limit): a pull from farther is refused (`cut pull: not for ...: the place is farther than
+  cut_pull_max_m (the place N m from here, the cutscene N s)`). 120, not 100, so the prologue's pull of a guest still at the
+  spawn (105 m) stays. The far pulls of the older scenarios (`two-games-cutscene-pull-kind1`, `-pull-beat`, `-relay-kind1`,
+  `-relay-script*`) set `ini cut_pull_max_m=0` to keep testing the pull itself. A transient refusal is now given up after 4 s
+  (`kCutPullRetryMs`, was 10 s).
+* **`cut_short_s` 15** (0 off): a cutscene shorter than this moves nobody: no pull (`a short cutscene (under cut_short_s):
+  nobody is moved for it`), and the host's plan for it is followed only when her copy can start without a teleport (else
+  `cut follow: held: a short cutscene (under cut_short_s): no teleport, she plays it only when near (<row>, N s; N m away)`).
+  The length is the demo row's longest root (`storycat::DemoRowSeconds`, StopFrame at 60 frames a second; 40 of 193 rows are
+  under 15 s); a row or root with no known length, and an in-game lead-in (kind 2), count as long.
+* **`move_room_guard` 1**: no automatic move of either game's Sam (the pull, the plan's teleport, the fast travel follow, the
+  story follow's / Game Over's / Retry's teleport to the host, the faint regroup, the section arrival's placement) while
+  either player is in a private room, within 10 s of leaving one, or while either plays a private-room passage (a root of
+  class `room`, or the lift cut-ins `sqCs50S00910`..`00914`). A refused move is dropped, never made later, with three
+  exceptions (review fix, 2026-12-09):
+  * **Her own Game Over, the host's Retry and New Game together** are moves she expects (the user's decision (b): a guest who
+    dies reloads and teleports back to the host as before). Their teleport waits while the guard refuses (he rests in his
+    room, or left it under 10 s ago) and goes once it clears, at most 5 minutes (`scenerules::GuardedTpStep`,
+    `kGuardHoldMaxMs`); her info log says once "You join the host when he leaves his private room." Log: `[coop] guest: Game
+    Over: the teleport to the host waits: <why>` and later `teleport to the host ... (it waited for the move guard)`. The
+    Retry's teleport now also goes through the guard and the fade (it did not before).
+  * **The fast travel follow waits** (it was never dropped by the guard): every fast travel of the game ends in the
+    destination's private room, so his FAST end always arrives while he is in his room. She was told at his FAST end ("you
+    are taken to them"); her follow waits for his live pose out of the room, plus the guard's 10 s, at most 90 s from his FAST
+    (`kFastAutoMs`), then the hold-F offer as before. It is dropped when her own room state changes since his FAST (`fast
+    travel follow: dropped`). So up to 90 s after his trip she can still be placed beside him; that is the follow she was told
+    about, not a random move.
+  * The story follow's teleport and every other guarded move are dropped.
+  Log: `[scene] move guard: automatic moves refused: <why> (move_room_guard)` and `... allowed again`.
+* **The host's story cutscene still takes her from anywhere (on purpose).** The host's plan (his CUTPLAN) for a story row of
+  `cut_short_s` or longer still teleports her to his scene from any distance (run `20261209-121038`: 859 m), under the game's
+  fade: the user's decision is that story cutscenes play 1:1 for both players (issue #2). What changed is that short rows,
+  rooms and the 10 s after a room no longer move her, a pull is limited to 120 m, and the move is faded. A player who prefers
+  no far follow can set `cut_follow_max_m` (review fix, default 0 = no limit; > 0: a follow farther than that is held:
+  `cut follow: held: farther than cut_follow_max_m: no teleport, she plays it only when near`). Opt-in, unit-tested only.
+* **`story_follow_near_m` 30**: after a story follow's load, no teleport to the host when she is already that close
+  (`story follow: no teleport to the host: she is N m from him already`): the load of his save puts her at his place.
+* **`move_fade` 1**: every remaining automatic move except the cut pull (its own trigger starts a cutscene 0.1 s later) is
+  covered by the game's OWN screen fade, the one its mission scripts call: DSUINodeGraphBindings `FadeOutScreen`
+  0x1430549A0 (Black, Immediately) right before the move, `FadeInScreen` 0x143054950 (Black, Middle) 0.7 s later, the fade
+  state 0x142FFFCC0. `move_fade.cpp`: 23 byte checks (the bindings' registration names both, their jumps, the fade object
+  [0x147C00128]+0x3E8, the UI layer list [0x147BC7568] both bodies read); the fade object and the layer are walked with
+  mem::Read before any call (the getter asserts and the layer lookup dereferences unchecked); skipped while the game's own
+  fade runs; a miss turns only the fade off. No mod-drawn panel. Debug action `Move fade` (0 status, 1 a test cover).
+* Pure parts in `scene_rules.hpp` (`CutShort`, `MoveGuardWhy`, `FastFollowRoomDrop`, `StoryTpNear`, `GuardedTpStep`, the
+  short / guard / far verdicts of `CutPullGate` and `CutFollowNext`), unit-tested in `tests/scene_rules_tests.cpp`; the lengths and passages in
+  `tests/story_rules_tests.cpp` (`TestCutLengths`).
+* **Runs** (saves unchanged, no OTGC write, 0 game-server writes in each): `20261209-115622-two-games-cutscene-pull-far`
+  PASS (the host's 30 s row 942 m away: her pull refused, no teleport; the fade test cover none -> black -> fading in ->
+  none), `20261209-115917-two-games-cutscene-short` PASS (`cut_short_s=60` over that row: her follow held, nothing moved),
+  `20261209-120032-two-games-story-follow` PASS (0.0 m after the load: no teleport), `20261209-120204` and
+  `20261209-121038-two-games-cutscene-follow-kind1` PASS (the 30 s row's 859 m plan teleport kept; the second with the fade
+  over it), `20261209-120318-two-games-flashback-follow` PASS (with the guard's lines on both games),
+  `20261209-120532-two-games-move-fade` PASS (the story follow's teleport covered by the game's fade).
+* Not proven in a game: a real pending move dropped by the guard after a room or safe house (no hidden run can walk out of
+  a room: unit tests), the fast travel follow's drop, the fade over the fast travel follow, the regroup and the arrival.
+
+#### Private room together (D1), removed (GitHub issue #2 extra D1: keys `cut_room_together`, `cut_room_return`, `cut_room_exit`)
+
+**Removed for GitHub issue #27** (section above): the code, keys, dev op and scenarios are gone; the record below stays.
 
 Goal: when the host's story room row is planned, the guest's game enters her own private room (only when her Sam is free: no
 vehicle, not carried, no fight, cut, terminal or menu), the row plays in both rooms and links, and she goes back where she
@@ -2040,6 +2113,35 @@ stood. Route W (the RE report): the game's story command WakeupPrivateRoomStateB
   does that before the flow starts, and the story scripts call the command only when Sam is already there. So
   `cut_room_together` stays 0, R2 was not run and both roles keep round 48's own room each. What is left is Route L (the
   lift's area change into the room), not built: its entry point and the safe way back still need RE.
+* **2026-12-08 resume (the user's decision (a): she enters and leaves her own room with the host; new key
+  `cut_room_exit`, default 0).** Routes built in `room_together.cpp`, none passed, so every key stays 0:
+  * Route T (`cut_room_together=1`, the terminal item's own calls): run `20261208-160524-room-together-route-t`: the room
+    flow runs and the game shows PrivateRoom, nothing is drawn, STALL after 30 s.
+  * Route S (`cut_room_together=2`, the player request P+0xFEA4 PrivateRoom / +0xFEB0 the point / +0xFEB4 its room that
+    the game's own post-load entry reads): `20261208-161420` (the request alone: nothing in 45 s), `20261208-162632` (with
+    the bed state's +0x164 bit 0, as the save restore 0x1427BF590 sets it: the flow never started; the bed state's
+    condition 0x1427927E0 holds Sam until the room's `player_reference_point` is found within 20 m of cp+0x528),
+    `20261208-162241` (bits 0 and 1: "playable" at once, but her Sam at the world origin in a grey void).
+  * Route S2 (`dev_room 0 2 4`): the room Scene `scn_private_room_instances` is gated by the per-player facts
+    `ldf_scene_active_privateroom` / `_upper` / `_lower`; S2 sets the ones that are false (her world only) before the
+    request. Built, never run.
+  * The probe (`dev_room -3`, read only) on a person's lift entry (South Knot City's pad, complete-100): action state 25
+    (the standing room state, vtable 0x143D83B98), the room flow's start event with param 0 and point 0xE8, the request
+    left at -1, game state PrivateRoom|Cutscene, Sam moved to z 70 after about 12 s, then StayPrivateRoom; the room
+    Scene's `ldf_scene_active_privateroom` is already true in the field and `_lower` turns true in the room (`_upper`
+    is not in that Scene). The entry routes above never reproduce state 25 or param 0.
+  * The exit (`cut_room_exit`, `dev_room -2`): exit v1 posted the room graph's ExitRoom 0x0ECD95C0 through 0x143410F10;
+    exit v2 does what the room's icon loop 0x1427615F0 does for a person: the ExitRoom icon's own hash (0x559E4DEA, read
+    from the icon table [0x147BF4960]+0x56A5F0) with button 0, then the standing room state's +0x164 |= 0x14 and
+    +0x1CC = 0 (byte checks 0x142761B2D, 0x142762F58, 0x142839B96 and the vtable's slots 5 / 19). **Both crash her game
+    about 3 s later**: an access violation on a worker thread in the exit's sequence playback (ds.exe+0x1D8A0B1 or
+    +0x1D91435, a null resource). Runs `20261208-162947` (v1), `20261208-182428` (v2, the Fragile self view),
+    `20261208-182930` (v2, self_character=0) and `20261208-183911` (v2, room_outfit=suit): the self view and the room
+    outfit are not the cause. A person's exit holds the prompt (the icon's hold timer +0x1CC and +0x218 |= 0x80); what
+    that hold prepares is not RE'd.
+  * Every run: saves unchanged, no `[gate] OTGC WRITE`. Not done: R3 (two games), Route L (her game loading the host's
+    in-room save: needs a PrivateRoom exception in `FollowSaveBlock` / `StoryFollowBlock`, and a hidden run cannot take
+    the host out of the room either).
 
 #### Flashback movies together (D3) (GitHub issue #2 extra D3: key `cut_movie_follow`)
 
@@ -2068,24 +2170,63 @@ and his skip skips hers.
   her GameMovie for the same movie GUID. A host skip her copy still shows 1.5 s later is skipped through her own cutscene
   pause (`scene::LocalSkip`); the existing cutscene relays link the flashback by its root
   (`sq_csXX_sYYYYY_SequenceNode_Sequence`, kind 3) and relay his PAUSE and SKIP too.
-* Pure parts: `movie_follow_rules.hpp` (the 25-row table, the wire, `HostStep`, `GuestDecide`, `WatchStep`), unit-tested in
-  `tests/movie_follow_rules_tests.cpp` (505 checks). Game side: `movie_follow.cpp` (22 byte checks, a miss turns only this
-  off; every pointer read with mem::Read and re-validated), the SCN1 branch in `scene_sync.cpp`, the dev op `dev_flashback`
-  (dev-tools.md).
+* **A vanilla flashback is part of LEAVING the room** (2026-12-08 RE, scratchpad r8 `flashback.md`): the room graph
+  `default_privateroom_graph` names the units `ExitRoom_Flashback_start` / `ExitRoom_Flashback_end`; only the exit network
+  `sqn_common_change_clothes` (started by `ldf_common_play_exit_privateroom`) calls `Flashback_start`, after the suit change,
+  when `ldfn_is_enabled_specified_flashback` (or the birthday one) is set. When the play fact falls after the movie, the exit
+  scene's script `scn_common_privateroom_exitprivateroom_script` calls `Flashback_end`: Sam in his suit, bound to a sequence
+  and placed at the lift, `ldf_common_term_exitprivateroom` set, and `sqn_common_term_ctr_exitprivateroom` plays the lift
+  cut-in sqCs50S00911 (an area change). There is no rest-time movie flashback. So the ~18 s "lift-out" after a flashback is
+  the game's own exit, on the host's lab path and the guest's follow alike, NOT something the mod adds: the guest who follows
+  the host's flashback rides the lift out with him by her own room's exit, as his does (run
+  `20261208-191626-two-games-flashback-follow`: both left their rooms 17.9 s after the movie; run 104318: the two lift
+  cut-ins 0.6 s apart). The user's decision of 2026-12-08 (a): this is wanted (both ride the lift out together).
+* **The set gate** (`SetBlock`, `SamBound`; the crash of run `20261208-111900` at ds.exe+0x282D327): the player state event
+  switch 0x142760DA0 looks the player's SequenceComponent up (type 0x144B67BC0) and, in event 2, calls 0x14282D2D0 when its
+  +0x50 (the current sequence instance) is set and its +0x78 byte is 0; that function resolved a released sequence resource to
+  null and read +0x100. The second flashback had been set while Sam was bound to the first one's exit sequence. Now no
+  flashback is set (her follow waits; its fact sets re-check; `dev_flashback` refuses) while her Sam's SequenceComponent is
+  bound by that exact predicate, or her own room exit runs (`ldf_common_play_exit_privateroom` through the change-clothes
+  network's node, `ldf_common_term_exitprivateroom` through the terminal exit network's), and still not within 45 s of a room
+  movie's end (`kAfterFlashbackMs`). Read with mem::Read only: the component by its RTTI name
+  (`partner::FindComponentByName`); the switch's lookup, event 2's test (+0x50, +0x78), the call and 0x14282D2D0's head are
+  byte-checked (29 checks in all). Seen in game (run `20261208-190903-flashback-lab`): the idle room's Sam has NO
+  SequenceComponent (free), the movie binds him, and the exit tail binds him again from 1.3 s after the movie until the lift;
+  `dev_flashback` 2.8 s after a movie was refused by the gate; `term_exitprivateroom` is 1 at the lift.
+* **The room's exit path as a lab op** (`dev_flashback <row> <cliff> 1`: the EnumFact entry,
+  `ldfn_is_enabled_specified_flashback` 1 through its own StreamingRef, `ldf_common_play_exit_privateroom` 1, so the
+  change-clothes network would run the host's REAL leaving flashback): built, but REFUSED in the idle room, because
+  `sqn_common_change_clothes` is not registered there (run `20261208-190514`: 0 instances; the terminal exit network is). It
+  comes with the room's exit prompt, which no hidden run can press (d1-room: injected pad input does not reach the room's
+  prompts). So no run saw the host's real leaving flashback; the runs use the play path (`dev_flashback <row> <cliff>`), whose
+  movie is followed by the same exit tail (`Flashback_end` from the scene script). The host's detection reads only his
+  GameMovie and game state, which the real exit sets the same way (the same network plays the same movie event).
+* **She must already be in her own private room, so in normal play she usually misses it** (review fix, 2026-12-09, stated
+  plainly). The private room together (D1) was removed for GitHub issue #27, and nothing in the mod puts her into her room:
+  the move guard refuses every automatic move while either player is in a room. A vanilla flashback plays when the host
+  LEAVES his room, so a guest who is out on the road waits ("her private room is not up") and drops it 20 s after it began
+  (`the host's flashback began too long ago`). She sees his flashback only when she happens to be resting in her own room at
+  that moment (she went in herself, at the same time as him). The runs bring her there through the story follow's load of a
+  host save made in his room (Route L, a test setup); no live route puts her in her room for a flashback. So issue #27's
+  "still do it for the BB flashback scenes" is only partly delivered: the flashback follows when both are in their rooms, not
+  for a guest outside. A sanctioned way in (a follow-load of his in-room save just for a flashback) is not built: the flashback
+  is only known when he leaves, too late for a load.
+* Pure parts: `movie_follow_rules.hpp` (the 25-row table, the wire, `HostStep`, `GuestDecide`, `SetBlock`, `WatchStep`),
+  unit-tested in `tests/movie_follow_rules_tests.cpp` (547 checks). Game side: `movie_follow.cpp` (29 byte checks, a miss
+  turns only this off; every pointer read with mem::Read and re-validated), the SCN1 branch in `scene_sync.cpp`, the dev op
+  `dev_flashback` (dev-tools.md). Log only: `[cut] flashback follow: after the movie +N s: ...` for 40 s after a room movie
+  (the game state, Sam's SequenceComponent, the two exit facts), and the status line `status: the room's exit: ...`.
 * **Runs** (hidden-testing.md): P1 `20261208-102717-flashback-lab` PASS (two flashbacks, one skipped by the pause); P2
   `20261208-103230-two-games-flashback-follow` and `20261208-104318-two-games-flashback-follow` PASS (the host's
   req_sq_cs03_s00400 in her room 0.0 s in, the same movie, linked, his pause and skip relayed; saves unchanged, 0
-  game-server writes); after the review fixes `20261208-112746-two-games-flashback-follow` PASS. **`cut_movie_follow`
-  defaults to 0** (it was 1 after P2; the D1-D4 review put it back, "Review fixes (D1-D4)" below).
-* **Known, and why it is off**: about 18 s after a flashback whose play fact was set while Sam is awake the room's graph lifts
-  him out (cut-in sqCs50S00911, Loading, an area change). The vanilla room keeps an idle Sam 44 s+ (run `20261204-103147`)
-  and vanilla sets the fact only in its rest flow, so for the guest this is a MOD-CAUSED room exit: her follow always sets
-  it while she is awake (runs 104318 and 112746: she left her room 17.9 s after her followed flashback ended). A second
-  flashback set in that after-flashback flow crashed BOTH games at its end (run `20261208-111900`, ds.exe+0x282D327 on a
-  worker thread, the host's lab path and her follow alike), so neither the follow nor `dev_flashback` sets one for 45 s
-  after a room movie ended (`kAfterFlashbackMs`). What the rest flow sets after its flashback is not RE'd, and no run saw
-  the host's real rest flashback (only the lab op). The guest must also already be in her own private room: D1 (Route L) is
-  what would bring her there from the field; until then the host's flashback while she is out is dropped once 20 s late.
+  game-server writes); after the review fixes `20261208-112746-two-games-flashback-follow` PASS. The set gate:
+  `20261208-190903-flashback-lab` PASS. **`cut_movie_follow` defaults to 1** since
+  `20261208-191626-two-games-flashback-follow` PASS with no ini override (the launcher-generated ini): her follow 0.0 s in,
+  the same movie, his skip relayed, both lifted out by their own room's exit, his second `dev_flashback` refused by the gate,
+  no crash, saves unchanged, 0 OTGC writes; regression `20261208-191919-two-games-story-follow` PASS (launcher ini).
+* **Known**: the guest who is not in her own private room when the host's flashback begins (the common case until D1 has a
+  live entry) does not see it: it is dropped once 20 s late. The cabinet replay (the DC figure cabinet, which would keep
+  her in the room after the movie) is not used.
 
 #### Review fixes (D1-D4) (GitHub issue #2 extras, after the D1-D4 review)
 
@@ -2114,7 +2255,9 @@ the host (his world is still never written).
   second lab flashback set 2.5 s after the first ended crashed both games at its end; neither the follow nor
   `dev_flashback` sets one for 45 s after a room movie ended here.
 * **D3 off by default** (`cut_movie_follow=0`): its follow causes a room exit the player did not choose (the lift-out, above)
-  and the host's real rest flashback was never run; the key stays for testing.
+  and the host's real rest flashback was never run; the key stays for testing. **Superseded 2026-12-08**: the lift-out is the
+  game's own exit (a vanilla flashback plays only as Sam leaves the room), the crash class is closed by the set gate, and
+  the key defaults to 1 again since run `20261208-191626-two-games-flashback-follow` ("Flashback movies together (D3)").
 * **D4, rows 189-194's hold has its own key** (`cut_arm_beats`, default 0): it had been switched on by `cut_pull_beats=1`
   with no run of it. And the docs now say that `cut_pull_beats=0` does not stop the CUTASK pulls of rows 40-49.
 * **Not changed**: none of the twelve was wrong; the D4 CUTASK fallback keeps its v1.0.3 behaviour by design (documented
@@ -3029,6 +3172,62 @@ load (guest_kit.cpp; pure part kit_rules.hpp, `st_kit_rules_tests`).
   (non-allow-listed) cargo; her kit across sessions (no kit file: the coop-guest folder is fresh each session). Not run in a
   hidden run: a late join or rejoin load, her Game Over's reload, the guest_kit=2 control, a real two-PC session.
 
+### Her own cosmetics across loads (GitHub issue #29)
+
+The user's report (#29, "Loading into other player's game forcing cosmetics"): whenever the guest was pulled into the host's save
+or teleported, the cap and glasses she had on Fragile were removed and replaced with the host's; the outfit colour stayed. Why:
+her look is part of her Sam's inventory, and the inventory restore (`0x1427E70C0`) copies it from the game state (`+0x5608..
++0x560D` and the accessory list) at every load, so each load of the host's save gave her Sam the HOST's look (the colour stayed
+because Fragile's suit colour pick, suit_colour.cpp, already re-applied it). Now her look is kept like her kit
+(guest_cosmetics.cpp; pure part cosmetics_rules.hpp, `st_cosmetics_rules_tests`).
+
+* **Her look:** the inventory's outfit bytes `+0x4BDC..+0x4BE1` (glasses A lens, B lens, A frame, B frame, cap colour, suit
+  colour) and the worn flag of each head cosmetic in the inventory's accessory list (64 entries of `0x40` at `+0x37F9`: the
+  EDSSuitPartsId type at `+0`, worn at `+0x1D`): GlassesA `0x0D`, GlassesB `0x0E`, Cap `0x0F`, SantaCap `0x24`, the headcrab
+  `0x31`, the hair ornament `0x32`, the cyphead `0x35`. Never equipment (skeletons, shields, the Odradek, the otter hood, the
+  harmonica, the power glove: they change play) and never the unnamed `0x33` / `0x34`.
+* **Any character:** the role decides (`cosmetics::Gate`: the host_save=1 guest on redirected saves), not the body key: Sam,
+  Fragile (`fragile` id 3, `fragile_suit`) and every other body. The suit colour byte is left to Fragile's suit colour pick when
+  that rule is on (a Fragile guest with `fragile_suit_colour` or `fragile_textures`: `suitcol::GuestPickOn`), so the two never
+  fight; for every other guest (Sam included) the byte is part of her look and comes back too.
+* **The snapshot:** every 2 s while her world is steady (its restore is over), 0.5 s after the wardrobe closes (`wardrobe::Read`
+  open 1 -> 0; nothing is written or taken while it is open), and right before coop_session's in-world load call
+  (`guestcos::BeforeLoad`: `snapshot (before the load (story_follow))`). It is kept in her own folder (`guest_cosmetics.txt`,
+  one line `cosmetics v1 ...`; a hidden run's output folder), so it outlives the session. Her first steady world without one
+  makes it (`no look of hers yet: this world's is taken as hers`). An accessory with no entry in this world keeps her state.
+* **The restore:** a new world key (`coop::LocalWorldSerial` or a new local player: a load, a cut / story follow, her Game Over's
+  reload, a respawn in the private room or a flashback): 3 s after it is ready, `cosmetics::MakePlan(her look, this world's)`
+  is written into her Sam's inventory, one byte each through `WriteProcessMemory` (the suit colour alignment's writer; each
+  accessory entry's type re-read right before; every take-off before every put-on), at most 5 writes of a field in 10 s
+  (`suitcol::RewriteCap`). 1.5 s later it is read again: `her look is back: ... (ok)`, else written again (3 rounds at most);
+  fields still differing are held (`her look is NOT restored ... (held: her snapshot keeps them)`: the snapshot keeps her
+  value until she changes that field herself). The game's inventory update re-dresses her Sam from it, so her self view, the
+  head items the partner draws and the STJ1 outfit she sends (cap colour, glasses colours) all follow.
+* **A teleport** (Teleport to partner, the cut pull) moves her Sam without a load: her look is untouched; a teleport that comes
+  with a load is covered by that load's restore.
+* **guest_cosmetics** (session.ini, the guest's; not written by the launcher, the default applies): `1` restore (default since
+  runs `20261209-154121-two-games-guest-cosmetics` and `20261209-154246-two-games-guest-cosmetics-body`), `2` logged only (the control), `0` off. Never on the host (`[cosmetics] host: her cosmetics are not kept across
+  loads`), never a real save, nothing sent to the game server; no UI (`[cosmetics] ...` log lines only).
+* **Byte checks** (`[cosmetics] byte checks: the accessory list and the outfit bytes 6/6 (ok)`): the inventory update's first
+  worn flag `lea rdi,[rsi+0x3816]` (`0x1427F0FD9`), its GlassesA and Cap tests `cmp byte [rax-0x1D],type` (`0x1427F0FE6`,
+  `0x1427F14B6`), its 64-entry loop (`0x1427F1001`), the cap colour read `+0x4BE0` (`0x1427F18EB`), and partner_outfit.cpp's
+  outfit sites (the restore's `+0x4BDC` store, the player's inventory component: vtable, owner, RTTI). A mismatch turns the
+  feature off.
+* **Debug action** "Guest cosmetics" (`guest_cosmetics`; docs/debug-actions.md): `0` status with her look read from her Sam's
+  inventory now and her snapshot (`now matches her snapshot`), `1` snapshot now, `2` the restore now.
+* **Proof** (docs/hidden-testing.md "GitHub issue #29"): `20261209-154121-two-games-guest-cosmetics` PASS (a Fragile porter-suit guest, the
+  launcher's Local test files: her glasses A lens 5, cap colour 9 and glasses A on are back 3 s into the story follow's world,
+  `3 of 3 written`, `her look is back ... (ok)` 1.5 s later, the memory read matches, the host's copy of her STJ1 outfit goes
+  from his look to `cap 9 glasses A lens 5`, and her look stays through Teleport to partner); `20261209-154246-two-games-guest-cosmetics-body`
+  PASS (a Fragile id 3 guest: the same with her suit colour 7, `4 of 4 written`, the host's copy `suit colour 7`). Saves
+  unchanged, 0 game-server writes. The suit colour pick of the porter-suit Fragile (suit_colour.cpp) stayed on the host's copy
+  across the follow in the first run (`suit colour 5` before and after).
+* **Not covered:** an accessory the host's save has no entry of (logged `not in this world's accessory list`); the unnamed types
+  `0x33` / `0x34`; her look in the host's world (he sees it on her partner body only). Not run in a hidden run: the private
+  room respawn, her Game Over's reload, a late join with a remembered file, the guest_cosmetics=2 control, a Sam guest (the
+  same rule as the Fragile id 3 run: the role decides, not the body), the Bridges cap's put-on (the story pack's point 11 has
+  no cap entry; unit-tested), a real two-PC session.
+
 ### The host pays for what she spends (round 42, M8 G63)
 
 The guest plays a copy of the host's world, so every load of his save gave her back what she had paid at a structure's
@@ -3270,6 +3469,68 @@ the scene CAPS bit `kCap2WorldCargo` (2; `scene_rules.hpp`, `st_scene_rules_test
 * **Debug action** `world_cargo` (Dev tab, "World cargo" in debug-actions.md).
 * **Proof**: `20261204-224851-two-games-world-cargo` and `20261204-225129-two-games-world-cargo` PASS (docs/hidden-testing.md
   "Round 43 M9 G68").
+
+### Her copy follows his piece (GitHub issue #31)
+
+The report: the host found a package on the ground away from the guest, brought it back and threw it near her; she could see
+it but not pick it up, and in her world the package still lay where he had found it. Both worlds come from the host's save, so
+a piece lying on the ground before the session (lost cargo, a material piece, an earlier drop) lies in her sandbox too, at the
+same place (the twin rule above: the same NameCode within 1.5 m, no prop). His pick-up and his drop happen in his world only:
+her copy stayed where it was, and his piece at the new place was a collision-off prop. Now her OWN copy follows his piece
+(option A of the issue's research): `world_cargo.cpp`'s follow, the pure part `wcargorules::Follows` / `FollowStep` /
+`FollowDone` / `FollowCovers` (`st_world_cargo_rules_tests`, TestFollow). session.ini `cargo_follow=0|1` (the guest; default 1
+since run `20261209-174850-two-games-cargo-follow`, `[config] cargo_follow=N`; the launcher writes none), with `world_cargo=1`
+and `host_save=1`.
+
+* **The first place**: each piece of his on the ground that her game sees in his census for the first time has its place
+  remembered (32 follows; a full table drops the oldest with nothing of hers bound). `[wcargo] guest: follow: n piece(s) of the
+  host's on the ground seen for the first time: the places they lie remembered`. Never a piece first seen on his Sam (kHeld)
+  or first seen on the ground after it was on his Sam this session (kFromSam: he carried it in and dropped it; review fix,
+  2026-12-09): its place is his drop spot, not where the save has it, so no copy of hers can lie there.
+* **Her own cargo is never taken over** (review fix, 2026-12-09): the search takes only a piece she never had on her Sam this
+  session (her own census memo, `Memo::WasOnSam`; the choice is `wcargorules::PickHerCopy`, unit-tested in
+  TestFollowNotHers). Before, when both players dumped the same material (one NameCode) at one spot, his re-pick-up could
+  hide her own pile and move it to his next drop. Her own pieces there are logged: `follow: n piece(s) of hers with NameCode
+  0x... lie at the place the host's first lay: she had them on her Sam this session, never taken over`.
+* **He picks it up** (his census has it on his Sam, kHeld): her copy is found where his first lay (a search of her whole baggage
+  array, not only near her Sam: a piece far away may have no entity; the same NameCode on no holder within 1.5 m, not already
+  another follow's) and hidden where it lies (the game's Entity SetVisible; hidden again every 2 s: the game may stream a new
+  entity in) and left out of her census and her twin list (so the host never sees a prop of it at the first place):
+  `follow: the host picked up his piece #i NameCode 0x... sid s: her copy (slot #j) hidden where it lies (...)`. No copy there:
+  `no copy of hers lies there (nothing of hers follows: his piece stays a prop)`.
+* **He puts it down** (a drop or a throw: his census has it on the ground elsewhere): her copy is moved to his piece's place
+  and rotation with the game's own baggage transform setter `0x142CB2E00(bag, const WorldTransform*, 1)` (it takes the piece's
+  lock, writes +0x38 / +0x50 and sends the set-transform message to the piece's entity; refused when the piece's +0x208 bit
+  0x100 is set), inside `gate::ScopeMirroring` (no online call), then shown: a real piece of her world with its collision and
+  the game's own pick-up prompt. His piece gets no prop there (`FollowCovers`; a prop made before goes: `her own copy of it lies
+  there now`). Read back after 1 s: `her copy (slot #j) of the host's piece #i sid s read back at (...): d m from his piece
+  (within 1 m)`. His piece moving on (rolling, another throw) moves hers again (over 0.3 m).
+* **He picks it up again**: hidden again, followed again. **She picks hers up**: hers (`she picked up her copy ...: hers (her
+  sandbox only; his piece stays his, his world unchanged)`): never followed again; his piece is not drawn for her while it
+  lies where she took hers; the table's her-copy request still goes to the host, but no info-log line about his cargo is posted
+  for it. Her world loaded again: every follow starts again from the first place (her copies lie where her save has them).
+  His world loaded again or the link gone: her hidden copies are shown again, the follows forgotten.
+* **The host's side keeps props**: the mod never moves, makes or deletes a piece in the host's world (his world is his real
+  save); a piece she moves is a prop for him as before. Only her sandbox world changes; neither save is written.
+* **Byte checks** (Install, the guest with cargo_follow=1; a mismatch turns off only the follow, `[wcargo] byte check FAILED:
+  ...: the follow is off`): the setter `0x142CB2E00` (its entry through the +0x208 test and the +0x38 / +0x48 stores), the
+  piece's entity getter `0x142C55090` (its entry, its RIP global `0x147BF4968`, and `0x142C55103`: `[mgr +0x46D198][+0xD8]`).
+* **Debug action** `world_cargo 4` (the guest): the follows (`follow status: ... first at (...): <state>; her copy slot j (on the
+  ground | taken | gone) at (...), n place(s); at its first place in her world now: k piece(s) of that NameCode`).
+* **Known transient**: her census that still had her copy at the first place can reach the host just after his pick-up, so
+  for about a second he sees a prop of it there (her next census, without it, removes it).
+* **Not proven**: a real throw (the run's drop is the dev drop at his Sam), her pick-up through the pad prompt (the run's is
+  the dev pick-up, which needs the piece within 10 m of her Sam), a copy with no entity when he puts his down (the game makes
+  it at the new place when she comes near: by its code, not seen in a run), a reload of either world mid-follow.
+* **Proof**: `20261209-191322-two-games-cargo-follow` PASS (the review fixes: the same steps, the save piece still followed).
+  `20261209-174850-two-games-cargo-follow` PASS (`two-games-cargo-follow.txt`, complete-100, profile-only guest):
+  the host's MaterialSmall #1505 (NameCode 0x0E3E8A4D, lying in the save at (-1259.25, 353.36, 353.27), so in both worlds);
+  his pick-up: her copy (her slot #1505) found where his first lay and hidden there; his drop at (-1212.82, 292.01, 360.91),
+  about 75 m away by her Sam: her copy moved there, read back 0.000 m from his piece (its entity too, 3.5 m from her Sam), no
+  prop of his made for her; her pick-up of it (within 10 m: on her Sam); `world_cargo 4` at the first place: 0 pieces of that
+  NameCode in her world; no info-log line about his cargo; host saves unchanged, 0 game-server writes, stats guard on. Runs
+  `20261209-174515` / `174658` failed before the follow (the scenario's own ground adopt: `+0x80` is not 0 on the ground, and a
+  wrong decimal NameCode).
 
 ### Hand-over (round 43, M9 G69)
 
@@ -3680,6 +3941,55 @@ take CAR1 (no kCap2Carriers ...): nothing sent`). No UI.
   tow run (the hitch is read and sent, not run), a drawn copy for an unmatched carrier, collision-off on the posed copy (no switch on
   a real carrier; it is held asleep instead), a pull by the game's own controls.
 
+#### Carrier ride: one rides, the other pulls (carrier_ride, default 0)
+
+One player rides a floating carrier while the other pulls it (user decisions: the puller always owns, tow > pull > ride; the rider
+just sits and the puller steers; if the puller lets go on a slope the carrier becomes the rider's and slides; on-foot pulling only;
+the guest draws the host's newly deployed carriers in her sandbox only). session.ini `carrier_ride=0|1` (default **0**,
+`[config] carrier_sync=N carrier_ride=N`; scenarios only, the launcher writes none), on only with `carrier_sync=1` and a partner
+whose CAPS3 carry `kCap3CarrierRide` = 0x40 (`carrier ride on (with a partner whose CAPS3 say it)`). Code: the same
+`carrier_share.cpp`, the rules in `carrier_rules.hpp` (`TestRide` in `st_carrier_rules_tests`, 163 checks), the partner body's
+target in `player_sync.cpp` (`carshare::RiderTarget` before the passenger / vehicle seat).
+
+* **The game's ride (RE):** the cart entity's rider +0x770 (getter 0x14264EC00, the setter's store 0x14265A5F0) and mode +0x698
+  (1 ridden, 2 pulled, 0 free; read at 0x14265D5B2); get-on is the ride state case 7 (0x1427794D0), which parents Sam to the
+  carrier (SetParent 0x14235E990); the ride action (vtable 0x143D82CF8, TryStart 0x1427D5A80) asks its icon provider 0x14279D870
+  for slot 1, the cart ride prompt (`req[0]` 0xB, the cart id at +0x98, cross-out +0x09), which needs the action context's
+  (`[action+0x60]`) cart targeting 0x142794870 to pick a carrier: its candidates +0x2B8 (entities +0x220, places +0x238), the pick
+  +0x218, the reach bits +0x2D0 (5 m, a height window, faced). The rider / mode reads and the two targeting sites are byte-checked
+  (17 in all now; a miss turns off only the ride group or the targeting log).
+* **Ranks:** `Rank`: towed by a vehicle 3, pulled by Sam / the dev tow 2, ridden 1. The guest does not CLAIM while the host's fresh
+  frames carry a hold that ranks at least hers (`not claimed (the puller owns it)`; no claim / deny loop); the host denies a claim
+  his own hold ranks at least as high as (`HostOnClaimRanked`) and takes back one she owns when his hold outranks hers
+  (`takes carrier .. back from the guest ... BACK`), e.g. he rides it and she let go. At the same rank nothing changes hands
+  (`his Sam: .. his copy ... the puller owns it, her frames move it`).
+* **SEAT (CAR1 kind 7):** the rider's game sends her Sam's place and rotation in the carrier's frame (on at the mount, when the seat
+  moves 3 cm / turns 2 degrees, every second, off at the dismount; `SEAT on carrier .. sent to the host`). The puller's game places
+  the partner body at its own carrier times that seat (`RiderTarget`, a tick's lead along the carrier's velocity; `the partner body
+  sits on our carrier ..`) and sends its frames 30 a second while a fresh seat is on one of its carriers. The rider's game keeps
+  the game's own parent; the mirror poses the carrier.
+* **After getting off:** if her Sam is still her copy's puller within 1.5 s of the dismount while the partner's frames pull it, her
+  game calls the game's own detach (`got off carrier .. our Sam was still its puller: the game's detach done`).
+* **Her spares:** a carrier the host deploys this session (first seen 30 s or more after the world load's census, within 30 m of
+  his Sam) is sent with the flag fresh and a rest frame every 2 s; a guest with no copy draws it with a spare carrier of her
+  sandbox (realized and 60 m or more away first, else unrealized, the farthest; `drawn with our spare carrier .. her sandbox
+  only`, matched as `a spare carrier of hers`). Never into the host's world.
+* **Dev ops (hidden runs):** `carriers 7 [id|0|-1|-2] [m]` our Sam beside a carrier facing it (0: the nearest mirror; -1: the
+  nearest realized one; -2: the nearest anywhere; it becomes the one `carriers 3` pulls), `carriers 8 0|1` (the guest: force spares;
+  the host: mark the deployed carrier fresh), `carriers 9 [1]` the ride summary, `carriers 10 0|1` mirrors near our Sam left awake;
+  `carriers 2 <r> 1` deploys and marks it fresh. With the dev tools on, `the game's cart ride prompt` and `cart targeting` lines.
+* **Proof (parts):** `20261209-110429-two-games-carrier-ride` PASS (and `20261209-104802`): caps3 both ways; his dev pull, her pull of
+  her copy `not claimed (the puller owns it)`; his let-go -> her CLAIM granted (epoch 1), his mirror; his pull of his copy while
+  hers: no take-over; her RELEASE -> his (epoch 2); her forced spare 0x012009 drew his fresh 0x012011 and was mirrored; saves
+  unchanged, 0 game-server writes. `20261209-105428-two-games-carrier-pull` PASS with the key at 0 (step D now takes either order of
+  his BACK again / his epoch-0 frame).
+* **Not proven (why the key stays 0):** no hidden run has had Sam ride a carrier. The game's ride prompt never offered: the
+  dev-deployed carrier (a stored carrier teleported) is not drawn and the cart targeting lists no candidate beside it; the 100%
+  save's carriers are all stored (the one near the start is in the terminal's garage) and its Sam carries none (`carrier-ride-probe`,
+  runs `20261209-101215` .. `103339`). So SEAT, the partner body on the seat, the seat's drift, the stick fight, the detach after a
+  ride and the slide after the let-go are untested in game. Next: a Local Test with a real carrier deployed from the cargo menu,
+  the guest riding while the host pulls and the reverse, then the default flips.
+
 ### Vehicle battery (round 44, M10 G83)
 
 Each world drained or charged its own copy of a shared vehicle's battery. Code: `native/mod/vehicle_battery.{hpp,cpp}` (installed
@@ -4020,7 +4330,10 @@ none of them (logged once). On HITRES her game logs the hit feedback, and the mi
 launcher writes neither key. Debug actions `enemy_hit_send <attack> -1|-2|-3`, `enemy_tgt 14 9 <attack | 0>`. Hidden test
 `two-games-enemy-melee` (run `20261206-010709` PASS). Review fix: her Sam's push 0x15E on a mirror is her body against it, not a
 punch: always dropped, never a HIT (`erules::PushAttack`; review 2: not even in her punch's frame), so brushing a
-mirror never shoves the host's MULE; her pad X lands as 0x117 (run `20261206-032042` PASS: one press, applied on the host).
+mirror never shoves the host's MULE; her pad X lands as 0x117 (run `20261206-032042` PASS: one press, applied on the host). Issue #30: since that push is dropped a mirror never gave way to her body, so her melee step carried
+her into it and out at its back or side; session.ini `enemy_mirror_separate=0|1` (default 1; the launcher does not write it)
+keeps a mirror's drawn place 0.6 m out of her Sam's body, as a vanilla MULE yields, and changes nothing in the HITs
+([enemy-sync.md](enemy-sync.md) 40; run `20261209-171719` PASS).
 
 Round 45 (M11 G94 + G95 + G98, [enemy-sync.md](enemy-sync.md) 38): the co-op pause policy. A game in its pause menu, the cuff
 map or a system pause (a load too) sends the stop state on its poses (`kPoseStopped`; a 2 Hz keepalive while its Sam sleeps in
@@ -4939,6 +5252,9 @@ taken away or swapped for another real body; the partner's name before a subtitl
   a new world or 10 s without a partner body resets it. `[double] guard on (#n): a story NPC of the partner's character ('fgl')
   <m> m from the partner body: <location> (entity <p>)`, `[double] guard off after <s> s ...`. session.ini
   `npc_double_guard=0` turns it off. Only this game's view of the partner changes: nothing is sent or written.
+  Since 2026-12-08 (all characters, docs/real-partner-body.md section 48) the code skips the `apv` and `part` prefixes
+  (`demo_apv_ppf_body_def_v00` is `ppf`, `demo_part_fth_...` is `fth`), and the crowd codes are never story NPCs
+  (`StoryCode`: Sam's variants, porters, Bridges crews, guards, medics, security police, Demens, preppers, soldiers).
 * **Tests:** `st_presence_rules_tests` (232 checks: the activity code's dominance and bits, the watch and its notice, the tag's
   gates, the lift hold, story codes, location tokens, the guard's hysteresis), `st_loc_rules_tests` (377 checks: every
   translation's conversions, the language parse, UTF-8 encode / cut / prefix, the font bits), `st_launcher_core_tests`
@@ -5329,6 +5645,67 @@ before) and `two-games-newgame-together` with `@guest ini newgame_together_auto=
 neither has run on this build (the addresses and bytes were checked statically against ds.exe; the pure rules by unit tests).
 Not covered by a run either: the link loss before the INVITE, a v1.0.2 partner in either role (unit tests of the protocol only),
 the 5 s "select to join" fallback, and an ABORT during her fade.
+
+### Friendly fire (the host's launcher toggle)
+
+The host decides once, in the launcher: **Friendly fire** on Play > Host and on the Local test card, default off. Ticked, the
+launcher writes `friendly_fire=1` into the host's `session.ini` only (`core::SessionIni::friendly_fire`; a guest or Solo test
+file never gets it; `launcher_core_tests` FriendlyFireSettings). Code: `friendly_fire.*` (the rule, the relay, the debug
+action), `ff_rules.hpp` (pure rules and the FHIT codec, `st_ff_rules_tests`), shot_sync's policy, enemy_combat's OnHit catch,
+enemy_phit's query lane, scene_sync's CAPS3 / FHIT.
+
+* **The rule over the link.** CAPS3 (SCN1 type 17) gained two bits: `kCap3FriendlyFireRule` 0x10 (this build knows the rule;
+  both roles set it) and `kCap3FriendlyFireOn` 0x20 (only a host whose key is 1). The rule is on only when the partner's CAPS3
+  carry the rule bit; the host uses his own key, the guest the host's on bit (`ffrules::Effective`). The guest's own
+  `friendly_fire` key is ignored and logged (`[config] friendly_fire=1 ignored on the guest: the host decides (CAPS3)`,
+  `[ff] start (guest): this game's own friendly_fire key is ignored`). A new link session is off until the partner's CAPS3.
+  Lines: `[ff] the partner knows the friendly-fire rule (CAPS3 0x..)`, `[ff] friendly fire on|off (the host's setting; ...)`;
+  the guest also gets the game's own info-log line "Friendly fire is on (the host's setting)." (native UI only).
+* **Bullets.** The partner's replayed rounds (shots_sync) on our own Sam are kept when the rule is on and dropped when it is
+  off (shot_sync's `DamageIn.friendly_fire` = `ff::BulletsHurt()`): `[shots] replay hit on our Sam: kept (friendly fire)`.
+  `shots_friendly_fire=1` is only a dev override now (dev_tools=1 or a hidden run). **One rule for both players** (review fix,
+  2026-12-09): bullets hurt only where the victim's own game replays the partner's shots, so a player with `shots_sync=0`
+  ('Show my partner's gunfire' off, the launcher's Debug page) used to be immune while their own bullets still hurt the
+  other. Now, while the host's rule is on, shots run on that game anyway (`shots::ForFriendlyFire`: the hooks are in for
+  enemy sync on every host_save session; `[shots] on for friendly fire (the host's rule; shots_sync=0 here)`), and go back
+  off when the rule does (`[shots] off again`). Only a game without the shots' hooks (shots_sync=0 and no enemy sync) stays
+  immune, with a log note. Run `20261209-191053-two-games-ff-shots-hidden` PASS (the guest with `shots_sync=0`: her game
+  kept 6 of the host's rounds on her Sam).
+* **Melee, tackles, cargo, blasts: FHIT (SCN1 type 22, 32 B; `ff_melee`, default 1).** The attacker's game catches its own
+  Sam's strike on the partner body and sends FHIT; the victim's game applies it to its own Sam. Two catches feed one ring:
+  the **query lane** (enemy_phit's byte-checked sphere / capsule detours, `ephit::FfInstall` / `SetFfTarget`): our Sam's melee
+  queries (owner ctx+0x68 == our Sam + 0x20) tested against a human-sized capsule at the partner body's root, a gap <= 0 a hit;
+  and enemy_combat's byte-checked OnHit detour on the partner body (a thrown case or a grenade blast that reaches its
+  receivers). The send: one per attack within 300 ms, at most 3 a second (`ffrules::LimiterAllows`), only to a partner whose
+  CAPS3 carry the rule bit. The repeat window (the last 16 serials applied, `ffrules::RecentSerials`) is cleared on every new
+  link session, with the pending strike and the send limiter (review fix: the attacker numbers its FHITs per process, so a
+  restarted partner's first strikes were refused as repeats). The apply (`ff::Apply`): refused when the rule is off, no Sam, a repeat, a cutscene or load, a
+  passenger, on a vehicle, already down, or more than 4 m from the strike (dodged); otherwise `ecombat::PhitApply` with the
+  partner body as the attack's owner and the attack entry's own amount, kept on our Sam only. Full damage: the game's own
+  effect of that attack. The punch (0x117) and the tackle (0x10B) are stun attacks: they take stamina (16 and 7.3 a strike),
+  not health; enough of them and Sam bends over to catch his breath or sits down, as under a MULE. Lines: `[ff] query: our
+  Sam's attack 0x117 (melee; sphere r 0.20) at the partner body: gap -0.17 m: a hit (FHIT)`, `[ff] FHIT sent #n ...`,
+  `[ff] FHIT struck #n ...`, `[ff] FHIT applied #n attack 0x117 (melee): health a -> b, stamina c -> d (hurt: stamina)`,
+  `[ff] FHIT refused #n ...: dodged (our Sam is over 4 m from the strike)`.
+* **Deaths.** Allowed: a guest who dies reloads and is put back beside the host as after any death (when he rests in his
+  private room, her teleport waits until he is out, at most 5 minutes: "Fewer teleports (issue #27)"); the host dies by the
+  game's own rules. Vehicles are not part of this rule: each player's `partner_vehicle_damage` decides.
+* **What pad X does.** At 0.8-1 m from the partner body pad X made no punch at all (no query); at 1.5 m Sam's punch steps in
+  and reaches the body (probe run `20261208-201135`).
+* **Runs** (all saves unchanged, 0 game-server writes): `20261208-203228-two-games-ff-shots` PASS (the rule on in both games
+  from the host's ini; her rounds kept on his Sam, kept 7, stamina 1000 -> 941.8; his on hers, kept 5, stamina -> 956.3),
+  `20261208-203750-two-games-ff-off` PASS (no key for the host, `friendly_fire=1` in the guest's ini ignored; her rounds
+  dropped, our Sam 7, kept 0), `20261208-201606-two-games-ff-melee` PASS (each player's real punch caught, sent and applied
+  on the other's own Sam, stamina 1000 -> 984; a strike 6 m off refused as dodged; `ff_melee` default 1 from here).
+* **Not proven in a run:** a real tackle, kick, swung or thrown case and grenade blast on the partner (the same relay; the
+  tackle's apply was proven by the test op only), a death by friendly fire, and EX / electric / hematic grenades. The
+  launcher's note says so (review fix: it promised tackles, thrown cargo and blasts; now "gunfire and fists, full damage;
+  other attacks use the same path but are not tested yet"). A restarted partner's relink (the cleared repeat window) is
+  unit-tested only. Bola and
+  strand are not relayed (not in `ffrules::KindOfAttack`'s list: they restrain, they do no damage of their own).
+* **Debug action** `friendly_fire` (Tools): `0` status (rule, CAPS3, counts, our Sam's health and stamina, the query lane);
+  hidden runs / dev_tools only: `1 <attack> [owner 1 body | 2 none | 3 sam]` an apply test on our own Sam, `2 <0|1>` the 60 s
+  probe (every lane query and every hit on the partner body logged), `3 <attack> [dx m]` a test FHIT to the partner.
 
 ## 6. Byte checks (coop_session.cpp `kSites`)
 

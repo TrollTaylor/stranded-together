@@ -1,0 +1,232 @@
+# Issue #28 "Fragile buggy accessories" (docs/real-partner-body.md section 49): her skeleton (the exo carrier) and her accessories
+# against her body, every frame, on both screens, before and after the fixes. Two games on the launcher's own Local test files
+# (host_save=1; the guest plays Fragile, `fragile_suit`), the host plays Cliff (`@host ini my_character=cliff`): each game has a
+# self carrier (its own self view) and a partner carrier (the other player's body). complete-100: both Sams wear the speed
+# skeleton (the guest's Sam is a copy of the host's save). The meters on (`self_view 15 1`): `[exo-meter]` (the carrier drawn
+# against her body drawn: pose, root placement, drawn joints, and per frame whether the game updated it, whether our pose went on
+# in that update, forced updates, capture mismatch, republishes; spike lines with the cause), `[gear] drawn vs anchor` (the other
+# accessories: backpack, cargo, the partner's cap and glasses props) and `[headgear]` (Sam's cap and glasses on her drawn head).
+# Phases, the same run and turns on both games at once: exo_track 0 (before: as v1.0.5), 15 (after), then 8 and 1 alone (which
+# fix does what); then with 15: the all-terrain, power and support skeletons (`gear 28`), then other characters (the guest's self
+# view as the porter, id 2, the host's as Deadman, id 7).
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-exo-track -SeedSaves complete-100 -GuestSeed profile-only -Id issue-28-accessories
+# covers: skeleton self-view partner-body gear smooth
+role host
+graphics low
+timeout 600
+launcherini local-test
+@host ini my_character=cliff
+@host ini self_character=1
+start control 200
+@guest waitlog 60 \[self\] showing 'fragile_suit' in place of Sam
+waitlog 60 \[self\] showing 'cliff' in place of Sam
+waitlog 60 \[sync\] partner body: real 'fragile_suit'
+@guest waitlog 60 \[sync\] partner body: real 'cliff'
+@both goto mknot-road
+wait 6000
+@both action gear 14 15 1
+@both action gear 14 13 1
+@guest waitlog 60 \[exo\] our Sam's skeleton: speed
+waitlog 60 \[exo\] our Sam's skeleton: speed
+@guest waitlog 60 \[exo-self\] carrier [0-9A-Fa-fx]+: shown
+waitlog 60 \[exo-self\] carrier [0-9A-Fa-fx]+: shown
+@guest waitlog 60 \[exo\] carrier [0-9A-Fa-fx]+: shown
+waitlog 60 \[exo\] carrier [0-9A-Fa-fx]+: shown
+@both action self_view 15 1
+wait 3000
+# ---- A0-before
+@both action self_view 25 0
+log exo phase A0-before
+@guest log exo phase A0-before
+wait 1200
+@guest pad none 1 ly=32767 rt=255 keep
+pad none 1 ly=32767 rt=255 keep
+wait 1200
+screenshot A0-before-host-running
+@guest screenshot A0-before-guest-running
+wait 1800
+@guest pad none 1 lx=32767 ly=25000 rt=255 keep
+pad none 1500 lx=32767 ly=25000 rt=255
+@guest pad none 1 lx=-32767 ly=25000 rt=255 keep
+pad none 1500 lx=-32767 ly=25000 rt=255
+@guest pad none 1 ly=-32767 rt=255 keep
+pad none 2500 ly=-32767 rt=255
+@guest pad none 1 lx=32767 keep
+pad none 1200 lx=32767
+@guest pad none 1 ly=32767 keep
+pad none 1200 ly=32767
+@guest pad none 0
+pad none 0
+wait 1500
+@guest waitlog 10 \[exo-meter\] self \(exo_track 0\): [0-9]+ frames
+waitlog 10 \[exo-meter\] partner \(exo_track 0\): [0-9]+ frames
+# ---- A15-after
+@both action self_view 25 15
+log exo phase A15-after
+@guest log exo phase A15-after
+wait 1200
+@guest pad none 1 ly=32767 rt=255 keep
+pad none 1 ly=32767 rt=255 keep
+wait 1200
+screenshot A15-after-host-running
+@guest screenshot A15-after-guest-running
+wait 1800
+@guest pad none 1 lx=32767 ly=25000 rt=255 keep
+pad none 1500 lx=32767 ly=25000 rt=255
+@guest pad none 1 lx=-32767 ly=25000 rt=255 keep
+pad none 1500 lx=-32767 ly=25000 rt=255
+@guest pad none 1 ly=-32767 rt=255 keep
+pad none 2500 ly=-32767 rt=255
+@guest pad none 1 lx=32767 keep
+pad none 1200 lx=32767
+@guest pad none 1 ly=32767 keep
+pad none 1200 ly=32767
+@guest pad none 0
+pad none 0
+wait 1500
+@guest waitlog 10 \[exo-meter\] self \(exo_track 15\): [0-9]+ frames
+waitlog 10 \[exo-meter\] partner \(exo_track 15\): [0-9]+ frames
+# ---- A8-self-place
+@both action self_view 25 8
+log exo phase A8-self-place
+@guest log exo phase A8-self-place
+wait 1200
+@guest pad none 1 ly=32767 rt=255 keep
+pad none 1 ly=32767 rt=255 keep
+wait 3000
+@guest pad none 1 lx=32767 ly=25000 rt=255 keep
+pad none 1500 lx=32767 ly=25000 rt=255
+@guest pad none 1 lx=-32767 ly=25000 rt=255 keep
+pad none 1500 lx=-32767 ly=25000 rt=255
+@guest pad none 1 ly=-32767 rt=255 keep
+pad none 2500 ly=-32767 rt=255
+@guest pad none 1 lx=32767 keep
+pad none 1200 lx=32767
+@guest pad none 1 ly=32767 keep
+pad none 1200 ly=32767
+@guest pad none 0
+pad none 0
+wait 1500
+@guest waitlog 10 \[exo-meter\] self \(exo_track 8\): [0-9]+ frames
+waitlog 10 \[exo-meter\] partner \(exo_track 8\): [0-9]+ frames
+# ---- A1-history
+@both action self_view 25 1
+log exo phase A1-history
+@guest log exo phase A1-history
+wait 1200
+@guest pad none 1 ly=32767 rt=255 keep
+pad none 1 ly=32767 rt=255 keep
+wait 3000
+@guest pad none 1 lx=32767 ly=25000 rt=255 keep
+pad none 1500 lx=32767 ly=25000 rt=255
+@guest pad none 1 lx=-32767 ly=25000 rt=255 keep
+pad none 1500 lx=-32767 ly=25000 rt=255
+@guest pad none 1 ly=-32767 rt=255 keep
+pad none 2500 ly=-32767 rt=255
+@guest pad none 1 lx=32767 keep
+pad none 1200 lx=32767
+@guest pad none 1 ly=32767 keep
+pad none 1200 ly=32767
+@guest pad none 0
+pad none 0
+wait 1500
+@guest waitlog 10 \[exo-meter\] self \(exo_track 1\): [0-9]+ frames
+waitlog 10 \[exo-meter\] partner \(exo_track 1\): [0-9]+ frames
+@both action self_view 25 15
+@both action gear 28 2
+@guest waitlog 30 \[exo-self\] carrier .* parts: .*the sender's skeleton: all-terrain
+waitlog 30 \[exo-self\] carrier .* parts: .*the sender's skeleton: all-terrain
+# ---- T2-all-terrain
+log exo phase T2-all-terrain
+@guest log exo phase T2-all-terrain
+wait 1200
+@guest pad none 1 ly=32767 rt=255 keep
+pad none 1 ly=32767 rt=255 keep
+wait 1800
+@guest pad none 1 lx=32767 ly=25000 rt=255 keep
+pad none 1500 lx=32767 ly=25000 rt=255
+@guest pad none 1 lx=-32767 ly=25000 rt=255 keep
+pad none 1500 lx=-32767 ly=25000 rt=255
+@guest pad none 0
+pad none 0
+wait 1500
+@both action gear 28 3
+@guest waitlog 30 \[exo-self\] carrier .* parts: .*the sender's skeleton: power
+waitlog 30 \[exo-self\] carrier .* parts: .*the sender's skeleton: power
+# ---- T3-power
+log exo phase T3-power
+@guest log exo phase T3-power
+wait 1200
+@guest pad none 1 ly=32767 rt=255 keep
+pad none 1 ly=32767 rt=255 keep
+wait 1200
+screenshot T3-power-host-running
+@guest screenshot T3-power-guest-running
+wait 600
+@guest pad none 1 lx=32767 ly=25000 rt=255 keep
+pad none 1500 lx=32767 ly=25000 rt=255
+@guest pad none 1 lx=-32767 ly=25000 rt=255 keep
+pad none 1500 lx=-32767 ly=25000 rt=255
+@guest pad none 0
+pad none 0
+wait 1500
+@both action gear 28 4
+@guest waitlog 30 \[exo-self\] carrier .* parts: .*the sender's skeleton: support
+waitlog 30 \[exo-self\] carrier .* parts: .*the sender's skeleton: support
+# ---- T4-support
+log exo phase T4-support
+@guest log exo phase T4-support
+wait 1200
+@guest pad none 1 ly=32767 rt=255 keep
+pad none 1 ly=32767 rt=255 keep
+wait 1800
+@guest pad none 1 lx=32767 ly=25000 rt=255 keep
+pad none 1500 lx=32767 ly=25000 rt=255
+@guest pad none 1 lx=-32767 ly=25000 rt=255 keep
+pad none 1500 lx=-32767 ly=25000 rt=255
+@guest pad none 0
+pad none 0
+wait 1500
+@both action gear 28 -1
+# other characters: the guest's self view as the porter (id 2), the host's as Deadman (id 7)
+@guest action self_view 1 2 4
+@guest waitlog 60 \[self\] showing 'porter' in place of Sam
+action self_view 1 7 4
+waitlog 60 \[self\] showing 'deadman' in place of Sam
+@guest waitlog 60 \[exo-self\] carrier [0-9A-Fa-fx]+: shown
+waitlog 60 \[exo-self\] carrier [0-9A-Fa-fx]+: shown
+wait 2000
+# ---- C-porter-deadman
+log exo phase C-porter-deadman
+@guest log exo phase C-porter-deadman
+wait 1200
+@guest pad none 1 ly=32767 rt=255 keep
+pad none 1 ly=32767 rt=255 keep
+wait 1200
+screenshot C-porter-deadman-host-running
+@guest screenshot C-porter-deadman-guest-running
+wait 1800
+@guest pad none 1 lx=32767 ly=25000 rt=255 keep
+pad none 1500 lx=32767 ly=25000 rt=255
+@guest pad none 1 lx=-32767 ly=25000 rt=255 keep
+pad none 1500 lx=-32767 ly=25000 rt=255
+@guest pad none 1 ly=-32767 rt=255 keep
+pad none 2500 ly=-32767 rt=255
+@guest pad none 1 lx=32767 keep
+pad none 1200 lx=32767
+@guest pad none 1 ly=32767 keep
+pad none 1200 ly=32767
+@guest pad none 0
+pad none 0
+wait 1500
+@both action gear 27 2
+nolog \[exo.*FAULTED
+@guest nolog \[exo.*FAULTED
+nolog \[exo.*\] carrier refused
+@guest nolog \[exo.*\] carrier refused
+nolog \[gear\] the ArtParts part setter faulted
+@guest nolog \[gear\] the ArtParts part setter faulted
+@both action log_status
+@guest quit
+wait 3000
+quit

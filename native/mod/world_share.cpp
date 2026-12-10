@@ -2846,6 +2846,7 @@ bool TickGuarded(const TickIn& in, double now) noexcept {
         TickBody(in, now);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        gate::ResetMirroring("after a fault in the world tick");  // GitHub #32: a scope's destructor may have been skipped
         return false;
     }
 }
@@ -4353,6 +4354,7 @@ bool CommandGuarded(Tool tool, const double (&v)[3], char* msg, std::size_t cap,
         *ok = CommandBody(tool, v, msg, cap);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        gate::ResetMirroring("after a fault in a world tool");  // GitHub #32
         return false;
     }
 }
@@ -4474,6 +4476,8 @@ const char* OffReason() noexcept { return Active() ? "" : g_off; }
 bool TakesPods() noexcept { return Active() && g_pods_ok; }
 
 void Tick(const TickIn& in, double now) noexcept {
+    // GitHub #32: the mirroring flag's leak check and the 'connecting' icon probe, every role, world sync on or off
+    gate::Tick(now);
     // G04: the Net census, every host-held save session, world sync on or off (read only, its own fault guard)
     if (g_role != 0 && (g_groups_ok & kCore) && coop::Active()) NetCensusTick(now);
     if (g_msg_on.load(std::memory_order_relaxed)) LogFlushLater();  // G49: the message watch's lines (any thread only formats them)
@@ -4530,6 +4534,9 @@ bool RoadDevoteGuarded(const roadrules::DevoteIn& in, roadrules::DevoteOut* out)
         HostRoadDevoteBody(in, out);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
+        // GitHub #32: the body's AddOthers runs inside a ScopeMirroring and world sync stays ON after this fault: a skipped
+        // destructor would leave every later online call of the host's game thread dropped
+        gate::ResetMirroring("after a fault in the guest's road contribution");
         return false;
     }
 }

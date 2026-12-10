@@ -3248,6 +3248,372 @@ void MirrorDiag(const char* head, const Mirror& m, double err, double now) {
         z ? now - t->second.rx_ms : -1.0, same && a.realized ? 1 : 0, same && a.held ? 1 : 0, m.veh != erules::VehTest::none ? 1 : 0, erules::VehTestText(m.veh),
         parent ? (pn ? pn : "?") : "none", anim, same ? a.ea4 : 0, same ? a.a88 : 0);
 }
+// ---------------------------------------------------------------- issue #30: her punches on a mirror (melee diagnostic, separation)
+// (docs/enemy-sync.md "Issue #30: her punches on a mirror".) The diagnostic (enemy_sync 14, hidden runs, either game) reads, for
+// the enemies near our Sam (the guest: her frozen mirrors; the host: his own, the reference), the actor's place, the drawn pelvis
+// (joint 1) and any physics character mover (a CapsuleComponent's, or one hanging off the entity or its components: the getter
+// vt+0x1C0's own reads, byte-checked below; mem::Read only), and our Sam's own attack queries (ephit's lane) against them. Its
+// finding (runs 20261209-164802 / -165359): a MULE has no physics capsule at all (none of its 50 components holds a
+// PhysicsCharacterMover), so the static-RE lead (the set band never moves a capsule: 0x142361EA0 writes +0xC8 and a dirty flag
+// only) has nothing to act on; her Sam stood 0.27-0.4 m from a mirror's pelvis during her punches (inside its body), because her
+// body's push 0x15E on a mirror is dropped (the host decides) and the mirror never yields. The separation (enemy_mirror_separate)
+// keeps a mirror's driven place out of her Sam's body (erules::Separate) as a vanilla MULE's push would.
+constexpr std::uintptr_t kCapVt = 0x143D1BD08;          // CapsuleComponent
+constexpr std::uintptr_t kMoverRigidVt = 0x143BDBD00;   // PhysicsCharacterMoverRigidBody (type 0)
+constexpr std::uintptr_t kMoverProxyVt = 0x143BDC020;   // PhysicsCharacterMoverProxy (type 1)
+constexpr std::uintptr_t kMoverRigidPos = 0x141C1EB50;  // the rigid mover's vt+0x1C0: its origin (world)
+constexpr std::uintptr_t kMoverProxyPos = 0x141C1EAD0;  // the proxy mover's vt+0x1C0 (a lock, then 0x141C1EDA0)
+constexpr std::uintptr_t kMoverProxyRead = 0x141C1EDA0;
+constexpr std::uintptr_t kPhysGlobal = 0x14578C140;     // [it]+0x20 -> +0x28 the body array (0xB0 each); [it]+0x190 the world offset
+constexpr std::uintptr_t kEntCapsuleRef = 0x5A0;        // Humanoid: a weak reference to its capsule (+0x20)
+// clang-format off
+constexpr Site kMdSites[] = {
+    {kMoverRigidPos + 0x5F,  "49 8B 87 00 01 00 00 8B 58 18", "the rigid mover's body id ([+0x100]+0x18)"},
+    {kMoverRigidPos + 0xB9,  "48 8B 15 30 D5 B6 03 48 69 CE B0 00 00 00 48 8B 42 20 48 03 48 28 3B 59 70 75 4D C5 F8 10 92 90 01 00 00 C5 E0 57 DB "
+                             "C4 E3 61 21 59 30 00 C4 E3 61 21 59 34 10 C4 E3 61 21 59 38 20", "the rigid mover's body place (array, id +0x70, +0x30, world +0x190)"},
+    {kMoverRigidPos + 0x113, "C5 E2 5A C3 C5 7B 58 92 A0 01 00 00", "the world offset's z (+0x1A0)"},
+    {kMoverRigidPos + 0x141, "C4 C1 78 10 AF D0 00 00 00 C4 C1 78 10 B7 E0 00 00 00 C4 C1 7A 10 87 C4 00 00 00 C5 FA 59 0D DC 92 F6 01",
+                             "the mover's rotation +0xD0, offset +0xE0, height +0xC4 x 0.5"},
+    {kMoverProxyRead,        "48 83 EC 78 C5 F8 10 A9 D0 00 00 00 48 8B 41 68 4C 8B C2 48 8B 91 00 01 00 00 C5 FA 10 81 C4 00 00 00 C5 FA 59 0D C6 91 F6 01 "
+                             "C5 F2 58 15 82 D3 F7 01 C5 F8 29 74 24 60 C5 F8 10 B1 E0 00 00 00 C5 F8 29 7C 24 50 C5 78 29 44 24 40 C5 78 10 80 90 01 00 00",
+                             "the proxy mover's place (+0x68 world, +0x100, height x 0.5 + 0.05)"},
+    {kMoverProxyRead + 0x60, "C5 7B 10 90 A0 01 00 00 C4 41 30 57 C9 C4 63 31 21 8A 80 00 00 00 00 C4 63 31 21 8A 84 00 00 00 10 C4 63 31 21 8A 88 00 00 00 20",
+                             "the proxy's +0x80 place"},
+};
+// clang-format on
+bool g_md_ok = false;  // the physics mover reads checked (the diagnostic's capsule columns)
+bool g_sep_key = false;
+int g_sep_run = -1;    // enemy_sync 15 (hidden runs): this run's variant (0 off, 1 on), -1 the key
+struct SepStats {
+    unsigned ticks = 0, pushes = 0, skipped = 0;  // skipped: down, asleep, tied, dead or sequence-held (review fix)
+    double max_m = 0;
+} g_sep;
+bool SepOn() noexcept { return g_sep_run >= 0 ? g_sep_run == 1 : g_sep_key; }
+
+bool MdChecks() noexcept {
+    unsigned n = 0, ok = 0;
+    const char* bad = nullptr;
+    for (const Site& s : kMdSites) {
+        ++n;
+        if (mem::CodeMatches(A(s.va), s.sig)) ++ok;
+        else if (!bad) bad = s.name;
+    }
+    const struct {
+        bool ok;
+        const char* name;
+    } kSlots[] = {
+        {mem::Q(A(kMoverRigidVt) + 0x1C0) == A(kMoverRigidPos), "the rigid mover's vtable +0x1C0"},
+        {mem::Q(A(kMoverProxyVt) + 0x1C0) == A(kMoverProxyPos), "the proxy mover's vtable +0x1C0"},
+        {mem::InText(mem::Q(A(kCapVt))), "the CapsuleComponent vtable"},
+    };
+    for (const auto& s : kSlots) {
+        ++n;
+        if (s.ok) ++ok;
+        else if (!bad) bad = s.name;
+    }
+    g_md_ok = ok == n;
+    Log("[enemy] mirror capsule checks (issue #30): %u/%u ok%s%s", ok, n, bad ? "; first miss: " : "", bad ? bad : "");
+    return g_md_ok;
+}
+
+// The entity's CapsuleComponent (the Humanoid's +0x5A0 reference, else its component list), checked (the exact vtable, its entity
+// back-pointer) and with a mover; 0 otherwise. `why` (optional): 0 found, 1 none, 2 another vtable, 3 another entity's, 4 no mover.
+std::uintptr_t MirrorCapsule(std::uintptr_t entity, int* why = nullptr) noexcept {
+    int w = 1;
+    std::uintptr_t found = 0;
+    const std::uintptr_t ref = entity ? mem::Q(entity + kEntCapsuleRef) : 0;
+    std::uintptr_t cands[2] = {ref ? ref - 0x20 : 0, 0};
+    if (entity && (!cands[0] || mem::Q(cands[0]) != A(kCapVt)))
+        cands[1] = partner::FindComponentByName(reinterpret_cast<game::Entity*>(entity), "CapsuleComponent");
+    for (const std::uintptr_t cap : cands) {
+        if (!cap) continue;
+        const int cw = mem::Q(cap) != A(kCapVt) ? 2 : mem::Q(cap + 0x48) != entity ? 3 : !mem::Q(cap + 0x60) ? 4 : 0;
+        if (w == 1 || cw < w) w = cw;
+        if (!cw) {
+            found = cap;
+            break;
+        }
+    }
+    if (why) *why = w;
+    return found;
+}
+const char* CapWhyText(int w) noexcept {
+    return w == 0 ? "found" : w == 1 ? "none" : w == 2 ? "another vtable" : w == 3 ? "another entity's" : w == 4 ? "no mover" : "?";
+}
+
+struct CapRead {
+    int type = -1;  // 0 rigid body, 1 proxy
+    bool via_mover = false;  // found through the entity mover (no CapsuleComponent)
+    std::int32_t disable = 0;
+    std::uint8_t in_world = 0;
+    float height = 0;
+    double origin[3] = {};  // what the mover's getter returns: its feet (the entity's place when in step)
+};
+// The capsule's mover where the physics world has it (the getter's reads: the body's float place plus the world offset, less the
+// rotated offset and half the height). mem::Read only (DS's VEH reports even caught faults).
+// A MULE has no CapsuleComponent (run 20261209-164802: none in its component list, +0x5A0 is no reference): its physics character
+// mover hangs off its entity mover (entity +0xB0). The first PhysicsCharacterMover (rigid body or proxy vtable) among the entity
+// mover's first 0x560 bytes; `off` its offset. mem reads only.
+std::uintptr_t PhysMoverIn(std::uintptr_t obj, std::size_t bytes, std::uint32_t* off) noexcept {
+    static std::uintptr_t q[0xA60 / 8];
+    if (!obj || bytes > sizeof(q) || !mem::Read(obj, q, bytes)) return 0;
+    const std::uintptr_t rv = A(kMoverRigidVt), pv = A(kMoverProxyVt);
+    for (std::size_t i = 1; i < bytes / 8; ++i) {
+        if (q[i] < 0x10000 || (q[i] & 7)) continue;
+        const std::uintptr_t vt = mem::Q(q[i]);
+        if (vt == rv || vt == pv) {
+            if (off) *off = static_cast<std::uint32_t>(i * 8);
+            return q[i];
+        }
+    }
+    return 0;
+}
+std::uintptr_t PhysMoverOf(std::uintptr_t entity, std::uint32_t* off = nullptr) noexcept {
+    const std::uintptr_t em = entity ? mem::Q(entity + 0xB0) : 0;
+    return em ? PhysMoverIn(em, 0xA60, off) : 0;
+}
+// (the diagnostic, once per id) every component of the entity and the entity itself searched for a PhysicsCharacterMover
+void PhysMoverSearch(std::uintptr_t entity, char* buf, std::size_t n) noexcept {
+    int at = std::snprintf(buf, n, "physics movers:");
+    std::uint32_t off = 0;
+    if (const std::uintptr_t pm = PhysMoverIn(entity, 0x700, &off)) at += std::snprintf(buf + at, n - at, " entity+0x%X=%p", off, reinterpret_cast<void*>(pm));
+    std::int32_t cnt = 0;
+    const std::uintptr_t data = mem::Rd(entity + 0x90, cnt) && cnt > 0 && cnt <= 512 ? mem::Q(entity + 0x98) : 0;
+    for (std::int32_t i = 0; data && i < cnt && at > 0 && static_cast<std::size_t>(at) + 96 < n; ++i) {
+        const std::uintptr_t c = mem::Q(data + 8ull * static_cast<std::uintptr_t>(i));
+        if (!c) continue;
+        if (const std::uintptr_t pm = PhysMoverIn(c, 0x400, &off)) {
+            const char* t = mem::RttiName(mem::RttiOf(c));
+            const char* pt = mem::RttiName(mem::RttiOf(pm));
+            at += std::snprintf(buf + at, n - at, " %s+0x%X=%p(%s)", t ? t : "?", off, reinterpret_cast<void*>(pm), pt ? pt : "?");
+        }
+    }
+    std::snprintf(buf + at, n - at, "; %d components", cnt);
+}
+bool ReadCapsule(std::uintptr_t entity, CapRead& r) noexcept {
+    if (!g_md_ok) return false;
+    const std::uintptr_t cap = MirrorCapsule(entity);
+    std::uintptr_t mover = 0;
+    if (cap) {
+        mem::Rd(cap + 0x58, r.disable), mem::Rd(cap + 0x5C, r.in_world);
+        mover = mem::Q(cap + 0x60);
+    } else {
+        mover = PhysMoverOf(entity);
+        r.in_world = 1, r.disable = 0;
+        r.via_mover = true;
+    }
+    const std::uintptr_t mvt = mover ? mem::Q(mover) : 0;
+    float q[4] = {}, e[3] = {}, p[3] = {};
+    double base[3] = {};
+    if (!mvt || !mem::Read(mover + 0xD0, q, sizeof(q)) || !mem::Read(mover + 0xE0, e, sizeof(e)) || !mem::Rd(mover + 0xC4, r.height)) return false;
+    double half = r.height * 0.5;
+    if (mvt == A(kMoverRigidVt)) {
+        r.type = 0;
+        const std::uintptr_t rb = mem::Q(mover + 0x100);
+        std::uint32_t id = 0, chk = 0;
+        if (!rb || !mem::Rd(rb + 0x18, id) || (id & 0xFFFFFFu) == 0xFFFFFFu) return false;
+        const std::uintptr_t g = mem::Q(A(kPhysGlobal));
+        const std::uintptr_t arr = g ? mem::Q(mem::Q(g + 0x20) + 0x28) : 0;
+        if (!arr) return false;
+        const std::uintptr_t body = arr + 0xB0ull * (id & 0xFFFFFFu);
+        if (!mem::Rd(body + 0x70, chk) || chk != id || !mem::Read(body + 0x30, p, sizeof(p)) || !mem::Read(g + 0x190, base, sizeof(base))) return false;
+    } else if (mvt == A(kMoverProxyVt)) {
+        r.type = 1;
+        half += 0.05;
+        const std::uintptr_t px = mem::Q(mover + 0x100), w = mem::Q(mover + 0x68);
+        if (!px || !w || !mem::Read(px + 0x80, p, sizeof(p)) || !mem::Read(w + 0x190, base, sizeof(base))) return false;
+    } else {
+        return false;
+    }
+    // rot(q, e) = e + 2 (w (q x e) + q x (q x e)), as the getter computes it
+    const double qx = q[0], qy = q[1], qz = q[2], qw = q[3];
+    const double cx = qy * e[2] - qz * e[1], cy = qz * e[0] - qx * e[2], cz = qx * e[1] - qy * e[0];
+    const double dx = qy * cz - qz * cy, dy = qz * cx - qx * cz, dz = qx * cy - qy * cx;
+    const double off[3] = {e[0] + 2 * (qw * cx + dx), e[1] + 2 * (qw * cy + dy), e[2] + 2 * (qw * cz + dz) + half};
+    for (int k = 0; k < 3; ++k) {
+        r.origin[k] = base[k] + p[k] - off[k];
+        if (!std::isfinite(r.origin[k]) || std::fabs(r.origin[k]) > 1e7) return false;
+    }
+    return true;
+}
+
+// The diagnostic (enemy_sync 14 [s]): the guest's frozen mirrors within 30 m (the capsule against the actor's place, split moving /
+// still; the drawn pelvis against it), the nearest within 4 m once a second, and each of her attack queries against the nearest
+// mirror within 5 m (its centre to the pelvis, the capsule's axis and the actor's place, horizontal; her Sam to the pelvis).
+struct MeleeDiag {
+    bool on = false, lane = false;
+    double until = 0, next_near = 0, t0 = 0;
+    std::vector<double> cap_move, cap_still, pel, q_pel, q_cap, q_act, sam_pel, sam_cap;
+    struct Last {
+        double t = 0;
+        double p[3] = {};
+        double speed = 0;
+    };
+    std::map<std::uint32_t, Last> last;
+    unsigned near_lines = 0, q_lines = 0, queries = 0, q_far = 0, no_cap = 0, rigid = 0, proxy = 0, out_world = 0, samples = 0;
+    std::set<std::uint32_t> why_logged;
+    unsigned inside = 0;  // queries with our Sam under 0.5 m from the enemy's pelvis (horizontal): inside its body
+    unsigned sep0 = 0;
+} g_md;
+
+double HDist(const double (&a)[3], const double (&b)[3]) { return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])); }
+
+void MeleeDiagSummary(const char* why) {
+    std::uint32_t tested = 0, lost = 0;
+    ephit::MdCounts(&tested, &lost);
+    auto mx = [](const std::vector<double>& v) { return v.empty() ? 0.0 : *std::max_element(v.begin(), v.end()); };
+    Log("[enemy] melee diag summary (%s; separation %s): %u samples (rigid %u proxy %u, out of the world %u, no capsule %u); capsule vs actor "
+        "(horizontal) moving p50 %.2f p95 %.2f max %.2f m (n %zu), still p50 %.2f p95 %.2f max %.2f m (n %zu); drawn pelvis vs actor p50 %.2f p95 %.2f m; "
+        "her queries %u (%u with no mirror within 5 m; lane %u, lost %u): centre to pelvis p50 %.2f p95 %.2f m, to capsule p50 %.2f p95 %.2f m, to actor p50 %.2f "
+        "p95 %.2f m; her Sam to the pelvis p05 %.2f p50 %.2f p95 %.2f m (inside 0.5 m: %u), to the capsule p50 %.2f p95 %.2f m; separation pushes %u (largest "
+        "%.2f m); %s",
+        why, g_role != 2 ? "not on the host" : SepOn() ? "ON" : "off", g_md.samples, g_md.rigid, g_md.proxy, g_md.out_world, g_md.no_cap, Pct(g_md.cap_move, 0.5), Pct(g_md.cap_move, 0.95),
+        mx(g_md.cap_move), g_md.cap_move.size(), Pct(g_md.cap_still, 0.5), Pct(g_md.cap_still, 0.95), mx(g_md.cap_still), g_md.cap_still.size(),
+        Pct(g_md.pel, 0.5), Pct(g_md.pel, 0.95), g_md.queries, g_md.q_far, tested, lost, Pct(g_md.q_pel, 0.5), Pct(g_md.q_pel, 0.95), Pct(g_md.q_cap, 0.5),
+        Pct(g_md.q_cap, 0.95), Pct(g_md.q_act, 0.5), Pct(g_md.q_act, 0.95), Pct(g_md.sam_pel, 0.05), Pct(g_md.sam_pel, 0.5), Pct(g_md.sam_pel, 0.95), g_md.inside,
+        Pct(g_md.sam_cap, 0.5), Pct(g_md.sam_cap, 0.95), g_sep.pushes - g_md.sep0, g_sep.max_m,
+        g_role == 1 ? "the host's own enemies (the vanilla reference)" : "her frozen mirrors");
+}
+
+void MeleeDiagStop(const char* why) {
+    if (!g_md.on) return;
+    MeleeDiagSummary(why);
+    g_md.on = false;
+    ephit::SetMdSam(false, 0);
+}
+
+// One mirror's three places now: the actor's (entity +0xC8), its capsule's, its drawn pelvis (joint 1).
+struct MdPlaces {
+    double act[3] = {}, cap[3] = {}, pel[3] = {};
+    bool have_cap = false, have_pel = false;
+    CapRead cr;
+};
+bool MdRead(const Mirror& m, MdPlaces& o) {
+    ActorNow a;
+    if (!ReadActor(m.actor, m.id, a) || !a.realized || !a.have_xf) return false;
+    std::memcpy(o.act, a.pos, sizeof(o.act));
+    o.have_cap = ReadCapsule(a.entity, o.cr);
+    if (o.have_cap) std::memcpy(o.cap, o.cr.origin, sizeof(o.cap));
+    o.have_pel = realbody::JointWorld(reinterpret_cast<game::Entity*>(a.entity), 1, o.pel);
+    return true;
+}
+
+void MeleeDiagTick(const TickIn& in, const double (&sam)[3], double now, const std::vector<Mirror>& list) {
+    if (!g_md.on) return;
+    if (now >= g_md.until) {
+        MeleeDiagStop("its time");
+        return;
+    }
+    if (g_md.lane) ephit::SetMdSam(in.local_ok, reinterpret_cast<std::uintptr_t>(in.local));
+    // the mirrors within 30 m
+    const Mirror* nearest = nullptr;
+    MdPlaces np;
+    double nd = 1e9;
+    for (const Mirror& m : list) {
+        if (!m.frozen) continue;
+        MdPlaces o;
+        if (!MdRead(m, o) || Dist3(o.act, sam) > 30.0) continue;
+        ++g_md.samples;
+        MeleeDiag::Last& l = g_md.last[m.id];
+        if (now - l.t >= 250) {
+            if (l.t > 0 && now - l.t < 1000) l.speed = HDist(o.act, l.p) / ((now - l.t) / 1000.0);
+            l.t = now, std::memcpy(l.p, o.act, sizeof(l.p));
+        }
+        if (o.have_cap) {
+            (o.cr.type == 0 ? g_md.rigid : g_md.proxy) += 1;
+            if (o.cr.disable > 0 || !o.cr.in_world) ++g_md.out_world;
+            (l.speed > 0.3 ? g_md.cap_move : g_md.cap_still).push_back(HDist(o.cap, o.act));
+        } else {
+            ++g_md.no_cap;
+        }
+        if (o.have_pel) g_md.pel.push_back(HDist(o.pel, o.act));
+        const double d = HDist(o.act, sam);
+        if (d < nd) nd = d, nearest = &m, np = o;
+    }
+    if (nearest && nd <= 4.0 && now >= g_md.next_near && g_md.near_lines < 60) {
+        g_md.next_near = now + 500;
+        ++g_md.near_lines;
+        const MeleeDiag::Last& l = g_md.last[nearest->id];
+        if (g_md.why_logged.insert(nearest->id).second) {
+            int w = 1;
+            const std::uintptr_t cap = MirrorCapsule(nearest->entity, &w);
+            const std::uintptr_t ref = mem::Q(nearest->entity + kEntCapsuleRef);
+            const std::uintptr_t byname = partner::FindComponentByName(reinterpret_cast<game::Entity*>(nearest->entity), "CapsuleComponent");
+            std::int32_t dis = 0;
+            std::uint8_t inw = 0;
+            if (byname) mem::Rd(byname + 0x58, dis), mem::Rd(byname + 0x5C, inw);
+            char comps[1200] = {};
+            PhysMoverSearch(nearest->entity, comps, sizeof(comps));
+            const std::uintptr_t em = mem::Q(nearest->entity + 0xB0);
+            const char* emn = em ? mem::RttiName(mem::RttiOf(em)) : nullptr;
+            std::uint32_t poff = 0;
+            const std::uintptr_t pm = PhysMoverOf(nearest->entity, &poff);
+            const char* pmn = pm ? mem::RttiName(mem::RttiOf(pm)) : nullptr;
+            Log("[enemy] melee diag capsule id=%05X: %s (%p); +0x5A0 ref %p; by name %p (disable %d, in world %u, mover %p); entity mover %p %s, its physics "
+                "mover %p %s at +0x%X; %s",
+                nearest->id, CapWhyText(w), reinterpret_cast<void*>(cap), reinterpret_cast<void*>(ref), reinterpret_cast<void*>(byname), dis, inw,
+                byname ? reinterpret_cast<void*>(mem::Q(byname + 0x60)) : nullptr, reinterpret_cast<void*>(em), emn ? emn : "?", reinterpret_cast<void*>(pm),
+                pmn ? pmn : "-", poff, comps);
+        }
+        Log("[enemy] melee diag near id=%05X at (%.2f %.2f %.2f), her Sam at (%.2f %.2f %.2f): %.2f m apart; capsule %s off the actor h %.2f dz %.2f (type %d, "
+            "disable %d, in world %u, height %.2f); pelvis off h %.2f; her Sam to the pelvis %.2f, to the capsule %.2f m; speed %.1f m/s, err %.2f m, pose slot %d",
+            nearest->id, np.act[0], np.act[1], np.act[2], sam[0], sam[1], sam[2], nd, np.have_cap ? "" : "(unread)", np.have_cap ? HDist(np.cap, np.act) : -1.0, np.have_cap ? np.cap[2] - np.act[2] : 0.0, np.cr.type,
+            np.cr.disable, np.cr.in_world, static_cast<double>(np.cr.height), np.have_pel ? HDist(np.pel, np.act) : -1.0,
+            np.have_pel ? HDist(sam, np.pel) : -1.0, np.have_cap ? HDist(sam, np.cap) : -1.0, l.speed, nearest->err, nearest->slot);
+    }
+    // her attack queries
+    ephit::MdQuery q;
+    for (int i = 0; i < 32 && ephit::PopMdQuery(&q); ++i) {
+        ++g_md.queries;
+        const double c[3] = {(q.a[0] + q.b[0]) / 2, (q.a[1] + q.b[1]) / 2, (q.a[2] + q.b[2]) / 2};
+        const Mirror* best = nullptr;
+        MdPlaces bp;
+        double bd = 1e9;
+        for (const Mirror& m : list) {
+            MdPlaces o;
+            if (!m.frozen || !MdRead(m, o)) continue;
+            const double d = HDist(o.have_pel ? o.pel : o.act, c);
+            if (d < bd) bd = d, best = &m, bp = o;
+        }
+        if (!best || bd > 5.0) {
+            ++g_md.q_far;
+            continue;
+        }
+        const double to_pel = bp.have_pel ? HDist(c, bp.pel) : -1, to_cap = bp.have_cap ? HDist(c, bp.cap) : -1, to_act = HDist(c, bp.act);
+        const double s_pel = bp.have_pel ? HDist(sam, bp.pel) : -1, s_cap = bp.have_cap ? HDist(sam, bp.cap) : -1;
+        if (to_pel >= 0) g_md.q_pel.push_back(to_pel), g_md.sam_pel.push_back(s_pel), g_md.inside += s_pel < 0.5 ? 1 : 0;
+        if (to_cap >= 0) g_md.q_cap.push_back(to_cap), g_md.sam_cap.push_back(s_cap);
+        g_md.q_act.push_back(to_act);
+        if (g_md.q_lines < 48) {
+            ++g_md.q_lines;
+            Log("[enemy] melee diag query #%u: her attack 0x%X (%s r %.2f, %.0f ms ago) at (%.2f %.2f %.2f), her Sam at (%.2f %.2f %.2f): mirror id=%05X at (%.2f %.2f "
+                "%.2f): centre to pelvis %.2f, to capsule %.2f, to actor %.2f m (h); capsule off the actor %.2f m; her Sam to the pelvis %.2f, to the capsule %.2f m; "
+                "mirror err %.2f m",
+                g_md.queries, q.attack, q.capsule ? "capsule" : "sphere", static_cast<double>(q.radius), q.age_ms, c[0], c[1], c[2], sam[0], sam[1], sam[2], best->id,
+                bp.act[0], bp.act[1], bp.act[2], to_pel, to_cap, to_act,
+                bp.have_cap ? HDist(bp.cap, bp.act) : -1.0, s_pel, s_cap, best->err);
+        }
+    }
+}
+
+bool MeleeDiagStart(double secs, char* msg, std::size_t cap) {
+    if (g_role != 1 && g_role != 2) return std::snprintf(msg, cap, "a two-game session only"), false;
+    if (!g_md_ok) return std::snprintf(msg, cap, "the capsule reads' byte checks failed (see the mirror capsule checks line)"), false;
+    MeleeDiagStop("restarted");
+    const double now = g_tnow;
+    const unsigned keep = g_sep.pushes;
+    g_md = MeleeDiag{};
+    g_md.sep0 = keep;
+    g_md.on = true;
+    g_md.t0 = now;
+    g_md.until = now + (secs > 0 ? (secs > 300 ? 300 : secs) : 60) * 1000.0;
+    const char* why = nullptr;
+    g_md.lane = ephit::MdInstall(&why);
+    Log("[enemy] melee diag on for %.0f s (separation %s; our attack queries %s)", (g_md.until - now) / 1000.0, g_role != 2 ? "not on the host" : SepOn() ? "ON" : "off",
+        g_md.lane ? "watched" : why ? why : "not watched");
+    return std::snprintf(msg, cap, "melee diag on (%s)", g_md.lane ? "queries watched" : "no query lane"), true;
+}
+
 // One frozen mirror driven to its owner's place (either game: P1b's host follows the guest's). True: it does not hold that place
 // (erules::NotHolding, enemy_mirror_hold_check; the error measured before this tick's writes): nothing written this tick.
 bool DriveMirror(Mirror& m, const ActorNow& a, const double (&pos)[3], float yaw, double now) {
@@ -3473,6 +3839,11 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
     GuestDrain(now);
     double sam[3] = {};
     const bool have_sam = in.local_ok && LocalPlace(in.local, sam);
+    double sam_yaw = 0;  // issue #30: her facing (the separation's direction when a mirror stands exactly on her Sam)
+    if (have_sam) {
+        WorldTransform sx{};
+        if (ReadXf(reinterpret_cast<std::uintptr_t>(in.local), sx)) sam_yaw = YawOfXf(sx);
+    }
     g_have_hostp = in.body && LocalPlace(in.body, g_hostp);  // M0's quick path: the host's Sam
     const bool cutscene = InCutscene();
     const int cut = g_cut_step;  // stepped by Tick
@@ -3835,6 +4206,20 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
         }
         if (!have_target || !a.have_xf) continue;
         if (HoldTick(m, now)) continue;  // round 23: a tie-up shown by the copy's own animation (no writes while held)
+        // issue #30 (enemy_mirror_separate): a mirror's place kept out of her Sam's body (her push on it is dropped: it never yields);
+        // review fix: only a standing, conscious one (never down, asleep, tied, dead or sequence-held on the host: erules::SeparateApplies)
+        const auto* sep_f = it != g_tracks.end() ? it->second.Newest() : nullptr;
+        const bool sep_ok = sep_f && erules::SeparateApplies(true, ewire::DefeatOfState(sep_f->state), (sep_f->state & ewire::kDead) != 0,
+                                                             (sep_f->state & ewire::kSeqHeld) != 0, ecombat::GuestDefeat(m.id));
+        if (SepOn() && have_sam && !g_seat_hid.count(m.id) && !l.v3_seat && !sep_ok) ++g_sep.skipped;
+        if (SepOn() && have_sam && !g_seat_hid.count(m.id) && !l.v3_seat && sep_ok) {  // never a seated (V3 truck) copy
+            ++g_sep.ticks;
+            const double moved = erules::Separate(sam, sam_yaw, pos);
+            if (moved > 0) {
+                ++g_sep.pushes;
+                if (moved > g_sep.max_m) g_sep.max_m = moved;
+            }
+        }
         if (DriveMirror(m, a, pos, yaw, now)) {
             // round 23 B: not holding the host's place: given back, then hidden and asleep (M0's hide, never a statue), retried in 5 s
             ++g_mb.nothold;
@@ -3848,6 +4233,7 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
     }
     if (changed) PublishMirrors();
     g_mirrors.erase(std::remove_if(g_mirrors.begin(), g_mirrors.end(), [](const Mirror& m) { return !m.frozen; }), g_mirrors.end());
+    MeleeDiagTick(in, sam, now, g_mirrors);  // issue #30 (enemy_sync 14)
     OwnGuestTick(in, now);  // P1b: the enemies she owns (SEN1, SEP1, shooters, damage)
     // entry (a few a tick)
     unsigned tries = 0;
@@ -6687,6 +7073,21 @@ void P1Tick(const TickIn& in, double now) {
     shots::SetEnemyShots(on && g_ecfg.enemy_shots ? (g_own_on ? shotw::kEnemyCapture | shotw::kEnemyReplay : g_role.load()) : 0);
     if (g_role == 1) {
         if (on) HostTick(in, now);
+        if (on && g_md.on) {
+            // issue #30: the melee diagnostic on the host (his own enemies, not frozen: the reference her mirrors are compared with)
+            static std::vector<Mirror> list;
+            list.clear();
+            double sam[3] = {};
+            if (in.local_ok && LocalPlace(in.local, sam)) {
+                for (const HostEnemy& h : g_host)
+                    if (h.now.realized) {
+                        Mirror m;
+                        m.id = h.id, m.actor = h.actor, m.entity = h.now.entity, m.frozen = true;
+                        list.push_back(m);
+                    }
+                MeleeDiagTick(in, sam, now, list);
+            }
+        }
     } else if (g_role == 2) {
         GuestTick(in, now, !on, gate == erules::FpGate::differ ? "world" : "off");
         if (on) AlertGuestTick(in, now);  // round 45 (M11 G95)
@@ -6833,6 +7234,11 @@ void Install(const Config& config) noexcept {
                     "enemy sync is on in the open world)");
         }
     }
+    // issue #30: the melee diagnostic's physics mover reads, and the separation of her mirrors from her Sam's body
+    g_sep_key = config.enemy_mirror_separate;
+    MdChecks();
+    Log("[enemy] mirror separation (issue #30): %s", g_sep_key ? "ON (enemy_mirror_separate=1: a mirror's driven place is kept 0.6 m out of her Sam's body)"
+                                                               : "off (enemy_mirror_separate=0)");
     Log("[enemy] sync installed: radius %.0f m, poses %d, far placement %d, shots %d (hurt %d, sound %d), guard %d", config.enemy_mirror_radius, config.enemy_pose_count,
         config.enemy_place_far ? 1 : 0, config.enemy_shots ? 1 : 0, config.enemy_shots_hurt ? 1 : 0, config.enemy_shots_sound ? 1 : 0, config.enemy_mirror_guard ? 1 : 0);
     // round 23 B: the mirror diagnostics (always), the not-holding rule, the in-vehicle test (docs/enemy-sync.md 14.8)
@@ -7345,7 +7751,23 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             if (!AlertSend(bk, *best, static_cast<std::uint8_t>(ph), true, g_tnow)) return std::snprintf(msg, cap, "the ALERT did not encode"), false;
             return std::snprintf(msg, cap, "test ALERT %s phase %d sent (n=%zu)", CampName(bk), ph, best->ids.size()), true;
         }
-        default: return std::snprintf(msg, cap, "unknown op %d (0 status, 1 on, 2 off, 3 table, 4 outcomes, 5 ownership, 6 variant, 7 cadence, 8 0/1 ownership, 9 1|2 0|1|2 a player down faked, 10 the id table, 11 corpses, 12 carried down MULEs, 13 the pause keep and camp alerts)", op), false;
+        case 14: {
+            // issue #30 (hidden runs, the guest): 14 <s> the melee diagnostic on for s seconds (at most 300); 14 0 off and its
+            // summary; 14 -1 the summary now (it goes on)
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
+            if (v[1] < 0) return MeleeDiagSummary("asked"), std::snprintf(msg, cap, "melee diag summary"), true;
+            if (v[1] == 0) return MeleeDiagStop("asked"), std::snprintf(msg, cap, "melee diag off"), true;
+            return MeleeDiagStart(v[1], msg, cap);
+        }
+        case 15: {
+            // issue #30 (hidden runs): 15 <0|1> the separation off / on for this run, -1 back to the key (enemy_mirror_separate)
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
+            g_sep_run = v[1] < 0 ? -1 : v[1] > 0 ? 1 : 0;
+            Log("[enemy] separation %s for this run (enemy_sync 15; key %d; pushes so far %u, largest %.2f m; skipped %u: not standing)", SepOn() ? "ON" : "off", g_sep_key ? 1 : 0,
+                g_sep.pushes, g_sep.max_m, g_sep.skipped);
+            return std::snprintf(msg, cap, "separation %s", SepOn() ? "on" : "off"), true;
+        }
+        default: return std::snprintf(msg, cap, "unknown op %d (0 status, 1 on, 2 off, 3 table, 4 outcomes, 5 ownership, 6 variant, 7 cadence, 8 0/1 ownership, 9 1|2 0|1|2 a player down faked, 10 the id table, 11 corpses, 12 carried down MULEs, 13 the pause keep and camp alerts, 14 the melee diag, 15 the separation)", op), false;
     }
 }
 

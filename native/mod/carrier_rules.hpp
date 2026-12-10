@@ -101,6 +101,17 @@ inline HoldOut Classify(const HoldIn& in) noexcept {
     if (in.root != kNoId) return o.hold = Hold::other, o;
     return o;
 }
+// Carrier ride (docs/coop-session.md "Floating carriers": one rides while the other pulls): the puller decides where a carrier
+// goes, so a hold's rank is tow 3 > pull 2 (the dev tow is the hidden runs' stand-in for a pull) > ride 1 > none / another actor 0.
+inline int Rank(Hold h) noexcept {
+    switch (h) {
+        case Hold::vehicle: return 3;
+        case Hold::sam:
+        case Hold::dev: return 2;
+        case Hold::ride: return 1;
+        default: return 0;
+    }
+}
 
 // ---------------------------------------------------------------- identity
 inline constexpr double kMatchM = 2.0;
@@ -112,8 +123,12 @@ inline bool PosOk(const double (&p)[3]) noexcept {
     return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) && std::fabs(p[0]) < 1e6 && std::fabs(p[1]) < 1e6 && std::fabs(p[2]) < 1e6 &&
            !(p[0] == 0 && p[1] == 0 && p[2] == 0);
 }
-enum class MatchHow : std::uint8_t { none = 0, home = 1, place = 2 };
-inline const char* MatchText(MatchHow m) noexcept { return m == MatchHow::home ? "id + home" : m == MatchHow::place ? "id + place" : "no match"; }
+// adopt (carrier ride): the guest draws a carrier the host deployed this session with a spare carrier of her world ("copies of the
+// host's new carriers" below).
+enum class MatchHow : std::uint8_t { none = 0, home = 1, place = 2, adopt = 3 };
+inline const char* MatchText(MatchHow m) noexcept {
+    return m == MatchHow::home ? "id + home" : m == MatchHow::place ? "id + place" : m == MatchHow::adopt ? "a spare carrier of hers" : "no match";
+}
 // Our copy (`id`, its home, its current place) of the partner's carrier (`pid`, its home).
 inline MatchHow Match(std::uint32_t id, const double (&home)[3], const double (&cur)[3], std::uint32_t pid, const double (&phome)[3]) noexcept {
     if (id != pid || !IsCartId(id) || !PosOk(phome)) return MatchHow::none;
@@ -155,6 +170,25 @@ inline OwnStep HostOnClaim(const Own& s, bool known, bool same_world, bool host_
     o.next.owner = kOwnerGuest, o.next.epoch = s.epoch + 1, o.grant = true;
     return o;
 }
+// Carrier ride: the ranked claim. The host denies only when his hold ranks at least hers (he still wins a tie), so her pull beats
+// his ride and his pull beats her ride.
+inline OwnStep HostOnClaimRanked(const Own& s, bool known, bool same_world, int host_rank, int her_rank) noexcept {
+    return HostOnClaim(s, known, same_world, host_rank > 0 && host_rank >= her_rank);
+}
+// Carrier ride: the host takes a carrier she owns back (a new epoch, BACK) when his hold outranks hers: his Sam starts pulling it
+// while she only rides it, or he rides it and she let go of the pull (her newest frame says so, or her frames stopped). The
+// rider then owns it, and the game's own ride moves it (it slides on a slope, as in the base game).
+inline bool HostTakeOver(Own& s, int host_rank, int her_rank) noexcept {
+    if (s.owner != kOwnerGuest || host_rank <= 0 || host_rank <= her_rank) return false;
+    s.owner = kOwnerHost, ++s.epoch;
+    return true;
+}
+// Carrier ride, the guest: she claims a carrier her world holds unless the host's fresh frames carry a hold that ranks at least
+// hers (her ride on his pulled carrier: no claim / deny loop every 3 s).
+inline bool GuestMayClaim(int her_rank, int host_frame_rank, bool host_frame_fresh) noexcept {
+    if (her_rank <= 0) return false;
+    return !host_frame_fresh || host_frame_rank < her_rank;
+}
 // Host: the guest releases it (or her link went away): back to the host at a new epoch. False: it was the host's already.
 inline bool HostOnRelease(Own& s) noexcept {
     if (s.owner != kOwnerGuest) return false;
@@ -178,7 +212,10 @@ inline constexpr std::size_t kHead = 20;
 inline constexpr std::size_t kEntrySize = 100;
 inline constexpr std::size_t kMaxEntries = 8;
 inline constexpr std::size_t kMaxSize = kSvmHeaderSize + kHead + kMaxEntries * kEntrySize;  // 828 (the link's 1024 cap)
-enum class Kind : std::uint8_t { frame = 1, claim = 2, grant = 3, deny = 4, release = 5, back = 6 };
+// Kind 7 SEAT (carrier ride; only to a partner whose CAPS3 say kCap3CarrierRide: an older build's Decode refuses kinds over 6):
+// one entry, the rider's Sam in the carrier's frame (see "the seat" below).
+enum class Kind : std::uint8_t { frame = 1, claim = 2, grant = 3, deny = 4, release = 5, back = 6, seat = 7 };
+inline constexpr std::uint8_t kMaxKind = 7;
 inline const char* KindText(Kind k) noexcept {
     switch (k) {
         case Kind::frame: return "FRAME";
@@ -187,6 +224,7 @@ inline const char* KindText(Kind k) noexcept {
         case Kind::deny: return "DENY";
         case Kind::release: return "RELEASE";
         case Kind::back: return "BACK";
+        case Kind::seat: return "SEAT";
     }
     return "?";
 }
@@ -240,7 +278,8 @@ inline bool GuestReleaseGiveUp(Own& s, int sent) noexcept {
     return true;
 }
 
-inline constexpr std::uint8_t kFlagMoving = 1, kFlagRider = 2;
+// kFlagFresh (carrier ride): the host's carrier is new this session (a deploy): a guest with no copy draws it with a spare.
+inline constexpr std::uint8_t kFlagMoving = 1, kFlagRider = 2, kFlagFresh = 4;
 struct Entry {
     std::uint32_t id = 0;
     Hold hold = Hold::none;
@@ -279,7 +318,7 @@ inline bool Fin(const float* f, int n) noexcept {
 }
 }  // namespace detail
 inline std::size_t Encode(const Msg& m, std::uint8_t* out, std::size_t cap) noexcept {
-    if (!out || m.n > kMaxEntries || m.from > 1 || static_cast<std::uint8_t>(m.kind) < 1 || static_cast<std::uint8_t>(m.kind) > 6) return 0;
+    if (!out || m.n > kMaxEntries || m.from > 1 || static_cast<std::uint8_t>(m.kind) < 1 || static_cast<std::uint8_t>(m.kind) > kMaxKind) return 0;
     if (m.kind != Kind::frame && m.n != 1) return 0;
     const std::size_t size = kSvmHeaderSize + kHead + m.n * kEntrySize;
     if (cap < size) return 0;
@@ -308,7 +347,7 @@ inline std::size_t Encode(const Msg& m, std::uint8_t* out, std::size_t cap) noex
 inline bool Decode(const std::uint8_t* in, std::size_t size, Msg& m) noexcept {
     if (!in || size < kSvmHeaderSize + kHead || in[4] != kSvmType) return false;
     const std::uint8_t* b = in + kSvmHeaderSize;
-    if (std::memcmp(b, kMagic, 4) != 0 || b[4] < 1 || b[4] > 6 || b[5] > 1 || b[6] > kMaxEntries) return false;
+    if (std::memcmp(b, kMagic, 4) != 0 || b[4] < 1 || b[4] > kMaxKind || b[5] > 1 || b[6] > kMaxEntries) return false;
     if (size != kSvmHeaderSize + kHead + b[6] * kEntrySize) return false;
     if (b[4] != static_cast<std::uint8_t>(Kind::frame) && b[6] != 1) return false;
     m = Msg{};
@@ -389,6 +428,101 @@ inline double Percentile(const std::vector<float>& v, double q) {
     std::size_t k = static_cast<std::size_t>(std::ceil(q * static_cast<double>(s.size())));
     if (k < 1) k = 1;
     return s[k - 1];
+}
+
+// ---------------------------------------------------------------- carrier ride: the seat (SEAT, kind 7)
+// The game's own ride (RE'd for this round, docs/coop-session.md "Floating carriers"): the get-on (the ride state 0x1427794D0)
+// sets the cart's rider (+0x770, setter 0x14265A5A0), makes the rider its puller too when Sam drags no cart, and parents Sam to the
+// cart entity (Sam +0x70); the cart's mode +0x698 is then 1 "ridden" (2 pulled, 0 free). "B rides while A pulls" is a mod-made
+// state: A's world runs a normal pull, B's world has a ridden copy moved by A's frames. B's game sends SEAT: her Sam in the
+// carrier's frame (rows convention of vehicle_sync.cpp: world = pos + p * R; the entry's pos = p, rot = the local rotation), so A's
+// game places B's body at A's own carrier times that offset (no round trip behind the carrier). Entry flags bit 0: on (riding);
+// 0 = got off.
+inline constexpr std::uint8_t kSeatOn = 1;
+inline constexpr double kSeatGapMs = 200.0;       // at most 5 a second while the offset changes
+inline constexpr double kSeatKeepMs = 1000.0;     // a keepalive once a second
+inline constexpr double kSeatFreshMs = 2500.0;    // the receiver uses a SEAT this long (2.5 keepalives)
+inline constexpr double kSeatMoveM = 0.03;        // a change: 3 cm ...
+inline constexpr double kSeatTurnCos = 0.99939;   // ... or 2 degrees (the cosine of the smallest axis turn)
+inline constexpr double kSeatSaneM = 4.0;         // an offset farther than this from the carrier is no seat (a stale parent)
+inline constexpr double kRideGapMs = 33.0;        // the owner's CAR1 30 a second while the partner rides one of its carriers
+inline constexpr double kDetachWindowMs = 1500.0;  // after getting off: our Sam still its puller this long -> the game's detach
+// The local transform of `child` in `parent`'s frame. rot: 9 floats, row-major (the game's RotMatrix rows are the axes).
+inline void LocalOf(const double (&ppos)[3], const float (&prot)[9], const double (&cpos)[3], const float (&crot)[9], double (&lpos)[3],
+                    float (&lrot)[9]) noexcept {
+    const double d[3] = {cpos[0] - ppos[0], cpos[1] - ppos[1], cpos[2] - ppos[2]};
+    for (int i = 0; i < 3; ++i) lpos[i] = d[0] * prot[i * 3 + 0] + d[1] * prot[i * 3 + 1] + d[2] * prot[i * 3 + 2];
+    // child * parent^T
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+            lrot[r * 3 + c] = crot[r * 3 + 0] * prot[c * 3 + 0] + crot[r * 3 + 1] * prot[c * 3 + 1] + crot[r * 3 + 2] * prot[c * 3 + 2];
+}
+// The world transform of a local offset in `parent`'s frame (LocalOf's inverse).
+inline void Compose(const double (&ppos)[3], const float (&prot)[9], const double (&lpos)[3], const float (&lrot)[9], double (&wpos)[3],
+                    float (&wrot)[9]) noexcept {
+    for (int a = 0; a < 3; ++a) wpos[a] = ppos[a] + lpos[0] * prot[0 * 3 + a] + lpos[1] * prot[1 * 3 + a] + lpos[2] * prot[2 * 3 + a];
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+            wrot[r * 3 + c] = lrot[r * 3 + 0] * prot[0 * 3 + c] + lrot[r * 3 + 1] * prot[1 * 3 + c] + lrot[r * 3 + 2] * prot[2 * 3 + c];
+}
+inline bool RotOk(const float (&r)[9]) noexcept {
+    for (int i = 0; i < 3; ++i) {
+        const double n = r[i * 3] * r[i * 3] + r[i * 3 + 1] * r[i * 3 + 1] + r[i * 3 + 2] * r[i * 3 + 2];
+        if (!std::isfinite(n) || std::fabs(n - 1.0) > 0.05) return false;
+    }
+    return true;
+}
+// A seat worth using: finite, within kSeatSaneM of the carrier, a rotation.
+inline bool SeatSane(const double (&lpos)[3], const float (&lrot)[9]) noexcept {
+    if (!std::isfinite(lpos[0]) || !std::isfinite(lpos[1]) || !std::isfinite(lpos[2])) return false;
+    return std::sqrt(lpos[0] * lpos[0] + lpos[1] * lpos[1] + lpos[2] * lpos[2]) <= kSeatSaneM && RotOk(lrot);
+}
+// The offset changed enough to send again (kSeatMoveM, or an axis turned kSeatTurnCos).
+inline bool SeatChanged(const double (&a)[3], const float (&ar)[9], const double (&b)[3], const float (&br)[9]) noexcept {
+    if (Dist(a, b) > kSeatMoveM) return true;
+    for (int i = 0; i < 3; ++i) {
+        const double dot = ar[i * 3] * br[i * 3] + ar[i * 3 + 1] * br[i * 3 + 1] + ar[i * 3 + 2] * br[i * 3 + 2];
+        if (dot < kSeatTurnCos) return true;
+    }
+    return false;
+}
+// The rider's SEAT is due: the mount / the get-off at once; then a change at most every kSeatGapMs; else a keepalive.
+inline bool SeatDue(bool state_changed, bool offset_changed, double since_last_ms) noexcept {
+    if (state_changed) return true;
+    if (offset_changed) return since_last_ms >= kSeatGapMs;
+    return since_last_ms >= kSeatKeepMs;
+}
+// After getting off (our Sam no longer rides it): the game's detach, when our Sam is still that copy's puller (the get-on made the
+// rider the puller too) within kDetachWindowMs and the partner owns it with a pull / tow (so the rider never claims it back nor
+// drags it against the partner's frames). If the partner did not pull it (a slope ride she owned), the native state stays.
+inline bool DetachAfterRide(bool still_puller, bool partner_owns, int partner_rank, double since_off_ms) noexcept {
+    return still_puller && partner_owns && partner_rank >= 2 && since_off_ms >= 0 && since_off_ms <= kDetachWindowMs;
+}
+
+// ---------------------------------------------------------------- carrier ride: copies of the host's new carriers (her sandbox)
+// A carrier the host deploys during the session has no copy in her world (no id + home match). Her game then draws it with a spare
+// carrier of her own sandbox world (the guest's world is a throwaway copy; her saves are refused): one nobody holds or mirrors,
+// matched to no partner carrier, not an adopted one; realized ones farther than kSpareAwayM from her Sam first (her world's own
+// carrier vanishes from where nobody looks), then any farther one, then the farthest. The host's world never gets a copy of hers.
+inline constexpr double kSpareAwayM = 60.0;
+inline constexpr double kFreshRestGapMs = 2000.0;  // the host's rest frame of a carrier new this session (a late guest sees it)
+struct Spare {
+    std::uint32_t id = 0;
+    bool usable = false;   // seen, no hold, not mirrored, not adopted, matched to no partner carrier
+    bool realized = false;
+    double dist = 0;       // from her Sam (m; < 0: unknown)
+};
+// The index of the best spare (-1: none). `avoid_id`: a carrier not to use (the hidden runs' forced adoption: not the same id).
+inline int PickSpare(const Spare* s, std::size_t n, std::uint32_t avoid_id = 0) noexcept {
+    int best = -1, best_tier = -1;
+    double best_d = -1;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (!s[i].usable || !IsCartId(s[i].id) || (avoid_id && s[i].id == avoid_id)) continue;
+        const bool away = s[i].dist < 0 || s[i].dist >= kSpareAwayM;
+        const int tier = away ? (s[i].realized ? 2 : 1) : 0;
+        if (tier > best_tier || (tier == best_tier && s[i].dist > best_d)) best = static_cast<int>(i), best_tier = tier, best_d = s[i].dist;
+    }
+    return best;
 }
 
 // ---------------------------------------------------------------- the dev tow (hidden runs; not the game's pull)

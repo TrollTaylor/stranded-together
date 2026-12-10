@@ -184,6 +184,8 @@ if ($Check) {
     if (-not $PSBoundParameters.ContainsKey('CheckFiles')) {
         $files = @(& git -C $repo -c core.quotepath=off ls-files 2>$null)
         if ($LASTEXITCODE) { Write-Warning 'git ls-files failed: tracked files not checked'; $files = @() }
+        # a tracked file deleted in the working tree (a removal not committed yet) needs no area
+        $files = @($files | Where-Object { Test-Path -LiteralPath (Join-Path $repo $_) })
     }
     foreach ($f in $files) {
         $fa = Get-FileAreas $map $f @()

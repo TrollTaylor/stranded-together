@@ -32,6 +32,7 @@
 #include "launcher_ui_logic.hpp"
 #include "zip.hpp"
 #include "mod/sandbox.hpp"   // the mod's side of the coop-guest folder name
+#include "mod/body_table.hpp"   // the character list's source (compiled into the launcher)
 
 using namespace st;
 using namespace st::core;
@@ -343,10 +344,13 @@ void SessionIniText() {
 
 // The character choice (native/mod/body_table.cpp's offered bodies) and the partner body in session.ini.
 void Characters() {
-    // The list is the table's offered bodies, in id order, Sam first (ids 1-16 are proven in game).
+    // The list is the table's offered bodies, in id order, Sam first (ids 1-16 and 64 of ids 17-86 are proven in game:
+    // docs/real-partner-body.md section 48).
     const std::vector<CharacterChoice> list = OfferedCharacters();
-    CHECK(list.size() == 16);
-    if (list.size() == 16) {
+    CHECK(list.size() == 80);
+    CHECK(IsOfferedCharacter("cliff_fbk") && IsOfferedCharacter("soldier_afghan") && !IsOfferedCharacter("amelie_gold") &&
+          !IsOfferedCharacter("security_v02b"));
+    if (list.size() >= 16) {
         CHECK(list[0].key == "sam" && list[1].key == "porter" && list[2].key == "fragile" && list[3].key == "diehardman" &&
               list[4].key == "cliff" && list[6].key == "deadman" && list[15].key == "fragile_suit");
         CHECK(list[0].label == "Sam (porter suit)" && list[2].label == "Fragile" && list[4].label == "Cliff Unger" &&
@@ -358,30 +362,38 @@ void Characters() {
     CHECK(CharacterKeyOrSam("gandalf") == "sam");   // not in the table
     CHECK(CharacterKeyOrSam("nobody") == "sam" && CharacterKeyOrSam("") == "sam");
     CHECK(CharacterLabel("diehardman") == "Die-Hardman" && CharacterLabel("nobody") == "Sam (porter suit)");
-    // Either player (host or guest) plays Sam or Fragile (porter suit); others only with the Debug option "Allow other
-    // characters". The defaults: the host Sam, the guest Fragile (porter suit).
+    // Either player (host or guest) plays any offered character (2026-12-08: no Debug gate). The defaults: the host Sam,
+    // the guest Fragile (porter suit).
     CHECK(std::string(kGuestCharacter) == "fragile_suit" && IsOfferedCharacter(kGuestCharacter) &&
           CharacterLabel(kGuestCharacter) == "Fragile (porter suit)");
     CHECK(std::string(kHostCharacter) == "sam" && IsOfferedCharacter(kHostCharacter) && CharacterLabel(kHostCharacter) == "Sam (porter suit)");
     CHECK(IsBasicCharacter("sam") && IsBasicCharacter("fragile_suit") && !IsBasicCharacter("fragile") && !IsBasicCharacter("Sam") &&
           !IsBasicCharacter("cliff") && !IsBasicCharacter(""));
+    CHECK(IsRecommendedCharacter("sam") && IsRecommendedCharacter("fragile_suit") && IsRecommendedCharacter("porter") &&
+          !IsRecommendedCharacter("fragile") && !IsRecommendedCharacter("cliff") && !IsRecommendedCharacter("Porter") && !IsRecommendedCharacter(""));
+    CHECK(CharacterLabel("porter") == "Porter");
     CHECK(CharacterPickOrDefault("Cliff", kGuestCharacter) == "cliff" && CharacterPickOrDefault("sam", kGuestCharacter) == "sam" &&
           CharacterPickOrDefault("gandalf", kGuestCharacter) == "fragile_suit" && CharacterPickOrDefault("", kGuestCharacter) == "fragile_suit");
     CHECK(CharacterPickOrDefault("Fragile_Suit", kHostCharacter) == "fragile_suit" && CharacterPickOrDefault("", kHostCharacter) == "sam" &&
           CharacterPickOrDefault("gandalf", kHostCharacter) == "sam");
-    // Sam and Fragile (porter suit) without the option, for either default; anything else falls back to the default.
-    CHECK(PickCharacter("sam", false, kGuestCharacter) == "sam" && PickCharacter("fragile_suit", false, kGuestCharacter) == "fragile_suit" &&
-          PickCharacter("cliff", false, kGuestCharacter) == "fragile_suit" && PickCharacter("gandalf", false, kGuestCharacter) == "fragile_suit");
-    CHECK(PickCharacter("fragile_suit", false, kHostCharacter) == "fragile_suit" && PickCharacter("sam", false, kHostCharacter) == "sam" &&
-          PickCharacter("cliff", false, kHostCharacter) == "sam" && PickCharacter("", false, kHostCharacter) == "sam" &&
-          PickCharacter("Fragile_suit", false, kHostCharacter) == "fragile_suit");
-    CHECK(PickCharacter("cliff", true, kGuestCharacter) == "cliff" && PickCharacter("cliff", true, kHostCharacter) == "cliff" &&
-          PickCharacter("sam", true, kGuestCharacter) == "sam" && PickCharacter("gandalf", true, kHostCharacter) == "sam");
+    // any offered body for either default; anything else falls back to the default
+    CHECK(PickCharacter("sam", kGuestCharacter) == "sam" && PickCharacter("fragile_suit", kGuestCharacter) == "fragile_suit" &&
+          PickCharacter("cliff", kGuestCharacter) == "cliff" && PickCharacter("gandalf", kGuestCharacter) == "fragile_suit");
+    CHECK(PickCharacter("fragile_suit", kHostCharacter) == "fragile_suit" && PickCharacter("sam", kHostCharacter) == "sam" &&
+          PickCharacter("cliff", kHostCharacter) == "cliff" && PickCharacter("", kHostCharacter) == "sam" &&
+          PickCharacter("Fragile_suit", kHostCharacter) == "fragile_suit" && PickCharacter("gandalf", kHostCharacter) == "sam");
     {
-        const std::vector<CharacterChoice> basic = CharacterChoices(false), all = CharacterChoices(true);
-        CHECK(basic.size() == 2 && basic[0].key == "sam" && basic[0].label == "Sam (porter suit)" && basic[1].key == "fragile_suit" &&
-              basic[1].label == "Fragile (porter suit)");
-        CHECK(all.size() == 16 && all[0].key == "sam");
+        // the list: Recommended (Sam, Fragile (porter suit), Porter) on top, then every other offered body sorted by label
+        const std::vector<CharacterChoice> all = CharacterChoices();
+        CHECK(all.size() == bodies::OfferedCount());
+        CHECK(all.size() >= 3 && all[0].key == "sam" && all[0].recommended && all[0].label == "Sam (porter suit)" && all[1].key == "fragile_suit" &&
+              all[1].recommended && all[1].label == "Fragile (porter suit)" && all[2].key == "porter" && all[2].recommended && all[2].label == "Porter");
+        for (std::size_t i = 3; i < all.size(); ++i) {
+            CHECK(!all[i].recommended && IsOfferedCharacter(all[i].key));
+            if (i > 3) CHECK(all[i - 1].label <= all[i].label);
+        }
+        for (std::size_t i = 0; i < all.size(); ++i)
+            for (std::size_t j = i + 1; j < all.size(); ++j) CHECK(all[i].key != all[j].key);
     }
     {
         // Saved choices from before (no "character_defaults"): the old default "sam" (or nothing) becomes
@@ -1286,9 +1298,11 @@ void MockFlow() {
     // The defaults: the host Sam, the guest Fragile (porter suit), in both games of the local test too.
     CHECK(m.my_character() == "fragile_suit" && m.local_test().guest_character == "fragile_suit");
     CHECK(m.host_character() == "sam" && m.local_test().host_character == "sam");
-    m.set_my_character("Fragile");   // not taken without "Allow other characters"
+    m.set_my_character("Fragile");   // 2026-12-08: every offered character, no Debug option
     m.set_host_character("cliff");
-    CHECK(m.my_character() == "fragile_suit" && m.host_character() == "sam");
+    CHECK(m.my_character() == "fragile" && m.host_character() == "cliff");
+    m.set_my_character("gandalf");   // not a character: the pick stays
+    CHECK(m.my_character() == "fragile");
     // Sam and Fragile (porter suit) for either player without the option, the same one for both if they like.
     m.set_my_character("sam");
     m.set_host_character("fragile_suit");
@@ -1308,8 +1322,9 @@ void MockFlow() {
     m.set_host_character("cliff");
     m.set_local_test_guest_character("gandalf");   // not a character
     CHECK(m.my_character() == "fragile" && m.host_character() == "cliff" && m.local_test().guest_character == "fragile_suit");
-    m.set_debug_options(DebugOptions{});
-    CHECK(m.my_character() == "fragile_suit" && m.host_character() == "sam");
+    m.set_debug_options(DebugOptions{});   // the retired option changes nothing
+    CHECK(m.my_character() == "fragile" && m.host_character() == "cliff");
+    m.set_my_character(kGuestCharacter);
     m.set_host_character(kHostCharacter);
     std::string code, error;
     CHECK(m.host(code, error));
@@ -1499,8 +1514,8 @@ void RealModelFlow() {
     // Join, cancel; solo test; LAN mode.
     CHECK(!m->join("DST1-nonsense", error));
     const std::string partner = FormatJoinCode("7QK2MX9RT4PB8WZ3HCNA", kSteamIdBase + 7919ull, JoinCodeVersion(m->version()));
-    m->set_my_character("diehardman");   // not taken without "Allow other characters"
-    CHECK(m->my_character() == "fragile_suit");
+    m->set_my_character("diehardman");   // 2026-12-08: taken without any Debug option
+    CHECK(m->my_character() == "diehardman");
     {
         DebugOptions a;
         a.allow_other_characters = true;
@@ -1520,8 +1535,8 @@ void RealModelFlow() {
     CHECK(ini.partner_volume == 100 && text.find("partner_volume") == std::string::npos);  // the default: full volume, no key
 
     CHECK(m->cancel_launch(error) && m->phase() == Phase::ready && !IsFile(paths.session_ini));
-    m->set_my_character("gandalf");   // not in the mod's table: Fragile (porter suit)
-    CHECK(m->my_character() == "fragile_suit");
+    m->set_my_character("gandalf");   // not in the mod's table: not taken (the pick stays)
+    CHECK(m->my_character() == "diehardman");
     m->set_my_character("fragile");
     CHECK(m->solo_test(error) && m->session_role() == Role::echo);
     CHECK(ReadTextShared(paths.session_ini, text) && ParseSessionIniText(text, ini, error) && ini.role == "echo" &&
@@ -1544,10 +1559,10 @@ void RealModelFlow() {
         CHECK(ReadTextShared(paths.settings, settings_text) && json::Parse(settings_text, saved) &&
               saved.Str("host_character") == "fragile_suit");
         auto reopened = MakeRealModelWithEnv(dir, env);
-        CHECK(reopened->host_character() == "fragile_suit" && reopened->my_character() == "fragile_suit");   // the Join pick apart
-        // Another body for the host only with "Allow other characters"; without it the pick reads as Sam.
+        CHECK(reopened->host_character() == "fragile_suit" && reopened->my_character() == "fragile");   // the Join pick apart
+        // Another body for the host: taken without any Debug option (2026-12-08).
         m->set_host_character("cliff");
-        CHECK(m->host_character() == "fragile_suit");
+        CHECK(m->host_character() == "cliff");
         {
             DebugOptions a;
             a.allow_other_characters = true;
@@ -1555,8 +1570,8 @@ void RealModelFlow() {
         }
         m->set_host_character("cliff");
         CHECK(m->host_character() == "cliff");
-        m->set_debug_options(DebugOptions{});
-        CHECK(m->host_character() == "sam");
+        m->set_debug_options(DebugOptions{});   // the retired option changes nothing
+        CHECK(m->host_character() == "cliff");
         m->set_host_character(kHostCharacter);
     }
 
@@ -1640,7 +1655,7 @@ void RealModelFlow() {
         auto again = MakeRealModelWithEnv(dir, env);
         CHECK(again->transport() == Transport::udp && again->lan().peer_ip == "192.168.1.20" && again->player_name() == "Sam");
         CHECK(again->debug_options().debug_menu_key == 9 && again->debug_options().send_hz == 30 && again->debug_options().real_partner_body);
-        CHECK(again->my_character() == "fragile_suit");   // "Allow other characters" is off again
+        CHECK(again->my_character() == "fragile");   // the saved pick (no Debug option needed)
         DebugOptions a;
         a.allow_other_characters = true;
         again->set_debug_options(a);
@@ -1842,12 +1857,14 @@ void TestSaves() {
 
         // The local two-instance test.
         m->set_local_test_host_pad(true);
-        m->set_local_test_guest_character("cliff");   // not taken without "Allow other characters"
+        m->set_local_test_guest_character("cliff");   // 2026-12-08: taken without any Debug option
+        CHECK(m->local_test().guest_character == "cliff");
+        m->set_local_test_guest_character("fragile_suit");
         CHECK(m->local_test().guest_character == "fragile_suit");
-        // The host game's character: Sam by default, Fragile (porter suit) without any Debug option.
+        // The host game's character: Sam by default, any offered body.
         CHECK(m->local_test().host_character == "sam");
-        m->set_local_test_host_character("deadman");   // not taken without "Allow other characters"
-        CHECK(m->local_test().host_character == "sam");
+        m->set_local_test_host_character("deadman");
+        CHECK(m->local_test().host_character == "deadman");
         m->set_local_test_host_character("fragile_suit");
         CHECK(m->local_test().host_character == "fragile_suit");
         {
@@ -2044,6 +2061,66 @@ void LocalTestSettings() {
     c.fps = 0;
     MakeLocalTestInis(DebugOptions{}, c, h, g);
     CHECK(h.frame_cap == 0 && g.frame_cap == 0);
+}
+
+// Friendly fire (docs/coop-session.md "Friendly fire"): the host's session rule, default off. Saved in launcher-settings.json
+// "debug"."friendly_fire"; friendly_fire=1 is written only for a host (Host, --write-session host, the Local test's host) and
+// only when on; a guest (Join, the Local test's guest) never gets the key (her game follows the host's over the link); parsed
+// strictly (0 / 1).
+void FriendlyFireSettings() {
+    CHECK(!DebugOptions{}.friendly_fire && !DebugOptionsFromSettings(json::Value::Object()).friendly_fire && !SessionIni{}.friendly_fire);
+    {
+        DebugOptions on;
+        on.friendly_fire = true;
+        json::Value s = json::Value::Object(), sb;
+        DebugOptionsToSettings(on, s);
+        CHECK(json::Parse(json::Dump(s), sb) && DebugOptionsFromSettings(sb).friendly_fire);
+        DebugOptionsToSettings(DebugOptions{}, s);
+        CHECK(json::Parse(json::Dump(s), sb) && !DebugOptionsFromSettings(sb).friendly_fire);
+    }
+    LocalTestChoices choices;
+    choices.secret = "K7RD3WQ9MP2XVB6TZHN4";
+    SessionIni host, guest, back;
+    std::string text, error;
+    // off (the default): neither Local test file has the key
+    MakeLocalTestInis(DebugOptions{}, choices, host, guest);
+    CHECK(!host.friendly_fire && !guest.friendly_fire);
+    CHECK(MakeSessionIniText(host, text, error) && text.find("friendly_fire") == std::string::npos);
+    CHECK(ParseSessionIniText(text, back, error) && !back.friendly_fire);
+    CHECK(MakeSessionIniText(guest, text, error) && text.find("friendly_fire") == std::string::npos);
+    // on: the host file says friendly_fire=1, the guest file never
+    DebugOptions on;
+    on.friendly_fire = true;
+    MakeLocalTestInis(on, choices, host, guest);
+    CHECK(host.friendly_fire && !guest.friendly_fire);
+    CHECK(MakeSessionIniText(host, text, error) && text.find("friendly_fire=1\n") != std::string::npos);
+    CHECK(ParseSessionIniText(text, back, error) && back.friendly_fire && back.role == "host");
+    CHECK(MakeSessionIniText(guest, text, error) && text.find("friendly_fire") == std::string::npos);
+    // a guest ini with the field set (Join: ApplyDebugOptions copies the option into every role): still not written
+    SessionIni join;
+    join.role = "guest";
+    join.peer_steamid = "76561198000000001";
+    join.secret = choices.secret;
+    ApplyDebugOptions(on, join);
+    CHECK(join.friendly_fire && MakeSessionIniText(join, text, error) && text.find("friendly_fire") == std::string::npos);
+    // an online host (Host): written when on
+    SessionIni online;
+    online.role = "host";
+    online.secret = choices.secret;
+    ApplyDebugOptions(on, online);
+    CHECK(MakeSessionIniText(online, text, error) && text.find("friendly_fire=1\n") != std::string::npos);
+    ApplyDebugOptions(DebugOptions{}, online);
+    CHECK(MakeSessionIniText(online, text, error) && text.find("friendly_fire") == std::string::npos);
+    // echo / solo never
+    SessionIni solo;
+    solo.role = "solo";
+    ApplyDebugOptions(on, solo);
+    CHECK(MakeSessionIniText(solo, text, error) && text.find("friendly_fire") == std::string::npos);
+    // strict parse
+    CHECK(ParseSessionIniText(text + "friendly_fire=0\n", back, error) && !back.friendly_fire);
+    CHECK(ParseSessionIniText(text + "friendly_fire=1\n", back, error) && back.friendly_fire);
+    CHECK(!ParseSessionIniText(text + "friendly_fire=yes\n", back, error));
+    CHECK(!ParseSessionIniText(text + "friendly_fire=2\n", back, error));
 }
 
 // The mouse lock (play test 2: the cursor walked out of the game window into the other one): a Debug option, on by
@@ -2381,7 +2458,7 @@ void HostSaveSession() {
         CHECK(lh.my_character == "fragile_suit" && lgu.my_character == "fragile_suit" && lh.self_character && lgu.self_character);
         ch.host_character = ch.guest_character = "cliff";
         MakeLocalTestInis(DebugOptions{}, ch, lh, lgu);
-        CHECK(lh.my_character == "sam" && lgu.my_character == "fragile_suit");   // no Debug option: the defaults
+        CHECK(lh.my_character == "cliff" && lgu.my_character == "cliff");   // 2026-12-08: no Debug option needed
         DebugOptions others;
         others.allow_other_characters = true;
         MakeLocalTestInis(others, ch, lh, lgu);
@@ -3596,6 +3673,7 @@ int main() {
     HostSaveRestore();
     LocalTestSettings();
     MouseLockSettings();
+    FriendlyFireSettings();
     TexturesSettings();
     AutoExtractRules();
     WithFakeSaveRoot(&AutoExtractModel);

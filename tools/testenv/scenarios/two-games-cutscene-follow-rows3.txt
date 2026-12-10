@@ -18,8 +18,8 @@ waitlog 60 \[coop\] host: the title load returned 1
 @guest waitlog 120 \[coop\] guest: in the world after
 waitlog 60 \[vshare\] host: world ready
 @guest waitlog 60 \[vshare\] guest: world ready
-waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=0 cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15 cut_rows=3 cut_pull_kind1=1 cut_pull_root_ms=3000
-@guest waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=0 cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15 cut_rows=3 cut_pull_kind1=1 cut_pull_root_ms=3000
+waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=[0-9]+ cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15 cut_rows=3 cut_pull_kind1=1 cut_pull_root_ms=3000
+@guest waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=[0-9]+ cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15 cut_rows=3 cut_pull_kind1=1 cut_pull_root_ms=3000
 waitlog 5 \[scene\] cut follow on \(host: the DSNotifyStartSequence / network Start detours in
 @guest waitlog 5 \[scene\] cut follow on \(guest: the host's CUTPLAN starts the same network here\)
 @guest waitlog 5 \[config\] cut_diff=1 cut_diff_lock_s=30

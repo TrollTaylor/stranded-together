@@ -1,0 +1,89 @@
+# GitHub issue #27 ("Teleporting to other player randomly"; docs/coop-session.md "Fewer teleports (issue #27)"), the far pull
+# probe, the DEFAULT keys (cut_pull_max_m 120) but cut_rows=0 (no demo row planned or held: nothing but the pull could move her).
+# The host walks in on cs02_s00850 (row 16, 29.5 s, kind 1 with no lead-in; H1's) with the guest at the spawn 942 m away. Before
+# the issue her pull by its root took her across the map (two-games-cutscene-pull-kind1, the other way round). Must show: her
+# pull refused ('the place is farther than cut_pull_max_m', its distance logged), no teleport of hers at all, the host's own
+# cutscene plays alone; then his skip. Before it, the host's move_fade test cover (the game's own FadeOutScreen / FadeInScreen,
+# the debug action Move fade 1): its states none -> black -> fading in -> none, no fault. Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-pull-far -SeedSaves story-pack -GuestSeed profile-only -Id issue-27-teleport
+# covers: cut-follow cutscene story host-save
+role host
+graphics low
+timeout 420
+launcherini local-test
+ini cut_rows=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=120 cut_pull_fire_s=5 .*cut_rows=0
+@guest waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=120 cut_pull_fire_s=5 .*cut_rows=0
+@guest waitlog 5 \[config\] .*cut_short_s=15 cut_follow_max_m=0 move_room_guard=1 story_follow_near_m=30
+@guest waitlog 5 \[scene\] cut pull on \(guest:
+@guest waitlog 5 \[scene\] cut pull distance limited \(cut_pull_max_m\)
+@guest waitlog 5 \[scene\] cut short gate on \(cut_short_s=15
+@guest waitlog 5 \[scene\] move guard on \(move_room_guard=1
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner caps \(caps2 0x[89A-F][0-9A-F]{7}\)
+waitlog 60 \[scene\] partner caps \(caps2 0x[89A-F][0-9A-F]{7}\)
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+# ---- 0. move_fade (its default): the game's own screen fade, a test cover on the host (the byte checks, black, faded in)
+waitlog 5 \[move\] fade (off \(move_fade=0|on \(move_fade=1)
+action move_fade 0
+waitlog 5 \[move\] move fade: move_fade=[01], byte checks ok, the fade object up, its state 0 none
+action move_fade 1
+waitlog 5 \[move\] fade: cover #1 \(a test\): FadeOutScreen\(Black, Immediately\): the state [12] (fading out|black); faded in
+wait 300
+screenshot 00-host-fade-black
+waitlog 5 \[move\] fade: cover #1 \(a test\): FadeInScreen\(Black, Middle\) 0\.[0-9]+ s after the move
+waitlog 5 \[move\] fade: test cover: the state 3 fading in
+waitlog 10 \[move\] fade: test cover: the state 0 none
+screenshot 00-host-fade-in
+nolog \[move\] fade: .*FAULTED
+# ---- 1. both at the spawn (305.9 1158.1), 942 m from cs02_s00850's walk-in place (-215.7 375.1)
+action log_positions
+@guest action log_positions
+screenshot 01-host-start
+@guest screenshot 01-guest-start
+# ---- 2. the host goes to its walk-in place: his demo begins (kind 1)
+log HOST: TO THE WALK-IN PLACE (THE GUEST STAYS 942 M AWAY)
+action dev_goto -215.7 375.1 0
+waitlog 45 \[scene\] cut begin #[0-9]+ at -?[0-9.]+ -?[0-9.]+ -?[0-9.]+ \(kind 1;
+waitlog 10 \[scene\] cut #[0-9]+ root f10ef6d6-61c3-0d42-927a-aafbf62d68fd: sqCs02S00850 \(story, mission 60, row 16 cs02_s00850\)
+# ---- 3. the guest: his kind 1 by its root; her pull refused for the distance; she stays where she is
+@guest waitlog 10 \[scene\] cut pull: the host's cut #[0-9]+ \(kind 1\) has its root f10ef6d6-61c3-0d42-927a-aafbf62d68fd: sqCs02S00850
+@guest waitlog 10 \[scene\] cut pull: not for the host's cut #[0-9]+: the place is farther than cut_pull_max_m \(the place (9[0-9]{2}|1[0-9]{3}) m from here, the cutscene 30 s\)
+wait 6000
+@guest action log_positions
+screenshot 03-host-playing
+@guest screenshot 03-guest-stays
+# ---- the host skips
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+wait 5000
+screenshot 04-host-after
+@guest screenshot 04-guest-after
+# she is never moved: no pull, no follow teleport, no teleport of any kind
+@guest nolog \[scene\] cut pull: .*teleported to its trigger place
+@guest nolog \[scene\] cut follow: teleported
+@guest nolog \[game\] teleport: placed
+nolog \[scene\] cut follow: host started network
+@both action scene 1 0
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

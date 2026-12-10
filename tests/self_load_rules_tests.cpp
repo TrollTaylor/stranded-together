@@ -92,12 +92,33 @@ void TestNewWorld() {
 }
 }  // namespace
 
+// The refusal bits past 32 ids (2026-12-08: body_table.cpp has ids 17-86 now): BodyBits holds 256.
+void TestBodyBits() {
+    BodyBits b;
+    CHECK(!b.Any() && !b.Has(0) && !b.Has(86) && !b.Has(255));
+    b.Set(3);
+    b.Set(64);
+    b.Set(86);
+    b.Set(255);
+    CHECK(b.Any() && b.Has(3) && b.Has(64) && b.Has(86) && b.Has(255) && !b.Has(63) && !b.Has(65) && !b.Has(87));
+    BodyBits t;
+    t.Set(86);
+    t.Set(255);
+    const BodyBits r = RefusedAfterNewWorld(b, t);
+    CHECK(r.Has(3) && r.Has(64) && !r.Has(86) && !r.Has(255));
+    b.Clear(3);
+    b.Clear(64);
+    CHECK(!b.Has(3) && !b.Has(64) && b.Has(86));
+    CHECK(!RefusedAfterNewWorld(t, t).Any());
+}
+
 int main() {
     TestKeys();
     TestPlayerChanged();
     TestStall();
     TestFailures();
     TestNewWorld();
+    TestBodyBits();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

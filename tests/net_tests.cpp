@@ -1333,12 +1333,19 @@ void TestBodyTable() {
     CHECK(bodies::FindByKey("FRAGILE") && bodies::FindByKey("FRAGILE")->id == 3);
     CHECK(!bodies::FindByKey("frag") && !bodies::FindByKey("") && !bodies::FindById(0));
     CHECK(bodies::Default().id == 1);
-    // offered: exactly the bodies proven in game (ids 1-16, real-body-tour-all), in id order; nothing else
-    CHECK(bodies::OfferedCount() == 16);
-    for (std::size_t i = 0; i < bodies::OfferedCount(); ++i) CHECK(bodies::OfferedAt(i).id == i + 1 && bodies::OfferedAt(i).offered);
+    // offered: exactly the bodies proven in game (ids 1-16, real-body-tour-all; 17-86 less the six below,
+    // real-body-tour-new run 20261209-092405), in id order; nothing else
+    CHECK(bodies::OfferedCount() == 80);
+    for (std::size_t i = 0; i < bodies::OfferedCount(); ++i) {
+        CHECK(bodies::OfferedAt(i).offered);
+        if (i) CHECK(bodies::OfferedAt(i).id > bodies::OfferedAt(i - 1).id);
+    }
     CHECK(&bodies::OfferedAt(99) == &bodies::Default());
-    for (std::uint8_t id = 1; id <= 16; ++id) CHECK(bodies::IsOffered(id));
-    CHECK(!bodies::IsOffered(0) && !bodies::IsOffered(17) && !bodies::IsOffered(200));
+    for (std::uint8_t id = 1; id <= 86; ++id) {
+        const bool dropped = id == 20 || id == 21 || id == 38 || id == 43 || id == 45 || id == 68;
+        CHECK(bodies::IsOffered(id) == !dropped);
+    }
+    CHECK(!bodies::IsOffered(0) && !bodies::IsOffered(87) && !bodies::IsOffered(200));
     std::size_t offered = 0;
     for (std::size_t i = 0; i < bodies::Count(); ++i) offered += bodies::At(i).offered ? 1 : 0;
     CHECK(offered == bodies::OfferedCount());

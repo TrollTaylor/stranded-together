@@ -176,6 +176,66 @@ requests n (write n)` (action `world_sync 3`).
   `guest_stats=1` (default) passes them to her account, `0` blocks them. Hidden runs always block; the supervisor's
   `game_steam_stat_writes` lists the SetAchievement calls and fails a run where one passed.
 
+### The connecting icon (#32)
+
+GitHub issue #32: the host's game kept its own "connecting" message at the bottom of the screen (usually after leaving a
+safe house, later also while walking or driving) while the chiral network items still worked.
+
+**What drives the icon (Ghidra, ds.exe).** It is the HUD's save / load icon, type `NETWORK_CONNECTING`
+(`EDSUISaveLoadIconType`: LOADING 0, SAVING 1, NETWORK_CONNECTING 2). The HUD manager `[0x147C00128]` (getter 0x1430125A0)
+holds the `SaveLoadIconHUD` state at +0xC8 (vtable 0x143E573E0); its mask +0x20 has one bit per type and
+`DSUISaveLoadIconHUDLogic` (vtable 0x143E57490, update 0x1430AC4D0) shows the icon whose bit is set. The only writer of bit 2
+is 0x1430AC3E0, called every frame by the HUD manager's update 0x14300F640:
+
+    on = (DSNetLoginManager [0x147C16740] +0x309 && not on the HUD page 0x15)       a login attempt is running
+         || (**([0x147C0AFF8] +0x58) > 0 && construction manager +0x56A6A0 slot set)  online-inventory operations pending
+                                                                                      while Sam uses a facility
+* `+0x309` is set by the login starts 0x14346F380 / 0x14346F690 when the login state (+0x38, 7 = logged in) is not 7, and
+  back to 0 when the attempt ends (the runs: 1 from login state 0 / 1 / 2 / 5, 0 at 7). It is the game's own login: the mod
+  has no hook on it.
+* The counter is the online inventory's (0x14347BFD0; the terminal's state 0x1B waits on it, error 0xC739 on failure). The
+  facility slots are 11 weak references to construction points (0x142CADD20 / 0x142CADDE0 set one, e.g. slot 2 from the
+  terminal state machine 0x14289C9D0; 0x1428BA490 clears one).
+* None of the gate's structure drops can hold the icon on: `RegisterNew` 0x143485040 and the removal drain 0x143482F30 only
+  queue the structure for a later `createObject` / `deleteObject` (a dropped call queues nothing), telemetry is dropped by the
+  original's own no-object early-out, the materials upload is fire-and-forget. OTGC writes on the host are never dropped in
+  real use (`OtgcWriteDropsRealUse`: a host_save guest only); a dropped write elsewhere is failed by the game's own local
+  failure path (FakeRespond). The generic-send backstop ("other send path: its task never completes") is a guest / hidden-run
+  path only and was never seen in a run.
+
+**What this round did: diagnosis, not a fix.** Not reproduced: a hidden run cannot leave a real safe house, and both test
+games share one account (the guest's login ends the host's session: his login state 7 -> 3 when she joins, with no new
+attempt). By the analysis above, no change to the gate's structure drops can clear a stuck icon: the icon follows the game's
+own login attempt and its pending online-inventory operations at a facility. So #32 is instrumented, not fixed: the net probe
+below names the input that holds the icon in a user's log, and the cause is fixed once a log names it. The two gate changes
+are robustness work that cannot cause the icon:
+1. **The mirroring flag leak (made leak-proof).** `ScopeMirroring` is a thread-local counter around the mod's own game calls; a
+   structured exception caught by an `__except` up the stack may skip its destructor (`/EHsc`). The host's road-contribution
+   path (`HostRoadDevote`: AddOthers inside a scope) keeps world sync ON after such a fault, so a leaked flag on the host's game
+   thread would have dropped every later RegisterNew / drain / telemetry / upload of his own structures and made the world-sync
+   detours treat his builds as the mod's (not shared). Now: the destructor never goes below 0, `gate::ResetMirroring` runs at
+   every world tick (`gate::Tick`, the game thread) and in the `__except` of the world tick, the world tools and the road
+   contribution, and logs `[gate] mirroring flag leaked: found at <n> ... reset (leak #<k> ...)`; `mirroring leaks <k>` is in
+   the counts line (`world_sync 13`).
+2. **The host's vanilla structures (`gate_host_vanilla=1`, opt-in, default 0).** On the host, `RegisterNew` and the removal drain of a
+   known structure of his own world that is neither the mod's (`NoteModCp`) nor offline always pass, even inside the mod's
+   own call (`wrules::HostVanillaPasses`). The mod's creations all carry the offline bit, which both `createObject` builders
+   refuse anyway. Telemetry and the materials upload inside the mod's call stay dropped (the guest's materials never reach the
+   server under the host's account). Default 0 (review fix): the net-probe run had the key on but made no structure call
+   inside a mod scope, so it never exercised the rule (ctest only), and the key lets more of the host's calls reach the
+   server; it stays off until a run drives such a call.
+3. **The net probe (`net_probe=1`, default).** Reads (mem::Rd only) the icon bit and its inputs every 200 ms on both games,
+   world sync on or off: `[gate] net: login state a -> b (...; a login attempt running: n)`, `[gate] net: the game's
+   'connecting' icon ON (<role>): <cause>; login state, attempt, pending, facility slot; mirroring leaks`, `... OFF after
+   <s> s`, and `... still ON after <s> s` every 60 s while it stays on. `world_sync 13` adds `[gate] net probe gate (<role>):
+   icon on|off (...); ON n time(s), total, longest, still-on warnings ...`. A user log with the icon stuck now says which
+   input holds it: a login attempt that never ends (the game's login, not the mod) or online-inventory operations pending at a
+   facility slot that was never cleared. Byte-checked at install (the writer's three conditions and their call / global
+   targets, the state accessor, the state's vtable, the logic's bit test); a miss turns only the probe off
+   (`[gate] net probe OFF: ...`).
+
+Run: `20261209-182507-two-games-net-probe` (PASS; docs/hidden-testing.md "GitHub issue #32").
+
 ### Round 5: robustness of the session
 
 * **Restarted partner.** Every game numbers its SWS1 messages from 1; the duplicate window is now per sender process: the

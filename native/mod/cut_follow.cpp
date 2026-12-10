@@ -18,6 +18,7 @@
 #include "game_api.hpp"
 #include "link.hpp"
 #include "log.hpp"
+#include "move_fade.hpp"
 #include "native_ui.hpp"
 #include "online_gate.hpp"
 #include "partner_source.hpp"
@@ -83,6 +84,8 @@ struct Cfg {
     int relay_script_s = R::kRelayScriptDefaultS;  // ... cut_relay_script_s (their short hold; the host: his pull's wait for one)
     bool pull_beats = false;   // issue #2 extra D4: cut_pull_beats (the cs5x-cs7x beats pulled both ways)
     bool arm_beats = false;    // issue #2 extra D4 review fix: cut_arm_beats (with arm_script and pull_beats: rows 189-194 held)
+    int short_s = 0;           // GitHub issue #27: cut_short_s (a shorter cutscene moves nobody; 0 off)
+    double follow_max_m = 0;   // review fix (#27): cut_follow_max_m (the plan's teleport from at most this far; 0 no limit)
 } g_cfg;
 bool g_installed = false;
 
@@ -1207,6 +1210,11 @@ void GuestStartTick(double now) noexcept {
         double p[3] = {};
         if (gi.scene_known && LocalPos(p)) gi.dist_m = std::hypot(p[0] - org[0], p[1] - org[1]);
     }
+    // GitHub issue #27: a short row's or a guarded teleport is never made (CutFollowNext holds it)
+    const double plan_len_s = storycat::DemoRowSeconds(plan_row);
+    gi.short_cut = R::CutShort(plan_len_s, g_cfg.short_s);
+    gi.guard = scene::MoveGuard();
+    gi.max_m = g_cfg.follow_max_m;
     const char* force_not = nullptr;  // issue #2 r5 stage 5: why the override does not apply (the inactive hold's line names it)
     if (g_cfg.active_gate) {
         gi.active_gate = true;
@@ -1252,6 +1260,11 @@ void GuestStartTick(double now) noexcept {
                               g_cfg.force && force_not ? force_not : "");
                 return Hold(b);
             }
+            if (go.why == R::kWhyShortNoTeleport || go.why == R::kWhyFarNoTeleport || go.why == gi.guard) {  // GitHub issue #27: the teleport vetoed (its length, the distance)
+                std::snprintf(b, sizeof(b), "%s (%s, %.0f s; %.0f m away): %s%s%s", go.why, RowName(plan_row), plan_len_s, gi.dist_m, hmsg,
+                              smsg[0] ? "; " : "", smsg);
+                return Hold(b);
+            }
             std::snprintf(b, sizeof(b), "%s: %s%s%s", go.why, hmsg, smsg[0] ? "; " : "", smsg);
             return Hold(b);
         case R::CutGo::wait:
@@ -1281,6 +1294,7 @@ void GuestStartTick(double now) noexcept {
                 src = "4 m behind the host's trigger place";
             }
             char m[200] = {};
+            movefade::Cover("the cut follow");  // GitHub issue #27 (move_fade=1)
             const bool ok = game::TeleportLocalPlayer(g_guest.tp_target[0], g_guest.tp_target[1], g_guest.tp_target[2], game::TeleportMode::place, m, sizeof(m));
             g_guest.tp_ms = now;
             g_guest.next_try = now + 500;
@@ -1631,6 +1645,11 @@ void PullGateTick(const scene::CutSync& cs, double now) noexcept {
         in.dist_m = std::sqrt((p[0] - t.pos[0]) * (p[0] - t.pos[0]) + (p[1] - t.pos[1]) * (p[1] - t.pos[1]) + (p[2] - t.pos[2]) * (p[2] - t.pos[2]));
     }
     in.max_m = g_cfg.pull_max_m;
+    in.guard = scene::MoveGuard();  // GitHub issue #27: a private room on either side, or one left under 10 s ago
+    double len_s = -1;              // GitHub issue #27: the cutscene's length (-1 not known: a lead-in, kind 2, or no root yet)
+    if (g_pull.from_ask) len_s = storycat::DemoRowSeconds(g_pull.ask_row);
+    else if (g_pull.partner_kind == 1 && !R::GuidZero(g_pull.root)) len_s = storycat::RootSeconds(g_pull.root);
+    in.short_cut = R::CutShort(len_s, g_cfg.short_s);
     if (g_pull.from_ask) {
         const storycat::DemoRow* dr = storycat::Demo(g_pull.ask_row);
         const storyrules::Summary s = story::GetSummary();
@@ -1719,7 +1738,11 @@ void PullGateTick(const scene::CutSync& cs, double now) noexcept {
         return;
     }
     if (v.step == R::PullStep::no) {
-        Log("[scene] cut pull: not for %s: %s%s%s", PullWhat(), v.why,
+        char at[96] = {};  // GitHub issue #27: the place's distance and the cutscene's length on every refusal
+        if (in.dist_m >= 0 && len_s >= 0) std::snprintf(at, sizeof(at), " (the place %.0f m from here, the cutscene %.0f s)", in.dist_m, len_s);
+        else if (in.dist_m >= 0) std::snprintf(at, sizeof(at), " (the place %.0f m from here)", in.dist_m);
+        else if (len_s >= 0) std::snprintf(at, sizeof(at), " (the cutscene %.0f s)", len_s);
+        Log("[scene] cut pull: not for %s: %s%s%s%s", PullWhat(), v.why, at,
             g_pull.from_ask ? "; she waits as before" : in.age_ms > in.give_up_ms ? " (given up)" : "", rt);
         g_pull.st = PullSt::idle;
         return;
@@ -1728,6 +1751,7 @@ void PullGateTick(const scene::CutSync& cs, double now) noexcept {
     g_pull.saved_ok = LocalPose(g_pull.saved, g_pull.saved_face);
     const R::CutPullPlaceOut& t = g_pull.target;
     char m[200] = {};
+    // (GitHub issue #27: no move_fade cover here: this game's own trigger begins its cutscene ~0.1 s after the move)
     const bool ok = game::TeleportLocalPlayerFacing(t.pos[0], t.pos[1], t.pos[2], t.face[0], t.face[1], game::TeleportMode::place, m, sizeof(m));
     if (!ok) {  // a refusal (the rate limit, a state the gate did not see) is transient: tried again at 1 Hz until given up
         static const char* const kRefused = "the teleport was refused";
@@ -2047,6 +2071,8 @@ void Install(const Config& cfg) noexcept {
     g_cfg.relay_script_s = R::ClampRelayScriptS(cfg.cut_relay_script_s);
     g_cfg.pull_beats = cfg.cut_pull_beats;
     g_cfg.arm_beats = cfg.cut_arm_beats;
+    g_cfg.short_s = cfg.cut_short_s < 0 ? 0 : cfg.cut_short_s > R::kCutShortMaxS ? R::kCutShortMaxS : cfg.cut_short_s;
+    g_cfg.follow_max_m = cfg.cut_follow_max_m > 0 ? cfg.cut_follow_max_m : 0;
     if (!g_cfg.on) {
         if (g_cfg.role == 1 || g_cfg.role == 2)
             Log("[scene] cut follow off (%s)", !cfg.host_save ? "host_save=0" : !cfg.cutscene_sync ? "cutscene_sync=0" : "cut_follow=0");
@@ -2068,6 +2094,13 @@ void Install(const Config& cfg) noexcept {
     } else {
         Log("[scene] cut pull off (cut_pull=0): nobody is moved for a cutscene");
     }
+    // GitHub issue #27: the short-cutscene gate and the move guard (scene_sync.cpp), both roles
+    if (g_cfg.short_s > 0)
+        Log("[scene] cut short gate on (cut_short_s=%d: a cutscene shorter than %d s by the root table moves nobody: no pull, and the host's plan for it "
+            "is followed only without a teleport)", g_cfg.short_s, g_cfg.short_s);
+    else
+        Log("[scene] cut short gate off (cut_short_s=0)");
+    Log("[scene] cut pull distance %s", g_cfg.pull_max_m > 0 ? "limited (cut_pull_max_m)" : "NOT limited (cut_pull_max_m=0)");
     // issue #2 r5 stage 2: the Scene activation predicate (read only), both roles (the pull); the put-back, the guest
     Log("[scene] cut activation gate %s", g_cfg.active_gate
         ? "on (cut_active_gate=1: a row whose Scene is not activated here is held or not pulled, with no teleport; an activated one is followed whatever "

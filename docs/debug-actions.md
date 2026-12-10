@@ -1085,6 +1085,25 @@ SEP1 frames, and replays the host MULEs' rounds from them.
   camp whose members are all frozen mirrors of the host's (its phase, the 10 s gap and her distance not checked; the host must
   take camp alerts: `kCap2EnemyAlert`). `[enemy] camp alert cp X -> host (a TEST: enemy_sync 13 1): ...`; the host's `[enemy]
   camp alert from the guest (a TEST) (cp X, her camp's phase P): n=N members, raised R to caution, skipped S`.
+* `enemy_sync 14 <s> | 0 | -1` (issue #30, [enemy-sync.md](enemy-sync.md) "Issue #30: her punches on a mirror"; hidden runs,
+  either game): the melee diagnostic on for s seconds (at most 300), off with its summary (0), or the summary now (-1). While
+  on, the enemies within 30 m of our Sam (the guest: her frozen mirrors; the host: his own realized ones, the vanilla
+  reference) are read every tick (the actor's place, any physics character mover the physics world has for it, the drawn
+  pelvis, joint 1) and our own Sam's attack queries (a lane on ephit's sphere / capsule detours, never changing a query) are
+  measured against the nearest within 5 m. Lines: `[enemy] melee diag on for N s (separation off|ON|not on the host; our attack
+  queries watched)`; every 500 ms for the nearest within 4 m `[enemy] melee diag near id=XXXXX: ...` (the actor's and our Sam's
+  places, the capsule and pelvis offsets, speed, drive error, pose slot); once per enemy `[enemy] melee diag capsule id=XXXXX:
+  ...` (why no capsule: the +0x5A0 reference, the CapsuleComponent by name, the entity's mover and its RTTI, every
+  PhysicsCharacterMover found in the entity or its components, the component count); the first 48 queries `[enemy] melee diag
+  query #n: ...`; and `[enemy] melee diag summary (<why>; separation off|ON|not on the host): n samples (...); capsule vs actor
+  ...; drawn pelvis vs actor ...; her queries n (...): centre to pelvis p50 .. p95 .., to capsule ..., to actor ...; her Sam to
+  the pelvis p05 .. p50 .. p95 .. m (inside 0.5 m: n), to the capsule ...; separation pushes n (largest .. m); the host's own
+  enemies (the vanilla reference)|her frozen mirrors`.
+* `enemy_sync 15 <0|1|-1>` (issue #30; hidden runs): the separation (a mirror's driven place kept 0.6 m out of her Sam's body)
+  off / on for this run, -1 back to the key (`enemy_mirror_separate`, default 1): `[enemy] separation off|ON for this run
+  (enemy_sync 15; key n; pushes so far n, largest .. m)`. The start-up lines: `[enemy] mirror capsule checks (issue #30): 9/9
+  ok` (the diagnostic's physics mover reads) and `[enemy] mirror separation (issue #30): ON (...)|off
+  (enemy_mirror_separate=0)`.
 * session.ini (round 45 G94 / G95 / G98): `enemy_pause_keep_s=<s>` (default 120, 0..600, 0 the old rules: her camps stay hers
   while her game is stopped), `enemy_camp_alert=0|1` (default 1: her world's alert of a host-owned camp relayed),
   `shots_replay_noise=0|1` (default 0: a partner's replayed rounds make no AI noise here). Logged as `[config]
@@ -1800,6 +1819,12 @@ Scenarios: `collision`, `collision-off`, `two-games-collision`, `two-games-all`.
   FK check, and the counts since the last `gear 40 5`: `received arm +n (moving +m), body +n (moving +m), applied arm +n body
   +n`; the reply is a short line); `gear 40 6 0|1` odradek_pose off / on at run time; `gear 40 7 0|1` whether the partner's
   body prop may follow its arm prop's tip. Every 30 s `[odrapose] summary: ...`. Scenario `two-games-odradek-pose`.
+* `action gear 41 <0|1|2>` (2026-12-08; docs/real-partner-body.md section 48; `session.ini head_cover`, default 1): the head
+  cover. 0 / 1 off / on at run time (Sam's hidden cap and glasses are shown again at once when it goes off), 2 the status
+  line: `[cover] head cover on|off: our character covers hats+glasses|hats|glasses|nothing, the self body ...; n hidden now,
+  n hides, n shown again, n faults`. A character covers when its fit row (native/mod/body_fit.hpp) says so: the sender
+  never sends a covered head item, and the self view hides Sam's own cap and glasses entities (`[cover] Sam's <item> <p>
+  hidden: '<key>' covers its own head`). Scenario `real-body-tour-new` (C1-C3).
 * `action gear 37 <0|1>` (round 20 cap probe, hidden runs; docs/textures.md "For developers"): does the per-drawable texture
   override reach a worn cap's entity? 0 our head accessories (Sam's own entities on her head under the self view), 1 the
   partner's head props (joints 31..34). Per entity: `[tex] cap probe <who> <p> <class>: +0xB8 <p> <class>, drawable <p>, n
@@ -2221,7 +2246,12 @@ hook, which is installed at start-up only with `session.ini partner_body=real` o
   bit 1 the self view's props (the BB pod) also placed in the self body's own update, bit 2 the tick's placement
   extrapolated one frame in the body's frame; 3 the default, 0 v0.20's (for before / after runs). Hidden test runs
   only: `self_view 15 <0/1>`, the drawn-vs-anchor meter (`[gear] drawn vs anchor <partner|self>` lines; off with a
-  one-line reason when Entity::Update's stamp sites do not match).
+  one-line reason when Entity::Update's stamp sites do not match), with the exo carrier measured too (`[exo-meter]`
+  lines, docs/real-partner-body.md section 49).
+  `self_view 25 <mask>`: how her skeleton and accessories track her body (`session.ini exo_track`, default 15; section
+  49): bit 1 the placement history kept over a republish of the same props, 2 the carrier's root in its own pose, 4 its
+  last pose written again by an update without a fresh one, 8 the self carrier placed in its own update on the self
+  body's world for the frame; 0 v1.0.5's (for before / after runs).
   `self_view 16 <0/1>`: Sam's head items onto her drawn head every frame (docs/real-partner-body.md section 26.8): 1
   (the default) v0.22, 0 the plain offset of v0.21 (for before / after runs).
   `self_view 17 <mask>`: the self view over loads (docs/real-partner-body.md sections 33 and 34): bit 1 the load rule
@@ -2507,6 +2537,22 @@ menu's Load of the run's newest save (host, or a hidden solo run; coop_session 5
 now (its query `0x1433FEA20`, the autosave cooldown, the save queue), `6 [s] [1|2]` the next forced save stays pending until
 our Sam boards (1: and sleeps in a menu; 2: and the vehicle drives at 8 m/s or more), `7 [s]` the same without letting anyone board.
 
+### Friendly fire (`friendly_fire`; the host's `session.ini friendly_fire=1`, docs/coop-session.md "Friendly fire")
+
+Tools tab. `0` the status line (any session). Hidden runs or dev_tools=1 only: `1 <attack> [owner 1 body | 2 none | 3 sam]`
+an apply test on our own Sam (`[ff] FHIT struck` / `[ff] FHIT applied #n attack 0x.. (kind) (test): health a -> b, stamina c ->
+d (hurt: ...|no drop)`), `2 <0|1>` the 60 s probe (`[ff] probe (query): our Sam's attack ... gap g m: a hit (FHIT)|a miss|not a
+relayed attack`, `[ff] probe: a hit on the partner body ...` at OnHit), `3 <attack> [dx m]` a test FHIT to the partner. Proven:
+`20261208-201606-two-games-ff-melee`, `20261208-203228-two-games-ff-shots` (docs/dev-tools.md "Friendly fire").
+
+### Move fade (`move_fade`; GitHub issue #27, docs/coop-session.md "Fewer teleports (issue #27)")
+
+Tools tab. `0` the status line (any session): `move fade: move_fade=N, byte checks ok|FAILED, the fade object up|not up, its state
+N none|fading out|black|fading in, covers N`. Hidden runs or dev_tools=1 only: `1` a test cover now, as before an automatic move:
+the game's own FadeOutScreen (Black, Immediately), then FadeInScreen (Black, Middle) 0.7 s later; the states are logged for 4 s
+(`[move] fade: test cover: the state ...`). Refused while the game's own fade runs or its UI layer is not up. Proven:
+`20261209-115622-two-games-cutscene-pull-far` (the test cover), `20261209-120532-two-games-move-fade` (a real move).
+
 ### Vehicle hits (`vehicle_hit`; `session.ini partner_vehicle_damage=1` with `vehicle_sync=5`)
 
 The partner's vehicle hitting our Sam (docs/real-partner-body.md section 25). `action vehicle_hit 0` logs the state
@@ -2575,7 +2621,7 @@ on a co-op guest they ask the host).
 | `world_sync 10 <type or -1> <m>` | | Count check near our Sam: `[world] check: type T within r m: n (ids ...) offline n level L` (-1 = every shared type). |
 | `world_sync 11 <id or 0>` | | Record round trip: the game's ExportInfo twice, the Record back into a record, the live fields: `EQUAL` / `DIFFERS`. |
 | `world_sync 12 <id or 0> [m]` | | W3, hidden runs: Sam to a structure (0 = the nearest shared one, ladders / ropes too), `m` (default 1) short of it on the line from where he stands, through `dev_goto` (then `waitworld 45 goto`): a ladder's / rope's prompts ("Hold START: Collapse Ladder / Recover Rope") show only within reach. Log `[world] to structure id N (type) at (...): Sam to (...)`. |
-| `world_sync 13` | | The online gate: on / off, its vtable slots, its counts. |
+| `world_sync 13` | | The online gate: on / off, its vtable slots, its counts (with `mirroring leaks n`), and the net probe's line (GitHub #32: `[gate] net probe gate (<role>): icon on/off`, its ON count, total and longest time, still-on warnings, login state, attempt, pending, facility slot). |
 | `world_sync 14 <id, 0 or -1>` | | W3 probe: watch a structure (0 = the nearest ladder / rope): every census logs a change of its state or flag bytes cp+0xA8..+0xB1, or `GONE from the live list` (how a pick-up looks: run `20261121-174141`). -1 stops. |
 | `world_sync 15 <id or 0> [deg]` | | W3, hidden runs: from now on every tick checks whether the game camera looks at a structure (0 = the nearest ladder / rope of any owner; a rope: 6 m down its direction, the edge it hangs over) within `deg` (default 15) and logs `[world] camera aimed #n` once (a scenario turns the camera with `until 45 300 \[world\] camera aimed #1 => pad none 120 rx=32767`, as `vehicle_sync 18`). |
 | `world_sync 16 <id or 0> [m]` | | W4: a zipline's links, one line each (0 = every zipline within `m`, default 300, of our Sam): `[world] zipline id N (hid H, zipline, net n, level L, state S) at (...): k link(s): <ids>`. The links are the game's own (the zipline's activation links it to every zipline of its area within the config's range, cp+0x528); the same ziplines link the same in both worlds. |
@@ -2635,7 +2681,7 @@ refused: refused by the host: its game plays on its real save` (or `... its dev 
 | `dev_items` | `1` / `2 n` | 1: `RecoverOrSupplyShoes` body `0x142744B40(status, 0, 1)` (new or repaired boots). 2: `AddChiralCrystalCount(n)` (`0x1426E6530`, default 100; 18753 -> 19253 in `035314`). |
 | `dev_goto` | `x y [z]` | Sam anywhere in this area (sandboxed saves only: world class), then the ground (docs/dev-tools.md "Go anywhere"). z 0 / left out: the topmost ground (PlaceOn mode 2 at the ray centre 500); else PlaceOn mode 1 at z + 0.5. Refused while the placement gate is shut (on a vehicle, a load, a menu). Every tick `devrules::GotoAdvance`: within 25 m of x, y (a place's point inside a terminal: the game pushes Sam out, 3.5-8.3 m seen) and 5 m of z, playable and still for 1.5 s: `[dev] goto #n: settled at (...) after N s (k placement(s))`; more than 5 m below z: placed again (at most 4, 1 s apart); 25 s: `NOT settled`. The scenario's `goto` and `waitworld <s> goto` wait for it. 7 places up to 4 km apart in `20261121-084610-goto-places`. |
 | `dev_give` | `g` / `0 code [count]` | Round 22 (world class: sandboxed saves only; `session.ini dev_give=1` default, `dev_give_max_kg` 30 (1..200), `dev_give_per_frame` 4 (1..16), `dev_give_slot` 1 (0..31)). Gives Sam gear through the game's own `CreateAndAddBaggageToPlayer(code, 1)` ("Dev give" below): `1` weapons, `2` throwables, `3` tools, `4` equipment, `5` supplies, `6` late (hematic grenade handgun, sticky gun, maser gun, gravity gloves, quadruple rocket launcher), `7` custom (the hematic long guns); `0 <code> [count]` one listed code 1..5 times. The page's **Give ...** buttons (Items section). Logs `[dev] give <g>: n requests (... kg, budget 30 kg, 4 a tick), n skipped`, then `[dev] give <g>: n added, n skipped (why)` and 3 s later `[dev] give <g>: k/n arrived` (new baggages of those list items in the baggage manager). Proven in `20261125-130606-dev-give-solo`: weapons 8/8, supplies 6/6, Blood Bag 2/2 on Sam, his carried slots 9 -> 17 -> 25. |
-| `dev_cargo` | `op [n] [count]` | Round 37 (G27; world class: sandboxed saves only; dev_give's switch `dev_give` and budget `dev_give_max_kg`). Delivery cargo on Sam and back ("Dev cargo" below): `1 <n> [count]` list entry n (1..7) 1..4 times, `6 <code> [count]` a listed NameCode, `2` drops the newest given piece Sam carries, `3` picks the nearest given piece within 10 m up, `4` status, `5` the game's cargo catalogue (read only), `7 <percent>` (round 40 G55) wears the newest given piece on Sam to percent of its contents life and coating, `8 <1 body bag | 2 bomb | 3 living cargo> [n]` (round 40 G51-G53) gives the n-th story cargo list item of that kind, `9` (round 40 G52) deletes the newest given piece on Sam with the game's DeleteBaggage (a stand-in disposal), `10 <code>` (round 43 G69) remembers the highest piece Sam holds with that NameCode (a seed's order cargo) so `2` can drop it, `3 1` picks up at any distance, `11 <material 1 resins \| 2 metals \| 3 ceramics \| 4 chemicals \| 5 special alloys> [n]` (round 45 G80 phase B) gives the n-th raw material list item of that kind (ascending NameCode: its list item's +0x40 material descriptor is a DSGameRawMaterialtListItem with that +0x48 index) through dev_give's CreateAndAddBaggageToPlayer (`[dev] cargo material: metals 1 of 22 (code 28921446, 20.0 kg) picked from the game's list ...`; in story-pack the piece holds 200 metals). Logs `[dev] cargo <name>: k/n arrived`, `[dev] cargo drop: piece #i: ... : on the ground | NOT dropped`, `[dev] cargo pick-up: piece #i: ... : on Sam | NOT picked up`. Proven in `20261203-225142-dev-cargo-solo`: one Normal M case (15 kg) on Sam, on the ground (entity index 123, the game's own "Carry on Back" prompt), on Sam again. Delivery at a terminal is not proven (below). |
+| `dev_cargo` | `op [n] [count]` | Round 37 (G27; world class: sandboxed saves only; dev_give's switch `dev_give` and budget `dev_give_max_kg`). Delivery cargo on Sam and back ("Dev cargo" below): `1 <n> [count]` list entry n (1..7) 1..4 times, `6 <code> [count]` a listed NameCode, `2` drops the newest given piece Sam carries, `3` picks the nearest given piece within 10 m up, `4` status, `5` the game's cargo catalogue (read only), `7 <percent>` (round 40 G55) wears the newest given piece on Sam to percent of its contents life and coating, `8 <1 body bag | 2 bomb | 3 living cargo> [n]` (round 40 G51-G53) gives the n-th story cargo list item of that kind, `9` (round 40 G52) deletes the newest given piece on Sam with the game's DeleteBaggage (a stand-in disposal), `10 <code> [1]` (round 43 G69) remembers the highest piece Sam holds with that NameCode (a seed's order cargo) so `2` can drop it (GitHub issue #31: with `1`, the nearest piece of that NameCode lying on the ground, no holder, within 10 m of Sam, so `3` picks a save's lost cargo or material piece up), `3 1` picks up at any distance, `11 <material 1 resins \| 2 metals \| 3 ceramics \| 4 chemicals \| 5 special alloys> [n]` (round 45 G80 phase B) gives the n-th raw material list item of that kind (ascending NameCode: its list item's +0x40 material descriptor is a DSGameRawMaterialtListItem with that +0x48 index) through dev_give's CreateAndAddBaggageToPlayer (`[dev] cargo material: metals 1 of 22 (code 28921446, 20.0 kg) picked from the game's list ...`; in story-pack the piece holds 200 metals). Logs `[dev] cargo <name>: k/n arrived`, `[dev] cargo drop: piece #i: ... : on the ground | NOT dropped`, `[dev] cargo pick-up: piece #i: ... : on Sam | NOT picked up`. Proven in `20261203-225142-dev-cargo-solo`: one Normal M case (15 kg) on Sam, on the ground (entity index 123, the game's own "Carry on Back" prompt), on Sam again. Delivery at a terminal is not proven (below). |
 | `dev_gameover` | `[reason]` | Round 38 (G32; world class: sandboxed saves only). The game's own GameOver request (`0x1433C9A60`: type 1, reason 13 by default as a voidout's, no mission): the Game Over screen follows ("dev_gameover" above; `two-games-guest-gameover`, `20261204-011014`). |
 | `dev_faint` | `[x y [z]]` | Round 38 (G35; world class: sandboxed saves only). The game's own Faint request (`0x14341F3D0`, flow record 5): Sam faints (gs bit 14) and wakes at `x y [z]`, else at the game's own wake point (`0x14269B150`); the loading screen after a long move is accepted for the hidden player ("dev_faint" above; `two-games-host-faint`, `20261204-015347`). |
 | `dev_fasttravel` | `[id] [1]` | Round 41 (G57; world class: sandboxed saves only). The game's own fast travel (`DSMissionLogicCommand FastTravel 0x1433C9A10`, flow record 8: gs bit 12, Sam put at construction point `id`, else the nearest base / shelter of this area more than 1 km away whose point has a private room; the point looked up first). From the open world it stays black in `PrivateRoom|FastTravel|Setup` (runs 20261204-155036, -160842), so it is refused without the `1` ("dev_fasttravel" above; `two-games-fasttravel-follow`). |
@@ -2992,6 +3038,23 @@ Code: `native/mod/guest_kit.{hpp,cpp}` (`guestkit::Command`), the rules in `nati
 Byte checks: see coop-session.md "Her own kit across loads" (12; a mismatch: `[kit] byte check FAILED: ...`, the adds off; the
 removes use cargo_strip's DeleteBaggage checks). Scenario: `two-games-guest-kit`.
 
+### Guest cosmetics (`guest_cosmetics`; GitHub issue #29; session.ini `guest_cosmetics`; [coop-session.md](coop-session.md) "Her own cosmetics across loads")
+
+Code: `native/mod/guest_cosmetics.{hpp,cpp}` (`guestcos::Command`), the rules in `native/mod/cosmetics_rules.hpp` (`Gate`,
+`MakePlan`, `Refresh`, `Watch`, `Encode` / `Decode`, `Describe`; `st_cosmetics_rules_tests`). Row **Guest cosmetics** on the Dev
+tab.
+
+| Action | Numbers | What it does |
+|---|---|---|
+| `guest_cosmetics` | `0` | Any role: `[cosmetics] status (guest\|guest, off\|host\|solo): guest_cosmetics=n (restore\|logged only (the control)\|off), sites ok\|OFF; world #N waiting\|restoring\|steady; n restore(s), n write(s) (n failed), n gave up, n snapshot(s); held: <fields>`, then `[cosmetics] now (read from her Sam's inventory): glasses A lens n frame n, B lens n frame n, cap colour n, suit colour n; worn: <names> (n of 7 entries)`, `[cosmetics] snapshot: ...` and `now matches her snapshot` or `now differs from her snapshot: <writes>`. Read only. |
+| `guest_cosmetics` | `1` | Dev tools or a hidden run, the host_save=1 guest with redirected saves in the host's world: her look becomes the snapshot now (only once this world's restore is over). |
+| `guest_cosmetics` | `2` | Same gate: the restore now against the snapshot (`guest_cosmetics` decides: write or only log). |
+
+Byte checks: see coop-session.md "Her own cosmetics across loads" (6; a mismatch: `[cosmetics] byte check FAILED: ...`, the
+feature off). Her look for a test: `gear 23 <which> <0..63>` (glasses colours), `gear 15 <0..24>` (cap colour), `gear 14 <type>
+<0|1>` (an accessory's worn flag), `real_outfit 4 <0..16> 0` (the suit colour). Scenarios: `two-games-guest-cosmetics`,
+`two-games-guest-cosmetics-body` (a Fragile id 3 guest, the suit colour too).
+
 ### Resource ledger (`resource_ledger`; round 42 M8 G63; session.ini `resource_ledger`; [coop-session.md](coop-session.md) "The host pays for what she spends")
 
 Code: `native/mod/res_ledger.{hpp,cpp}` (`ledger::Command`), the rules in `native/mod/ledger_rules.hpp` (`Gate`, the LDG1
@@ -3226,6 +3289,7 @@ come from `dev_cargo 1 <n>` (give) and `dev_cargo 2` (drop).
 | `world_cargo` | `1` | This game's census now, in the log: `[wcargo] <role>: census now: k piece(s) on the ground within 120 m of this Sam (...)` and one line per piece (slot, NameCode, model, case, volume, +0x21, life, place, distance, flags). Read only. |
 | `world_cargo` | `2 [sid]` | The guest: a pick-up request to the host for his piece `sid` (0 or none: the nearest prop drawn of his cargo): `[wcargo] guest: pick-up request #n sent to the host for his piece sid s (NameCode 0x...) at (...)`; the host logs his table's verdict, she logs his answer (and, when refused, the one info-log line). Sends only; nothing in either world changes. |
 | `world_cargo` | `3 <0\|1>` | The host, test only: 1 the table grants a request when it can although G69's hand-over does not carry it (the table only: no proxy, no piece moves; the race test); 0 back: `[wcargo] host: test: grants are on (the table only)`. |
+| `world_cargo` | `4` | The guest (GitHub issue #31, `cargo_follow=1`; coop-session.md "Her copy follows his piece"): her follows of the host's pieces, one `[wcargo] guest: follow status: the host's piece #i NameCode 0x... sid s, first at (...): <where it first lay \| carried by the host (her copy hidden) \| her copy at his piece's place \| her copy taken by her \| no copy of hers>; her copy slot j (on the ground \| taken: on her Sam or a holder \| gone) at (...), n place(s); at its first place in her world now: k piece(s) of that NameCode` per follow. Read only. The host: refused (his world is never moved). |
 
 ### Hand-over (`handover`; round 43 M9 G69; config `handover`; [coop-session.md](coop-session.md) "Hand-over")
 
@@ -3318,18 +3382,23 @@ only (hidden runs).
 Code: `native/mod/carrier_share.{hpp,cpp}` (`carshare::Command`), the rules in `native/mod/carrier_rules.hpp` (`GateOf`, `RootOf`,
 `Classify`, `Match`, `HostOnClaim`, `HostOnRelease`, `GuestOnAnnounce`, round 45's `GuestOnHost`, `HostOnReleaseMsg`, `HostOnGuestFrame`,
 `GuestReleaseGiveUp`, `Encode` / `Decode`, `SendDue`, `Extrapolate`, `ErrStats`,
-`TowPlace`; `st_carrier_rules_tests`). Row **Carriers** on the Dev tab. Log lines `[carriers] <role>: ...`. Ops 2 and 3 move a
+`TowPlace`; carrier ride's `Rank`, `HostOnClaimRanked`, `HostTakeOver`, `GuestMayClaim`, `LocalOf` / `Compose`, `SeatDue`,
+`DetachAfterRide`, `PickSpare`; `st_carrier_rules_tests`). Row **Carriers** on the Dev tab. Log lines `[carriers] <role>: ...`. Ops 2 and 3 move a
 carrier of this world: dev tools and redirected saves only (hidden runs).
 
 | Action | Numbers | What it does |
 |---|---|---|
 | `carriers` | `0` | Any role: `[carriers] <role>: status: on\|off; the partner takes CAR1 n; carriers n (held here, owned by the partner, mirrored); CAR1 sent / received; claims, grants, denies, releases (given up), backs (again); mirrors, poses, faults; place error`. |
 | `carriers` | `1 [radius m]` | Read only: the census (`census: n carrier(s) known in this world` and a line a carrier: id, state, entity, place, home, the distance from Sam, puller, the cart behind, hold, owner, MIRROR). |
-| `carriers` | `2 [radius m]` | Dev tools and redirected saves only: "deploy": the nearest carrier of this world within radius (default 3000; realized ones first; not one mirrored here) put 3 m to Sam's right with the actor teleport (`dev deploy: carrier .. placed 3 m beside our Sam ok`). A stand-in for a fresh deploy. |
+| `carriers` | `2 [radius m] [1]` | Dev tools and redirected saves only: "deploy": the nearest carrier of this world within radius (default 3000; realized ones first; not one mirrored here) put 3 m to Sam's right with the actor teleport (`dev deploy: carrier .. placed 3 m beside our Sam ok`). A stand-in for a fresh deploy; the game does not draw it, and its ride prompt does not target it. A third number 1 (carrier ride on) marks it new this session (`dev deploy: carrier .. marked new this session`): his frames carry the fresh flag. |
 | `carriers` | `3 1` / `3 0` | Dev tools and redirected saves only: pull on: the game's cart attach 0x14265A260 with our Sam as the puller on the deployed carrier (`its puller now .. (our Sam pulls it)`) plus the dev tow (put 2.5 m behind Sam whenever over 4 m away); `3 0`: the game's detach and `dev pull off: carrier .. moved n m from the pull start (max n m); n m of it by the game's own pull, n dev tow assist(s) ...`. |
 | `carriers` | `4 [reset]` | The place-error summary of the mirrors in this world (`place error: p50 .. p95 .. max .. m over n sample(s)`); `4 1` resets it. |
 | `carriers` | `5 [id]` | Read only: a carrier's place (the deployed one, else the one that moved most while mirrored): `carrier .. at (..): n m from its home, n m from our Sam; moved n m while mirrored; <hold>; owner ..`. |
 | `carriers` | `6 0` / `6 1` | Round 45, the host only, dev tools and redirected saves only: the stale-view test (a short link outage keeps the link session, so it does not show it). `6 0`: his ownership records start over (host, epoch 0) as his world reload does, no message (`dev: every carrier record's ownership starts over ...; n was the guest's`): her next frame gets `BACK again` and she re-claims; `6 1`: he takes back every carrier she owns as a link drop does (`dev: carrier .. back to the host as a link drop does (epoch n)`), and the next tick sends `BACK to the guest after the take-back she did not hear`. |
+| `carriers` | `7 [id\|0\|-1\|-2] [m]` | Carrier ride, dev tools and redirected saves only: our Sam placed m (default 2.2) beside a carrier, facing it, with the game's teleport (`dev: our Sam placed .. beside carrier ..: ok`): 0 the nearest carrier the partner's frames pose here (else the deployed one), -1 the nearest realized one within 300 m, -2 the nearest one anywhere, else the carrier with that id. It becomes the carrier `carriers 3` pulls. |
+| `carriers` | `8 0\|1` | Carrier ride (on), dev tools only. The guest: 1 draws the host's fresh carriers with a spare of hers even when her world has the same carrier (`dev: the host's fresh carriers are drawn with a spare of hers (forced)`); the host: 1 marks the deployed carrier new this session. |
+| `carriers` | `9 [1]` | Read only: the ride summary (`ride summary: on; our Sam rides n now, the partner rides n of ours now; rides, SEAT sent / received, take-overs, detaches, spares drawn; the partner body on its seat p50 / p95 / max; our seat's drift ...`); `9 1` resets the meters. |
+| `carriers` | `10 0\|1` | Carrier ride, dev tools only: 1 leaves a mirror within 5 m of our Sam (or one he rides) awake instead of asleep (`dev: mirrors near our Sam left awake ...`). With the dev tools on and carrier ride on, the log also has `the game's cart ride prompt (ride action slot 1): ...` on a change and `cart targeting: candidates n, bits 0x.., pick ..` once a second near a carrier (read only). |
 
 ### Vehicle battery (`vehicle_battery`; round 44 M10 G83; config `vehicle_battery_sync`, `vehicle_battery_guest_charge`; [coop-session.md](coop-session.md) "Vehicle battery")
 

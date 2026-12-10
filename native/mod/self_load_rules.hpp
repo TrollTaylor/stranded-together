@@ -73,4 +73,19 @@ inline bool NewWorld(double no_player_since_ms, double now_ms) noexcept {
 // 'no entity') are real incompatibilities and stay.
 inline std::uint32_t RefusedAfterNewWorld(std::uint32_t refused, std::uint32_t transient) noexcept { return refused & ~transient; }
 
+// One bit per body id (0..255): the refusals of a slot. 2026-12-08: the table grew past 32 ids (body_table.cpp 17-86), so the
+// slot's 32-bit masks became this.
+struct BodyBits {
+    std::uint64_t w[4] = {};
+    bool Has(std::uint8_t id) const noexcept { return (w[id >> 6] >> (id & 63)) & 1u; }
+    void Set(std::uint8_t id) noexcept { w[id >> 6] |= 1ull << (id & 63); }
+    void Clear(std::uint8_t id) noexcept { w[id >> 6] &= ~(1ull << (id & 63)); }
+    bool Any() const noexcept { return (w[0] | w[1] | w[2] | w[3]) != 0; }
+};
+inline BodyBits RefusedAfterNewWorld(const BodyBits& refused, const BodyBits& transient) noexcept {
+    BodyBits out;
+    for (int i = 0; i < 4; ++i) out.w[i] = refused.w[i] & ~transient.w[i];
+    return out;
+}
+
 }  // namespace st::selfload

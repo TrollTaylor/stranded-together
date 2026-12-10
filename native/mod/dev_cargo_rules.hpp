@@ -83,7 +83,7 @@ inline constexpr const char* kUsage =
     "dev_cargo 1 <n> [count] give list entry n, 2 drop the newest given piece Sam carries, 3 [1] pick the nearest given piece up (1: at any distance), 4 status, "
     "5 the game's cargo catalogue, 6 <code> [count] give by NameCode, 7 <percent> wear the newest given piece Sam carries, "
     "8 <1 body bag | 2 bomb | 3 living cargo> [n] give the catalogue's n-th such piece, 9 delete the newest given piece Sam carries, "
-    "10 <code> remember the piece of that NameCode Sam holds (a seed's piece: 2 drops it, 3 picks it up), "
+    "10 <code> [1] remember the piece of that NameCode Sam holds (1: the nearest on the ground within 10 m; a seed's piece: 2 drops it, 3 picks it up), "
     "11 <material 1 resins | 2 metals | 3 ceramics | 4 chemicals | 5 special alloys> [n] give the game's n-th raw material piece of that kind";
 
 inline constexpr int kMaxCount = 4;  // pieces a press

@@ -1,0 +1,128 @@
+# Friendly fire, step 1 (docs/coop-session.md "Friendly fire"; friendly_fire.hpp): the host's rule reaches the guest over CAPS3
+# and the partner's replayed bullets hurt each player's own Sam. Two games on the launcher's own Local test files; the host's
+# file gets friendly_fire=1 (the launcher's Play > Host / Local test "Friendly fire" box writes exactly this line, for the host
+# only: launcher_core_tests FriendlyFireSettings), the guest's file nothing (her game follows the host's bits).
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-ff-shots -SeedSaves complete-100 -GuestSeed profile-only -Id friendly-fire
+# (complete-100: the assault rifle and two-games-shots' outcrop at -1153.4, 338.0, placed as that scenario places them.)
+#   rule: the host's "[ff] start (host): friendly_fire=1", the guest's "the host decides", both "[ff] friendly fire on".
+#   apply tests (logs only, after C'): friendly_fire 1 <attack> <owner> on each game's own Sam: 0x117 PlayerComboA_0 with the
+#      partner body as the owner (1), none (2) and our Sam (3), the tackle 0x10B and a MULE punch 0x16D. (Real punches:
+#      two-games-ff-melee. Run 20261208-201958 punched here before the rifles; her placement after it put her by a structure
+#      where her rifle did not fire.)
+#   C: the guest 4 m in front of the host, aimed at his chest (shots 4 2 1), fires (dev_god 0 on both): the host keeps the
+#      replayed rounds ("[shots] replay hit on our Sam: kept (friendly fire)"; status kept >= 1).
+#   C': the host 4 m in front of the guest, aimed at her chest, fires: her game keeps them the same way.
+#   (Her non-lethal rounds take his stamina: the [ff] status after C reads it.)
+# covers: friendly-fire shots
+role host
+graphics low
+timeout 420
+launcherini local-test
+@host ini friendly_fire=1
+start control 200
+waitlog 10 \[world\] world sync ON \(host\)
+waitlog 5 \[shots\] ON: Enqueue hooked, Sam filter on, NPC drop on, drop at the bullet on
+@guest waitlog 5 \[shots\] ON: Enqueue hooked, Sam filter on, NPC drop on, drop at the bullet on
+waitlog 5 \[ff\] start \(host\): friendly_fire=1
+@guest waitlog 5 \[ff\] start \(guest\): the host decides
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+waitlog 60 \[ff\] friendly fire on \(the host's setting
+@guest waitlog 60 \[ff\] friendly fire on \(the host's setting
+@both goto mknot-road
+wait 4000
+waitlog 30 \[link\] combat parts: ours 0x[0-9A-F]{2} theirs 0x[0-9A-F]{2}: fire on
+@guest waitlog 30 \[link\] combat parts: ours 0x[0-9A-F]{2} theirs 0x[0-9A-F]{2}: fire on
+waitlog 30 \[sync\] partner body: real
+@guest waitlog 30 \[sync\] partner body: real
+?action dev_god 0
+?@guest action dev_god 0
+# ---- both draw the rifle (the wheel's upper left)
+@both pad dpad_right 600 keep
+@both pad dpad_right 900 lx=-23170 ly=23170 rx=-23170 ry=23170 keep
+@both pad dpad_right 400 keep
+@both pad none 0
+wait 2000
+# ---- to the outcrop, placed as two-games-shots stands before its B and C (at mknot-road her rifle does not fire: runs
+# 20261124-112720 / -114027, and here 20261208-201958 / -202238; 20261208-195440 / -200132 put her 4 m from him right after the
+# goto and she ended below the rock he stood on): her 8 m behind his right shoulder, him 7 m at her right side
+@both goto -1153.4 338.0
+wait 4000
+@guest action shots 3 8 135
+wait 2500
+action shots 3 7 90
+wait 2500
+# ---- C: the guest fires at the host
+action shots 0
+@guest action shots 3 4 0
+wait 2500
+@guest action shots 9 0 0
+@guest action shots 4 2 1
+@guest waitnew 45 \[shots\] camera aimed #[0-9]+ at the partner body \(steered
+@guest pad none 900 lt=255 rt=255 keep
+screenshot 01-host-under-fire
+@guest screenshot 01-guest-fires-at-host
+@guest pad none 0
+wait 2500
+@guest action shots 0
+action shots 0
+waitlog 3 \[shots\] replay hit on our Sam: kept \(friendly fire\)
+waitlog 3 \[shots\] status: .*replay hits dropped: our Sam [0-9]+ \(dummy-owner hits seen in tests [0-9]+\), NPCs [0-9]+, kept [1-9][0-9]*;
+action friendly_fire 0
+# ---- C': the host fires at the guest. Her stun rounds use up his stamina: run 20261208-202725 left him sitting ("Sleep /
+# Stand Up"), 202956 bent over ("Catch Breath") after B, and he could not fire. The dev refill (health, stamina) first, B,
+# then his rifle again.
+@guest pad none 0
+wait 1500
+action dev_refill
+wait 1000
+pad B 150
+pad none 2500
+pad dpad_right 600 keep
+pad dpad_right 900 lx=-23170 ly=23170 rx=-23170 ry=23170 keep
+pad dpad_right 400 keep
+pad none 0
+wait 2000
+action shots 3 4 0
+wait 2500
+action shots 9 0 0
+action shots 4 2 1
+waitnew 45 \[shots\] camera aimed #[0-9]+ at the partner body \(steered
+pad none 900 lt=255 rt=255 keep
+screenshot 02-host-fires-at-guest
+@guest screenshot 02-guest-under-fire
+pad none 0
+wait 2500
+action shots 0
+@guest action shots 0
+@guest waitlog 3 \[shots\] replay hit on our Sam: kept \(friendly fire\)
+@guest waitlog 3 \[shots\] status: .*replay hits dropped: our Sam [0-9]+ \(dummy-owner hits seen in tests [0-9]+\), NPCs [0-9]+, kept [1-9][0-9]*;
+@guest action friendly_fire 0
+# ---- apply tests (logs only): the stun attacks on each game's own Sam (the [ff] lines read health and stamina; a MULE punch
+#      0x16D to compare)
+action friendly_fire 1 0x117 1
+wait 1500
+action friendly_fire 1 0x117 2
+wait 1500
+action friendly_fire 1 0x117 3
+wait 1500
+action friendly_fire 1 0x10B 1
+wait 1500
+action friendly_fire 1 0x16D 1
+wait 1500
+@guest action friendly_fire 1 0x117 1
+wait 1500
+@guest action friendly_fire 1 0x16D 1
+wait 1500
+action friendly_fire 0
+@guest action friendly_fire 0
+nolog \[shots\] FAULT
+@guest nolog \[shots\] FAULT
+nolog \[shots\] byte check FAILED
+@guest nolog \[shots\] byte check FAILED
+nolog \[ff\] FHIT FAULT
+@guest nolog \[ff\] FHIT FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

@@ -1,0 +1,169 @@
+# GitHub issue #30 ("Punches not visually landing as guest"; docs/enemy-sync.md "Issue #30: her punches on a mirror"). At the
+# MULE Camp Southwest of Lake Knot City (cp 04004) the host owns every enemy (enemy_owner=0, as two-games-enemy-melee). The melee
+# diagnostic (enemy_sync 14) on each game: H the host's own punches at his own MULE (the vanilla reference), A her real pad X
+# punches at the mirror she faces with the separation off, B the same with it on (enemy_sync 15 1: a mirror's driven place kept
+# 0.6 m out of her Sam's body). Her punches still go to the host as HITs (applied there). Launcher Local test files as the
+# launcher writes them.
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-melee-diag -SeedSaves complete-100 -GuestSeed profile-only -Id issue-30-melee
+# The summaries: "[enemy] melee diag summary (asked; separation off|ON): ..." (each game's log): the physics capsule (none on a
+# MULE), the drawn pelvis against the actor, our queries' centre to the pelvis, our Sam to the pelvis (p05, "inside 0.5 m: n").
+# B passes with no query of hers inside a mirror's body (0.5 m) and at least one separation push.
+# covers: enemy-mirror enemy-hits enemy-melee
+role host
+graphics low
+timeout 420
+launcherini local-test
+# round 26 (docs/enemy-sync.md 14.19): the round-25 keys pinned off as in two-games-enemy-melee
+ini enemy_m2_probes=0
+ini enemy_take_know=0
+ini enemy_take_camp=0
+ini enemy_ticket_return=0
+ini enemy_single_hold_vehicle=0
+ini enemy_single_rule=0
+ini enemy_take_role=0
+ini enemy_take_face=0
+ini enemy_owner=0
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[enemy\] mirror capsule checks \(issue #30\): 9/9 ok
+@guest waitlog 5 \[config\] enemy_mirror_separate=1
+@guest waitlog 5 \[enemy\] mirror separation \(issue #30\): ON
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+wait 4000
+@both action dev_god 2
+@both action dev_enemies 1
+waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+action enemy_probe 5 1
+@guest action enemy_probe 5 1
+waitlog 40 \[enemy\] sync on \(host\).*\(equal
+@guest waitlog 40 \[enemy\] sync on \(guest\).*\(equal
+@guest waitlog 30 \[enemy\] mirror on id=
+waitlog 30 \[enemy\] hits on \(host\)
+@guest waitlog 30 \[enemy\] hits on \(guest\)
+wait 4000
+# ---- H: the reference: the host's own punches at his own (not frozen) MULE, the same diagnostic on his game
+action enemy_sync 14 60
+waitnew 3 \[enemy\] melee diag on for 60 s
+action enemy_look 0 1.2 1.0
+wait 1500
+pad X 120
+pad none 800
+pad X 120
+pad none 800
+pad X 120
+pad none 800
+screenshot 00-host-punches
+pad X 120
+pad none 800
+pad X 120
+pad none 800
+pad X 120
+pad none 2000
+action enemy_sync 14 0
+waitnew 5 \[enemy\] melee diag summary \(asked; separation not on the host\): [0-9]+ samples .*the host's own enemies
+wait 3000
+# ---- A: the separation off; the diagnostic on; her punches at the mirror she faces (1.2 m), twice six
+@guest action enemy_sync 15 0
+@guest waitnew 3 \[enemy\] separation off for this run
+@guest action enemy_sync 14 120
+@guest waitnew 3 \[enemy\] melee diag on for 120 s \(separation off; our attack queries watched\)
+wait 3000
+@guest action enemy_look 0 1.2 1.0
+wait 1500
+@guest screenshot 01-guest-before
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest screenshot 02-guest-punches-a
+@guest pad X 120
+@guest pad none 2500
+@guest action enemy_look 0 1.2 1.0
+wait 1500
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest screenshot 03-guest-punches-a2
+screenshot 03-host-punches-a2
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 2000
+@guest action enemy_sync 14 0
+@guest waitnew 5 \[enemy\] melee diag summary \(asked; separation off\): [0-9]+ samples
+# ---- B: the separation on, the same punches
+@guest action enemy_sync 15 1
+@guest waitnew 3 \[enemy\] separation ON for this run
+@guest action enemy_sync 14 120
+@guest waitnew 3 \[enemy\] melee diag on for 120 s \(separation ON; our attack queries watched\)
+wait 3000
+@guest action enemy_look 0 1.2 1.0
+wait 1500
+@guest screenshot 04-guest-before-b
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest screenshot 05-guest-punches-b
+@guest pad X 120
+@guest pad none 2500
+@guest action enemy_look 0 1.2 1.0
+wait 1500
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest screenshot 06-guest-punches-b2
+screenshot 06-host-punches-b2
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 800
+@guest pad X 120
+@guest pad none 2000
+@guest action enemy_sync 14 0
+@guest waitnew 5 \[enemy\] melee diag summary \(asked; separation ON\): [0-9]+ samples .*\(inside 0\.5 m: 0\), .*separation pushes [1-9][0-9]*
+# her punches still reach the host (her real punches sent as HITs, applied there)
+@guest waitlog 5 \[enemy\] HIT sent #[0-9]+ id=[0-9A-F]{5} attack 0x(11[7-9]|11[D-F]|12[4-9]|10B) kind sphere/job \(melee\) part [0-9]+
+waitlog 10 \[enemy\] HIT applied #[0-9]+ id=[0-9A-F]{5} attack 0x(11[7-9]|11[D-F]|12[4-9]|10B) kind 2 part [0-9]+ owner
+@guest action enemy_sync 0
+@guest waitnew 5 \[enemy\] hits by source \(round 45\): melee [1-9][0-9]*
+action enemy_sync 0
+waitnew 5 \[enemy\] hits: rx [1-9][0-9]* applied [1-9]
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog \[enemy\] hits FAULT
+@guest nolog \[enemy\] hits FAULT
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest action enemy_sync 15 -1
+@both action enemy_sync 2
+action enemy_probe 5 0
+?@both action dev_god 0
+@guest quit
+wait 3000
+quit

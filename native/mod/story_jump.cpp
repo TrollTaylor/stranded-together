@@ -3867,9 +3867,6 @@ int MirrorSet(int idx, std::int32_t v) noexcept {
     }
     return 1;
 }
-// GitHub issue #2 extra D1 (room_together.cpp): the row's AlreadyPlaying here (AlreadyValue: its network's BooleanFact node, else
-// the mirror's allow-list), -1 none / unknown. Read only, game thread.
-int RowAlreadyPlaying(int row) noexcept { return AlreadyValue(cat::Demo(row)); }
 int RowNetState(int row) noexcept {
     const cat::DemoRow* d = cat::Demo(row);
     if (!d || cat::GuidZero(d->net)) return 0;

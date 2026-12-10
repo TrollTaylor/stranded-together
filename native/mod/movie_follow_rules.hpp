@@ -6,7 +6,8 @@
 // resident sequence network, sqn_common_flashback (f9c98f94), plays them: its wait loop reads the Global fact
 // ldfn_common_play_flashback, then ldfp_common_is_memory_of_cliff, then a Branch whose conditions each name ONE entry of the
 // EnumFact ldfp_common_play_flashback_enum; that entry's sequence holds a KJPGameMovieEvent (the movie, the game's own gs Movie
-// state 0x40000) and a SkipSequenceEvent. The room's rest graph sets those facts. The follow never calls a movie, movie-player
+// state 0x40000) and a SkipSequenceEvent. The room's EXIT sets those facts (a vanilla flashback plays as Sam leaves the room, and
+// the room's own exit tail lifts him out after it: flashback.md; not a rest flow). The follow never calls a movie, movie-player
 // or menu function (the story_movie hang, run 20261128-121454, was the script export PlayMovie's UI movie menu page): the
 // host's game is only read (his GameMovie +0x10 MovieResource while his game state has PrivateRoom and Movie), and the guest's
 // game, in her OWN private room, gets the same three facts set in HER world (a throwaway copy of his save); her own network
@@ -63,6 +64,20 @@ inline constexpr Guid kPlayFactGuid = ParseGuid("53ee1807-2d41-8b43-948c-ddde406
 inline constexpr Guid kCliffFactGuid = ParseGuid("4311f476-9c8a-bf4f-a005-b77da3f76166");  // ldfp_common_is_memory_of_cliff (bool)
 inline constexpr Guid kEnumFactGuid = ParseGuid("06f50e4a-798b-d546-83ff-d38a909ed3a8");   // ldfp_common_play_flashback_enum
 inline constexpr Guid kEnumDefGuid = ParseGuid("839c02be-6255-5a47-be86-e5ab0dd03ac1");    // its EnumFactDefinition (29 entries)
+inline constexpr Guid kSpecifiedGuid = ParseGuid("da76341e-9848-ca4d-afd9-8ef1c1e29771");  // ldfn_is_enabled_specified_flashback (bool)
+
+// The private room's EXIT (scratchpad r8 flashback.md section 1): a vanilla flashback plays only as Sam LEAVES his room. The
+// exit network sqn_common_change_clothes (started by the Global bool ldf_common_play_exit_privateroom, its BooleanFact node)
+// changes the suit, then, when ldfn_is_enabled_specified_flashback (or the birthday one) is set, calls the room graph's
+// ExitRoom_Flashback_start (the flashback network plays the enum's movie); after the movie the room's exit scene script calls
+// ExitRoom_Flashback_end: Sam in his suit, placed at the lift (bound to a sequence), ldf_common_term_exitprivateroom set, and the
+// terminal network sqn_common_term_ctr_exitprivateroom plays the lift cut-in sqCs50S00911 (an area change). So the guest who
+// follows the host's flashback rides the lift out with him by her own room's exit, as his does (runs 20261208-104318: the
+// two lift cut-ins 0.6 s apart).
+inline constexpr Guid kCcNetGuid = ParseGuid("2f8b4929-b1f2-a541-b2ba-75d512b357fb");     // sqn_common_change_clothes
+inline constexpr Guid kPlayExitGuid = ParseGuid("92f58456-3a24-ca4d-9edf-530c51a46e09");  // ldf_common_play_exit_privateroom (bool)
+inline constexpr Guid kTermNetGuid = ParseGuid("cf7bcbc0-7ef2-494e-850b-38c5a187dab7");   // sqn_common_term_ctr_exitprivateroom
+inline constexpr Guid kTermExitGuid = ParseGuid("43628587-8c3e-634f-af69-50329ca5fc0b");  // ldf_common_term_exitprivateroom (bool)
 
 // The 25 flashback entries that have a movie sequence in the network (r7 d3 entries.txt: the enum entry GUID, the movie's
 // MovieResource GUID, the movie event's StopFrame, the X3 episode). req_sq_cs10_s00300 / _s00400, req_flashback_random and
@@ -170,6 +185,35 @@ inline constexpr double kSkipSlackMs = 2000;  // the host's movie ended this muc
 inline constexpr double kAfterFlashbackMs = 45000;
 inline constexpr const char* kWhyAfterFlashback =
     "her room's after-flashback flow still runs (a flashback set in it crashed both games, run 20261208-111900)";
+// The exit path's lab op (dev_flashback <row> <cliff> 1): the change-clothes network changes the suit and checks the hood and
+// the mask before the room graph starts the movie, so her movie may begin this long after the exit facts.
+inline constexpr double kExitStartMs = 45000;
+
+// ---------------------------------------------------------------- the set gate (the crash of run 20261208-111900)
+// ds.exe+0x282D327 (flashback.md section 3): the player state event switch 0x142760DA0 looks the player's SequenceComponent up
+// (type 0x144B67BC0) and, in event 2, calls 0x14282D2D0 when the component's +0x50 (the current sequence instance) is set and
+// its +0x78 byte is 0; that function resolves the sequence's resource and read through null when it had been released (the
+// second flashback set while Sam was bound to the first one's exit sequence). So no flashback is set while Sam is bound (that
+// exact predicate) or while her own room exit runs (ldf_common_play_exit_privateroom: the change-clothes network;
+// ldf_common_term_exitprivateroom: the lift), for the follow, its fact sets' re-check and dev_flashback alike. kAfterFlashbackMs
+// stays as well.
+// Sam bound: 1, free: 0, unreadable: -1 (no player, a failed read). No SequenceComponent at all is free: the idle room's Sam
+// has none (run 20261208-190903), and event 2's test starts with that too.
+inline int SamBound(bool read_ok, std::uint64_t cur, std::uint8_t flag) noexcept {
+    if (!read_ok) return -1;
+    return cur != 0 && flag == 0 ? 1 : 0;
+}
+inline constexpr const char* kWhySamUnread = "her Sam's SequenceComponent is unreadable";
+inline constexpr const char* kWhySamBound = "her Sam is bound to a sequence (SequenceComponent +0x50; the room's exit tail, the crash of run 20261208-111900)";
+inline constexpr const char* kWhyExitRuns = "her own room exit runs (ldf_common_play_exit_privateroom or ldf_common_term_exitprivateroom)";
+// nullptr: a flashback may be set; else why not (a wait for the follow, a refusal for dev_flashback). exit_runs: 1 either exit
+// fact is 1, 0 both 0 or their networks are not registered here (no exit can run then), -1 unread.
+inline const char* SetBlock(int sam_bound, int exit_runs) noexcept {
+    if (sam_bound < 0) return kWhySamUnread;
+    if (sam_bound > 0) return kWhySamBound;
+    if (exit_runs > 0) return kWhyExitRuns;
+    return nullptr;
+}
 
 // ---------------------------------------------------------------- MOVIE (SCN1 type 21, 52 B; the host to a guest whose CAPS3 say kCap3MovieFollow)
 // u8 op (1 begin, 2 end), u8 the table index, u8 cliff (0 false, 1 true, 2 unknown), u8 flags (kMovieSkipped: an end before the
@@ -351,6 +395,8 @@ struct GuestIn {
     std::uint64_t gs = 0;
     bool net = false;        // sqn_common_flashback is in her network registry
     double since_end_ms = -1;  // since a private-room movie last ended here (-1: none this session)
+    int sam_bound = 0;         // SamBound: her Sam's SequenceComponent (1 bound, 0 free, -1 unreadable)
+    int exit_runs = 0;         // her own room exit's facts (SetBlock)
 };
 inline GuestOut GuestDecide(const GuestIn& in) noexcept {
     auto no = [](const char* w) { return GuestOut{Go::no, w}; };
@@ -369,6 +415,7 @@ inline GuestOut GuestDecide(const GuestIn& in) noexcept {
     if (!in.gs_ok) return wait("her game state is unreadable");
     if (const char* b = RoomBlock(in.gs)) return b == kWhyMovieHere ? no(b) : wait(b);
     if (!in.net) return wait("the flashback network is not in her registry");
+    if (const char* b = SetBlock(in.sam_bound, in.exit_runs)) return wait(b);
     return GuestOut{Go::go, "her private room is up and the flashback network waits"};
 }
 
@@ -381,6 +428,7 @@ struct Watch {
     double start_ms = 0;
     bool told_mismatch = false;
     bool skip_tried = false;
+    double start_cap_ms = kStartMs;  // her game state must show Movie this soon (kExitStartMs on the exit path)
 };
 struct WatchIn {
     double now = 0;
@@ -391,11 +439,12 @@ struct WatchIn {
     double host_end_ms = 0;
 };
 enum class WatchEv : std::uint8_t { none, started, mismatch, ended, no_start, too_long, skip };
-inline void WatchStart(Watch& w, int index, double now) noexcept {
+inline void WatchStart(Watch& w, int index, double now, double start_cap_ms = kStartMs) noexcept {
     w = Watch{};
     w.on = true;
     w.index = index;
     w.t0 = now;
+    w.start_cap_ms = start_cap_ms;
 }
 inline WatchEv WatchStep(Watch& w, const WatchIn& in) noexcept {
     if (!w.on) return WatchEv::none;
@@ -405,7 +454,7 @@ inline WatchEv WatchStep(Watch& w, const WatchIn& in) noexcept {
             w.start_ms = in.now;
             return WatchEv::started;
         }
-        if (in.now - w.t0 > kStartMs) {
+        if (in.now - w.t0 > w.start_cap_ms) {
             w.on = false;
             return WatchEv::no_start;
         }

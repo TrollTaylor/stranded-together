@@ -49,7 +49,7 @@ bool DebugPartnerPosition(double (&out)[3]) noexcept;  // live partner entity, e
 // it is a vehicle's (kPoseInVehicle) and when it arrived (link::NowMsPrecise's clock, as scene::Tick's now). False: none in
 // this link session.
 bool PartnerNewestPose(double (&pos)[3], float* yaw, bool* riding, double* rx_ms) noexcept;
-// GitHub issue #2 extra D1 (room_together.cpp; game thread): the partner's private room visits as this game tracks them
+// GitHub issue #27 (scene_sync.cpp's move guard; game thread): the partner's private room visits as this game tracks them
 // (room_rules Visit; its kPoseRoom poses, partner_room_hide=1 on both): `in` a visit runs, `visits` how many this link session,
 // `since_ms` the newest one's first room pose (PartnerNewestPose's clock). False: none this link session. PartnerRoomLeftMs:
 // when the newest visit ended (its first live pose after; 0 none).

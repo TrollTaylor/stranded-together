@@ -151,7 +151,7 @@ enum class Scene {
     debug_local_test,      // Debug > Test saves: the local two-player test running, both games linked
     play_join_characters,  // Join: the character list open
     play_join_hologram,    // Join with Debug > Partner body = Hologram: the "you are sent as a hologram" note
-    debug_options_characters,  // Debug > Options at PARTNER BODY: "Allow other characters" on
+    debug_options_characters,  // Debug > Options at PARTNER BODY (the "Allow other characters" box is gone since 2026-12-08)
     debug_options_coop,        // Debug > Options at CO-OP SAVE: "Host holds the save" and "Dev tools" on
     debug_local_test_off,      // Debug > Test saves with "Host holds the save" off: the local test card's warning
     tools_textures,            // Tools > Fragile's textures: not extracted yet

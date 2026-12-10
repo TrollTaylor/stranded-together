@@ -275,6 +275,39 @@ void TestGuest() {
     // a lone wait reason does not hide a refusal before it
     in = Good(), in.busy = true, in.handled = true;
     CHECK(GuestDecide(in).go == Go::no);
+    // the set gate (the crash of run 20261208-111900, ds.exe+0x282D327): her Sam bound to a sequence (the room's exit tail
+    // runs in the playable room's 0x8000000048 too) or her own exit running: she waits; unreadable: she waits too
+    in = Good(), in.gs |= kGsCutscene, in.sam_bound = 1;
+    CHECK(in.gs == 0x8000000048ull && GuestDecide(in).go == Go::wait && GuestDecide(in).why == kWhySamBound);
+    in = Good(), in.sam_bound = -1;
+    CHECK(GuestDecide(in).go == Go::wait && GuestDecide(in).why == kWhySamUnread);
+    in = Good(), in.exit_runs = 1;
+    CHECK(GuestDecide(in).go == Go::wait && GuestDecide(in).why == kWhyExitRuns);
+    in = Good(), in.exit_runs = -1;  // unread exit facts (networks not here): no exit can run
+    CHECK(GuestDecide(in).go == Go::go);
+    // the late refusal still comes first
+    in = Good(), in.sam_bound = 1, in.since_begin_ms = kLateMs + 1;
+    CHECK(GuestDecide(in).go == Go::no);
+}
+
+void TestSetGate() {
+    // the faulting branch's own predicate: +0x50 set and +0x78 0
+    CHECK(SamBound(true, 0x12345678ull, 0) == 1);
+    CHECK(SamBound(true, 0x12345678ull, 1) == 0);
+    CHECK(SamBound(true, 0, 0) == 0);
+    CHECK(SamBound(false, 0x12345678ull, 0) == -1);
+    CHECK(SetBlock(0, 0) == nullptr && SetBlock(0, -1) == nullptr);
+    CHECK(SetBlock(1, 0) == kWhySamBound && SetBlock(1, 1) == kWhySamBound);
+    CHECK(SetBlock(-1, 0) == kWhySamUnread);
+    CHECK(SetBlock(0, 1) == kWhyExitRuns);
+    // the exit data's GUIDs (scratchpad r8: ldf_privateroom, ldf_common_privateroom, ldf_common_term, the two networks)
+    char t[40];
+    st::scenerules::GuidText(kPlayExitGuid.b, t, sizeof(t));
+    CHECK(std::strcmp(t, "92f58456-3a24-ca4d-9edf-530c51a46e09") == 0);
+    st::scenerules::GuidText(kTermExitGuid.b, t, sizeof(t));
+    CHECK(std::strcmp(t, "43628587-8c3e-634f-af69-50329ca5fc0b") == 0);
+    CHECK(!Zero(kSpecifiedGuid) && !Zero(kCcNetGuid) && !Zero(kTermNetGuid));
+    static_assert(kExitStartMs > kStartMs && kAfterFlashbackMs >= 45000, "the exit path's start window, the after-flashback window");
 }
 
 void TestWatch() {
@@ -326,6 +359,15 @@ void TestWatch() {
     CHECK(WatchStep(w, in) == WatchEv::none);
     in.now = kStartMs + 1;
     CHECK(WatchStep(w, in) == WatchEv::no_start && !w.on);
+    // the exit path (dev_flashback <row> <cliff> 1): the suit change first, so the start may take kExitStartMs
+    WatchStart(w, 5, 0, kExitStartMs);
+    in.now = kStartMs + 1;
+    CHECK(WatchStep(w, in) == WatchEv::none && w.on);
+    in.now = kExitStartMs - 1, in.gs = kGsPrivateRoom | kGsMovie;
+    CHECK(WatchStep(w, in) == WatchEv::started);
+    WatchStart(w, 5, 0, kExitStartMs);
+    in.gs = kGsPrivateRoom, in.now = kExitStartMs + 1;
+    CHECK(WatchStep(w, in) == WatchEv::no_start && !w.on);
 }
 
 }  // namespace
@@ -364,6 +406,7 @@ int main() {
     TestCodec();
     TestHost();
     TestGuest();
+    TestSetGate();
     TestWatch();
     TestRx();
     std::printf("movie_follow_rules_tests: %d checks, %d failed\n", g_checks, g_fail);

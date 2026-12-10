@@ -18,6 +18,7 @@
 #include "link.hpp"
 #include "log.hpp"
 #include "native_ui.hpp"
+#include "online_gate.hpp"
 #include "partner_gear.hpp"
 #include "partner_holo.hpp"
 #include "partner_source.hpp"
@@ -68,6 +69,23 @@ constexpr std::uintptr_t kSlotCarrierType = 0x0, kSlotCarrier = 0x28;
 constexpr const char* kLifeSig = "48 8B 41 28 C5 E8 57 D2 C5 F8 57 C0 8B 50 54 C4 E1 EA 2A D2 C5 F8 2E D0 7A 02 74 1B C5 FA 10 49 34 C5 F2 5E D2";
 // clang-format on
 constexpr std::uintptr_t kLifeGetter = 0x2CD1FE0;  // GetContentsLifeRate: +0x34 / list item +0x54
+// GitHub issue #31 (cargo_follow, the guest): her own copy of a piece follows the host's. The game's own baggage transform setter
+// 0x142CB2E00 (bag, const WorldTransform*, u8 to the entity): unless the piece's +0x208 bit 0x100 is set it takes the piece's
+// lock (+0x210), copies the place into +0x38 (3 doubles) and the rotation rows into +0x50 (0x3C bytes in all), and with the u8
+// sends the set-transform message to the piece's entity (when it has one); about 40 callers in the game. The piece's entity is
+// the manager's 0x142C55090 (mgr, bag): under the manager's lock, [mgr +0x46D198][bag +0xD8] (null when +0xD8 < 0). Both
+// byte-checked at Install with the manager global; a mismatch turns off only the follow.
+// clang-format off
+constexpr std::uintptr_t kSetXf = 0x2CB2E00, kBagEntity = 0x2C55090, kBagEntityTable = 0x2C55103;
+constexpr const char* kSetXfSig = "4C 8B DC 55 57 41 56 48 81 EC 80 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 70 F7 81 08 02 00 00 00 01 00 00 45 0F B6 F0 "
+                                  "48 8B EA 48 8B F9 0F 85 ?? ?? ?? ?? 49 89 5B 18 48 8D 99 10 02 00 00 48 8B CB 49 89 73 20 FF 15 ?? ?? ?? ?? 85 C0 75 09 48 8B CB "
+                                  "FF 15 ?? ?? ?? ?? C5 F8 10 45 00 C5 F8 11 47 38 C5 FB 10 4D 10 48 8D 75 18 48 8D 4F 50 C5 FB 11 4F 48";
+constexpr const char* kBagEntitySig = "48 89 5C 24 18 41 56 48 83 EC 20 4C 8B 15 ?? ?? ?? ?? 48 89 6C 24 30 48 8B E9";
+constexpr const char* kBagEntityTableSig = "48 63 86 D8 00 00 00 48 8B 74 24 38 85 C0 79 04 33 DB EB 0E 48 8B C8 48 8B 85 98 D1 46 00 48 8B 1C C8";
+// clang-format on
+constexpr std::uintptr_t kBagXfFlags = 0x208;
+constexpr std::uint32_t kBagXfLocked = 0x100;
+constexpr double kFollowHideEveryMs = 2000;  // a parked copy's entity hidden again (the game may stream a new one in)
 
 constexpr double kTickMs = 250;           // props and the receive queue
 constexpr double kStaleMs = 15000;        // a partner census older than this: its props go
@@ -128,6 +146,18 @@ const char* g_props_off_why = "";
 bool g_model_refused[R::kDrawModels] = {};
 
 R::Table g_table;  // host
+
+// GitHub issue #31 (the guest, cargo_follow=1): her own copies that follow the host's pieces (world_cargo_rules.hpp Follows).
+bool g_follow_want = false, g_follow_on = false;
+const char* g_follow_off_why = "";
+R::Follows g_follows;
+game::Entity* g_follow_hidden[R::kFollowMax] = {};  // the entity hidden for that follow (parked)
+double g_follow_hide_ms[R::kFollowMax] = {};
+double g_follow_check_ms[R::kFollowMax] = {};       // a placed copy is read back then (0: no check pending)
+std::uint32_t g_follow_rx_seq = 0;
+bool g_follow_rx_seen = false;
+unsigned g_follow_parks = 0, g_follow_places = 0, g_follow_releases = 0, g_follow_lost = 0, g_follow_fail = 0, g_follow_lines = 0;
+double g_follow_err_max = 0;
 std::uint32_t g_synth_req = 0x80000000u;
 
 struct Pending {
@@ -179,6 +209,22 @@ bool CheckSites() {
             "(held: on his Sam; never in his shared vehicle)");
     g_life_ok = mem::CodeMatches(b + kLifeGetter, kLifeSig);
     if (!g_life_ok) Log("[wcargo] the contents-life getter 0x142CD1FE0 does not match: no condition is sent (unknown)");
+    return true;
+}
+
+// Issue #31: the follow's game functions (the guest with cargo_follow=1). A mismatch: the follow off, logged; the rest stays.
+bool CheckFollowSites() {
+    const std::uintptr_t b = mem::Base();
+    if (!b) return g_follow_off_why = "no ds.exe image", false;
+    if (!mem::CodeMatches(b + kSetXf, kSetXfSig)) {
+        Log("[wcargo] byte check FAILED: the baggage transform setter 0x142CB2E00 (+0x208 bit 0x100, +0x38 place, +0x50 rotation): the follow is off");
+        return g_follow_off_why = "a byte check failed (the baggage transform setter)", false;
+    }
+    if (!mem::CodeMatches(b + kBagEntity, kBagEntitySig) || !mem::CodeMatches(b + kBagEntityTable, kBagEntityTableSig) ||
+        mem::RipTarget(b + kBagEntity + 0xB, 3, 7) != b + kMgrGlobal) {
+        Log("[wcargo] byte check FAILED: the piece's entity 0x142C55090 ([mgr +0x46D198][+0xD8]): the follow is off");
+        return g_follow_off_why = "a byte check failed (the piece's entity)", false;
+    }
     return true;
 }
 
@@ -258,6 +304,7 @@ unsigned ReadNear(const float sam[3], unsigned* in_use) {
             if (!ListItemOk(li)) continue;
             std::uint32_t code = 0;
             if (!mem::Rd(li + kLiCode, code)) continue;
+            if (g_follow_on && g_follows.Parked(static_cast<int>(base + j), code)) continue;  // issue #31: her hidden copy (the host carries his)
             if (n >= kLocalMax) continue;
             Near& x = g_near[n++];
             x = Near{};
@@ -501,6 +548,285 @@ R::Answer HostClaim(const R::Request& r) {
     return a;
 }
 
+// ---------------------------------------------------------------- issue #31: her own copy follows the host's piece (the guest)
+std::uintptr_t BagAt(int idx) {
+    const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+    if (!mgr || idx < 0 || static_cast<unsigned>(idx) >= kBagMax) return 0;
+    return mgr + kArray + kStride * static_cast<unsigned>(idx);
+}
+// Her copy at slot idx read now (in use with that NameCode; taken: on her Sam or on any holder). Fault-free reads only.
+R::HerView HerRead(int idx, std::uint32_t code) {
+    R::HerView v;
+    const std::uintptr_t bag = BagAt(idx);
+    std::uint8_t b[kEntity + 4];
+    if (!bag || !mem::Read(bag, b, sizeof(b)) || !b[kUse]) return v;
+    std::uintptr_t li = 0, holder = 0;
+    std::memcpy(&li, b + kItem, 8);
+    std::memcpy(&holder, b + kHolder, 8);
+    std::uint32_t k = 0;
+    if (!ListItemOk(li) || !mem::Rd(li + kLiCode, k) || k != code) return v;
+    v.known = true;
+    v.taken = b[kHeld] == 1 || holder != 0;
+    double p[3];
+    std::memcpy(p, b + kPos, sizeof(p));
+    for (int a = 0; a < 3; ++a) v.pos[a] = static_cast<float>(p[a]);
+    return v;
+}
+// Her copy of a piece: a piece of that NameCode on the ground (in use, on no holder, not held, not delivered; with or without an
+// entity: a piece far from her Sam may have none) within kTwinM of the place his piece first lay, not already another follow's,
+// and never on her Sam this session (her census memo: her own cargo is never taken over; R::PickHerCopy decides).
+void FollowLog(const char* fmt, ...);
+int SearchHer(std::uint32_t code, const float origin[3]) {
+    const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+    if (!mgr) return -1;
+    constexpr unsigned kChunk = 256;
+    static std::uint8_t buf[kChunk * kStride];
+    constexpr unsigned kCandMax = 32;
+    R::HerCand cand[kCandMax];
+    unsigned nc = 0;
+    for (unsigned base = 0; base < kBagMax; base += kChunk) {
+        const unsigned cnt = kBagMax - base < kChunk ? kBagMax - base : kChunk;
+        if (!mem::Read(mgr + kArray + kStride * base, buf, kStride * cnt)) continue;
+        for (unsigned j = 0; j < cnt; ++j) {
+            const std::uint8_t* b = buf + kStride * j;
+            const std::uint8_t t = b[kUse];
+            if (!t || !(static_cast<std::uint8_t>(t - 1) < 8 || t > 10) || b[kHeld] == 1) continue;
+            std::uint64_t holder = 0;
+            std::uint32_t bflags = 0;
+            std::memcpy(&holder, b + kHolder, 8);
+            std::memcpy(&bflags, b + kBagFlags, 4);
+            if (holder || (bflags & kBagDelivered)) continue;
+            double p[3];
+            std::memcpy(p, b + kPos, sizeof(p));
+            const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
+            if (!R::Finite3(pf)) continue;
+            if (R::Dist(pf, origin) > R::kTwinM) continue;
+            std::uintptr_t li = 0;
+            std::memcpy(&li, b + kItem, 8);
+            std::uint32_t k = 0;
+            if (!ListItemOk(li) || !mem::Rd(li + kLiCode, k) || k != code) continue;
+            if (nc >= kCandMax) continue;
+            R::HerCand& c = cand[nc++];
+            c.idx = static_cast<int>(base + j), c.code = k, c.lying = true;
+            c.hers = g_memo.WasOnSam(static_cast<std::uint16_t>(base + j), k);
+            std::memcpy(c.pos, pf, sizeof(c.pos));
+        }
+    }
+    const int best = R::PickHerCopy(cand, nc, code, origin, g_follows);
+    unsigned own = 0;
+    for (unsigned i = 0; i < nc; ++i) own += cand[i].hers ? 1u : 0u;
+    if (own) FollowLog("%u piece(s) of hers with NameCode 0x%08X lie at the place the host's first lay: she had them on her Sam this session, never taken over", own, code);
+    return best;
+}
+// The pieces of that NameCode lying (no holder, not held) within kTwinM of `at` in her world now (world_cargo 4's proof that the
+// place his piece first lay is empty in her world after her copy followed it).
+unsigned CountAt(std::uint32_t code, const float at[3]) {
+    const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+    if (!mgr) return 0;
+    unsigned n = 0;
+    for (unsigned i = 0; i < kBagMax; ++i) {
+        const std::uintptr_t bag = mgr + kArray + kStride * i;
+        std::uint8_t use = 0, held = 0;
+        std::uint64_t holder = 0;
+        double p[3];
+        if (!mem::Rd(bag + kUse, use) || !use || !mem::Rd(bag + kHeld, held) || held == 1 || !mem::Rd(bag + kHolder, holder) || holder ||
+            !mem::Read(bag + kPos, p, sizeof(p)))
+            continue;
+        const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
+        if (!R::Finite3(pf) || R::Dist(pf, at) > R::kTwinM) continue;
+        std::uintptr_t li = 0;
+        std::uint32_t k = 0;
+        if (mem::Rd(bag + kItem, li) && ListItemOk(li) && mem::Rd(li + kLiCode, k) && k == code) ++n;
+    }
+    return n;
+}
+// The piece's entity (the game's own getter; null: none now, a piece far away may have none).
+game::Entity* BagEntity(int idx) {
+    const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+    const std::uintptr_t bag = BagAt(idx);
+    if (!mgr || !bag) return nullptr;
+    std::int32_t eidx = -1;
+    if (!mem::Rd(bag + kEntity, eidx) || eidx < 0) return nullptr;
+    return reinterpret_cast<game::Entity* (*)(std::uintptr_t, std::uintptr_t)>(B(kBagEntity))(mgr, bag);
+}
+void FollowLog(const char* fmt, ...) {
+    if (g_follow_lines >= 300) return;
+    ++g_follow_lines;
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    Log("[wcargo] guest: follow: %s", line);
+}
+// Hide / show her copy's entity (the game's Entity SetVisible). A copy with no entity now: nothing to hide (hidden when it gets one).
+void FollowHide(unsigned k, int idx, double now) {
+    g_follow_hide_ms[k] = now + kFollowHideEveryMs;
+    game::Entity* e = BagEntity(idx);
+    if (!e) return;
+    gate::ScopeMirroring m;
+    if (partner::SetVisible(e, false)) g_follow_hidden[k] = e;
+}
+void FollowShow(unsigned k, int idx) {
+    game::Entity* e = BagEntity(idx);
+    if (e) {
+        gate::ScopeMirroring m;
+        partner::SetVisible(e, true);
+    }
+    g_follow_hidden[k] = nullptr;
+}
+// Her copy put at his piece's place: the game's own baggage transform setter (the place, the rotation, the entity). Her sandbox
+// only; inside ScopeMirroring (no online call). False: refused (the piece's +0x208 bit 0x100) or the slot is not hers any more.
+bool FollowPlace(int idx, std::uint32_t code, const R::Piece& p, const char** why) {
+    const std::uintptr_t bag = BagAt(idx);
+    std::uint32_t fl = 0;
+    if (!bag || !HerRead(idx, code).known) return *why = "her copy's slot is not that piece any more", false;
+    if (!mem::Rd(bag + kBagXfFlags, fl)) return *why = "her copy's flags could not be read", false;
+    if (fl & kBagXfLocked) return *why = "her copy is locked by the game (+0x208 bit 0x100)", false;
+    WorldTransform t{};
+    t.pos.x = p.pos[0], t.pos.y = p.pos[1], t.pos.z = p.pos[2];
+    R::RowsFromQuat(p.q, t.rot.m);
+    {
+        gate::ScopeMirroring m;
+        reinterpret_cast<void (*)(std::uintptr_t, const WorldTransform*, std::uint8_t)>(B(kSetXf))(bag, &t, 1);
+    }
+    double back[3] = {};
+    if (!mem::Read(bag + kPos, back, sizeof(back))) return *why = "her copy's place could not be read back", false;
+    const float bf[3] = {static_cast<float>(back[0]), static_cast<float>(back[1]), static_cast<float>(back[2])};
+    if (R::Dist(bf, p.pos) > 0.05) return *why = "her copy's place did not take", false;
+    return true;
+}
+
+// One pass over the follows (the 250 ms tick): the host's census learnt, each follow stepped and its action carried out.
+void FollowTick(double now) {
+    if (!g_follow_on) return;
+    const bool fresh = g_have_rx && now - g_rx_ms < kStaleMs;
+    if (fresh && (!g_follow_rx_seen || g_rx.seq != g_follow_rx_seq)) {
+        g_follow_rx_seen = true, g_follow_rx_seq = g_rx.seq;
+        const unsigned added = g_follows.Learn(g_rx.p, g_rx.n, now);
+        if (added && g_follow_lines < 60)
+            FollowLog("%u piece(s) of the host's on the ground seen for the first time: the places they lie remembered", added);
+    }
+    for (unsigned k = 0; k < R::kFollowMax; ++k) {
+        R::Follow& f = g_follows.f[k];
+        if (!f.used) continue;
+        const R::Piece* p = nullptr;
+        if (fresh)
+            for (unsigned i = 0; i < g_rx.n; ++i)
+                if (g_rx.p[i].idx == f.host_idx && g_rx.p[i].code == f.code) p = &g_rx.p[i];
+        for (int round = 0; round < 2; ++round) {  // a search, then the step it was for
+            const R::HerView her = f.her_idx >= 0 ? HerRead(f.her_idx, f.code) : R::HerView{};
+            const R::FollowDo d = R::FollowStep(f, p, her);
+            if (d == R::FollowDo::none) break;
+            if (d == R::FollowDo::search) {
+                const int idx = SearchHer(f.code, f.origin);
+                R::FollowSearched(f, idx);
+                if (idx < 0) {
+                    ++g_follow_lost;
+                    FollowLog("the host's piece #%u NameCode 0x%08X sid %u (first seen at (%.2f, %.2f, %.2f)): no copy of hers lies there (nothing of hers follows: "
+                              "his piece stays a prop)",
+                              f.host_idx, f.code, f.sid, static_cast<double>(f.origin[0]), static_cast<double>(f.origin[1]), static_cast<double>(f.origin[2]));
+                    break;
+                }
+                FollowLog("the host's piece #%u NameCode 0x%08X sid %u: her copy is slot #%d (where his first lay)", f.host_idx, f.code, f.sid, idx);
+                continue;
+            }
+            const int idx = f.her_idx;
+            bool ok = true;
+            const char* why = "";
+            switch (d) {
+                case R::FollowDo::park:
+                    FollowHide(k, idx, now);
+                    ++g_follow_parks;
+                    FollowLog("the host picked up his piece #%u NameCode 0x%08X sid %u: her copy (slot #%d) hidden where it lies (%.2f, %.2f, %.2f), out of her census%s",
+                              f.host_idx, f.code, f.sid, idx, static_cast<double>(her.pos[0]), static_cast<double>(her.pos[1]), static_cast<double>(her.pos[2]),
+                              g_follow_hidden[k] ? "" : " (no entity now: hidden when it gets one)");
+                    break;
+                case R::FollowDo::place:
+                    ok = FollowPlace(idx, f.code, *p, &why);
+                    if (ok) {
+                        FollowShow(k, idx);
+                        ++g_follow_places;
+                        g_follow_check_ms[k] = now + 1000;
+                        FollowLog("the host put his piece #%u NameCode 0x%08X sid %u down at (%.2f, %.2f, %.2f): her copy (slot #%d) moved there from (%.2f, %.2f, %.2f) and "
+                                  "shown: a real piece of her world she can pick up; no prop of his there",
+                                  f.host_idx, f.code, f.sid, static_cast<double>(p->pos[0]), static_cast<double>(p->pos[1]), static_cast<double>(p->pos[2]), idx,
+                                  static_cast<double>(her.pos[0]), static_cast<double>(her.pos[1]), static_cast<double>(her.pos[2]));
+                    } else {
+                        ++g_follow_fail;
+                        FollowShow(k, idx);
+                        FollowLog("her copy (slot #%d) of the host's piece #%u sid %u could NOT be moved to his piece's place: %s (left where it is, shown; his piece stays a prop)",
+                                  idx, f.host_idx, f.sid, why);
+                    }
+                    break;
+                case R::FollowDo::release:
+                    FollowShow(k, idx);
+                    ++g_follow_releases;
+                    FollowLog("she picked up her copy (slot #%d) of the host's piece #%u NameCode 0x%08X sid %u: hers (her sandbox only; his piece stays his, his world unchanged)",
+                              idx, f.host_idx, f.code, f.sid);
+                    break;
+                case R::FollowDo::gone:
+                    g_follow_hidden[k] = nullptr;
+                    ++g_follow_lost;
+                    FollowLog("her copy (slot #%d) of the host's piece #%u sid %u is not in her world any more: nothing follows (his piece a prop as before)", idx, f.host_idx,
+                              f.sid);
+                    break;
+                default: break;
+            }
+            R::FollowDone(f, d, ok, p);
+            break;
+        }
+        // a parked copy: hidden again now and then (the game may stream a new entity in)
+        if (f.st == R::FollowSt::parked && f.her_idx >= 0 && now >= g_follow_hide_ms[k]) {
+            FollowHide(k, f.her_idx, now);
+        }
+        // a placed copy read back once, against his piece
+        if (g_follow_check_ms[k] && now >= g_follow_check_ms[k]) {
+            g_follow_check_ms[k] = 0;
+            if (f.st == R::FollowSt::placed && f.her_idx >= 0) {
+                const R::HerView her = HerRead(f.her_idx, f.code);
+                WorldTransform back{};
+                game::Entity* e = BagEntity(f.her_idx);
+                const bool ent = e && game::TryGetTransform(e, &back);
+                const float ep[3] = {static_cast<float>(back.pos.x), static_cast<float>(back.pos.y), static_cast<float>(back.pos.z)};
+                const double d = her.known ? R::Dist(her.pos, f.target) : -1;
+                if (d > g_follow_err_max) g_follow_err_max = d;
+                FollowLog("her copy (slot #%d) of the host's piece #%u sid %u read back at (%.2f, %.2f, %.2f): %.3f m from his piece%s%s", f.her_idx, f.host_idx, f.sid,
+                          static_cast<double>(her.pos[0]), static_cast<double>(her.pos[1]), static_cast<double>(her.pos[2]), d,
+                          d >= 0 && d <= 1.0 ? " (within 1 m)" : " (MORE than 1 m)", ent ? "" : "; no entity now (the game makes it there when she comes near)");
+                if (ent)
+                    FollowLog("her copy's entity at (%.2f, %.2f, %.2f): %.3f m from his piece; %.1f m from her Sam", back.pos.x, back.pos.y, back.pos.z, R::Dist(ep, f.target),
+                              g_have_sam ? R::Dist(ep, g_sam) : -1.0);
+            }
+        }
+    }
+}
+// His pieces' copies of hers shown again and the follows forgotten (his world was loaded again, the link went, the follow off).
+void FollowReset(const char* why) {
+    if (!g_follow_on) return;
+    unsigned shown = 0;
+    for (unsigned k = 0; k < R::kFollowMax; ++k) {
+        const R::Follow& f = g_follows.f[k];
+        if (f.used && f.st == R::FollowSt::parked && f.her_idx >= 0) FollowShow(k, f.her_idx), ++shown;
+        g_follow_hidden[k] = nullptr, g_follow_check_ms[k] = 0;
+    }
+    if (g_follows.Count(R::FollowSt::parked) || g_follows.Count(R::FollowSt::placed)) FollowLog("%s: the follows end (%u hidden copy/copies shown again)", why, shown);
+    g_follows.Clear();
+    g_follow_rx_seen = false;
+}
+// Her world was loaded again: her copies lie where her save has them; every follow starts again (his pieces' places kept).
+void FollowHerWorld() {
+    if (!g_follow_on) return;
+    for (unsigned k = 0; k < R::kFollowMax; ++k) g_follow_hidden[k] = nullptr, g_follow_check_ms[k] = 0;
+    g_follows.HerWorldReset();
+}
+bool FollowCovers(const R::Piece& p) {
+    if (!g_follow_on) return false;
+    for (const R::Follow& f : g_follows.f)
+        if (R::FollowCovers(f, p)) return true;
+    return false;
+}
+
 // ---------------------------------------------------------------- props of the partner's pieces
 void RemoveProp(Prop& p, const char* why) {
     if (!p.used) return;
@@ -590,7 +916,7 @@ void PropsTick(double now) {
             const bool twin = R::LocalTwin(p, g_local, g_n_local);
             const bool proxy_here = g_role == 2 && p.sid && g_proxy_sid_fn && HasProxy(p.sid);  // round 43 (G69)
             const R::PropWhy w = R::PropFor(p, R::Dist(p.pos, g_sam), twin, proxy_here);
-            want[i] = w == R::PropWhy::draw;
+            want[i] = w == R::PropWhy::draw && !(g_role == 2 && FollowCovers(p));  // issue #31: her own copy lies there
             n_want += want[i] ? 1u : 0u;
             static std::uint32_t twin_logged[16] = {};
             static unsigned n_twin_logged = 0;
@@ -610,7 +936,12 @@ void PropsTick(double now) {
         for (unsigned i = 0; i < g_rx.n && have; ++i)
             if (want[i] && g_rx.p[i].idx == s.idx && g_rx.p[i].code == s.code) match = static_cast<int>(i);
         if (match < 0) {
-            RemoveProp(s, have ? "no longer on the ground in the partner's world (picked up, delivered, gone or out of range)" : "the partner's census went stale");
+            bool covered = false;
+            for (unsigned i = 0; i < g_rx.n && have && g_role == 2; ++i)
+                if (g_rx.p[i].idx == s.idx && g_rx.p[i].code == s.code) covered = FollowCovers(g_rx.p[i]);
+            RemoveProp(s, covered ? "her own copy of it lies there now (issue #31: a real piece of her world)"
+                          : have  ? "no longer on the ground in the partner's world (picked up, delivered, gone or out of range)"
+                                  : "the partner's census went stale");
             continue;
         }
         want[match] = false;  // has its prop
@@ -703,6 +1034,12 @@ void OnAnswer(const R::Answer& a) {
     link::PeerName(host, sizeof(host), nullptr, nullptr);
     char line[160] = {};
     R::RefusalNotice(host, a.verdict, line, sizeof(line));
+    bool followed = false;  // issue #31: she took her own copy that followed his piece: hers, nothing of his was asked for
+    for (const R::Follow& f : g_follows.f) followed = followed || (g_follow_on && !mine && a.sid && f.used && f.sid == a.sid && f.st == R::FollowSt::hers);
+    if (line[0] && followed) {
+        Log("[wcargo] guest: no info-log line: she took her own copy that followed his piece (issue #31: hers)");
+        line[0] = 0;
+    }
     if (line[0]) {
         const bool q = nativeui::Post(line);
         Log("[wcargo] guest: native info log: \"%s\"%s", line, q ? " (queued)" : nativeui::Enabled() ? " (not queued: the queue is full)" : " (log only: the native notices are off)");
@@ -733,6 +1070,7 @@ void Drain(double now) {
                 }
                 const bool world_changed = g_have_rx && c.world != g_rx.world;
                 if (world_changed) ClearProps("the partner's world was loaded again");
+                if (world_changed && g_role == 2) FollowReset("the host's world was loaded again");
                 const bool first = !g_have_rx || world_changed;
                 g_rx = c, g_have_rx = true, g_rx_ms = now;
                 ++g_rx_census;
@@ -778,6 +1116,7 @@ void Drain(double now) {
 void PeerLost(const char* why) {
     if (g_have_rx || g_props_made || g_table.Count()) Log("[wcargo] %s: %s: the partner's props go%s", RoleName(), why, g_role == 1 ? ", the guest's pieces leave the table, her grants are revoked" : "");
     ClearProps(why);
+    if (g_role == 2) FollowReset(why);
     g_have_rx = false;
     g_have_sent = false;
     if (g_role == 1) {
@@ -799,11 +1138,14 @@ const char* StatusLine(char* out, std::size_t cap) {
     Put(out, cap,
         "%s: %s; partner takes BAG1: %s; census: %u read(s), %u sent (last %u piece(s)); partner's census: %u received (%u piece(s), %s), %u bad; props: %u live, %u made, "
         "%u failed, %u removed, read-back error max %.3f m%s%s; table: %u entr(y/ies), owners %u the host / %u the guest / %u on the ground, %u full; requests: %u (%u granted, %u "
-        "refused), %u revoke(s), %u host pick-up(s); test grant %s; link: %llu BAG1 received, %llu dropped",
+        "refused), %u revoke(s), %u host pick-up(s); test grant %s; link: %llu BAG1 received, %llu dropped; follow (issue #31): %s, %u parked / %u placed / %u hers / %u "
+        "lost now, %u park(s), %u place(s), %u release(s), %u failed, read-back error max %.3f m",
         RoleName(), g_on ? "on" : g_off_why, g_peer ? "yes" : "no", g_reads, g_sent, g_local_census.n, g_rx_census, g_have_rx ? g_rx.n : 0,
         g_have_rx ? "current" : "none", g_rx_bad, live, g_props_made, g_props_failed, g_props_removed, g_place_err_max, g_props_off ? "; OFF: " : "",
         g_props_off ? g_props_off_why : "", g_table.Count(), ho, go, gr, g_table.full, g_requests, g_granted, g_refused, g_revokes, g_host_pickups,
-        g_test_grant ? "on" : "off", static_cast<unsigned long long>(rx), static_cast<unsigned long long>(dropped));
+        g_test_grant ? "on" : "off", static_cast<unsigned long long>(rx), static_cast<unsigned long long>(dropped),
+        g_follow_on ? "on" : g_follow_off_why, g_follows.Count(R::FollowSt::parked), g_follows.Count(R::FollowSt::placed), g_follows.Count(R::FollowSt::hers),
+        g_follows.Count(R::FollowSt::lost), g_follow_parks, g_follow_places, g_follow_releases, g_follow_fail, g_follow_err_max);
     return out;
 }
 
@@ -823,6 +1165,12 @@ void Install(const Config& cfg) noexcept {
         g_sites_ok = CheckSites();
         g_on = g_sites_ok;
     }
+    // GitHub issue #31: the guest's own copy follows the host's piece (cargo_follow; the guest only: her sandbox world)
+    g_follow_want = g_role == 2 && cfg.cargo_follow;
+    g_follow_off_why = g_role != 2 ? "the host's world is never moved (his side keeps props)" : !cfg.cargo_follow ? "off (cargo_follow=0)" : !g_on ? "off (world cargo off)" : "";
+    if (g_follow_want && g_on) g_follow_on = CheckFollowSites();
+    if (g_role == 2)
+        Log("[wcargo] guest: her copy follows the host's piece (issue #31, cargo_follow): %s", g_follow_on ? "on (her own copy is hidden while he carries his, moved to where he puts it down)" : g_follow_off_why);
     Log("[wcargo] %s: world cargo %s%s", RoleName(), g_on ? "on" : "off: ", g_on ? (g_role == 1 ? " (cargo on the ground near each Sam drawn in the other world; the host keeps the cargo table)"
                                                                                         : " (cargo on the ground near each Sam drawn in the other world; pick-ups of the host's pieces are requests to him)")
                                                                      : g_off_why);
@@ -862,6 +1210,7 @@ void Tick(double now_ms) noexcept {
         ClearProps("this game's world was loaded again");
         g_memo.Clear();
         g_have_sent = false;
+        if (g_role == 2) FollowHerWorld();  // issue #31: her copies lie where her save has them again
     }
     g_world = world, g_world_known = true;
     if (now_ms >= g_next_census) {
@@ -871,6 +1220,7 @@ void Tick(double now_ms) noexcept {
     if (now_ms < g_next_tick) return;
     g_next_tick = now_ms + kTickMs;
     if (peer) Drain(now_ms);
+    if (g_role == 2 && peer) FollowTick(now_ms);  // issue #31: before the props (a followed piece gets no prop)
     PropsTick(now_ms);
     if (g_role == 2 && peer)  // her unanswered requests go again (the same id: the same answer)
         for (Pending& q : g_pending) {
@@ -1051,7 +1401,25 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         Log("[wcargo] host: test: grants are %s", g_test_grant ? "decided in the table only (world_cargo 3 1: nothing is handed over, no save changes)" : "refused unless the hand-over carries the piece (world_cargo 3 0)");
         return Put(msg, cap, "world cargo: test grant %s", g_test_grant ? "on" : "off"), true;
     }
-    return Put(msg, cap, "world cargo: 0 status, 1 census, 2 [sid] request (guest), 3 <0|1> test grant (host)"), false;
+    if (op == 4) {  // issue #31: the guest's follows
+        if (g_role != 2) return Put(msg, cap, "world cargo 4: the guest's follows (this is the host: his world is never moved)"), false;
+        if (!g_follow_on) return Put(msg, cap, "world cargo 4: the follow is %s", g_follow_off_why), false;
+        unsigned n = 0;
+        for (const R::Follow& f : g_follows.f) {
+            if (!f.used) continue;
+            ++n;
+            const R::HerView her = f.her_idx >= 0 ? HerRead(f.her_idx, f.code) : R::HerView{};
+            Log("[wcargo] guest: follow status: the host's piece #%u NameCode 0x%08X sid %u, first at (%.2f, %.2f, %.2f): %s; her copy slot %d%s at (%.2f, %.2f, %.2f), "
+                "%u place(s); at its first place in her world now: %u piece(s) of that NameCode",
+                f.host_idx, f.code, f.sid, static_cast<double>(f.origin[0]), static_cast<double>(f.origin[1]), static_cast<double>(f.origin[2]), R::FollowText(f.st), f.her_idx,
+                f.her_idx < 0 ? "" : !her.known ? " (gone)" : her.taken ? " (taken: on her Sam or a holder)" : " (on the ground)", static_cast<double>(her.pos[0]),
+                static_cast<double>(her.pos[1]), static_cast<double>(her.pos[2]), f.places, CountAt(f.code, f.origin));
+        }
+        return Put(msg, cap, "world cargo: %u follow(s): %u parked, %u placed, %u hers", n, g_follows.Count(R::FollowSt::parked), g_follows.Count(R::FollowSt::placed),
+                   g_follows.Count(R::FollowSt::hers)),
+               true;
+    }
+    return Put(msg, cap, "world cargo: 0 status, 1 census, 2 [sid] request (guest), 3 <0|1> test grant (host), 4 the follows (guest)"), false;
 }
 
 }  // namespace st::wcargo

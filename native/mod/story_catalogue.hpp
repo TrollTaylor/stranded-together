@@ -273,7 +273,8 @@ inline bool DemoBeatArm(int i) noexcept {
 }
 // A held set of this row waits the short script hold (cut_relay_script_s): a script-set row (stage 7) or an armed beat (D4).
 inline bool DemoShortHold(int i) noexcept { return DemoScriptArm(i) || DemoBeatArm(i); }
-// GitHub issue #2 extra D1 (cut_room_together; docs/coop-session.md "Private room together (D1)"): the private room's story rows,
+// GitHub issue #2 extra D1 (docs/coop-session.md "Private room together (D1), removed"; its code went with issue #27, these rows
+// stay catalogue data): the private room's story rows,
 // the ones worth playing together (scratchpad r7 d1-room.txt section 5). Two kinds: every room_parent row reviewed ok (a story
 // row of a mission under scn_private_room_instances: 6, 14, 15, 17, 18, 25, 26, 28, 101, 119, 126, 187; the cut follow binds
 // them already) and the class G story rows reviewed 'room' (demo-review.txt), kept by name here: the Ep2 wake-up 53, 58, 70,
@@ -448,6 +449,40 @@ inline RootPullFacts RootPull(const std::uint8_t* guid, int rows) noexcept {
         f.beat = DemoBeat(*d);
     }
     return f;
+}
+// ---------------------------------------------------------------- GitHub issue #27: a cutscene's length, the room passages
+// A root sequence's StopFrame counts 60 frames a second (the flashback movies' sequences, run 20261208-102148; cs00_s00200's
+// root 16576 = 4.6 min). A demo row's length: its longest root in the table (a row plays its roots one after another; the
+// longest is a floor). Under kLenMinS (a 1-frame node sequence, a movie's stub): not known.
+inline constexpr double kStopFramesPerS = 60.0;
+inline constexpr double kLenMinS = 1.0;
+inline double DemoRowSeconds(int row) noexcept {
+    if (row < 0) return -1;
+    int best = 0;
+    for (int i = 0; i < kRootCount; ++i)
+        if (kRoots[i].row == row && kRoots[i].stop > best) best = kRoots[i].stop;
+    const double s = best / kStopFramesPerS;
+    return s >= kLenMinS ? s : -1;
+}
+// A runtime root's cutscene length: its demo row's (DemoRowSeconds), else its own StopFrame; -1 not known (not in the table,
+// or too short to be the cutscene itself).
+inline double RootSeconds(const std::uint8_t* guid) noexcept {
+    const RootRow* r = Root(FindRoot(guid));
+    if (!r) return -1;
+    if (r->row >= 0) {
+        const double s = DemoRowSeconds(r->row);
+        if (s >= 0) return s;
+    }
+    const double s = r->stop / kStopFramesPerS;
+    return s >= kLenMinS ? s : -1;
+}
+// A private-room passage: a root of the private room's class, or the lift's cut-ins (sqCs50S00910..00914: the ride down into
+// the room and up out of it; class cut-in, 00914 the first visit's story row 39). While either game plays one, nobody is moved.
+inline bool RootRoomPassage(const std::uint8_t* guid) noexcept {
+    const RootRow* r = Root(FindRoot(guid));
+    if (!r) return false;
+    if (RootClassOf(*r) == kRootRoom) return true;
+    return r->name && std::strncmp(r->name, "sqCs50S0091", 11) == 0 && r->name[11] >= '0' && r->name[11] <= '4' && r->name[12] == 0;
 }
 // ---------------------------------------------------------------- issue #2 r5 stage 0 d: the mirror allow-list
 // The list crc as the generator computes it (zlib crc32, reflected 0xEDB88320, over each fact's 16 GUID bytes then its kind byte).

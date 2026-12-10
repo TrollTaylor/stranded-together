@@ -45,7 +45,14 @@ On start the launcher checks, in this order:
   character** (Host tab): the character the guest sees the host as, Sam (the default) or Fragile
   (porter suit), the same list as Join's (below); written as `my_character=<key>` (a host always gets
   the key, `sam` when nothing was picked) and remembered in `launcher-settings.json` `"host_character"`
-  (screenshot `47-play-host-fragile`).
+  (screenshot `47-play-host-fragile`). Under it, **Friendly fire** (Host tab, default off, greyed while a session runs):
+  the host's rule for the whole session. Ticked, the host's `session.ini` gets `friendly_fire=1` and both players can hurt
+  each other: gunfire and punches at full damage (tackles, swung or thrown cargo and grenade blasts go the same way but are
+  not tested yet; the note under the box says so since the 2026-12-09 review) (a player can
+  die: the guest reloads and is put back beside the host, the host dies by the game's own rules). Vehicles keep their own
+  per-player box (**Partner's vehicles can knock me down**). Saved as `"debug"` `"friendly_fire": true|false`. The Join
+  tab only says "Friendly fire is the host's choice."; the guest's game follows the host's rule (coop-session.md
+  "Friendly fire").
 * **Join**: the field accepts a pasted code or a Steam invite string
   (`+stranded_join <code>`), validated live with the same parser the mod uses
   (`stcoop::steam_code::Parse`: blanks, case, dashes, O->0, I/L->1 tolerated;
@@ -100,27 +107,27 @@ On start the launcher checks, in this order:
   `retrying` reads "Waiting for Steam"; a refusal by the host's game names the reason in plain words.
 * **Your character** (Join tab): the character the host sees you as, written as
   `my_character=<key>` (the mod sends it as STJ1 `body_id`; see
-  [real-partner-body.md](real-partner-body.md)). **Each player, host or guest, plays Sam or Fragile in
-  her porter suit (`sam` / `fragile_suit`), and both may pick the same one**: the Host and Join rows
-  (and the local test's two rows) list exactly those two (`core::CharacterChoices`, `core::PickCharacter`;
-  dimmed while they cannot change, connected or a local test running). The defaults: the host Sam
+  [real-partner-body.md](real-partner-body.md)). **Each player, host or guest, picks any offered
+  character, and both may pick the same one** (the user's decision 2026-12-08, real-partner-body.md section 48):
+  the Host and Join rows (and the local test's two rows) open one list (`core::CharacterChoices`,
+  `core::PickCharacter`; dimmed while they cannot change, connected or a local test running). Its top section
+  **Recommended** holds Sam (porter suit), Fragile (porter suit) and Porter (`kRecommended` in body_table.cpp; on
+  the porter Sam's cap and glasses are hidden, `head_cover`); below it **All characters (experimental)** lists every
+  other offered body sorted by character, then outfit ("Cliff (flashback uniform)"). The open list is about 14 rows
+  high and scrolls. The defaults: the host Sam
   (`core::kHostCharacter`), the guest Fragile (porter suit) (`core::kGuestCharacter`, screenshot
   `05-play-join-valid`), so nothing changes until a player picks. Under every row: "Cutscenes always show
   Sam on both screens." (the mod's rule, whatever either player picked: neither the self view nor the
   partner body is ever drawn in place of Sam in a cutscene). The rows need Debug > Partner body = Real
   character (Hologram installs no pose hook, so no character is sent and there is no self view): with
   Hologram they are greyed out with the note "Needs Real partner body (Debug)." (screenshot
-  `39-play-join-hologram`). Every other body comes with the Debug option **Allow other characters**
-  (below; screenshot `38-play-join-characters`). With it on, the list is exactly the bodies marked `offered`
-  in `native/mod/body_table.cpp` (proven in game; all 16 ids now: Sam, Bridges porter, Fragile,
-  Die-Hardman, Cliff Unger, Bridges porter (no suit), Deadman, Heartman, Mama, Lockne, Amelie, Higgs,
-  Bridges guard, Bridges medic, Sam (MULE suit), Fragile (porter suit)), which the launcher compiles in (`core::OfferedCharacters`), so the
-  mod and the launcher share one list. The note beside it: your partner sees you as this
+  `39-play-join-hologram`). The list is exactly the bodies marked `offered` in `native/mod/body_table.cpp`
+  (proven in game: 80 of 86 ids, real-partner-body.md section 48; screenshot `38-play-join-characters`), which
+  the launcher compiles in (`core::OfferedCharacters`), so the mod and the launcher share one list. There is no
+  Debug gate any more. The note beside it: your partner sees you as this
   character, and so do you on your own screen (the self view, Debug > "See yourself as your
   character", default on; with it off: "On your own screen you stay Sam"). The Join pick is remembered in
-  `launcher-settings.json` `"my_character"`, the Host pick in `"host_character"`; Sam and Fragile (porter
-  suit) always count, any other body only while other characters are allowed (turning the option off and
-  on again brings it back; with it off a setter does not take another body). A missing, unknown or no
+  `launcher-settings.json` `"my_character"`, the Host pick in `"host_character"`; any offered body counts. A missing, unknown or no
   longer offered key is the default (Fragile (porter suit) for Join, Sam for Host). **Saved choices from
   before** (no `"character_defaults": 2` in the file): the old default
   `"sam"` (or nothing; compared without case, as the mod finds keys, so a hand-edited `"Sam"` too) becomes
@@ -213,9 +220,11 @@ Three tabs (`ui::DebugTab`):
   docs/real-partner-body.md section 25; unticked writes `partner_vehicle_damage=0`; saved as
   `"partner_vehicle_damage": true|false`); **Show my partner's gunfire** (`shots_sync`, default on: your partner's shots on
   your screen with the game's muzzle flash, tracer and impacts, visual only; each player decides for their own screen;
-  docs/enemy-sync.md 7.5; unticked writes `shots_sync=0`; saved as `"partner_gunfire": true|false`); **Allow other characters** (launcher-only, default off,
-  `"debug"` `"allow_other_characters"`, never written to session.ini: off, each player, host or guest, picks Sam
-  or Fragile (porter suit) on Host, Join and in the local test; on, all of them offer every offered character);
+  docs/enemy-sync.md 7.5; unticked writes `shots_sync=0`; saved as `"partner_gunfire": true|false`; the shots hurt only when
+  the host turned on **Friendly fire**, and while it is on they are shown and can hit you even with this box off: one rule
+  for both players, review fix 2026-12-09); (**Allow other characters** is
+  retired since 2026-12-08: every offered character is in the list. `"debug"` `"allow_other_characters"` is still read
+  and saved so older files keep it, but it does nothing);
   **CO-OP SAVE**: **Host holds the save**
   (`"debug"` `"host_save"`, default on: Host and the Local test write `host_save=1`, see Play above; off = the old mode
   for the host and the Local test; Join always writes `host_save=1`), **Back up my saves before co-op** (`"backup_host_saves"`, default on, only with the first) and **Share
@@ -252,8 +261,7 @@ Three tabs (`ui::DebugTab`):
   or Uncapped (240 fps, the game's own maximum), remembered in `"test_save"` `"fps"`: each sandbox's `settings.cfg` gets
   `"fps"` / `"limit_fps"` at that rate (the game's own limiter; it turns 0 into 15, so the maximum is written as 240) and
   both `session.ini` `frame_cap=<rate>` (0 for Uncapped); v0.22 ran at 30); **Host appears as** and **Guest appears
-  as**: each game's `my_character`, Sam or Fragile (porter suit) for either game (the same one for both if you like;
-  every offered body with Debug > Allow other characters), Sam for the host and Fragile (porter suit) for the guest by
+  as**: each game's `my_character`, any offered character for either game (the same one for both if you like), Sam for the host and Fragile (porter suit) for the guest by
   default, greyed out with Hologram; remembered in `"test_save"` `"host_character"` and `"guest_character"`;
   "Cutscenes always show Sam on both screens." under them) with both
   games' link state. Since v0.19 it plays the online session: with **Host holds the save** (the default) both
@@ -541,7 +549,7 @@ textures_dir=<folder>           Fragile's textures (docs/textures.md): the Tools
 frame_cap=60                    local test: at most that many frames per second (the Frame rate choice: 30 / 60 (default) /
                                 120; not written for Uncapped, where the game's own limit of 240 in settings.cfg holds)
 my_character=<key>              the character the other player sees you as: an offered body_table key, the player's pick on
-                                Host or Join (sam or fragile_suit; any offered body with Debug > Allow other characters);
+                                Host or Join (any offered body; Recommended: sam, fragile_suit, porter);
                                 always written for a host (sam when nothing was picked); both players may pick the same.
                                 Cutscenes always show Sam on both screens, whatever it says
 partner_body=real|holo          how the partner is drawn on this screen (Debug page; default real)
@@ -569,12 +577,31 @@ partner_vehicle_damage=0        your partner's vehicles never hurt or knock down
                                 docs/real-partner-body.md section 25)
 shots_sync=0                    your partner's gunfire is not shown on YOUR screen (Debug page "Show my partner's gunfire";
                                 written only when unticked, the mod's default is on; docs/enemy-sync.md 7.5). The mod also
-                                reads shots_muzzle, shots_sound, shots_friendly_fire, shots_npc_drop, shots_hit_drop and
-                                shots_bt_drop (not written)
+                                reads shots_muzzle, shots_sound, shots_friendly_fire (a dev override only: dev_tools=1 or a
+                                hidden run), shots_npc_drop, shots_hit_drop and shots_bt_drop (not written)
+friendly_fire=1                 the HOST's friendly-fire rule (Play > Host and the Local test card "Friendly fire", default
+                                off; written for a host only, never for a guest or Solo test; parsed strictly: 0 or 1). The
+                                host's game sends it in CAPS3 and the guest's game follows it; a guest's own key is ignored.
+                                The mod also reads ff_melee (not written; default 1: the melee / tackle / cargo / blast
+                                relay with the rule on). docs/coop-session.md "Friendly fire"
 ride_together=0                 no riding together on this game (mod key only; default on; section 24)
+carrier_ride=1                  one rides a floating carrier while the other pulls it (mod key only, not written by the
+                                launcher; default 0 until a ride passes in game; both games, with carrier_sync=1 and
+                                host_save=1). docs/coop-session.md "Carrier ride"
+cut_pull_max_m=0                a partner's cutscene pulls this game's Sam from any distance, as before GitHub issue #27
+                                (mod key only, not written by the launcher; default 120 m). The same issue's cut_short_s=0
+                                (default 15 s: a shorter cutscene moves nobody), move_room_guard=0 (default 1: no automatic
+                                move near a private room or safe house), story_follow_near_m=0 (default 30 m) and
+                                move_fade=0 (default 1: the game's own fade over a move) are mod keys only too; the Local
+                                test runs their defaults. docs/coop-session.md "Fewer teleports (issue #27)". The private
+                                room together's keys (cut_room_together, cut_room_exit, cut_room_return) are gone.
 enemy_sync=0                    no shared enemies (mod key only, not written by the launcher; default on with host_save=1
                                 since round 16b, which the Local test and "Host holds the save" write; docs/enemy-sync.md 8)
 partner_gear=0                  no backpack or cargo on the bodies, none sent (mod key only, not written by the launcher; default on)
+guest_cosmetics=0               a host_save=1 guest no longer gets her own glasses / cap colours, suit colour and worn cap or
+                                glasses back after a load of the host's save (GitHub issue #29; mod key only, not written by
+                                the launcher; default 1; 2 logs the difference only). docs/coop-session.md "Her own
+                                cosmetics across loads"
 smooth_pose=0                   the bodies keep the game's 60 Hz updates (v0.7; mod key only, not written by the launcher; default on)
 partner_collision_height=0      the partner's capsule at Sam's own 1.65 m, climbable as in v0.7 (mod key only; default 4.0 m: no climbing)
 name_tag_font=default           name tags in Segoe UI instead of the game's menu font (mod key only; default game)
@@ -844,7 +871,7 @@ with faint drip lines, like the logo. `--check` compares pixels (tolerance 2).
 (`01-play-host` ... `47-play-host-fragile`), among them `36-debug-test-saves`, `37-debug-local-test`,
 `38-play-join-characters` (the character list open), `39-play-join-hologram` (the character row greyed out),
 `47-play-host-fragile` (the Host tab with Fragile (porter suit) picked), `40-debug-options-characters`
-(Debug > Options scrolled to PARTNER BODY with "Allow other characters" ticked), `41-debug-options-coop`
+(Debug > Options scrolled to PARTNER BODY; there is no "Allow other characters" box any more), `41-debug-options-coop`
 (Debug > Options scrolled to CO-OP SAVE: "Host holds the save" and "Dev tools" ticked), `42-debug-local-test-off`
 (the Local test card with "Host holds the save" off: its warning), `10-play-dev-build`,
 `11-play-mod-mismatch`, `13-mod-foreign`, `14-mod-disabled`,

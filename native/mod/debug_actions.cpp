@@ -30,7 +30,8 @@
 #include "partner_tackle.hpp"
 #include "ride_together.hpp"
 #include "movie_follow.hpp"
-#include "room_together.hpp"
+#include "friendly_fire.hpp"
+#include "move_fade.hpp"
 #include "save_guard.hpp"
 #include "story_jump.hpp"
 #include "story_state.hpp"
@@ -39,6 +40,7 @@
 #include "native_ui.hpp"
 #include "order_relay.hpp"
 #include "cargo_strip.hpp"
+#include "guest_cosmetics.hpp"
 #include "guest_kit.hpp"
 #include "res_ledger.hpp"
 #include "bb_state.hpp"
@@ -255,6 +257,7 @@ bool DoPartnerMap(const Request& r, char* msg, std::size_t cap) { return pmap::C
 bool DoPing(const Request& r, char* msg, std::size_t cap) { return ping::Command(r.v, msg, cap); }  // round 41 G60
 bool DoFarApart(const Request& r, char* msg, std::size_t cap) { return farapart::Command(r.v, msg, cap); }  // round 41 G61
 bool DoGuestKit(const Request& r, char* msg, std::size_t cap) { return guestkit::Command(r.v, msg, cap); }  // round 42 G62
+bool DoGuestCosmetics(const Request& r, char* msg, std::size_t cap) { return guestcos::Command(r.v, msg, cap); }  // GitHub issue #29
 bool DoResourceLedger(const Request& r, char* msg, std::size_t cap) { return ledger::Command(r.v, msg, cap); }  // round 42 G63
 bool DoBbState(const Request& r, char* msg, std::size_t cap) { return bbstate::Command(r.v, msg, cap); }  // round 42 G64
 bool DoHey(const Request& r, char* msg, std::size_t cap) { return hey::Command(r.v, msg, cap); }  // round 42: the Hey relay
@@ -304,6 +307,8 @@ bool DoEnemyHit(const Request& r, char* msg, std::size_t cap) { return ecombat::
 bool DoEnemyHitSend(const Request& r, char* msg, std::size_t cap) { return ecombat::HitSend(r.v, msg, cap); }
 bool DoEnemyHitWatch(const Request& r, char* msg, std::size_t cap) { return ecombat::HitWatch(r.v, msg, cap); }
 bool DoEnemyTarget(const Request& r, char* msg, std::size_t cap) { return ecombat::TargetProbe(r.v, msg, cap); }
+bool DoFriendlyFire(const Request& r, char* msg, std::size_t cap) { return ff::Command(r.v, msg, cap); }
+bool DoMoveFade(const Request& r, char* msg, std::size_t cap) { return movefade::DevCommand(r.v, msg, cap); }
 bool DoEnemyOwn(const Request& r, char* msg, std::size_t cap) { return esync::Own(r.v, msg, cap); }
 bool DoEnemyCamp(const Request& r, char* msg, std::size_t cap) { return esync::Camp(r.v, msg, cap); }
 bool DoEnemyRestrain(const Request& r, char* msg, std::size_t cap) { return ecombat::Restrain(r.v, msg, cap); }
@@ -339,7 +344,6 @@ template <dev::Op kOp>
 bool DoDev(const Request& r, char* msg, std::size_t cap) {
     return dev::Command(kOp, r.v, msg, cap);
 }
-bool DoDevRoom(const Request& r, char* msg, std::size_t cap) { return roomtogether::DevCommand(r.v, msg, cap); }
 bool DoDevFlashback(const Request& r, char* msg, std::size_t cap) { return moviefollow::DevCommand(r.v, msg, cap); }
 bool DoStory(const Request& r, char* msg, std::size_t cap) { return story::Command(story::Op::show, r.v, msg, cap); }
 bool DoStoryLoad(const Request& r, char* msg, std::size_t cap) { return story::Command(story::Op::load, r.v, msg, cap); }
@@ -532,7 +536,7 @@ constexpr Row kRows[] = {
     {{Action::shots_test, Tab::tools, "Shots test", "One replayed bullet at our own Sam (the last captured shot's ids): m ahead, flags (1 the filter keeps it, 2 no weapon, 4 no magazine, 16 leak test), count.", false},
      &DoShotsTest},
     {{Action::shots_echo, Tab::tools, "Shots echo", "Solo: our own shots replayed beside us: 0/1, m to the right (default 2.5).", false}, &DoShotsEcho},
-    {{Action::enemy_sync, Tab::tools, "Enemy sync", "Enemy mirrors (enemy_sync): 0 status, 1 on, 2 off (every mirror released), 3 the mirror table, 4 the hits' outcome table; ownership (P1b: only with enemy_owner=1 on both games, off by default and not offered to players yet): 5 its table, 8 0/1 off (everything back to the host) / on; hidden runs: 6 0/1 far placement variant, 7 0/3 the teleport cadence, 9 <1 host|2 guest> <0 clear|1 down|2 limbo> a player down faked (round 23 C).", false},
+    {{Action::enemy_sync, Tab::tools, "Enemy sync", "Enemy mirrors (enemy_sync): 0 status, 1 on, 2 off (every mirror released), 3 the mirror table, 4 the hits' outcome table; ownership (P1b: only with enemy_owner=1 on both games, off by default and not offered to players yet): 5 its table, 8 0/1 off (everything back to the host) / on; hidden runs: 6 0/1 far placement variant, 7 0/3 the teleport cadence, 9 <1 host|2 guest> <0 clear|1 down|2 limbo> a player down faked (round 23 C); issue #30: 14 <s>|0|-1 the melee diagnostic (either game), 15 <0|1|-1> the guest's mirror separation for this run.", false},
      &DoEnemySync},
     {{Action::enemy_look, Tab::tools, "Enemy look", "Hidden runs: our Sam m from an enemy, facing it: <id | 0 nearest (the guest: a frozen mirror, never one seated in a V3 truck) | -1 the one the partner faces (the guest: likewise) | -2 the newest replayed (the host: sent) shooter | -3 behind it | -4 beside its line | -5 the newest HIT's enemy | -6 the probe's pick | -7 the nearest the guest owns | -8 in front of the newest one, along its facing | -10 the same, 40 deg off its facing | -11 m off its line to the partner body: <-11> <m, default 15> [deg, default 25] (run 3) | -9 the newest outcome set (enemy_camp 3) or carried here (P1c) | -12 the fire loop (round 34, the guest): <-12> <s, 0 = 90; -1 stops it> [attack: 0 her rifle, else test HITs of it] at the nearest live mirror (never a seated V3 one) until the host's OUTCOME dead | -13 the nearest boss (round 35: Cliff / Higgs, Sam placed by dev_goto on his line)> <m> [aim height m, default 1.2]; a steered aim (shots 4 <deg> 1) then follows it.", false},
      &DoEnemyLook},
@@ -695,6 +699,12 @@ constexpr Row kRows[] = {
       "pass now against the snapshot (guest_kit decides: restore or only log).",
       false},
      &DoGuestKit},
+    {{Action::guest_cosmetics, Tab::dev, "Guest cosmetics",
+      "GitHub issue #29, her own cosmetics across loads of the host's save (guest_cosmetics.cpp, '[cosmetics] ...' lines): 0 the status "
+      "(guest_cosmetics, the byte checks, restores / writes, her look now read from her Sam's inventory and her snapshot). Dev tools or a "
+      "hidden run, a host_save=1 guest in the host's world: 1 snapshot now, 2 the restore now against the snapshot.",
+      false},
+     &DoGuestCosmetics},
     {{Action::resource_ledger, Tab::dev, "Resource ledger",
       "Round 42 M8 G63, the host pays for what the guest spends (res_ledger.cpp, '[kit] ...' lines): 0 the status line (resource_ledger, "
       "the partner takes it, the spends sent / paid / short, resends answered seen before, this game's chiral crystals). Dev tools or a "
@@ -886,22 +896,30 @@ constexpr Row kRows[] = {
       "order, every message released; then M SendMessageToUser to our own SteamID on test channel 0x5354: delivered or not.",
       false},
      &DoSteamSelftest},
-    {{Action::dev_room, Tab::dev, "Dev room",
-      "GitHub issue #2 extra D1: the game's own story command WakeupPrivateRoomStateById (0x1433CA730, byte-checked) puts Sam in the private room of "
-      "construction point v0 (0: the room point of this area nearest Sam; it must be a live point of this area with a room), as the story's own "
-      "Wakeup does; then a watch ('[room] together: ...': the flow, the game states, playable or a STALL). Sandboxed saves only, never a real save; not "
-      "while carried, on a vehicle, in a cutscene, a fight, a terminal or a menu. -1: the status (the byte checks, the room flow, the nearest room "
-      "point, the story room rows pending here) to the log.",
-      false},
-     &DoDevRoom},
     {{Action::dev_flashback, Tab::dev, "Dev flashback",
       "GitHub issue #2 extra D3: in this game's own private room, the private room's flashback network (sqn_common_flashback) plays table row v0 "
       "(1..25, movie_follow_rules.hpp) as the guest's flashback follow does: the EnumFact ldfp_common_play_flashback_enum set to the row's entry, "
       "is_memory_of_cliff to v1 (0 / 1), ldfn_common_play_flashback to 1 (the game's own FactDatabase calls), then a watch ('[cut] flashback follow: "
       "...': the movie's begin, its GUID, its end). No movie function is called. Sandboxed saves only. -1 / 0: the status (the byte checks, the "
-      "network, the facts, GameMovie) to the log.",
+      "network, the facts, GameMovie, Sam's SequenceComponent and the room's exit facts) to the log. Refused while Sam is bound to a sequence or "
+      "the room's exit runs (the set gate). v2 1: the room's EXIT path instead (the entry, ldfn_is_enabled_specified_flashback 1, "
+      "ldf_common_play_exit_privateroom 1: the change-clothes network leaves the room with the flashback); refused while that network is not "
+      "registered (the idle room).",
       false},
      &DoDevFlashback},
+    {{Action::friendly_fire, Tab::tools, "Friendly fire",
+      "The host's friendly-fire rule (friendly_fire.hpp): 0 the status line (the rule, the partner's CAPS3, the FHIT counts). Hidden runs or dev "
+      "tools: 1 <attack> [owner 1 the partner body | 2 none | 3 our Sam] that attack struck on our own Sam as a received FHIT would (the health "
+      "and stamina watch after); 2 <0|1> the capture probe (every query of our Sam's tested against the partner body, hit or miss, and every hit "
+      "on it at OnHit, for 60 s); 3 <attack> [dx m] a test FHIT sent to the partner as if our Sam struck its body now (dx metres east of it).",
+      false},
+     &DoFriendlyFire},
+    {{Action::move_fade, Tab::tools, "Move fade",
+      "GitHub issue #27 (move_fade.hpp): 0 the status line (move_fade, the byte checks, the game's own screen fade state). 1 (hidden runs or dev "
+      "tools): a test cover now, as before an automatic move: the game's own FadeOutScreen (Black, Immediately), FadeInScreen (Black, Middle) "
+      "0.7 s later; the fade's states are logged ('[move] fade: test cover: ...').",
+      false},
+     &DoMoveFade},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 static_assert(kRowCount == static_cast<std::size_t>(Action::count), "every Action needs exactly one registry row");

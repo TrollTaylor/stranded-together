@@ -12,13 +12,20 @@
 
 namespace st::bodies {
 
+// Body::flags
+enum : std::uint8_t {
+    kSamSkeleton = 1,  // on Sam's own Skeleton resource (body_rig/default_male): his proportions and joint frames exactly
+    kRecommended = 2,  // the launcher's "Recommended" section (Sam, Fragile in her porter suit, the porter)
+};
+
 struct Body {
     std::uint8_t id;         // wire body_id (1..), 0 = none
     const char* key;         // session.ini partner_character / my_character
-    const char* label;       // shown in logs and the launcher
+    const char* label;       // shown in logs and the launcher: "Character (outfit)"
     const char* path;        // core path, without ".core"
     const char* guid;        // ObjectUUID as text (8-4-4-4-12)
     bool offered;            // proven in game (loaded, validated, posed): players may pick it
+    std::uint8_t flags;      // kSamSkeleton, kRecommended
 };
 
 std::size_t Count();

@@ -12,6 +12,8 @@ role host
 graphics low
 timeout 480
 launcherini local-test
+# GitHub issue #27: cut_pull_max_m defaults to 120 now; this far pull's mechanics are tested with no limit (as before)
+ini cut_pull_max_m=0
 start story 13 control 200
 waitlog 60 \[coop\] host: the title load returned 1
 @guest waitlog 120 \[coop\] guest: in the world after
@@ -19,8 +21,8 @@ waitlog 60 \[vshare\] host: world ready
 @guest waitlog 60 \[vshare\] guest: world ready
 waitlog 5 \[config\] cut_relay=1 cut_relay_wait_s=120
 @guest waitlog 5 \[config\] cut_relay=1 cut_relay_wait_s=120
-waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=0 cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15 cut_rows=3 cut_pull_kind1=1 cut_pull_root_ms=3000
-@guest waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=0 cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15 cut_rows=3 cut_pull_kind1=1 cut_pull_root_ms=3000
+waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=[0-9]+ cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15 cut_rows=3 cut_pull_kind1=1 cut_pull_root_ms=3000
+@guest waitlog 5 \[config\] cut_pull=1 cut_pull_max_m=[0-9]+ cut_pull_fire_s=5 cut_pull_lead_m=0\.75 cut_follow_stream_s=15 cut_rows=3 cut_pull_kind1=1 cut_pull_root_ms=3000
 waitlog 5 \[scene\] cut follow on \(host: .*cut relay on
 waitlog 5 \[scene\] cut pull on \(host:
 @guest waitlog 5 \[scene\] cut pull on \(guest:

@@ -17,6 +17,7 @@
 
 #include "automation.hpp"
 #include "boss_puppet_rules.hpp"
+#include "ff_rules.hpp"
 #include "enemy_phit_rules.hpp"
 #include "enemy_sync.hpp"
 #include "enemy_wire.hpp"
@@ -394,14 +395,120 @@ void PupCandidate(pr::Query q, void* ret_slot, std::uintptr_t ctx, const double*
     s.seq.store(i + 1, std::memory_order_release);
 }
 
+// ---------------------------------------------------------------- friendly fire (friendly_fire.hpp): our Sam's strikes at the partner body
+// The same detours, a separate lane: while ff arms it (the rule on with ff_melee, or its probe), our own Sam's melee queries (the
+// owner ctx+0x68 == our Sam + 0x20; any attack: ff's drain keeps those ffrules::KindOfAttack classes) with their gap to a capsule at
+// the partner body's root (bpup::PuppetGap's human-sized capsule). Hit or miss, each goes to a 64-slot lock-free ring ff's tick
+// drains (run 20261208-200132: the host's punches at her body reached no OnHit, so this is the catch). Any thread: fault-free
+// reads, atomics, no lock, no log.
+bool g_ff_key = false;                         // FfInstall: the detours are in for friendly fire
+std::atomic<bool> g_ff_armed{false};
+PupTarget g_ff_t;
+PSlot g_fring[kPRing];
+std::atomic<std::uint64_t> g_fhead{0};
+std::uint64_t g_ftail = 0;                     // game thread
+std::atomic<std::uint32_t> g_f_tested{0};
+std::uint32_t g_f_lost = 0;
+
+bool FfArmedNow() noexcept { return g_ff_armed.load(std::memory_order_relaxed) && !g_stopped.load(std::memory_order_relaxed); }
+
+bool ReadFfTarget(std::uintptr_t* sam, pr::V3* root) noexcept {
+    for (int tries = 0; tries < 3; ++tries) {
+        const std::uint32_t a = g_ff_t.seq.load(std::memory_order_acquire);
+        if (a & 1) continue;
+        *sam = static_cast<std::uintptr_t>(g_ff_t.sam.load(std::memory_order_relaxed));
+        root->x = pr::BitsD(g_ff_t.root[0].load(std::memory_order_relaxed));
+        root->y = pr::BitsD(g_ff_t.root[1].load(std::memory_order_relaxed));
+        root->z = pr::BitsD(g_ff_t.root[2].load(std::memory_order_relaxed));
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (g_ff_t.seq.load(std::memory_order_relaxed) == a) return *sam != 0;
+    }
+    return false;
+}
+
+void FfCandidate(pr::Query q, void* ret_slot, std::uintptr_t ctx, const double* a, const double* b, float radius) noexcept {
+    const std::uintptr_t inner = *static_cast<const std::uintptr_t*>(ret_slot);  // our own stack
+    if (!ctx || InModule(inner)) return;  // the mod's own queries (the FHIT apply's) are never our strikes
+    std::uintptr_t sam = 0;
+    pr::V3 root;
+    if (!ReadFfTarget(&sam, &root)) return;
+    if (mem::Q(ctx + 0x68) != sam + 0x20) return;  // our Sam's query (the player's attacker id is 0)
+    std::uint16_t attack = 0;
+    if (!mem::Rd(ctx + 0x12C, attack)) return;  // every attack of his: ff's drain keeps the ones ffrules::KindOfAttack classes (the probe logs the rest)
+    double ca[3] = {}, cb[3] = {};
+    if (!a || !mem::Read(reinterpret_cast<std::uintptr_t>(a), ca, sizeof(ca))) return;
+    const bool cap = q == pr::Query::capsule;
+    if (cap && (!b || !mem::Read(reinterpret_cast<std::uintptr_t>(b), cb, sizeof(cb)))) return;
+    const pr::V3 va{ca[0], ca[1], ca[2]}, vb{cb[0], cb[1], cb[2]};
+    if (!pr::Finite(va) || (cap && !pr::Finite(vb)) || !pr::Finite(root)) return;
+    const double gap = bpup::PuppetGap(cap, va, vb, radius, root);
+    const pr::V3 c = bpup::PuppetContact(cap, va, vb, root);
+    g_f_tested.fetch_add(1, std::memory_order_relaxed);
+    const std::uint64_t i = g_fhead.fetch_add(1, std::memory_order_relaxed);
+    PSlot& s = g_fring[i & (kPRing - 1)];
+    s.seq.store(0, std::memory_order_relaxed);
+    const std::uint64_t w0 = static_cast<std::uint64_t>(attack) | (static_cast<std::uint64_t>(cap ? 2 : 1) << 16) |
+                             (static_cast<std::uint64_t>(static_cast<std::uint32_t>(GetTickCount64())) << 32);
+    const std::uint64_t w[kPWords] = {w0,
+                                      pr::DBits(c.x), pr::DBits(c.y), pr::DBits(c.z),
+                                      pr::DBits(root.x), pr::DBits(root.y), pr::DBits(root.z),
+                                      pr::DBits(gap), pr::FBits(radius)};
+    for (unsigned k = 0; k < kPWords; ++k) s.w[k].store(w[k], std::memory_order_relaxed);
+    s.seq.store(i + 1, std::memory_order_release);
+}
+
+// ---------------------------------------------------------------- issue #30: her melee queries for the melee diagnostic
+// A fourth lane on the same detours (enemy_sync 14, hidden runs): while armed, every attack query whose owner is our Sam (ctx+0x68
+// == our Sam + 0x20) goes, as it is (attack, shape, centre / axis, radius), into a 64-slot lock-free ring enemy_sync's diagnostic
+// drains and measures against the mirrors (their actor place, their capsule, their drawn pelvis). Any thread: fault-free reads,
+// atomics, no lock, no log. Never changes a query.
+bool g_md_key = false;
+std::atomic<bool> g_md_armed{false};
+std::atomic<std::uint64_t> g_md_sam{0};
+PSlot g_mring[kPRing];
+std::atomic<std::uint64_t> g_mhead{0};
+std::uint64_t g_mtail = 0;  // game thread
+std::atomic<std::uint32_t> g_m_tested{0};
+std::uint32_t g_m_lost = 0;
+
+bool MdArmedNow() noexcept { return g_md_armed.load(std::memory_order_relaxed) && !g_stopped.load(std::memory_order_relaxed); }
+
+void MdCandidate(pr::Query q, void* ret_slot, std::uintptr_t ctx, const double* a, const double* b, float radius) noexcept {
+    const std::uintptr_t inner = *static_cast<const std::uintptr_t*>(ret_slot);
+    if (!ctx || InModule(inner)) return;  // the mod's own queries
+    const std::uintptr_t sam = static_cast<std::uintptr_t>(g_md_sam.load(std::memory_order_relaxed));
+    if (!sam || mem::Q(ctx + 0x68) != sam + 0x20) return;  // our Sam's
+    std::uint16_t attack = 0;
+    if (!mem::Rd(ctx + 0x12C, attack)) return;
+    double ca[3] = {}, cb[3] = {};
+    if (!a || !mem::Read(reinterpret_cast<std::uintptr_t>(a), ca, sizeof(ca))) return;
+    const bool cap = q == pr::Query::capsule;
+    if (cap && (!b || !mem::Read(reinterpret_cast<std::uintptr_t>(b), cb, sizeof(cb)))) return;
+    if (!cap) cb[0] = ca[0], cb[1] = ca[1], cb[2] = ca[2];
+    const pr::V3 va{ca[0], ca[1], ca[2]}, vb{cb[0], cb[1], cb[2]};
+    if (!pr::Finite(va) || !pr::Finite(vb)) return;
+    g_m_tested.fetch_add(1, std::memory_order_relaxed);
+    const std::uint64_t i = g_mhead.fetch_add(1, std::memory_order_relaxed);
+    PSlot& s = g_mring[i & (kPRing - 1)];
+    s.seq.store(0, std::memory_order_relaxed);
+    const std::uint64_t w0 = static_cast<std::uint64_t>(attack) | (static_cast<std::uint64_t>(cap ? 2 : 1) << 16) |
+                             (static_cast<std::uint64_t>(static_cast<std::uint32_t>(GetTickCount64())) << 32);
+    const std::uint64_t w[kPWords] = {w0, pr::DBits(va.x), pr::DBits(va.y), pr::DBits(va.z), pr::DBits(vb.x), pr::DBits(vb.y), pr::DBits(vb.z),
+                                      pr::FBits(radius), 0};
+    for (unsigned k = 0; k < kPWords; ++k) s.w[k].store(w[k], std::memory_order_relaxed);
+    s.seq.store(i + 1, std::memory_order_release);
+}
+
 std::uint64_t H_Sphere(std::uintptr_t ctx, const double* centre, float radius, float amount, std::uint64_t a5, std::uint64_t a6,
                        std::uint64_t a7, std::uint64_t a8, std::uint64_t a9, std::uint64_t a10, std::uint64_t a11, std::uint64_t a12,
                        std::uint64_t a13, std::uint64_t a14) {
-    const bool rec = Recording(), armed = Armed(), pup = PupArmed();
-    if (!rec && !armed && !pup) return o_sphere(ctx, centre, radius, amount, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
+    const bool rec = Recording(), armed = Armed(), pup = PupArmed(), ff = FfArmedNow(), md = MdArmedNow();
+    if (!rec && !armed && !pup && !ff && !md) return o_sphere(ctx, centre, radius, amount, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
     void* const ret_slot = _AddressOfReturnAddress();
     if (armed) Candidate(pr::Query::sphere, ret_slot, ctx, centre, nullptr, radius);  // E2 (before the original: its inputs)
     if (pup) PupCandidate(pr::Query::sphere, ret_slot, ctx, centre, nullptr, radius);  // round 35 phase 3
+    if (ff) FfCandidate(pr::Query::sphere, ret_slot, ctx, centre, nullptr, radius);    // friendly fire
+    if (md) MdCandidate(pr::Query::sphere, ret_slot, ctx, centre, nullptr, radius);    // issue #30's melee diagnostic
     if (!rec) return o_sphere(ctx, centre, radius, amount, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14);
     std::uint64_t i = 0;
     Slot& s = Reserve(&i);
@@ -414,11 +521,13 @@ std::uint64_t H_Sphere(std::uintptr_t ctx, const double* centre, float radius, f
 
 std::uint64_t H_Capsule(std::uintptr_t ctx, const double* a, const double* b, float radius, std::uint64_t a5, std::uint64_t a6,
                         std::uint64_t a7, std::uint64_t a8, std::uint64_t a9) {
-    const bool rec = Recording(), armed = Armed(), pup = PupArmed();
-    if (!rec && !armed && !pup) return o_capsule(ctx, a, b, radius, a5, a6, a7, a8, a9);
+    const bool rec = Recording(), armed = Armed(), pup = PupArmed(), ff = FfArmedNow(), md = MdArmedNow();
+    if (!rec && !armed && !pup && !ff && !md) return o_capsule(ctx, a, b, radius, a5, a6, a7, a8, a9);
     void* const ret_slot = _AddressOfReturnAddress();
     if (armed) Candidate(pr::Query::capsule, ret_slot, ctx, a, b, radius);  // E2
     if (pup) PupCandidate(pr::Query::capsule, ret_slot, ctx, a, b, radius);  // round 35 phase 3
+    if (ff) FfCandidate(pr::Query::capsule, ret_slot, ctx, a, b, radius);    // friendly fire
+    if (md) MdCandidate(pr::Query::capsule, ret_slot, ctx, a, b, radius);    // issue #30's melee diagnostic
     if (!rec) return o_capsule(ctx, a, b, radius, a5, a6, a7, a8, a9);
     std::uint64_t i = 0;
     Slot& s = Reserve(&i);
@@ -1511,6 +1620,7 @@ void EmergencyStop() noexcept {
     g_watch.store(false);
     g_armed.store(false);
     g_pup_armed.store(false);
+    g_ff_armed.store(false);
 }
 
 void OnScb(const std::uint8_t* d, std::size_t n, std::uint32_t guids) noexcept {
@@ -1608,6 +1718,134 @@ bool PopPuppetCand(PuppetCand* out) noexcept {
 void PuppetCounts(std::uint32_t* tested, std::uint32_t* lost) noexcept {
     if (tested) *tested = g_p_tested.load(std::memory_order_relaxed);
     if (lost) *lost = g_p_lost;
+}
+
+// ---------------------------------------------------------------- friendly fire's lane (friendly_fire.hpp)
+bool FfInstall(const char** why) noexcept {
+    const char* w = nullptr;
+    if (!mem::Base()) w = "no game image";
+    else if (!g_mod_lo.load()) w = "no module range";
+    else {
+        HooksIn(kGSphere | kGCapsule);
+        if (!(g_in.load() & (kGSphere | kGCapsule))) w = "no query detour (byte checks or MinHook)";
+    }
+    g_ff_key = !w;
+    if (why) *why = w;
+    return g_ff_key;
+}
+bool FfHooksIn() noexcept { return g_ff_key && (g_in.load() & (kGSphere | kGCapsule)) && !g_stopped.load(); }
+
+void SetFfTarget(bool armed, std::uintptr_t sam, const double (&root)[3]) noexcept {
+    if (!armed || !sam || !FfHooksIn()) {
+        g_ff_armed.store(false, std::memory_order_release);
+        return;
+    }
+    g_ff_t.seq.fetch_add(1, std::memory_order_acq_rel);
+    g_ff_t.sam.store(sam, std::memory_order_relaxed);
+    for (int k = 0; k < 3; ++k) g_ff_t.root[k].store(pr::DBits(root[k]), std::memory_order_relaxed);
+    g_ff_t.seq.fetch_add(1, std::memory_order_release);
+    g_ff_armed.store(true, std::memory_order_release);
+}
+
+bool PopFfCand(PuppetCand* out) noexcept {
+    if (!out) return false;
+    const std::uint64_t head = g_fhead.load(std::memory_order_acquire);
+    if (head - g_ftail > kPRing) g_f_lost += static_cast<std::uint32_t>(head - g_ftail - kPRing), g_ftail = head - kPRing;
+    while (g_ftail < head) {
+        PSlot& s = g_fring[g_ftail & (kPRing - 1)];
+        const std::uint64_t seq = s.seq.load(std::memory_order_acquire);
+        if (seq != g_ftail + 1) {
+            if (head - g_ftail > 16) {
+                ++g_ftail, ++g_f_lost;
+                continue;
+            }
+            return false;  // still being written: the next tick
+        }
+        std::uint64_t w[kPWords];
+        for (unsigned k = 0; k < kPWords; ++k) w[k] = s.w[k].load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const bool same = s.seq.load(std::memory_order_relaxed) == seq;
+        ++g_ftail;
+        if (!same) {
+            ++g_f_lost;
+            continue;
+        }
+        out->attack = static_cast<std::uint16_t>(w[0] & 0xFFFF);
+        out->capsule = ((w[0] >> 16) & 0xFF) == 2;
+        const std::uint32_t at = static_cast<std::uint32_t>(w[0] >> 32);
+        out->age_ms = static_cast<double>(static_cast<std::uint32_t>(static_cast<std::uint32_t>(GetTickCount64()) - at));
+        for (int k = 0; k < 3; ++k) out->contact[k] = pr::BitsD(w[1 + k]), out->root[k] = pr::BitsD(w[4 + k]);
+        out->gap = pr::BitsD(w[7]);
+        out->radius = pr::BitsF(static_cast<std::uint32_t>(w[8]));
+        return true;
+    }
+    return false;
+}
+
+void FfCounts(std::uint32_t* tested, std::uint32_t* lost) noexcept {
+    if (tested) *tested = g_f_tested.load(std::memory_order_relaxed);
+    if (lost) *lost = g_f_lost;
+}
+
+bool MdInstall(const char** why) noexcept {
+    const char* w = nullptr;
+    if (!mem::Base()) w = "no game image";
+    else if (!g_mod_lo.load()) w = "no module range";
+    else {
+        HooksIn(kGSphere | kGCapsule);
+        if (!(g_in.load() & (kGSphere | kGCapsule))) w = "no query detour (byte checks or MinHook)";
+    }
+    g_md_key = !w;
+    if (why) *why = w;
+    return g_md_key;
+}
+
+void SetMdSam(bool armed, std::uintptr_t sam) noexcept {
+    if (!armed || !sam || !g_md_key || g_stopped.load()) {
+        g_md_armed.store(false, std::memory_order_release);
+        return;
+    }
+    g_md_sam.store(sam, std::memory_order_relaxed);
+    g_md_armed.store(true, std::memory_order_release);
+}
+
+bool PopMdQuery(MdQuery* out) noexcept {
+    if (!out) return false;
+    const std::uint64_t head = g_mhead.load(std::memory_order_acquire);
+    if (head - g_mtail > kPRing) g_m_lost += static_cast<std::uint32_t>(head - g_mtail - kPRing), g_mtail = head - kPRing;
+    while (g_mtail < head) {
+        PSlot& s = g_mring[g_mtail & (kPRing - 1)];
+        const std::uint64_t seq = s.seq.load(std::memory_order_acquire);
+        if (seq != g_mtail + 1) {
+            if (head - g_mtail > 16) {
+                ++g_mtail, ++g_m_lost;
+                continue;
+            }
+            return false;
+        }
+        std::uint64_t w[kPWords];
+        for (unsigned k = 0; k < kPWords; ++k) w[k] = s.w[k].load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const bool same = s.seq.load(std::memory_order_relaxed) == seq;
+        ++g_mtail;
+        if (!same) {
+            ++g_m_lost;
+            continue;
+        }
+        out->attack = static_cast<std::uint16_t>(w[0] & 0xFFFF);
+        out->capsule = ((w[0] >> 16) & 0xFF) == 2;
+        const std::uint32_t at = static_cast<std::uint32_t>(w[0] >> 32);
+        out->age_ms = static_cast<double>(static_cast<std::uint32_t>(static_cast<std::uint32_t>(GetTickCount64()) - at));
+        for (int k = 0; k < 3; ++k) out->a[k] = pr::BitsD(w[1 + k]), out->b[k] = pr::BitsD(w[4 + k]);
+        out->radius = pr::BitsF(static_cast<std::uint32_t>(w[7]));
+        return true;
+    }
+    return false;
+}
+
+void MdCounts(std::uint32_t* tested, std::uint32_t* lost) noexcept {
+    if (tested) *tested = g_m_tested.load(std::memory_order_relaxed);
+    if (lost) *lost = g_m_lost;
 }
 
 bool IsOwnApply(std::uintptr_t ctx) noexcept {

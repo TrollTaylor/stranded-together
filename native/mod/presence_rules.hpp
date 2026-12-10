@@ -175,13 +175,25 @@ inline bool StoryCode(const char* path, char (&code)[8]) noexcept {
     if (!p) return false;
     p += 5;
     std::size_t n = 0;
-    while (p[n] && p[n] != '_' && p[n] != '/' && n + 1 < sizeof(code)) {
-        code[n] = static_cast<char>(std::tolower(static_cast<unsigned char>(p[n])));
-        ++n;
+    // 2026-12-08 (docs/real-partner-body.md section 48): the "apv" (variation) and "part" prefixes of some bodies are skipped:
+    // demo_apv_fth_body_fbk_v00 is Cliff ("fth"), demo_part_spl_body_def_v00 a security policeman ("spl")
+    for (;;) {
+        n = 0;
+        while (p[n] && p[n] != '_' && p[n] != '/' && n + 1 < sizeof(code)) {
+            code[n] = static_cast<char>(std::tolower(static_cast<unsigned char>(p[n])));
+            ++n;
+        }
+        code[n] = 0;
+        if ((std::strcmp(code, "apv") == 0 || std::strcmp(code, "part") == 0) && p[n] == '_') {
+            p += n + 1;
+            continue;
+        }
+        break;
     }
-    code[n] = 0;
     if (n < 3) return code[0] = 0, false;
-    static const char* const kNotStory[] = {"sam", "bdv", "bgs", "bme"};
+    // Not story NPCs of their own: Sam, and the world's crowds (porters, Bridges staff, doctors, security police, Demens,
+    // preppers, the war ghosts' soldiers), of whom there are many anyway.
+    static const char* const kNotStory[] = {"sam", "bdv", "bgs", "bme", "bgm", "bdm", "bdf", "spl", "mut", "ppm", "ppf", "wwo", "wwt", "wvt", "wwa", "apv", "part"};
     for (const char* s : kNotStory)
         if (std::strcmp(code, s) == 0) return code[0] = 0, false;
     return true;

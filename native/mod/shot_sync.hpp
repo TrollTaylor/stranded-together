@@ -29,6 +29,10 @@ namespace st::shots {
 // hidden run may turn it on). Hooks go in now only (enabling one suspends every thread).
 void Install(const Config& config) noexcept;
 bool Active() noexcept;             // capture, send and replay on now
+// Review fix (friendly fire, decision (b): one host rule for both players): while the host's rule is on, shots run here even with
+// shots_sync=0 ('Show my partner's gunfire' off), so neither player is immune to the other's bullets; back to shots_sync when the
+// rule goes off. Only possible when the hooks are in (enemy sync puts them in on a host_save session); returns false otherwise.
+bool ForFriendlyFire(bool rule_on) noexcept;
 // Round 46 (M12 G102), game thread (partner_gear's read): the weapon resource in our Sam's hand now (nullptr: none) and its
 // EDSWeaponId. When it changes, the item that was held is logged with the rounds captured and sent while it was held and the
 // classification (heldrules::ClassifyShots): "[shots] our hand weapon '<name>' (weapon id N, <class>) put away after ...".

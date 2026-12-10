@@ -7123,3 +7123,61 @@ non-player drives it (`trucks::PlayerLast`). It had never run (14.13, 14.16); th
 off by default: no gate run with it yet; a ram while she drives or rides (the gate wants her on foot); a lethal ram (the
 game's 10000 above 30 km/h) is not offered (needs the user's choice); her own world's MULE trucks never drive while V3 holds
 them.
+
+## 40. Issue #30: her punches on a mirror
+
+GitHub issue #30 ("Punches not visually landing as guest"): in her fist fights her Sam ended up behind or beside the enemy and
+her punches did not visibly connect, though they counted; the host's were fine. Code: `enemy_sync.cpp` (the block "issue #30"
+before `DriveMirror`), `enemy_phit.cpp` (the melee lane of her attack queries), `erules::Separate` (`enemy_rules.hpp`),
+`tests/enemy_rules_tests.cpp` (`TestSeparate`). Scenario `two-games-enemy-melee-diag`.
+
+**The diagnostic** (`enemy_sync 14 <s>`, hidden runs, either game): for each enemy near our Sam (the guest: her frozen
+mirrors; the host: his own, the vanilla reference) the actor's place, the drawn pelvis (joint 1) and any physics character
+mover (a CapsuleComponent's or one held by the entity or any of its components; the vt+0x1C0 getter's own reads,
+byte-checked: `[enemy] mirror capsule checks (issue #30): 9/9 ok`; mem::Read only), plus our Sam's own attack queries
+(ephit's sphere / capsule detours, owner ctx+0x68 == Sam+0x20) against them. Its summary line gives the percentiles.
+
+**Findings** (runs `20261209-164408`, `-164802`, `-165129`, `-165359`, `-165748`):
+* The drive is not stale: the drawn pelvis stood on the actor's place (p95 0.01-0.04 m), and the place followed the host's
+  within 0.09 m. Shortening the render delay or giving close mirrors pose priority would not move anything she hits.
+* A MULE has no physics capsule at all: no CapsuleComponent, and none of its 50 components (nor the entity, nor its
+  DSGroundMovementComponent) holds a PhysicsCharacterMover. So the static-RE lead (the set band moves only the entity's +0xC8,
+  never a capsule) had nothing to act on, and a capsule sync (tried as `enemy_mirror_capsule`) was removed.
+* Her Sam stood 0.27-0.4 m from a mirror's pelvis during her punches, i.e. inside its body. A vanilla MULE yields to Sam's
+  body push (0x15E), but on a mirror that push is dropped (the host decides, review fix 2 of section 37), so the mirror never
+  gives way and her melee step carries her into it and through to its back or side. The host's own melee on his MULE never
+  put him inside one (run `-165748` H: his Sam to the pelvis p05 2.70 m).
+
+**The fix** (`enemy_mirror_separate`, default 1): the guest's drive keeps a mirror's target 0.6 m out of her Sam's body
+(horizontal; only within 1.2 m vertically; along the line between them, ahead of her facing when they coincide; never a
+seated V3 truck copy; corpses and tie-ups are driven elsewhere and untouched), as a vanilla MULE's yield would. Review fix
+(2026-12-09): only a standing, conscious mirror (`erules::SeparateApplies`): never one the host has down (knocked out,
+asleep, tied, another down kind: its SEN1 defeat bits) or dead, never one a game sequence holds on the host (SEN1
+kSeqHeld: a carry, a grab), never one whose down outcome her game merged, so a lying body never slides away from her and a
+grab plays in contact (`enemy_sync 15` also logs `skipped N: not standing`). Not run with a knocked-out MULE beside her
+(unit-tested); run `20261209-191511` (standing MULEs) still pushed 245 times, skipped 0. It changes only
+where her copy is drawn; her HITs go to the host exactly as before (owner credit, the host applies them on his MULE).
+`enemy_sync 15 <0|1|-1>` switches it for one hidden run. Start-up: `[enemy] mirror separation (issue #30): ON (...)|off
+(enemy_mirror_separate=0)`.
+
+Runs (scenario `two-games-enemy-melee-diag`, `-SeedSaves complete-100 -GuestSeed profile-only`):
+* `20261209-164408` FAIL (scenario regex only: it wanted a capsule sync that found no capsule): no capsule on any mirror;
+  pelvis on the actor; 7 HITs sent, 7 applied.
+* `20261209-164802` **PASS**: no CapsuleComponent on a MULE; her Sam 0.27-0.39 m from the pelvis while punching.
+* `20261209-165129` FAIL (scenario order: a HIT wait before her punches): the entity's mover is a DSGroundMovementComponent
+  with no PhysicsCharacterMover in it.
+* `20261209-165359` **PASS**: no PhysicsCharacterMover in any of a MULE's 50 components or the entity.
+* `20261209-165748` **PASS**: the host reference added (H: the host's own punches, his Sam never inside his MULE, p05
+  2.70 m); her B phase: 2 of her queries with her Sam inside 0.5 m of the pelvis (p05 0.66 m).
+* `20261209-170438` FAIL (a `-NoBuild` run on a stale staged DLL: the checks line still said 10/10).
+* `20261209-170716` **PASS**: separation A/B: B 69 pushes (largest 0.57 m), her Sam never inside 0.5 m (p05 0.60 m); 4 HITs
+  sent, 4 applied with the same serials. The default was flipped on this run.
+* `20261209-171514` FAIL (scenario label only: the host's summary said `separation ON` from the key; the host never
+  separates, so it now says `not on the host`).
+* `20261209-171719` **PASS** (the final build, the default on): A off: her Sam to the pelvis p05 2.09 m, her queries' centre
+  to the pelvis p50 3.48 m; B on: 248 pushes (largest 0.58 m), p05 0.60 m (never inside), centre to the pelvis p50 0.64 p95
+  1.94 m; 3 HITs sent, 3 applied (serials matched). Saves unchanged, 0 game-server writes.
+
+**Open:** the before/after distance of her punches depends on where the host's MULE walks (it often walks off after the
+snap), so the A/B percentiles vary run to run; what the runs prove is that her Sam is no longer inside a mirror. Not seen by a
+person in a real fist fight yet.

@@ -242,6 +242,110 @@ void TestRateMirror() {
     TowPlace(sam, 0, 0, t);  // no facing: +x assumed
     CHECK(std::fabs(t[0] - 97.5) < 1e-9);
 }
+// Carrier ride: the ranks, the ranked claim, the take-over, her claim gate, SEAT, the seat math, the detach, the spare pick.
+void TestRide() {
+    CHECK(Rank(Hold::vehicle) == 3 && Rank(Hold::sam) == 2 && Rank(Hold::dev) == 2 && Rank(Hold::ride) == 1);
+    CHECK(Rank(Hold::none) == 0 && Rank(Hold::other) == 0);
+    // the ranked claim: her pull beats his ride; his pull beats her ride; a tie goes to the host; no hold of his: granted
+    const Own s;
+    OwnStep st = HostOnClaimRanked(s, true, true, Rank(Hold::ride), Rank(Hold::sam));
+    CHECK(st.grant && st.next.owner == kOwnerGuest && st.next.epoch == 1);
+    st = HostOnClaimRanked(s, true, true, Rank(Hold::sam), Rank(Hold::ride));
+    CHECK(!st.grant && st.deny == Deny::host_holds);
+    st = HostOnClaimRanked(s, true, true, Rank(Hold::sam), Rank(Hold::sam));
+    CHECK(!st.grant && st.deny == Deny::host_holds);
+    st = HostOnClaimRanked(s, true, true, 0, Rank(Hold::ride));
+    CHECK(st.grant);
+    st = HostOnClaimRanked(s, false, true, 0, Rank(Hold::ride));
+    CHECK(!st.grant && st.deny == Deny::unknown);
+    // the take-over: his pull while she rides; his ride after she let go; never on a tie or while hers outranks his
+    Own g{kOwnerGuest, 4};
+    CHECK(!HostTakeOver(g, Rank(Hold::ride), Rank(Hold::sam)) && g.owner == kOwnerGuest && g.epoch == 4);
+    CHECK(!HostTakeOver(g, Rank(Hold::sam), Rank(Hold::sam)) && g.owner == kOwnerGuest);
+    CHECK(!HostTakeOver(g, 0, 0) && g.owner == kOwnerGuest);
+    CHECK(HostTakeOver(g, Rank(Hold::sam), Rank(Hold::ride)) && g.owner == kOwnerHost && g.epoch == 5);
+    Own g2{kOwnerGuest, 1};
+    CHECK(HostTakeOver(g2, Rank(Hold::ride), 0) && g2.owner == kOwnerHost && g2.epoch == 2);
+    CHECK(!HostTakeOver(g2, Rank(Hold::sam), 0));  // his already
+    // her claim gate
+    CHECK(!GuestMayClaim(Rank(Hold::ride), Rank(Hold::sam), true));   // she rides his pulled carrier: no claim
+    CHECK(GuestMayClaim(Rank(Hold::ride), Rank(Hold::sam), false));   // his frames stopped
+    CHECK(GuestMayClaim(Rank(Hold::ride), Rank(Hold::none), true));   // he let go: hers (it slides with her)
+    CHECK(GuestMayClaim(Rank(Hold::sam), Rank(Hold::ride), true));    // her pull beats his ride
+    CHECK(!GuestMayClaim(Rank(Hold::sam), Rank(Hold::sam), true));    // a tie: his
+    CHECK(!GuestMayClaim(0, 0, false));
+    // SEAT on the wire (kind 7), one entry
+    Msg m;
+    m.kind = Kind::seat, m.from = 1, m.n = 1;
+    m.e[0].id = 0x012011, m.e[0].hold = Hold::ride, m.e[0].flags = kSeatOn;
+    m.e[0].pos[0] = 0.1, m.e[0].pos[1] = -0.4, m.e[0].pos[2] = 0.9;
+    m.e[0].rot[0] = m.e[0].rot[4] = m.e[0].rot[8] = 1;
+    std::uint8_t buf[kMaxSize];
+    const std::size_t n = Encode(m, buf, sizeof(buf));
+    CHECK(n == kSvmHeaderSize + kHead + kEntrySize);
+    Msg d;
+    CHECK(Decode(buf, n, d) && d.kind == Kind::seat && d.e[0].flags == kSeatOn && d.e[0].pos[2] == 0.9 && d.e[0].hold == Hold::ride);
+    CHECK(std::strcmp(KindText(Kind::seat), "SEAT") == 0);
+    buf[kSvmHeaderSize + 4] = 8;  // a kind this build does not know
+    CHECK(!Decode(buf, n, d));
+    m.n = 2;
+    m.e[1] = m.e[0];
+    CHECK(Encode(m, buf, sizeof(buf)) == 0);  // SEAT carries exactly one entry
+    // the seat math: LocalOf / Compose round trip under a turned carrier (90 degrees about z)
+    const double ppos[3] = {100, 200, 10};
+    const float prot[9] = {0, 1, 0, -1, 0, 0, 0, 0, 1};
+    const double cpos[3] = {100.5, 201, 10.8};
+    const float crot[9] = {0, 1, 0, -1, 0, 0, 0, 0, 1};
+    double lp[3];
+    float lr[9];
+    LocalOf(ppos, prot, cpos, crot, lp, lr);
+    CHECK(std::fabs(lp[0] - 1.0) < 1e-6 && std::fabs(lp[1] + 0.5) < 1e-6 && std::fabs(lp[2] - 0.8) < 1e-6);
+    CHECK(std::fabs(lr[0] - 1) < 1e-6 && std::fabs(lr[4] - 1) < 1e-6 && std::fabs(lr[8] - 1) < 1e-6);
+    CHECK(SeatSane(lp, lr) && RotOk(lr));
+    double wp[3];
+    float wr[9];
+    Compose(ppos, prot, lp, lr, wp, wr);
+    CHECK(Dist(wp, cpos) < 1e-6);
+    for (int i = 0; i < 9; ++i) CHECK(std::fabs(wr[i] - crot[i]) < 1e-6);
+    // the same offset on another carrier place: the rider sits on that carrier
+    const double p2[3] = {0, 0, 0};
+    const float r2[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    Compose(p2, r2, lp, lr, wp, wr);
+    CHECK(std::fabs(wp[0] - 1.0) < 1e-6 && std::fabs(wp[1] + 0.5) < 1e-6);
+    const double distant[3] = {0, 0, 5};
+    CHECK(!SeatSane(distant, lr));
+    const float bad[9] = {2, 0, 0, 0, 1, 0, 0, 0, 1};
+    CHECK(!RotOk(bad));
+    // a change
+    double lp2[3] = {lp[0] + 0.02, lp[1], lp[2]};
+    CHECK(!SeatChanged(lp, lr, lp2, lr));
+    lp2[0] = lp[0] + 0.05;
+    CHECK(SeatChanged(lp, lr, lp2, lr));
+    const float turned[9] = {0.99862f, 0.05234f, 0, -0.05234f, 0.99862f, 0, 0, 0, 1};  // 3 degrees
+    CHECK(SeatChanged(lp, lr, lp, turned));
+    CHECK(SeatDue(true, false, 0) && SeatDue(false, true, 250) && !SeatDue(false, true, 100) && SeatDue(false, false, 1000) && !SeatDue(false, false, 900));
+    // the detach after getting off
+    CHECK(DetachAfterRide(true, true, Rank(Hold::sam), 100));
+    CHECK(!DetachAfterRide(false, true, Rank(Hold::sam), 100));   // not the puller: nothing to do
+    CHECK(!DetachAfterRide(true, false, Rank(Hold::sam), 100));   // hers: a slope ride she owned keeps the native state
+    CHECK(!DetachAfterRide(true, true, Rank(Hold::ride), 100));   // the partner only rides
+    CHECK(!DetachAfterRide(true, true, Rank(Hold::sam), 2000));   // later: her own new pull
+    // the spare pick: realized far first, then unrealized far, then the farthest near one; never an unusable one or the avoided id
+    Spare sp[4];
+    sp[0] = {0x012001, true, true, 20};
+    sp[1] = {0x012002, true, false, 900};
+    sp[2] = {0x012003, true, true, 120};
+    sp[3] = {0x012004, false, true, 500};
+    CHECK(PickSpare(sp, 4) == 2);
+    CHECK(PickSpare(sp, 4, 0x012003) == 1);
+    sp[1].usable = false, sp[2].usable = false;
+    CHECK(PickSpare(sp, 4) == 0);
+    sp[0].usable = false;
+    CHECK(PickSpare(sp, 4) == -1);
+    sp[0] = {0x020000, true, true, 500};  // not a cart id
+    CHECK(PickSpare(sp, 1) == -1);
+}
+
 }  // namespace
 
 int main() {
@@ -253,6 +357,7 @@ int main() {
     TestStaleOwnership();
     TestWire();
     TestRateMirror();
+    TestRide();
     std::printf("carrier_rules: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -86,7 +86,7 @@ action story_save 1
 waitlog 60 \[story\] save here: written to manualsave[0-9]+
 waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #[0-9]+, world #1
 @guest waitlog 120 \[coop\] guest: story follow verified \(episode .*orders in progress here: .*Order 3 \(main, id 30\)
-@guest waitlog 30 \[coop\] guest: story follow: teleport to the host
+@guest waitlog 30 \[coop\] guest: story follow: (teleport to the host|no teleport to the host: she is [0-9.]+ m from him already)
 @guest waitlog 30 \[story\] order mirror: the host's Order 3 \(main, id 30\): not mirrored: already in progress here
 @guest waitplayer 60
 wait 3000

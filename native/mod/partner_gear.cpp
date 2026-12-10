@@ -18,6 +18,7 @@
 #include "gear_keep.hpp"
 #include "gear_look.hpp"
 #include "gear_odra.hpp"
+#include "body_fit.hpp"
 #include "gear_wear.hpp"
 #include "held_items.hpp"
 #include "held_rules.hpp"
@@ -218,7 +219,10 @@ struct ResEntry;
 int PropFor(const wire::GearItem& it, const ResEntry* res);
 bool g_boots_sync = true;  // session.ini boots_sync / `gear 21 <0/1>` (section 21)
 bool g_odra_on = false;     // round 28 O1 (section 12.9): session.ini odradek_gear / `gear 40 <0/1>`: our Odradek sent, the partner's drawn
-bool g_own_fragile = false; // Init: the other screen draws us as Fragile (the Odradek's anchor joint, gearodra::AnchorJoint)
+bool g_own_fragile = false; // Init: our body's fit row hangs the Odradek on the chest (body_fit.hpp odra 5: Fragile and every body on its
+                            // own skeleton copy; gearodra::AnchorJointFor)
+bodyfit::Fit g_own_fit;     // Init: our character's fit row (body_fit.hpp, docs/real-partner-body.md section 48)
+bool g_head_cover_cfg = false;  // session.ini head_cover / `gear 41 <0/1>`: Sam's hats / glasses hidden on a body whose own head covers them
 int PropForKind(const wire::GearItem& it) {
     switch (it.kind) {
         case wire::GearKind::backpack: return kPropBackpack;
@@ -1195,6 +1199,8 @@ bool g_boots_own_porter = true;
 std::uint32_t g_boots_sent_visible = 0;
 bool g_boots_have_ready = false;
 void SelfBootsTick();  // section 30 (below)
+void HeadCoverTick();  // section 48 (below)
+bool HeadCovered(int res_id);  // section 48 (below)
 
 // Section 35: whether the BB pod is shown, its flag or (under the self view) the game's rule / the fallback; logged when that
 // changes (100 lines), on a rule-vs-flag mismatch (40 lines) and in a summary of the cross-check (every 60 s while it runs).
@@ -1417,7 +1423,7 @@ void ReadOdradek(std::uintptr_t p, std::uintptr_t inv, const Xf& sam, OdraRead* 
     const gearodra::Why w = gearodra::Decide(in);
     bool changed = false;
     const bool shown = gearodra::Step(g_odra.hold, w, now, &changed);
-    g_odra.anchor = gearodra::AnchorJoint(g_own_fragile, g_odra.force_joint);
+    g_odra.anchor = gearodra::AnchorJointFor(g_own_fit.odra, g_odra.force_joint);
     if (in.on) {
         ++g_odra.reads;
         ++g_odra.why_n[static_cast<unsigned>(w) < gearodra::kWhyCount ? static_cast<unsigned>(w) : 0];
@@ -1437,7 +1443,7 @@ void ReadOdradek(std::uintptr_t p, std::uintptr_t inv, const Xf& sam, OdraRead* 
         Log("[odragear] our Odradek %s (%s; arm %p %s, body %p %s, state %02X flags %08X; anchor joint %u%s)", shown ? "sent" : "no longer sent",
             gearodra::WhyName(w), reinterpret_cast<void*>(arm), in.arm ? (in.arm_vis ? "shown" : "hidden") : "-", reinterpret_cast<void*>(body),
             in.body ? (in.body_vis ? "shown" : "hidden") : "-", static_cast<unsigned>(in.body_state), in.body_flags, static_cast<unsigned>(g_odra.anchor),
-            g_odra.force_joint >= 0 ? ", forced" : g_own_fragile ? ", drawn as Fragile there: the chest" : ", drawn as Sam there: the left shoulder");
+            g_odra.force_joint >= 0 ? ", forced" : g_own_fragile ? ", our body's fit row: the chest" : ", our body's fit row: the left shoulder");
     if (!shown && in.on && static_cast<int>(w) != g_odra.logged_why && ++g_odra.why_logs <= 30)
         Log("[odragear] our Odradek not sent: %s", gearodra::WhyName(w));
     g_odra.logged_why = static_cast<int>(w);
@@ -1523,6 +1529,7 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
         g_boots_visible = 0;
     }
     SelfBootsTick();
+    HeadCoverTick();
     const std::uintptr_t pack = RefEntity(Q(inv + kInvPack));
     if (pack && Derives(pack, "DSBackpackEntity")) add_entity(wire::GearKind::backpack, pack);
     // The BB pod (inventory +0x4D48, a reference: entity = value - 0x20; the entity with the
@@ -1697,6 +1704,7 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
             Xf w;
             if (!ReadWorld(nd.e, &w) || Dist(w, sam) > 3.0) continue;
             NoteHeadItem(nd.e, id, static_cast<double>(GetTickCount64()));
+            if (HeadCovered(id)) continue;  // section 48: our character's own head covers it: never drawn on the other screen
             add(wire::GearKind::entity, wire::kGearNone, 0, nd.e, true, w);
             if (g_item_count && g_items[g_item_count - 1].e == nd.e) {
                 g_items[g_item_count - 1].res = static_cast<std::uint8_t>(id);
@@ -3548,7 +3556,8 @@ void HideSamBoots(std::uintptr_t e, bool want) {
         g_sbh.e = 0;
     }
 }
-bool IsHerSuit(const bodies::Body* b) { return b && std::strcmp(b->key, "fragile_suit") == 0; }
+// Her own boots (section 30): the body's fit row says so (body_fit.hpp feet; fragile_suit only), replacing the key test.
+bool IsHerSuit(const bodies::Body* b) { return b && bodyfit::For(b->id, b->flags).feet == bodyfit::kFeetOwn; }
 // The self view (her body in Sam's place): Sam's boots drawn over her (her feet scaled away) or hidden (her own boots).
 // Other characters keep the v0.22 rule (their feet scaled under Sam's boots).
 void SelfBootsTick() {
@@ -3566,6 +3575,89 @@ void SelfBootsTick() {
         Log("[boots] self view: %s (boots_look=%s, Sam's boots entity %s, parts %08X)",
             !her ? (realbody::SelfBody() ? "another character: its feet scaled under Sam's boots" : "no self view (Sam's own boots)") : d.hide_sam ? "her own boots, Sam's hidden" : d.scale_feet ? "Sam's boots on her feet" : "her own boots",
             bootslook::StyleName(g_boots_style), g_boots.shown ? "shown" : g_boots.e ? "not shown" : "none", g_boots_visible & g_boots_apply);
+    }
+}
+
+// ---- The head cover (docs/real-partner-body.md section 48; session.ini head_cover, `gear 41 <0/1>`). A character whose own
+// mesh covers its head (a helmet, visor, mask, hood or cap of its own; body_fit.hpp `cover`) would wear Sam's cap and glasses
+// through it. Both screens drop them while that character is shown:
+// - the other screen: the sender never sends a covered head item (HeadCovered, in the entity walk), so no prop is made there;
+// - our own screen, under the self view: Sam's real accessory entities (the head items the walk noted, g_hi) are hidden with the
+//   entity hide setter the boots use (0x14234D6B0, byte-checked by SamBootsHideOk: +0x88 bit 2), and shown again as soon as
+//   the self view, the character or the key no longer wants it (an item already hidden by the game, bit 2 set, is not ours and
+//   is left alone). Game thread only.
+struct CoverHidden {
+    std::uintptr_t e = 0, vt = 0;
+    int item = -1;
+};
+CoverHidden g_cover_hid[8];
+struct CoverState {
+    std::uint32_t sets = 0, clears = 0, faults = 0;
+    int last_code = -1;
+} g_hcover;
+bodyfit::Fit SelfFit() {
+    const bodies::Body* b = realbody::SelfBody();
+    return b ? bodyfit::For(b->id, b->flags) : bodyfit::Fit{};
+}
+bool HeadCovered(int res_id) {
+    if (!g_head_cover_cfg || !g_own_fit.cover) return false;
+    const char* name = "";
+    const int item = HeadItemOf(res_id, &name);
+    return item >= 0 && bodyfit::Covers(g_own_fit, item);
+}
+void UncoverOne(CoverHidden& c, const char* why) {
+    std::uint64_t f = 0;
+    std::uintptr_t vt = 0;
+    if (c.e && Rd(c.e, vt) && vt == c.vt && Rd(c.e + kEntFlags, f) && (f & 4)) {
+        if (CallSetHidden(c.e, false)) {
+            ++g_hcover.clears;
+            Log("[cover] Sam's %s %p shown again (%s)", c.item >= 0 ? kHeadItemRes[c.item].name : "head item", reinterpret_cast<void*>(c.e), why);
+        } else {
+            ++g_hcover.faults;
+            Log("[cover] the entity hide setter FAULTED showing %p again", reinterpret_cast<void*>(c.e));
+        }
+    }
+    c = CoverHidden{};
+}
+void HeadCoverTick() {
+    const bodyfit::Fit fit = SelfFit();
+    const bool want = g_head_cover_cfg && fit.cover != 0 && realbody::SelfShown() && SamBootsHideOk() && !g_hcover.faults;
+    // ours that are no longer wanted: shown again
+    for (CoverHidden& c : g_cover_hid)
+        if (c.e && (!want || !bodyfit::Covers(fit, c.item))) UncoverOne(c, want ? "no longer covered" : "the self view or the cover is off");
+    if (want) {
+        for (const HeadItem& h : g_hi) {
+            if (!h.e || h.item < 0 || !bodyfit::Covers(fit, h.item)) continue;
+            bool have = false;
+            for (const CoverHidden& c : g_cover_hid) have |= c.e == h.e;
+            if (have) continue;
+            std::uint64_t f = 0;
+            if (!Rd(h.e + kEntFlags, f) || (f & 4)) continue;  // unreadable, or hidden by the game (not ours)
+            CoverHidden* slot = nullptr;
+            for (CoverHidden& c : g_cover_hid)
+                if (!c.e) {
+                    slot = &c;
+                    break;
+                }
+            if (!slot) break;
+            if (!CallSetHidden(h.e, true)) {
+                ++g_hcover.faults;
+                Log("[cover] the entity hide setter FAULTED: Sam's head items stay drawn");
+                break;
+            }
+            slot->e = h.e, slot->vt = h.e_vt, slot->item = h.item;
+            ++g_hcover.sets;
+            Log("[cover] Sam's %s %p hidden: '%s' covers its own head (%u time(s))", kHeadItemRes[h.item].name, reinterpret_cast<void*>(h.e),
+                realbody::SelfBody() ? realbody::SelfBody()->key : "?", g_hcover.sets);
+        }
+    }
+    const int code = (g_head_cover_cfg ? 1 : 0) + (fit.cover ? 2 : 0) + (realbody::SelfShown() ? 4 : 0) + (g_own_fit.cover ? 8 : 0);
+    if (code != g_hcover.last_code) {
+        g_hcover.last_code = code;
+        Log("[cover] head cover %s: self view %s (%s), the other screen %s",
+            g_head_cover_cfg ? "on" : "off (head_cover=0)", realbody::SelfShown() ? "shown" : "not shown",
+            fit.cover ? "its head covers Sam's head items: hidden" : "nothing covered",
+            g_own_fit.cover && g_head_cover_cfg ? "gets no covered head items" : "gets every head item");
     }
 }
 
@@ -5145,7 +5237,7 @@ void ExoShow(PropSet& s, game::Entity* body, bool body_on, double now) {
             wsum += d, wmx = d > wmx ? d : wmx, ++wn;
             if (j == 31) head = d;
         }
-        char c[200];
+        char c[260];
         realbody::ExoCounters(s.slot, c, sizeof(c));
         if (n || wn)
             Log("[%s] carrier vs body cm mean/max: pose %.2f / %.2f (%u joints), placed %.2f / %.2f (%u, the tick's), head %.2f; %s; parts set %u, changed by the game %u; hood %s",
@@ -6284,8 +6376,16 @@ void Init(const Config& config) noexcept {
     g_enabled = config.partner_gear;
     {
         const bodies::OwnChoice own = bodies::ChooseOwn(config.my_character.c_str());
-        g_own_hoodless = own.body && std::strncmp(own.body->key, "fragile", 7) == 0;  // fragile, fragile_suit: no hood
-        g_own_fragile = g_own_hoodless;
+        // the fit row (body_fit.hpp, section 48): replaces the key tests "fragile*" (no hood, the Odradek on the chest)
+        g_own_fit = own.body ? bodyfit::For(own.body->id, own.body->flags) : bodyfit::Fit{};
+        g_own_hoodless = g_own_fit.hoodless;
+        g_own_fragile = g_own_fit.odra == bodyfit::kOdraChest;
+        g_head_cover_cfg = config.head_cover;
+        Log("[fit] our character '%s': %s row; head offsets %s, head cover %s%s (head_cover=%d), Odradek on the %s, %s, feet %s",
+            own.body ? own.body->key : "sam", g_own_fit.derived ? "derived" : "its own", g_own_fit.head_row ? "tuned" : "none",
+            (g_own_fit.cover & bodyfit::kCoverHats) ? "hats" : "-", (g_own_fit.cover & bodyfit::kCoverGlasses) ? "+glasses" : "",
+            g_head_cover_cfg ? 1 : 0, g_own_fit.odra == bodyfit::kOdraChest ? "chest" : "left shoulder",
+            g_own_fit.hoodless ? "no hood (her hat in the rain)" : "Sam's hood", g_own_fit.feet == bodyfit::kFeetOwn ? "own boots" : "scaled under Sam's boots");
     }
     g_boots_sync = config.boots_sync;
     g_odra_on = config.odradek_gear;
@@ -6301,6 +6401,7 @@ void Init(const Config& config) noexcept {
     g_boots_style = config.boots_look_own ? bootslook::Style::own : bootslook::Style::prop;
     g_boots_own_porter = config.boots_own_porter;
     g_exo_on = config.exo_carrier;
+    realbody::ConfigureExoTrack(config.exo_track);
     g_exo_rig = config.exo_rig;
     g_rig_extra = static_cast<unsigned>(config.exo_rig_extra) & exo::kRigExtraAll;
     g_hood_mode = config.fragile_hood < 0 ? 0 : config.fragile_hood > 2 ? 2 : config.fragile_hood;
@@ -7362,7 +7463,7 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
                 g_exo_leg = a != 0;
                 for (PropSet& s : g_sets) s.exo.next_parts_ms = 0;
             }
-            char c0[200], c1[200];
+            char c0[260], c1[260];
             realbody::ExoCounters(realbody::GearSlot::partner, c0, sizeof(c0));
             realbody::ExoCounters(realbody::GearSlot::self, c1, sizeof(c1));
             const int ours = g_exo_porter ? exo::TypeOfParts(g_parts_visible) : -3;
@@ -7689,6 +7790,24 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
             std::snprintf(msg, cap, "cap probe: %u entit%s, the override reaches %u", n, n == 1 ? "y" : "ies", ok);
             Log("[tex] cap probe: %s", msg);
             return n > 0;
+        }
+        case 41: {
+            // section 48: the head cover (session.ini head_cover): 0 / 1 off / on, 2 status
+            const int a = static_cast<int>(v[1]);
+            if (a == 0 || a == 1) g_head_cover_cfg = a != 0;
+            else if (a != 2) {
+                std::snprintf(msg, cap, "gear 41: 0 / 1 head cover off / on, 2 status");
+                return false;
+            }
+            const bodyfit::Fit fit = SelfFit();
+            unsigned hidden = 0;
+            for (const CoverHidden& c : g_cover_hid) hidden += c.e ? 1u : 0u;
+            std::snprintf(msg, cap, "head cover %s: our character covers %s%s, the self body %s%s; %u hidden now, %u hides, %u shown again, %u faults",
+                          g_head_cover_cfg ? "on" : "off", (g_own_fit.cover & bodyfit::kCoverHats) ? "hats" : "-",
+                          (g_own_fit.cover & bodyfit::kCoverGlasses) ? "+glasses" : "", (fit.cover & bodyfit::kCoverHats) ? "hats" : "-",
+                          (fit.cover & bodyfit::kCoverGlasses) ? "+glasses" : "", hidden, g_hcover.sets, g_hcover.clears, g_hcover.faults);
+            Log("[cover] %s", msg);
+            return true;
         }
         case 40: {
             // round 28 O1 (section 12.9): the partner's Odradek. 0 / 1 the key (odradek_gear) off / on, 2 status, 3 <0/1> test hold

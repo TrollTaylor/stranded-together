@@ -118,6 +118,14 @@ struct Config {
     // both screens: an "exo carrier" (a demo_sam_clean body showing only the skeleton pieces) posed from her body. Default
     // on; exo_carrier=0: no carrier (her body shows no skeleton, as before).
     bool exo_carrier = true;
+    // Issue #28 (docs/real-partner-body.md section 49): how her accessories track her body, a mask: 1 the gear placement history
+    // kept over a republish of moved offsets, 2 the exo carrier's root joint in its own pose and the carrier placed on her world,
+    // 4 the carrier's last pose written again by an update without a fresh one, 8 the self view's carrier placed in its own
+    // update on her world for that frame. Default 15 since run 20261209-161955-two-games-exo-track (PASS: the self carrier's
+    // drawn error, Fragile running in the speed skeleton, max 15-24 cm with 56-72 frames over 3 cm in about 830 moving frames
+    // at 0 -> max 1.9-2.1 cm, none over 3 cm at 15; all four skeletons and the porter and Deadman self views likewise; saves
+    // unchanged, 0 OTGC writes). 0: as v1.0.5.
+    int exo_track = 15;
     // Round 20 (docs/real-partner-body.md section 41): the suit rig on that carrier, on both screens: the porter suit's hardware
     // that joins her gear to her body (the BB pod's chest mount and pipe, the backpack's straps and hip belt on the partner's
     // screen, the hip rig) while the sender, in the porter suit, wears the pod, the backpack or a piece on the hips. Default
@@ -272,14 +280,56 @@ struct Config {
     // cut_pull=1 (default): when the partner's story cutscene begins and this game plays none, this game's Sam is put where the
     // partner's Sam crossed into its trigger (cut_pull_lead_m, default 0.75 m, 0..3, on along its heading) and this game's own
     // trigger plays its own copy; the cut follow links the two. No cutscene of its own within cut_pull_fire_s (default 5, 1..20):
-    // Sam goes back. cut_pull_max_m (default 0 = no limit, 0..20000): no pull from farther. 0: nobody is moved for a cutscene.
+    // Sam goes back. cut_pull_max_m (0..20000; 0 = no limit): no pull from farther. 0: nobody is moved for a cutscene.
     // cut_follow_stream_s (default 15, 3..60): how long a plan of the host's stays open for this game's own copy (its lead-in
     // runs first) and for a teleported follow's scene to stream in.
+    // GitHub issue #27 ("Teleporting to other player randomly"; docs/coop-session.md "Fewer teleports (issue #27)"):
+    // cut_pull_max_m defaults to 120 (was 0, no limit: a cutscene of the partner's across the map pulled this game's Sam there;
+    // 120, not 100: the prologue's pull of a guest still at the spawn is 105 m, runs 20261208-031847 / 20261208-113248).
+    // Default 120 since the hidden run 20261209-115622-two-games-cutscene-pull-far passed (her
+    // pull refused at 942 m, no teleport).
     bool cut_pull = true;
     int cut_pull_fire_s = 5;
     double cut_pull_lead_m = 0.75;
-    double cut_pull_max_m = 0;
+    double cut_pull_max_m = 120;
     int cut_follow_stream_s = 15;
+    // GitHub issue #27 (docs/coop-session.md "Fewer teleports (issue #27)"; both roles of a cut_follow session): cut_short_s (0..120,
+    // default 15; 0 = off): a cutscene shorter than this (its demo row's longest root sequence in tools/testenv/cut-roots.txt,
+    // StopFrame at 60 frames a second; a row whose length is not known counts as long, and so does an in-game lead-in, kind 2,
+    // which always runs into a story demo) never moves anybody: no pull, and the host's plan for it is followed only when the
+    // guest's own copy is near enough to start without a teleport (else held, nothing moves). Default 15 since the hidden run
+    // 20261209-115917-two-games-cutscene-short passed (cut_short_s=60 over the 30 s row 16: her follow held, nothing moved).
+    int cut_short_s = 15;
+    // Review fix (#27): cut_follow_max_m (0..20000; default 0 = no limit): the guest's follow of the host's story cutscene (his
+    // CUTPLAN, a row of cut_short_s or longer) teleports her to his scene from ANY distance, on purpose: the user's decision is
+    // that story cutscenes play 1:1 for both players (issue #2), so a long story cutscene of his across the map still takes her
+    // there (under the game's own fade, move_fade=1). > 0: a follow farther than that is held instead (no teleport; she plays
+    // it only when near). Opt-in, not run in a hidden run yet (unit-tested: CutFollowNext).
+    double cut_follow_max_m = 0;
+    // GitHub issue #27: move_room_guard=1 (default; both roles): no automatic move of this game's Sam (the cut pull, the host's
+    // plan's teleport, the fast travel follow, the story follow's and the regroup's teleport to the partner, the section
+    // arrival's placement) while this game or the partner is in a private room, within 10 s of leaving one (kMoveRoomAfterMs),
+    // or while either game plays a private-room cutscene (a root of class 'room': the lift, the room's own cuts); a pending one
+    // is dropped then, never made later. A pending fast travel follow of the guest's is also dropped when she enters or leaves
+    // her private room. The flashback follow (cut_movie_follow) moves no Sam and is not touched. 0: as before (PlacementGate
+    // alone held them while she was in the room, and they fired when she left it). Default 1 since the hidden run
+    // 20261209-120318-two-games-flashback-follow passed with its lines (both games: refused in either room, under 10 s after
+    // leaving, then allowed again; no dedicated run drops a real pending move: the unit tests cover that).
+    bool move_room_guard = true;
+    // GitHub issue #27 (the guest of a story_follow session): story_follow_near_m (0..200, default 30): after a story follow's
+    // load (the host's save), the teleport to the host is skipped when she is already this close to him (the load put her at his
+    // save's place). 0: always the teleport, as before. Default 30 since the hidden run 20261209-120032-two-games-story-follow
+    // passed (her load put her 0.0 m from him: no teleport).
+    double story_follow_near_m = 30;
+    // GitHub issue #27: move_fade=1: the automatic moves (the host's plan's teleport, the story follow's / Game Over's / retry's
+    // teleport to the host, the fast travel follow, the faint regroup, the section arrival's placement; not the cut pull, whose
+    // own trigger begins a cutscene 0.1 s after it) are covered by the game's OWN screen fade, the one its mission scripts call
+    // (DSUINodeGraphBindings FadeOutScreen 0x1430549A0 / FadeInScreen 0x143054950, the fade state 0x142FFFCC0; byte-checked in
+    // move_fade.cpp, a miss turns only the fade off; skipped while the game's own fade runs): the screen cut to black right before the
+    // move, then faded in from there (Middle) 0.7 s later. No mod-drawn panel. Default 1 since the hidden run
+    // 20261209-120532-two-games-move-fade passed (the story follow's teleport covered: black, placed, faded in; 23/23 byte checks;
+    // the test cover of 20261209-115622-two-games-cutscene-pull-far: none -> black -> fading in -> none).
+    bool move_fade = true;
     // GitHub issue #2 stage 2 (docs/coop-session.md "Cutscenes together"; both roles): cut_rows, which demo rows of the story
     // catalogue the cut follow binds (the host's plan, the guest's follow and held trigger, the CUTASK answer). 3 (default): every
     // followable row (story, a mission's, its Scene known, reviewed not a boss fight's nor the private room's:
@@ -392,20 +442,10 @@ struct Config {
     // whose play fact the walk-in script sets too (setter mixed), a path no run has held. Unheld, those rows are still pulled both
     // ways by their kind 1 root (cut_pull_beats). The launcher writes none.
     bool cut_arm_beats = false;
-    // GitHub issue #2 extra D1 (docs/coop-session.md "Private room together (D1)"; room_together.hpp): cut_room_together=1: when the
-    // host's game enters his private room (his kPoseRoom poses) and a story room row (storycat::DemoRoomSync) is pending in the
-    // guest's world, her game enters her OWN private room with the game's story command WakeupPrivateRoomStateById (0x1433CA730,
-    // byte-checked; her world only, a throwaway copy of his save), once her Sam is free (not in a vehicle, carried, a fight, a cut,
-    // a terminal or a menu); the room rows play in both rooms by each player's own room facts and link by their root GUID within
-    // 120 s (both roles read the key for that window). A stall (black 45 s) turns it off for the session and asks a resync. 0: each
-    // player's own room (round 48). cut_room_return=1: once she left her room (by its own exit prompt: the lift brings her up at
-    // that point's pad), her Sam back where she stood before the entry. Both default 0 until their own hidden runs pass. The
-    // launcher writes neither. R1 FAILED (runs 20261208-093321-room-together-wakeup and 20261208-094509-room-together-wakeup):
-    // the command from the open world starts only the room's own state flow (no area change, no room load): PrivateRoom set,
-    // the HUD gone, the field still drawn, no progress in 30-45 s. Route W cannot enter the room from the field, so
-    // cut_room_together stays 0 and R2 was not run; the entry needs the lift's area change (Route L, not built).
-    int cut_room_together = 0;
-    bool cut_room_return = false;
+    // GitHub issue #2 extra D1 (the private room together: the guest entered and left her own private room with the host's) was
+    // REMOVED for GitHub issue #27 (the user's call 2026-12-09: no private-room teleports; the BB flashback follow below stays). Its
+    // keys cut_room_together, cut_room_return and cut_room_exit are gone (an old ini's line is ignored as an unknown key); its
+    // history (no route passed; the scripted exit crashed) is in docs/coop-session.md "Private room together (D1), removed".
     // GitHub issue #2 extra D3 (docs/coop-session.md "Flashback movies together (D3)"; movie_follow.hpp; both roles of a host_save=1
     // session): cut_movie_follow=1: the host's private-room flashback movies (the 25 movie entries of sqn_common_flashback: 18 of
     // the X3 "standalone" movies and the 7 DC movies) play in the guest's own private room too. The host's game is only read (his
@@ -416,17 +456,23 @@ struct Config {
     // story_movie hang of run 20261128-121454 was its UI movie menu page), GameMovie Play / Stop, the movie player. 0: each player's
     // own flashbacks. The launcher writes none. Her flashback waits while her room is not playable yet (no StayPrivateRoom), a
     // cutscene (the playable room's PrivateRoom|Cutscene|StayPrivateRoom 0x8000000048 is none), a menu or a terminal is up, and is
-    // dropped once 20 s late; the fact sets re-read that gate. Runs: P1 PASS 20261208-102717-flashback-lab, P2 PASS
-    // 20261208-103230-two-games-flashback-follow and 20261208-104318-two-games-flashback-follow (the host's lab flashback
-    // req_sq_cs03_s00400 played in her room 0.0 s in, the same movie bddd3a49, linked by its root, his pause and skip relayed, 0
-    // game-server writes). Default 0 (it was 1; the D1-D4 review put it back): (1) the follow is a MOD-CAUSED lift-out of her
-    // room: her game gets the play fact while her Sam is awake (vanilla sets it only in the rest flow), and about 18 s after
-    // such a flashback the room's graph lifts Sam out (cut-in sqCs50S00911, Loading, an area change): run 104318's guest left
-    // her room 17.9 s after her followed flashback ended, P1's solo game too; the vanilla room keeps an idle Sam 44 s+ (run
-    // 20261204-103147). What the rest flow sets after its flashback is not RE'd. (2) No run saw the host's REAL rest flashback
-    // (only the lab op), so his detection on the rest path is unproven. The guest must also already be in her own private room
-    // (cut_room_together / D1 cannot bring her there from the field yet).
-    bool cut_movie_follow = false;
+    // dropped once 20 s late; the fact sets re-read that gate.
+    // A vanilla flashback plays as Sam LEAVES his room (the room graph's ExitRoom_Flashback_start / _end, called only by the exit
+    // network sqn_common_change_clothes; scratchpad r8 flashback.md), and the room's own exit tail lifts him out after it (Sam
+    // bound to a sequence and placed at the lift, ldf_common_term_exitprivateroom, the lift cut-in sqCs50S00911). So the guest
+    // who follows his flashback rides the lift out with him by HER room's own exit, as his does: the game's behaviour, not the
+    // mod's. The set gate (the crash at ds.exe+0x282D327 of run 20261208-111900, a flashback set over that exit tail): no
+    // flashback is set while her Sam's SequenceComponent is bound (+0x50 set, +0x78 0: the faulting branch's own test) or her own
+    // room exit runs (ldf_common_play_exit_privateroom / ldf_common_term_exitprivateroom), nor within 45 s of a room movie's end.
+    // Runs: P1 PASS 20261208-102717-flashback-lab, P2 PASS 20261208-103230 / -104318 / -112746-two-games-flashback-follow; the
+    // gate: PASS 20261208-190903-flashback-lab (the idle room's Sam has no SequenceComponent; the movie and the exit tail bind him
+    // from 1.3 s after the movie; dev_flashback refused by the gate; the lift at +18 s). Default 1 since the hidden run
+    // 20261208-191626-two-games-flashback-follow passed with no ini override (the launcher ini; the host's req_sq_cs03_s00400
+    // played in her room 0.0 s in, the same movie, his skip relayed; both lifted out by their own room's exit 17.9 s after the
+    // movie; his second dev_flashback refused by the set gate (Sam bound); no crash; saves unchanged; 0 OTGC writes).
+    // The guest must already be in her own private room (she went in herself, or the story follow's load of a host save in his
+    // room put her there), else the host's flashback is dropped once 20 s late. Nothing moves her Sam into a room.
+    bool cut_movie_follow = true;
     // GitHub issue #3 (docs/coop-session.md "New Game together"; a host_save=1 session): newgame_together=1 (default): when the host
     // starts a New Game, a guest that takes it (CAPS kCap2NewGameTogether) is invited and starts her own New Game in her sandbox:
     // both games play the in-world first-run prompts, and whoever decides the birthday page first is held on the game's own decided
@@ -564,6 +610,19 @@ struct Config {
     // cargo table (session ids, who carries each piece, the guest's pick-up requests: refused until G69's hand-over). No icon or
     // banner. The launcher writes none. 0: none sent, none drawn.
     bool world_cargo = true;
+    // GitHub issue #31 (docs/coop-session.md "Her copy follows his piece"; the guest of a host_save=1 session with world_cargo=1):
+    // cargo_follow=1: a piece lying on the ground in both worlds (her sandbox is a copy of the host's save: the same NameCode at the
+    // same place) follows the host's: while he carries his, her own copy is hidden where it lies (out of her census); when he puts
+    // it down (drops or throws it) elsewhere, her copy is moved to his piece's place (the game's own baggage transform setter
+    // 0x142CB2E00, byte-checked, inside ScopeMirroring: no online call) and shown: a real piece of her world she can pick up, and
+    // his piece gets no prop there. Picked up again by him: hidden and followed again; picked up by her: hers (his world never
+    // changes: his piece stays his, the host's side keeps props). Only her sandbox world moves; never the host's world or a save.
+    // Default 1 since run 20261209-174850-two-games-cargo-follow (PASS: a MaterialSmall lying in the save; his pick-up hid her copy
+    // where it lay, his drop 75 m away moved it there, read back 0.000 m from his piece, her dev pick-up of it within 10 m, 0 pieces
+    // left at the first place in her world; host saves unchanged, 0 game-server writes). The launcher writes none. 0: his piece is
+    // a prop as before. Review fix (2026-12-09): never a piece he carried in and dropped (kFromSam: no origin), never a piece she
+    // had on her Sam this session (wcargorules::PickHerCopy); run 20261209-191322-two-games-cargo-follow PASS with it.
+    bool cargo_follow = true;
     // Round 43 (M9 G69, docs/coop-session.md "Hand-over"; a host or guest with host_save=1 and world_cargo=1, set on both games):
     // handover=1 (default): a piece of the host's order cargo lying on the ground can be granted to the guest (her pick-up request,
     // world_cargo's table): his piece stays where it lies in his world (never deleted, moved or made by the mod), her sandbox gets a
@@ -615,6 +674,18 @@ struct Config {
     // guest's CLAIM, the host's GRANT), the owner's CAR1 frames pose the other world's copy (actor id + home within 2 m), held
     // asleep. 0: each world's carriers are its own (as before round 44). The launcher writes none.
     bool carrier_sync = true;
+    // Carrier ride (docs/coop-session.md "Floating carriers": one rides while the other pulls; only with carrier_sync=1 and
+    // host_save=1, both games; CAPS3 kCap3CarrierRide): carrier_ride=1: the holds rank tow > pull > ride (the puller owns; the host
+    // takes back a carrier she only rides when his Sam pulls it, and one he rides when she lets go); the rider's game sends SEAT (her
+    // Sam in the carrier's frame) and the puller's game places the partner body on its own carrier times that seat; after getting
+    // off, the rider's game calls the game's own detach when her Sam is still the copy's puller; the guest draws a carrier the host
+    // deployed this session with a spare carrier of her sandbox world. 0: round 44's carriers (the host wins every tie, no seat).
+    // Default 0: neither ride direction has passed a hidden run. Run 20261209-104802-two-games-carrier-ride passed the parts dev ops
+    // drive (the ranks, the claim after his let-go, no same-rank take-over, the spare drawing his fresh carrier), but the game's own
+    // ride prompt never targets a dev-placed carrier (carrier-ride-probe, runs 20261209-101215 .. 103339) and the 100% save's
+    // carriers are all stored, so no run has had Sam ride: SEAT, the partner body on the seat and the detach are untested in game.
+    // Flip it after a Local Test with a real deployed carrier, both directions. The launcher writes none.
+    bool carrier_ride = false;
     // Round 44 (M10 G83, docs/coop-session.md "Vehicle battery"; host_save=1 sessions, both games): vehicle_battery_sync=1 (default):
     // a shared vehicle's battery follows its VOWN owner (VBT1 once a second and at each handoff; the game's battery notify). 0: each
     // world keeps its own battery. The launcher writes none.
@@ -670,6 +741,15 @@ struct Config {
     // surplus consumables removed through its DeleteBaggage (guest_kit.cpp). 2: the difference is logged only (the control).
     // 0: off. Never on the host or a real save (logged once).
     int guest_kit = 1;
+    // GitHub issue #29 (docs/coop-session.md "Her own cosmetics across loads"; a host_save=1 guest only): guest_cosmetics=1:
+    // her look (glasses and cap colours, the suit colour unless Fragile's suit colour pick keeps it, the glasses / Bridges cap /
+    // Santa hat / headcrab / hair ornament / cyphead worn) is snapshotted while her world is steady, at the wardrobe's close and
+    // right before each in-world load, kept in her folder (guest_cosmetics.txt), and written back into her Sam's inventory 3 s
+    // into every new world or respawn (guest_cosmetics.cpp). 2: the difference is logged only (the control). 0: off. Never on
+    // the host or a real save. Default 1 since runs 20261209-154121-two-games-guest-cosmetics (a Fragile porter-suit guest:
+    // glasses A lens 5, cap colour 9, glasses A on, back after a story follow and a teleport; the host's copy of her STJ1 outfit
+    // too) and 20261209-154246-two-games-guest-cosmetics-body (a Fragile id 3 guest: the suit colour 7 back as well); saves unchanged.
+    int guest_cosmetics = 1;
     // Round 42 (M8 G63, docs/coop-session.md "The host pays for what she spends"; host_save=1, set on both games):
     // resource_ledger=1 (default; the launcher writes it for every host_save host and guest): each payment the guest makes in
     // her sandbox (chiral crystals and material pieces at a structure's terminal: a contribution or a repair; a PCC she builds
@@ -812,6 +892,19 @@ struct Config {
     // its urn:otgc_create_road reaches the late drop at the request task send (the gate's real-game test). Ignored outside
     // a hidden run.
     bool gate_test_late = false;
+    // GitHub #32 ("Connecting message stuck on host"; docs/world-sync.md "The connecting icon (#32)"):
+    // gate_host_vanilla=0/1: on the host (world sync on), RegisterNew and the removal drain of a known structure of his own
+    // world that is neither the mod's nor offline always pass, even inside the mod's own call (wrules::HostVanillaPasses).
+    // Default 0 (review fix, 2026-12-09): run 20261209-182507-two-games-net-probe passed with the key on, but it made no
+    // structure call inside a mod scope (no "[gate] would send" line), so the rule itself is proven by ctest only, and it
+    // lets more of the host's calls reach the game server. It stays opt-in until a hidden run drives a mod-scoped structure
+    // call on the host. It is not the fix for #32 either (docs/world-sync.md: no structure drop can hold the icon on).
+    bool gate_host_vanilla = false;
+    // net_probe=0/1: the read-only probe of the game's own 'connecting' HUD icon and its inputs (login state and attempt,
+    // online-inventory counter, facility slot): "[gate] net: ..." lines on change, "[gate] net probe ..." in world_sync 13.
+    // Default 1 since run 20261209-182507-two-games-net-probe (PASS: byte checks on both games, the login 1/2/5 -> 7 with the
+    // icon ON 0.4 s during the attempt and OFF after, no still-on warning).
+    bool net_probe = true;
     // Riding together (design M3; docs/real-partner-body.md section 24), with vehicle_sync=5: hold X (pad) / F (keyboard) 0.6 s
     // beside the partner's vehicle to ride as its passenger (the trike: a pillion). Default on; 0 = off on this game (its
     // driver's game denies requests, nothing is offered).
@@ -854,6 +947,25 @@ struct Config {
     bool shots_muzzle = true;
     int shots_sound = 1;  // -1 auto (on while sound_sync=0), 0 off, 1 on
     bool shots_friendly_fire = false;
+    // Friendly fire (docs/coop-session.md "Friendly fire"; friendly_fire.hpp, ff_rules.hpp): the HOST's session rule, written by
+    // the launcher (Play > Host and the Local test card, "Friendly fire", default off) as friendly_fire=1 into the host's ini only.
+    // The host's game advertises it in CAPS3 (kCap3FriendlyFireRule | kCap3FriendlyFireOn) and the guest's game follows it; a
+    // guest's own key is ignored (logged). With the rule on, the partner's replayed bullets hurt each player's own Sam (shot_sync's
+    // policy; shots_friendly_fire is then only a dev override: dev_tools=1 or a hidden run), and with ff_melee the partner's
+    // melee, tackles, swung / thrown cargo and grenade blasts too (FHIT). Full damage: deaths are possible (the guest reloads and
+    // teleports back as after any death; the host dies by the game's own rules). Vehicles keep partner_vehicle_damage.
+    // Review fix (2026-12-09): one rule for both players: while it is on, shots run even on a game with shots_sync=0
+    // (shots::ForFriendlyFire; run 20261209-191053-two-games-ff-shots-hidden PASS: the guest with shots_sync=0 kept 6 of his
+    // rounds), and a new link session clears the FHIT repeat window (ffrules::RecentSerials). Only gunfire and punches are proven
+    // in runs; tackles, cargo and blasts use the same relay, unproven (the launcher's note says so).
+    bool friendly_fire = false;
+    bool friendly_fire_set = false;
+    // ff_melee (default 1 since run 20261208-201606-two-games-ff-melee PASS: each player's real pad X punch on the partner body
+    // was caught by the query lane, sent as FHIT and applied to the other game's own Sam, stamina 1000 -> 984, both ways; a strike
+    // 6 m off refused as dodged; saves unchanged, 0 game-server writes): with the friendly-fire rule on, the FHIT relay for our
+    // Sam's melee, tackles, swung / thrown cases and grenade blasts on the partner (friendly_fire.hpp). 0: only the bullets follow
+    // the rule. Only the punch (0x117) was proven by a real press; the other kinds use the same relay, unproven in a run.
+    bool ff_melee = true;
     bool shots_npc_drop = true;
     bool shots_hit_drop = true;
     // shots_bt_drop: the BT reaction's drop (a detour on the hit processor and the BT reaction; default 0 until a run against a BT
@@ -1025,6 +1137,13 @@ struct Config {
     // Round 45 (M11 G97): hit feedback on her mirrors: the host poses a MULE she hit in the last 5 s first (its own native hit
     // reaction reaches her mirror on his frames) and her game logs "[enemy] hit feedback played" per applied HITRES. Default 1.
     bool enemy_hit_feedback = true;
+    // Issue #30 (docs/enemy-sync.md "Issue #30: her punches on a mirror"): the guest's drive keeps each frozen mirror's place 0.6 m
+    // out of her Sam's body (erules::Separate), as a vanilla MULE yields to Sam's push (her push 0x15E on a mirror is dropped: the host
+    // decides; a MULE has no physics capsule). Default 1 since its hidden run passed: two-games-enemy-melee-diag
+    // 20261209-170716 (B, separation on: her Sam never inside a mirror's body, 69 pushes, largest 0.57 m; 4 HITs sent, 4 applied).
+    // Review fix (2026-12-09): only a standing, conscious mirror (erules::SeparateApplies: never down, asleep, tied, dead or
+    // sequence-held on the host); run 20261209-191511 PASS (245 pushes on standing MULEs). A knocked-out one: unit-tested only.
+    bool enemy_mirror_separate = true;
     // Round 25 (docs/enemy-sync.md 14.18; cfgval::SetTakeKey). The single-take levers, never written by the launcher, ON by default
     // since round 26 (docs/enemy-sync.md 14.19, at the user's request: none fixed the problems; K1 / F1 / C1 break stealth), each
     // off with =0: enemy_take_know (K1: her game forces a player visual of her Sam into a MULE she takes alone; 1 once, 2 then 2 Hz
@@ -1114,6 +1233,12 @@ struct Config {
     // screens; the launcher writes none): the partner's Odradek on the partner body (partner_gear.cpp, gear_odra.hpp): ours sent as
     // two STC1 odradek items while the partner's frames carry kGearOdraCap, the partner's drawn as cinematic props (never a DSOdradek copy)
     bool odradek_gear = true;
+    // head_cover=0|1 (2026-12-08, docs/real-partner-body.md section 48; default 1 since its hidden run passed: real-body-tour-new
+    // run 20261209-092405, C1-C3: hidden, shown again with gear 41 0, hidden again, on the host and the guest): on a character
+    // whose own mesh covers its head (body_fit.hpp `cover`: the porter's visor helmet, helmets, masks, hoods), Sam's cap and glasses
+    // are hidden on both screens: the sender never sends a covered head item, the self view hides Sam's real accessory entities
+    // with the boots' byte-checked entity hide (partner_gear.cpp HeadCoverTick). `gear 41 <0/1/2>`.
+    bool head_cover = true;
     // odradek_pose=1 (round 29 O2; default 1; an effect only while odradek_gear=1): the Odradek animates on the other screen
     // (partner_gear.cpp, odra_pose_rules.hpp): our arm and body poses sent as STK1 kGearPoseOdra frames while the partner's
     // frames carry kGearOdraPoseCap, the partner's played on its props (docs/real-partner-body.md section 12.10)

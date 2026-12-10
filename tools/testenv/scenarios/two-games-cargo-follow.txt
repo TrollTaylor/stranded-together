@@ -1,0 +1,108 @@
+# GitHub issue #31 ("Package issue", docs/coop-session.md "Her copy follows his piece"): the host picks up a piece lying on the
+# ground in the save, carries it to the guest and puts it down by her; her OWN copy of it follows (world_cargo.cpp's follow,
+# @guest cargo_follow=1), hidden, on the launcher's own Local test files (host_save=1, dev_tools=1; both games sandboxed):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-follow -SeedSaves complete-100 -GuestSeed profile-only
+# The piece: a MaterialSmall (NameCode 0x0E3E8A4D = 238979661) lying in complete-100's world at (-1259.25, 353.36, 353.27), so
+# in both worlds (her sandbox is a copy of the host's save); the guest waits at mknot-road, about 75 m away.
+# A. The host walks to it (2.6 m), remembers it (dev_cargo 10 <code> 1: the nearest on the ground) and picks it up (dev_cargo 3):
+#    her game finds her copy where his first lay (a search of her whole world) and hides it there, out of her census.
+# B. He walks to her (4 m east of her) and puts it down (dev_cargo 2; a drop stands in for a throw: the same piece on the
+#    ground after it lands): her copy is moved to his piece's place with the game's own baggage transform setter and shown;
+#    read back within 1 m of his piece; no prop of his piece is made for her. Her screenshots, the camera turned a quarter each.
+# C. She picks HER copy up (dev_cargo 10 <code> 1 + dev_cargo 3: the nearest within 10 m, so it is by her, not 75 m away at
+#    the first place): on her Sam (dev_cargo 4: her inventory); the follow says hers; no info-log line about his cargo.
+# D. She goes to the first place: world_cargo 4 says 0 pieces of that NameCode lie there in her world; her screenshot.
+# Pass: every step; no FAILED / NOT / "MORE than 1 m" lines; the run's own checks (host saves unchanged, 0 game-server writes,
+# steam stats guard). The host's world is never moved by the mod (his own dev pick-up and drop are his game's).
+# covers: world-cargo
+role host
+graphics low
+timeout 360
+launcherini local-test
+@guest ini cargo_follow=1
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] world_cargo=1
+@guest waitlog 5 \[config\] cargo_follow=1
+waitlog 5 \[wcargo\] host: world cargo on
+@guest waitlog 5 \[wcargo\] guest: her copy follows the host's piece \(issue #31, cargo_follow\): on
+waitlog 30 \[wcargo\] host: the guest takes BAG1
+@guest waitlog 30 \[wcargo\] guest: the host takes BAG1
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest goto mknot-road
+goto -1257.0 352.0
+wait 4000
+@both action world_cargo 1
+@guest action world_cargo 4
+@guest waitnew 5 \[wcargo\] guest: follow status: the host's piece #[0-9]+ NameCode 0x0E3E8A4D sid [0-9]+, first at \(-1259\.[0-9]+, 353\.[0-9]+, [-0-9.]+\): where it first lay; .* at its first place in her world now: 1 piece
+# ---- A. the host picks his piece up; her copy is hidden where it lies
+log A: HOST PICKS UP
+@guest log A: HOST PICKS UP
+action dev_cargo 10 238979661 1
+waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 238979661 = 0x0E3E8A4D, on the ground near Sam\) remembered
+action dev_cargo 3
+waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+@guest waitlog 15 \[wcargo\] guest: follow: the host's piece #[0-9]+ NameCode 0x0E3E8A4D sid [0-9]+: her copy is slot #[0-9]+ \(where his first lay\)
+@guest waitlog 5 \[wcargo\] guest: follow: the host picked up his piece #[0-9]+ NameCode 0x0E3E8A4D sid [0-9]+: her copy \(slot #[0-9]+\) hidden where it lies \(-1259\.
+@guest wait 1500
+@guest action world_cargo 4
+@guest waitnew 5 \[wcargo\] guest: follow status: the host's piece #[0-9]+ NameCode 0x0E3E8A4D sid [0-9]+, first at \(-1259\.[0-9]+, 353\.[0-9]+, [-0-9.]+\): carried by the host \(her copy hidden\)
+# ---- B. he puts it down by her; her copy is moved there, real, and no prop of his is made
+log B: HOST PUTS IT DOWN BY HER
+@guest log B: HOST PUTS IT DOWN BY HER
+goto -1213.21 291.45
+wait 3000
+action dev_cargo 2
+waitlog 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 15 \[wcargo\] guest: follow: the host put his piece #[0-9]+ NameCode 0x0E3E8A4D sid [0-9]+ down at \(-121[0-9]\.[0-9]+, 29[0-9]\.[0-9]+, [-0-9.]+\): her copy \(slot #[0-9]+\) moved there from \(-1259\.
+@guest waitlog 5 \[wcargo\] guest: follow: her copy \(slot #[0-9]+\) of the host's piece #[0-9]+ sid [0-9]+ read back at .*: [0-9.]+ m from his piece \(within 1 m\)
+@guest wait 2000
+@guest screenshot B1-guest-her-copy-by-her
+@guest pad none 700 rx=32767
+@guest wait 500
+@guest screenshot B2-guest-her-copy-by-her
+@guest pad none 700 rx=32767
+@guest wait 500
+@guest screenshot B3-guest-her-copy-by-her
+@guest pad none 700 rx=32767
+@guest wait 500
+@guest screenshot B4-guest-her-copy-by-her
+screenshot B-host-his-piece
+# ---- C. she picks HER copy up by her (within 10 m: not 75 m away at the first place)
+log C: SHE PICKS HER COPY UP
+@guest log C: SHE PICKS HER COPY UP
+@guest action dev_cargo 10 238979661 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 238979661 = 0x0E3E8A4D, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+@guest waitlog 10 \[wcargo\] guest: follow: she picked up her copy \(slot #[0-9]+\) of the host's piece #[0-9]+ NameCode 0x0E3E8A4D sid [0-9]+: hers
+@guest action dev_cargo 4
+@guest waitnew 5 \[dev\] cargo status: .*: on Sam
+@guest wait 1500
+@guest screenshot C-guest-her-copy-on-her-sam
+# ---- D. the first place is empty in her world
+log D: THE FIRST PLACE
+@guest log D: THE FIRST PLACE
+@guest goto -1257.0 352.0
+@guest wait 3000
+@guest action world_cargo 4
+@guest waitnew 5 \[wcargo\] guest: follow status: the host's piece #[0-9]+ NameCode 0x0E3E8A4D sid [0-9]+, first at \(-1259\.[0-9]+, 353\.[0-9]+, [-0-9.]+\): her copy taken by her; .* at its first place in her world now: 0 piece
+@guest screenshot D-guest-first-place-empty
+@guest action world_cargo 0
+@guest waitnew 5 \[wcargo\] status \(guest: on; partner takes BAG1: yes; .*follow \(issue #31\): on, .* [1-9][0-9]* park\(s\), [1-9][0-9]* place\(s\), [1-9][0-9]* release\(s\), 0 failed
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; partner takes BAG1: yes
+nolog \[wcargo\].*FAILED
+nolog \[wcargo\].* NOT
+nolog \[wcargo\].*off for this game run
+@guest nolog \[wcargo\].*FAILED
+@guest nolog \[wcargo\].* NOT
+@guest nolog \[wcargo\].*MORE than 1 m
+@guest nolog \[wcargo\].*off for this game run
+@guest nolog \[wcargo\] guest: prop of the host's piece #[0-9]+ NameCode 0x0E3E8A4D sid [0-9]+ made: [A-Za-z]+ at \(-121
+@guest nolog \[wcargo\] guest: native info log: ".*cannot be handed over yet"
+@guest quit
+wait 3000
+quit

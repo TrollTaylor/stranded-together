@@ -137,6 +137,7 @@ DebugOptions DebugOptionsFromSettings(const json::Value& settings) {
     o.partner_collision = d->Bool("partner_collision", o.partner_collision);
     o.partner_vehicle_damage = d->Bool("partner_vehicle_damage", o.partner_vehicle_damage);
     o.partner_gunfire = d->Bool("partner_gunfire", o.partner_gunfire);
+    o.friendly_fire = d->Bool("friendly_fire", o.friendly_fire);
     o.allow_other_characters = d->Bool("allow_other_characters", o.allow_other_characters);
     o.host_save = d->Bool("host_save", o.host_save);
     o.backup_host_saves = d->Bool("backup_host_saves", o.backup_host_saves);
@@ -172,6 +173,7 @@ void DebugOptionsToSettings(const DebugOptions& o, json::Value& settings) {
     d["partner_collision"] = o.partner_collision;
     d["partner_vehicle_damage"] = o.partner_vehicle_damage;
     d["partner_gunfire"] = o.partner_gunfire;
+    d["friendly_fire"] = o.friendly_fire;
     d["allow_other_characters"] = o.allow_other_characters;
     d["host_save"] = o.host_save;
     d["backup_host_saves"] = o.backup_host_saves;
@@ -203,7 +205,7 @@ void MakeLocalTestInis(const DebugOptions& options, const LocalTestChoices& choi
     host = SessionIni{};
     host.role = "host";
     host.name = choices.name;
-    host.my_character = PickCharacter(choices.host_character, options.allow_other_characters, kHostCharacter);
+    host.my_character = PickCharacter(choices.host_character, kHostCharacter);
     ApplyDebugOptions(options, host);
     host.secret = choices.secret.empty() ? NewSecret() : choices.secret;
     host.transport = "udp";
@@ -238,10 +240,11 @@ void MakeLocalTestInis(const DebugOptions& options, const LocalTestChoices& choi
     guest.second_instance = true;
     guest.local_input = "guest";
     guest.local_window = "right";
-    guest.my_character = PickCharacter(choices.guest_character, options.allow_other_characters, kGuestCharacter);
+    guest.my_character = PickCharacter(choices.guest_character, kGuestCharacter);
     guest.story_guest_lock = options.guest_orders_lock ? 3 : 0;   // round 39 G41 (written with host_save)
     guest.strip_order_cargo = options.strip_order_cargo ? 1 : 0;  // round 40 G50 (written with host_save)
     guest.guest_kit = options.guest_kit ? 1 : 0;                  // round 42 G62 (written with host_save)
+    guest.friendly_fire = false;   // the host's rule: her game follows his over the link (the writer never gives a guest the key)
 }
 
 void ApplyDebugOptions(const DebugOptions& o, SessionIni& ini) {
@@ -269,6 +272,7 @@ void ApplyDebugOptions(const DebugOptions& o, SessionIni& ini) {
     ini.partner_collision = o.partner_collision;
     ini.partner_vehicle_damage = o.partner_vehicle_damage;
     ini.shots_sync = o.partner_gunfire;
+    ini.friendly_fire = o.friendly_fire;   // the host's rule: written for a host only (Host, the Local test's host)
     ini.story_follow_quicksave = o.follow_quicksave;   // round 39 G42: written for host_save hosts only (Host, the Local test's host)
     ini.resource_ledger = o.resource_ledger ? 1 : 0;   // round 42 G63: written for host_save hosts and guests (Host, Join, the Local test)
     ini.one_shot = true;
@@ -340,17 +344,17 @@ public:
         settings_["name"] = name;
         SaveChoices();
     }
-    // The stored picks are kept as they are; each player plays PickCharacter(pick, option, default):
+    // The stored picks are kept as they are; each player plays PickCharacter(pick, default):
     // Sam or Fragile (porter suit) always, any other offered body only with "Allow other characters"
     // (without it such a key is not taken: the pick stays as it was).
-    std::string my_character() const override { return PickCharacter(my_character_, debug_.allow_other_characters, kGuestCharacter); }
+    std::string my_character() const override { return PickCharacter(my_character_, kGuestCharacter); }
     void set_my_character(const std::string& key) override {
         if (!Selectable(key)) return;
         my_character_ = CharacterPickOrDefault(key, kGuestCharacter);
         settings_["my_character"] = my_character_;
         SaveChoices();
     }
-    std::string host_character() const override { return PickCharacter(host_character_, debug_.allow_other_characters, kHostCharacter); }
+    std::string host_character() const override { return PickCharacter(host_character_, kHostCharacter); }
     void set_host_character(const std::string& key) override {
         if (!Selectable(key)) return;
         host_character_ = CharacterPickOrDefault(key, kHostCharacter);
@@ -793,8 +797,8 @@ public:
         v.tone = local_.tone;
         v.host_pad = local_host_pad_;
         v.fps = local_fps_;
-        v.host_character = PickCharacter(local_host_character_, debug_.allow_other_characters, kHostCharacter);
-        v.guest_character = PickCharacter(local_guest_character_, debug_.allow_other_characters, kGuestCharacter);
+        v.host_character = PickCharacter(local_host_character_, kHostCharacter);
+        v.guest_character = PickCharacter(local_guest_character_, kGuestCharacter);
         return v;
     }
 
@@ -2001,11 +2005,8 @@ private:
     }
     static constexpr char kUpdateRunningText[] = "An update is being installed. Wait until the launcher restarts, then try again.";
 
-    // A pick a setter takes: Sam or Fragile (porter suit) always; anything else (an offered body, or an unknown key that
-    // falls back to the default) only with the Debug option "Allow other characters".
-    bool Selectable(const std::string& key) const {
-        return debug_.allow_other_characters || IsBasicCharacter(CharacterPickOrDefault(key, std::string()));
-    }
+    // A pick a setter takes: any offered character (2026-12-08: no Debug gate); an unknown key is not taken.
+    bool Selectable(const std::string& key) const { return !CharacterPickOrDefault(key, std::string()).empty(); }
 
     bool ReadyFor(std::string& error) {
         if (UpdateRunning()) {
@@ -2266,8 +2267,7 @@ int RunWriteSession(const std::wstring& game_dir, const WriteSessionRequest& req
     ReadSettings(paths, settings);
     ApplyDebugOptions(DebugOptionsFromSettings(settings), ini);   // the Debug page's options, one_shot=1
     // The Join tab's choice as the launcher would write it (a host gets the Host tab's below).
-    ini.my_character = PickCharacter(GuestPickFromSettings(settings, settings.Str("my_character")),
-                                     DebugOptionsFromSettings(settings).allow_other_characters, kGuestCharacter);
+    ini.my_character = PickCharacter(GuestPickFromSettings(settings, settings.Str("my_character")), kGuestCharacter);
     ini.transport = request.transport.empty() ? "steam" : request.transport;
     if (ini.transport == "udp") {
         ini.udp_peer = request.udp_peer.empty() ? std::string("127.0.0.1") : request.udp_peer;
@@ -2285,7 +2285,7 @@ int RunWriteSession(const std::wstring& game_dir, const WriteSessionRequest& req
     const std::uint32_t account = self_id > kSteamIdBase ? static_cast<std::uint32_t>(self_id - kSteamIdBase) : 0u;
     if (request.role == "host") {
         ini.role = "host";
-        ini.my_character = PickCharacter(settings.Str("host_character"), DebugOptionsFromSettings(settings).allow_other_characters, kHostCharacter);
+        ini.my_character = PickCharacter(settings.Str("host_character"), kHostCharacter);
         ini.secret = NewSecret();
         if (!self_id) return fail("Steam is not logged in (no ActiveUser): a host code needs your SteamID64");
         code = FormatJoinCode(ini.secret, self_id, JoinCodeVersion(ST_LAUNCHER_VERSION));

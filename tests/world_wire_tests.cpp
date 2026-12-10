@@ -412,6 +412,48 @@ void TestRules() {
     CHECK(wr::GateDrops(g));   // the guest: everything
     g.sync_on = false;
     CHECK(!wr::GateDrops(g));
+    // GitHub #32 (gate_host_vanilla=1): the host's own vanilla structure registers and drains even inside the mod's call
+    g = wr::GateIn{};
+    g.sync_on = true, g.role = 1, g.mirroring = true, g.cp_known = true, g.call = wr::GateCall::reg;
+    CHECK(wr::GateDrops(g));                      // the key off: as before
+    g.host_vanilla = true;
+    CHECK(!wr::GateDrops(g) && wr::HostVanillaPasses(g));
+    g.call = wr::GateCall::drain;
+    CHECK(!wr::GateDrops(g));
+    g.call = wr::GateCall::telemetry;
+    CHECK(wr::GateDrops(g));                      // the guest's materials inside the mod's call: still dropped
+    g.call = wr::GateCall::upload;
+    CHECK(wr::GateDrops(g));
+    g.call = wr::GateCall::reg, g.cp_offline = true;
+    CHECK(wr::GateDrops(g));                      // offline (every structure the mod creates): dropped
+    g.cp_offline = false, g.cp_mod = true;
+    CHECK(wr::GateDrops(g));                      // the mod's (NoteModCp): dropped
+    g.cp_mod = false, g.cp_known = false;
+    CHECK(wr::GateDrops(g));                      // not a known pool slot inside the mod's call: dropped
+    g.cp_known = true, g.role = 2;
+    CHECK(wr::GateDrops(g));                      // never on the guest
+    g.role = 1, g.automation = true;
+    CHECK(wr::GateDrops(g) && !wr::GateDropsRealUse(g));  // a hidden run drops it; real use would send ("would send")
+    // GitHub #32: the 'connecting' icon's cause and its watch
+    wr::NetSample ns;
+    CHECK(wr::NetCauseOf(ns) == wr::NetCause::none);
+    ns.icon = true, ns.login_busy = 1;
+    CHECK(wr::NetCauseOf(ns) == wr::NetCause::login);
+    ns.login_busy = 0, ns.pending = 2, ns.slot = 3;
+    CHECK(wr::NetCauseOf(ns) == wr::NetCause::facility);
+    ns.slot = -1;
+    CHECK(wr::NetCauseOf(ns) == wr::NetCause::other);
+    wr::NetIconWatch iw;
+    using IE = wr::NetIconWatch::Ev;
+    CHECK(iw.Step(false, 0) == IE::none);
+    CHECK(iw.Step(true, 1000) == IE::on && iw.ons == 1);
+    CHECK(iw.Step(true, 30000) == IE::none);
+    CHECK(iw.Step(true, 61000) == IE::still && iw.stills == 1);
+    CHECK(iw.Step(true, 62000) == IE::none);
+    CHECK(iw.OnFor(62000) == 61000);
+    CHECK(iw.Step(false, 71000) == IE::off && iw.last_ms == 70000 && iw.longest_ms == 70000 && iw.total_ms == 70000);
+    CHECK(iw.Step(true, 72000) == IE::on && iw.Step(false, 72500) == IE::off && iw.last_ms == 500 && iw.longest_ms == 70000);
+    CHECK(iw.ons == 2 && iw.total_ms == 70500 && iw.OnFor(80000) == 0);
     // OTGC write names
     CHECK(wr::OtgcWriteName("createObject"));
     CHECK(wr::OtgcWriteName("otgc://gateway/e/deleteObject"));

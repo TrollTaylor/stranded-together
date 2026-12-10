@@ -461,12 +461,15 @@ bool HitTest(const double (&)[3], char* msg, std::size_t cap) noexcept { return 
 bool HitSend(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss hit send (stub)"), true; }
 bool Status(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss share (stub)"), true; }
 }  // namespace st::bossshare
-namespace st::roomtogether {  // GitHub issue #2 extra D1: dev_room
-bool DevCommand(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "room together (stub)"), true; }
-}  // namespace st::roomtogether
+namespace st::movefade {  // GitHub issue #27: move_fade
+bool DevCommand(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "move fade (stub)"), true; }
+}  // namespace st::movefade
 namespace st::moviefollow {  // GitHub issue #2 extra D3: dev_flashback
 bool DevCommand(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "flashback follow (stub)"), true; }
 }  // namespace st::moviefollow
+namespace st::ff {  // friendly fire: the friendly_fire action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "friendly fire (stub)"), true; }
+}  // namespace st::ff
 namespace st::bpuppet {
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss puppet (stub)"), true; }
 }  // namespace st::bpuppet
@@ -501,6 +504,9 @@ bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return 
 namespace st::guestkit {  // round 42 G62 (guest_kit.cpp)
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "guest kit (stub)"), true; }
 }  // namespace st::guestkit
+namespace st::guestcos {  // GitHub issue #29 (guest_cosmetics.cpp)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "guest cosmetics (stub)"), true; }
+}  // namespace st::guestcos
 namespace st::ledger {  // round 42 G63 (res_ledger.cpp)
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "resource ledger (stub)"), true; }
 }  // namespace st::ledger

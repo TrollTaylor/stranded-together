@@ -59,6 +59,18 @@ constexpr std::uintptr_t kMgrGlobal = 0x147BF4960;  // DSConstructionPointManage
 constexpr std::uintptr_t kPool = 0x80, kSlot = 0x710;
 constexpr unsigned kSlots = 3140;
 
+// GitHub #32, the net probe (read only): the game's own "connecting" HUD icon (wrules::NetSample). The HUD manager
+// [0x147C00128] (getter 0x1430125A0) holds the SaveLoadIconHUD state at +0xC8 (vtable 0x143E573E0, mask +0x20; bit 0
+// LOADING, 1 SAVING, 2 NETWORK_CONNECTING = EDSUISaveLoadIconType 0/1/2). Its writer 0x1430AC3E0 (called each frame by the
+// HUD manager's update 0x14300F640) sets bit 2 from DSNetLoginManager [0x147C16740] +0x309 (0x14346F670) and from the
+// online-inventory counter **([0x147C0AFF8]+0x58) (0x14347BFD0) with the construction manager's facility slots
+// [0x147BF4960]+0x56A6A0 (0x142C52FE0); the login state is +0x38 (0x14346F680, 7 = logged in).
+constexpr std::uintptr_t kHudMgr = 0x147C00128, kHudIconState = 0xC8, kIconStateVt = 0x143E573E0, kIconMask = 0x20;
+constexpr std::uintptr_t kLoginMgr = 0x147C16740, kLoginState = 0x38, kLoginBusy = 0x309;
+constexpr std::uintptr_t kInvMgr = 0x147C0AFF8, kInvPending = 0x58;
+constexpr std::uintptr_t kFacilitySlots = 0x56A6A0, kFacilitySlot = 0x18;
+constexpr unsigned kFacilitySlotCount = 11;
+
 struct Site {
     std::uintptr_t va;
     const char* sig;
@@ -87,6 +99,38 @@ constexpr Site kSites[] = {
     {0x1432B3E0A,  "48 8B 07 33 D2 48 8B CF FF 50 20 BE 39 C7 00 00 89 77 48 48 8B 4D B7 C6 47 30 01", "OTGC task send: the local failure (0xC739, done +0x30)"},
     {kHttpSend,    "48 83 EC 28 E8 ?? ?? ?? ?? 48 85 C0 74 12 48 8B 48 18 48 8B 10 4C 8B 01 48 83 C4 28 49 FF 60 18", "generic request send"},
 };
+// GitHub #32: the net probe's sites (checked at Install when net_probe=1; a miss turns only the probe off)
+constexpr Site kProbeSites[] = {
+    {0x1430AC3E0, "40 53 48 83 EC 20 48 8B D9 48 8B 0D ?? ?? ?? ?? 48 85 C9 74 14 80 79 4A", "HUD icon writer"},
+    {0x1430AC433, "48 83 3D ?? ?? ?? ?? 00 74 7D", "HUD icon writer: the login manager test"},
+    {0x1430AC466, "48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 05 40 84 FF 74 27 48 8B 05 ?? ?? ?? ?? 33 D2 48 8B 48 58 E8 ?? ?? ?? ?? 84 C0 74 20 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 74 0F 83 4B 20 04", "HUD icon writer: the connecting rule (bit 2)"},
+    {0x14346F670, "0F B6 81 09 03 00 00 C3", "login manager: the attempt flag +0x309"},
+    {0x14346F680, "80 79 38 07 0F 94 C0 C3", "login manager: logged in (+0x38 == 7)"},
+    {0x14347BFD0, "48 8B 01 83 38 00 7E 03 B0 01 C3", "online inventory: the pending counter"},
+    {0x142C52FE0, "45 33 D2 48 8D 81 A0 A6 56 00", "construction manager: the facility slots +0x56A6A0"},
+    {0x1430A7BA0, "48 83 EC 28 E8 ?? ?? ?? ?? 48 8B 80 C8 00 00 00 48 83 C4 28 C3", "HUD manager: the SaveLoadIconHUD state +0xC8"},
+    {0x1430A1477, "48 8D 05 ?? ?? ?? ?? C7 43 20 00 00 00 00 48 89 03", "SaveLoadIconHUD state: its vtable and mask +0x20"},
+    {0x1430AC55C, "49 8B 85 80 00 00 00 40 0F B6 D5 8B 48 20 0F A3 D1", "SaveLoadIcon logic: the mask's bit test"},
+    {0x1430125B9, "48 8B 05 ?? ?? ?? ?? 48 85 C0", "HUD manager getter: its global"},
+};
+struct Rip {
+    std::uintptr_t insn;
+    unsigned off, len;
+    std::uintptr_t want;
+    const char* name;
+};
+constexpr Rip kProbeRips[] = {
+    {0x1430AC433, 3, 8, kLoginMgr, "the icon writer's login manager test"},
+    {0x1430AC466, 3, 7, kLoginMgr, "the icon writer's login manager"},
+    {0x1430AC46D, 1, 5, 0x14346F670, "the icon writer's attempt-flag call"},
+    {0x1430AC47B, 3, 7, kInvMgr, "the icon writer's online-inventory manager"},
+    {0x1430AC488, 1, 5, 0x14347BFD0, "the icon writer's pending-counter call"},
+    {0x1430AC491, 3, 7, kMgrGlobal, "the icon writer's construction manager"},
+    {0x1430AC498, 1, 5, 0x142C52FE0, "the icon writer's facility-slot call"},
+    {0x1430A7BA4, 1, 5, 0x1430125A0, "the icon state accessor's getter call"},
+    {0x1430125B9, 3, 7, kHudMgr, "the HUD manager global"},
+    {0x1430A1477, 3, 7, kIconStateVt, "the SaveLoadIconHUD state's vtable"},
+};
 // clang-format on
 
 std::atomic<bool> g_ok{false};
@@ -99,6 +143,16 @@ bool g_test_late = false;  // gate_test_late=1 in a hidden run: the create-road 
 int g_role = 0;
 char g_off[160] = "not installed";
 thread_local int t_mirroring = 0;
+std::atomic<std::uint32_t> c_mirror_leak{0};  // GitHub #32: a non-zero flag found by ResetMirroring
+bool g_host_vanilla = false;                   // gate_host_vanilla=1 (GitHub #32)
+
+// GitHub #32: the net probe
+bool g_probe_on = false;
+char g_probe_off[160] = "net_probe=0";
+double g_probe_next = 0;
+int g_probe_login = -2;  // the last login state logged (-2: none yet)
+wrules::NetSample g_probe_last;
+wrules::NetIconWatch g_icon;
 
 thread_local int t_in_send = 0;  // inside H_send's pass-through (the generic send below it is the same request)
 
@@ -216,8 +270,10 @@ bool IsMod(std::uintptr_t cp) noexcept {
     ReleaseSRWLockShared(&g_mod_lock);
     return hit;
 }
-bool Drops(std::uintptr_t cp, const char* call = "online call") noexcept {
+bool Drops(std::uintptr_t cp, const char* call, wrules::GateCall kind) noexcept {
     wrules::GateIn g;
+    g.call = kind;
+    g.host_vanilla = g_host_vanilla;
     g.role = g_role;
     g.sync_on = g_sync_on.load(std::memory_order_acquire);
     g.automation = g_automation;
@@ -244,7 +300,7 @@ bool Drops(std::uintptr_t cp, const char* call = "online call") noexcept {
 }
 
 void H_reg(std::uintptr_t svc, std::uintptr_t cp) {
-    if (Drops(cp, "RegisterNew")) {
+    if (Drops(cp, "RegisterNew", wrules::GateCall::reg)) {
         if (c_reg.fetch_add(1) < 8) {
             std::int32_t id = 0;
             std::uint8_t type = 0;
@@ -258,7 +314,7 @@ void H_reg(std::uintptr_t svc, std::uintptr_t cp) {
     o_reg(svc, cp);
 }
 void H_drain(std::uintptr_t svc, std::uintptr_t cp) {
-    if (Drops(cp, "the removal drain")) {
+    if (Drops(cp, "the removal drain", wrules::GateCall::drain)) {
         ++c_drain;
         return;
     }
@@ -266,7 +322,7 @@ void H_drain(std::uintptr_t svc, std::uintptr_t cp) {
     o_drain(svc, cp);
 }
 void H_tel(std::uintptr_t svc, std::uintptr_t obj, std::uint8_t kind, std::uintptr_t ev, std::uintptr_t p5) {
-    if (Drops(obj, "telemetry")) {
+    if (Drops(obj, "telemetry", wrules::GateCall::telemetry)) {
         ++c_tel;
         // the original with no object only releases the event reference (its own early-out path) and returns
         o_tel(svc, 0, kind, ev, p5);
@@ -276,7 +332,7 @@ void H_tel(std::uintptr_t svc, std::uintptr_t obj, std::uint8_t kind, std::uintp
     o_tel(svc, obj, kind, ev, p5);
 }
 std::uint64_t H_up(std::uintptr_t handler, std::uintptr_t cp) {
-    if (Drops(cp, "the materials upload")) {
+    if (Drops(cp, "the materials upload", wrules::GateCall::upload)) {
         ++c_up;
         return 0;
     }
@@ -409,6 +465,93 @@ void H_road(std::uintptr_t mgr, std::uintptr_t a2, std::uint64_t a3, std::uint64
     o_road(mgr, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12);
 }
 
+// ---- GitHub #32: the net probe (reads only, mem::Rd: DS's VEH reports even caught access violations)
+std::uintptr_t Ptr(std::uintptr_t at) noexcept {
+    std::uintptr_t v = 0;
+    return mem::Rd(at, v) ? v : 0;
+}
+wrules::NetSample ProbeSample() noexcept {
+    wrules::NetSample s;
+    const std::uintptr_t hud = Ptr(A(kHudMgr));
+    const std::uintptr_t st = hud ? Ptr(hud + kHudIconState) : 0;
+    std::uint32_t mask = 0;
+    if (st && Ptr(st) == A(kIconStateVt) && mem::Rd(st + kIconMask, mask)) s.icon = (mask & 4u) != 0;
+    const std::uintptr_t lm = Ptr(A(kLoginMgr));
+    std::uint8_t b = 0;
+    if (lm && mem::Rd(lm + kLoginState, b)) s.login = b;
+    if (lm && mem::Rd(lm + kLoginBusy, b)) s.login_busy = b;
+    const std::uintptr_t inv = Ptr(A(kInvMgr));
+    const std::uintptr_t q = inv ? Ptr(inv + kInvPending) : 0;
+    const std::uintptr_t c = q ? Ptr(q) : 0;
+    std::int32_t n = 0;
+    if (c && mem::Rd(c, n)) s.pending = n;
+    const std::uintptr_t cpm = Ptr(A(kMgrGlobal));
+    if (cpm) {
+        for (unsigned i = 0; i < kFacilitySlotCount; ++i) {
+            std::uintptr_t w = 0;
+            if (!mem::Rd(cpm + kFacilitySlots + i * kFacilitySlot, w)) break;
+            if (w) {
+                s.slot = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    return s;
+}
+const char* RoleName() noexcept { return g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo"; }
+void ProbeInstall(const Config& config) noexcept {
+    if (!config.net_probe) return;
+    for (const Site& s : kProbeSites)
+        if (!mem::CodeMatches(A(s.va), s.sig)) {
+            Log("[world] byte check FAILED: %s at 0x%llX", s.name, static_cast<unsigned long long>(s.va));
+            std::snprintf(g_probe_off, sizeof(g_probe_off), "this game build differs (%s)", s.name);
+            Log("[gate] net probe OFF: %s", g_probe_off);
+            return;
+        }
+    for (const Rip& r : kProbeRips)
+        if (mem::RipTarget(A(r.insn), r.off, r.len) != A(r.want)) {
+            Log("[world] byte check FAILED: %s (0x%llX)", r.name, static_cast<unsigned long long>(r.insn));
+            std::snprintf(g_probe_off, sizeof(g_probe_off), "this game build differs (%s)", r.name);
+            Log("[gate] net probe OFF: %s", g_probe_off);
+            return;
+        }
+    g_probe_on = true;
+    g_probe_off[0] = 0;
+    Log("[gate] net probe ON (%s): the game's 'connecting' icon (SaveLoadIconHUD bit 2) and its inputs, read only", RoleName());
+}
+void ProbeTick(double now) noexcept {
+    if (!g_probe_on || now < g_probe_next) return;
+    g_probe_next = now + 200;
+    const wrules::NetSample s = ProbeSample();
+    g_probe_last = s;
+    if (s.login != g_probe_login) {
+        if (g_probe_login == -2)
+            Log("[gate] net: login state (first read) %d (%s; a login attempt running: %d)", s.login, s.login == 7 ? "online" : s.login < 0 ? "unreadable" : "not online",
+                s.login_busy);
+        else
+            Log("[gate] net: login state %d -> %d (%s; a login attempt running: %d)", g_probe_login, s.login,
+                s.login == 7 ? "online" : s.login < 0 ? "unreadable" : "not online", s.login_busy);
+        g_probe_login = s.login;
+    }
+    const wrules::NetCause why = wrules::NetCauseOf(s);
+    switch (g_icon.Step(s.icon, now)) {
+        case wrules::NetIconWatch::Ev::on:
+            Log("[gate] net: the game's 'connecting' icon ON (%s): %s; login state %d, attempt %d, pending %d, facility slot %d; mirroring leaks %u", RoleName(),
+                wrules::NetCauseName(why), s.login, s.login_busy, s.pending, s.slot, c_mirror_leak.load());
+            break;
+        case wrules::NetIconWatch::Ev::off:
+            Log("[gate] net: the game's 'connecting' icon OFF after %.1f s (%s; login state %d, pending %d, facility slot %d)", g_icon.last_ms / 1000.0, RoleName(),
+                s.login, s.pending, s.slot);
+            break;
+        case wrules::NetIconWatch::Ev::still:
+            Log("[gate] net: the game's 'connecting' icon still ON after %.0f s (%s): %s; login state %d, attempt %d, pending %d, facility slot %d; gate dropped %u, "
+                "mirroring leaks %u",
+                g_icon.OnFor(now) / 1000.0, RoleName(), wrules::NetCauseName(why), s.login, s.login_busy, s.pending, s.slot, DroppedTotal(), c_mirror_leak.load());
+            break;
+        default: break;
+    }
+}
+
 bool Hook(std::uintptr_t va, void* det, void** orig, const char* name) {
     void* t = reinterpret_cast<void*>(A(va));
     MH_STATUS s = MH_CreateHook(t, det, orig);
@@ -422,6 +565,8 @@ bool Hook(std::uintptr_t va, void* det, void** orig, const char* name) {
 void Install(const Config& config, bool sync_wanted) noexcept {
     g_automation = automation::Enabled();
     g_role = config.role == Role::host ? 1 : config.role == Role::guest ? 2 : 0;
+    g_host_vanilla = config.gate_host_vanilla;
+    ProbeInstall(config);  // GitHub #32: read only, world sync on or off
     // M1 G02 (round 36): every host_save guest gets the gate, world sync or not (her world is a copy of the host's save)
     if (!wrules::GateNeeded(g_automation, sync_wanted, g_role, config.host_save)) {
         std::snprintf(g_off, sizeof(g_off), "not needed (world_sync off, not a host_save guest, not a hidden run)");
@@ -499,8 +644,38 @@ const char* OffReason() noexcept { return Ok() ? "" : g_off; }
 void SetSyncOn(bool on) noexcept { g_sync_on.store(on, std::memory_order_release); }
 
 ScopeMirroring::ScopeMirroring() noexcept { ++t_mirroring; }
-ScopeMirroring::~ScopeMirroring() { --t_mirroring; }
+// GitHub #32: never below 0 (a ResetMirroring inside an open scope, e.g. an __except below it, must not make it negative)
+ScopeMirroring::~ScopeMirroring() {
+    if (t_mirroring > 0) --t_mirroring;
+}
 bool Mirroring() noexcept { return t_mirroring > 0; }
+void ResetMirroring(const char* where) noexcept {
+    if (t_mirroring == 0) return;
+    const int was = t_mirroring;
+    t_mirroring = 0;
+    const std::uint32_t n = c_mirror_leak.fetch_add(1) + 1;
+    if (n <= 16 || n % 100 == 0)
+        Log("[gate] mirroring flag leaked: found at %d %s (thread %lu): reset (leak #%u; until now every online call of this thread dropped "
+            "and the world-sync detours passed as the mod's own)",
+            was, where ? where : "", GetCurrentThreadId(), n);
+}
+std::uint32_t MirroringLeaks() noexcept { return c_mirror_leak.load(); }
+
+void Tick(double now_ms) noexcept {
+    ResetMirroring("at the world tick");
+    ProbeTick(now_ms);
+}
+void LogNetProbe(const char* when) noexcept {
+    if (!g_probe_on) {
+        Log("[gate] net probe %s: off (%s); mirroring leaks %u", when ? when : "now", g_probe_off, c_mirror_leak.load());
+        return;
+    }
+    const wrules::NetSample s = ProbeSample();
+    Log("[gate] net probe %s (%s): icon %s (%s); ON %u time(s), %.1f s in all, longest %.1f s, still-on warnings %u; login state %d, attempt %d, "
+        "pending %d, facility slot %d; mirroring leaks %u",
+        when ? when : "now", RoleName(), s.icon ? "ON" : "off", wrules::NetCauseName(wrules::NetCauseOf(s)), g_icon.ons, g_icon.total_ms / 1000.0,
+        g_icon.longest_ms / 1000.0, g_icon.stills, s.login, s.login_busy, s.pending, s.slot, c_mirror_leak.load());
+}
 
 void NoteModCp(std::uintptr_t cp) noexcept {
     std::int32_t id = 0;
@@ -533,9 +708,11 @@ std::uint32_t DroppedTotal() noexcept { return c_reg + c_drain + c_tel + c_up + 
 void LogCounts(const char* when) noexcept {
     const Counts c = GetCounts();
     Log("[gate] %s: dropped register %u, drain %u, telemetry %u, upload %u, likes %u, create-road %u, OTGC writes %u (other path %u) (total %u); passed register %u, "
-        "drain %u, telemetry %u, upload %u, likes %u, create-road %u, OTGC writes %u; would send in real use %u; OTGC requests built %u (write %u)%s",
+        "drain %u, telemetry %u, upload %u, likes %u, create-road %u, OTGC writes %u; would send in real use %u; OTGC requests built %u (write %u); mirroring leaks %u%s",
         when ? when : "counts", c.reg, c.drain, c.telemetry, c.upload, c.likes, c.roads, c.otgc_write_dropped, c.otgc_write_other_path, DroppedTotal(), c.reg_pass,
-        c.drain_pass, c.telemetry_pass, c.upload_pass, c.likes_pass, c.roads_pass, c.otgc_write_sent, c.would_send, c.otgc, c.otgc_write, Ok() ? "" : " [gate not installed]");
+        c.drain_pass, c.telemetry_pass, c.upload_pass, c.likes_pass, c.roads_pass, c.otgc_write_sent, c.would_send, c.otgc, c.otgc_write, c_mirror_leak.load(),
+        Ok() ? "" : " [gate not installed]");
+    LogNetProbe(when);
 }
 
 }  // namespace st::gate

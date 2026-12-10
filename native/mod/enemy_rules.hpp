@@ -306,6 +306,31 @@ inline Drive Band(double err_m, double yaw_err_deg, double now, double last_tele
     return now - last_teleport_ms >= teleport_gap_ms ? Drive::teleport : Drive::set;
 }
 
+// Issue #30 (docs/enemy-sync.md "Issue #30: her punches on a mirror"): her body never pushes a frozen mirror (her push 0x15E on it
+// is dropped, the host decides; a MULE has no physics capsule: runs 20261209-164802 / -165359), so her melee step went into its
+// body ("behind or to the side"). The guest's drive puts a mirror's target out of her Sam's body: when her Sam stands within
+// kSeparateM of it (horizontal) and within kSeparateDzM vertically, the target moves away from her Sam along the line between them
+// (straight ahead of her facing when they coincide) to kSeparateM. Returns how far it moved it (0: untouched).
+inline constexpr double kSeparateM = 0.6, kSeparateDzM = 1.2;
+inline double Separate(const double (&her)[3], double her_yaw_rad, double (&target)[3], double min_m = kSeparateM, double max_dz = kSeparateDzM) noexcept {
+    const double dx = target[0] - her[0], dy = target[1] - her[1], dz = target[2] - her[2];
+    if (!(min_m > 0) || std::fabs(dz) > max_dz) return 0;
+    const double d = std::sqrt(dx * dx + dy * dy);
+    if (d >= min_m) return 0;
+    double ux = 0, uy = 0;
+    if (d > 1e-3) ux = dx / d, uy = dy / d;
+    else ux = std::cos(her_yaw_rad), uy = std::sin(her_yaw_rad);
+    target[0] = her[0] + ux * min_m, target[1] = her[1] + uy * min_m;
+    return min_m - d;
+}
+// Review fix (issue #30): the separation is only for a standing, conscious mirror. Never one the host has down (faint, asleep,
+// tied, another down kind: its SEN1 defeat bits) or dead, never one a game sequence holds on the host (SEN1 kSeqHeld: a
+// tie-up, a carry, a grab), never one whose down outcome her own game merged (ecombat::GuestDefeat), and never without a host
+// frame: a lying body must not slide away from her as she walks past it, and a grab must play in contact.
+inline bool SeparateApplies(bool have_frame, std::uint8_t host_defeat, bool host_dead, bool host_seq_held, std::uint8_t guest_defeat) noexcept {
+    return have_frame && host_defeat == 0 && !host_dead && !host_seq_held && guest_defeat == 0;
+}
+
 // ---------------------------------------------------------------- entry (guest)
 struct EligibleIn {
     bool fresh = true;             // a fresh frame for it (its class)

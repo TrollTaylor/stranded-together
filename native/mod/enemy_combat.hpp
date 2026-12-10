@@ -56,6 +56,11 @@ int SetOutcome(std::uintptr_t actor, std::uint32_t id, int k) noexcept;
 int OutcomeNow(std::uintptr_t actor, std::uint32_t id) noexcept;  // erules::Defeat of the in-use MULE `id` at `actor`; -1 not it
 // An entity receiver (byte +8 set) whose vt+0x10 is Entity OnHit (fault-free reads).
 bool IsOnHitReceiver(std::uintptr_t receiver) noexcept;
+// Friendly fire (friendly_fire.hpp; game thread): the partner body whose hits by our own Sam the OnHit detour hands to
+// ff::NoteCaught (0: none). probe: every hit on it is logged too ("[ff] probe: ...", at most 60). The hits pass on to the body
+// as before (it has no gameplay of its own). FfHooked: the OnHit detour is in and not stopped.
+void SetFfBody(std::uintptr_t body, bool probe) noexcept;
+bool FfHooked() noexcept;
 // BulletDamageA / B's original runs (the OnHit detour marks what it captures there as kind bullet).
 void MarkBullet(bool on) noexcept;
 // The drop at the bullet: her round passed to OnHit (true) / dropped on a part with no entity receiver (false).

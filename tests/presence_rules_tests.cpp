@@ -193,6 +193,18 @@ void TestDoubles() {
     CHECK(!StoryCode("ds/entities/cinematics/demo_bdv_body_suits", c));
     CHECK(!StoryCode("ds/entities/cinematics/demo_bgs_body_def_v01", c));
     CHECK(!StoryCode("ds/entities/cinematics/demo_bme_body_def", c));
+    // section 48: the apv / part prefixes skipped, the crowds not story NPCs
+    CHECK(StoryCode("ds/entities/cinematics/demo_apv_fth_body_fbk_v00", c) && std::strcmp(c, "fth") == 0);
+    CHECK(StoryCode("ds/entities/cinematics/demo_apv_aml_body_def_v01_wet", c) && std::strcmp(c, "aml") == 0);
+    CHECK(!StoryCode("ds/entities/cinematics/demo_part_spl_body_def_v00", c) && c[0] == 0);
+    CHECK(!StoryCode("ds/entities/cinematics/demo_part_apv_spl_body_def_v01", c));
+    CHECK(!StoryCode("ds/entities/cinematics/demo_part_sam_body_private_tar_demo_new", c));
+    CHECK(!StoryCode("ds/entities/cinematics/demo_apv_wwo_body_def_tar_v01", c));
+    CHECK(!StoryCode("ds/entities/cinematics/demo_bgm_body_captain_new", c));
+    CHECK(!StoryCode("ds/entities/cinematics/demo_mut_body_def", c));
+    CHECK(!StoryCode("ds/entities/cinematics/demo_apv_ppf_body_def_v00", c));
+    CHECK(StoryCode("ds/entities/cinematics/demo_bgt_body_fbk", c) && std::strcmp(c, "bgt") == 0);
+    CHECK(!StoryCode("demo_apv", c));  // the prefix alone: too short a code
     CHECK(!StoryCode("ds/entities/characters/fragile", c));
     CHECK(!StoryCode(nullptr, c));
     CHECK(!StoryCode("demo_ab", c));  // too short

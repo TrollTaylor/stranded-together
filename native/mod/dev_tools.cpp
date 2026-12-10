@@ -1503,21 +1503,34 @@ bool CargoCmd(double op_v, double n, double count, char* msg, std::size_t cap) {
         // round 43 (M9 G69): a piece dev_cargo did not give (a story seed's order cargo) remembered, so 2 drops it and 3 picks it up
         if (!(n >= 1 && n <= 4294967295.0) || n != static_cast<double>(static_cast<std::uint32_t>(n))) return Put(msg, cap, "dev_cargo 10 <baggage code>"), false;
         const std::uint32_t want = static_cast<std::uint32_t>(n);
+        // GitHub issue #31: dev_cargo 10 <code> 1 remembers the nearest piece of that NameCode lying on the ground (no holder) within
+        // 10 m of Sam instead (a save's lost cargo / material piece: 3 picks it up, 2 drops it again)
+        const bool ground = count == 1;
         int found = -1;
         std::uintptr_t found_li = 0;
+        double found_d = devcargo::kPickupM;
         for (unsigned i = 0; i < kBagMax; ++i) {
             const std::uintptr_t b = mgr + kBagArray + kBagStride * i;
             std::uint8_t use = 0, held = 0;
-            std::uint64_t li = 0;
+            std::uint64_t li = 0, holder = 0;
             std::uint32_t code = 0;
-            if (!mem::Rd(b + 0x21, use) || !use || !mem::Rd(b + 0x80, held) || held != 1 || !mem::Rd(b + kBagItem, li) || !li ||
+            if (!mem::Rd(b + 0x21, use) || !use || !mem::Rd(b + 0x80, held) || (ground ? held == 1 : held != 1) || !mem::Rd(b + kBagItem, li) || !li ||
                 !mem::Rd(static_cast<std::uintptr_t>(li) + 0x34, code) || code != want)
                 continue;
+            if (ground) {
+                double pos[3] = {};
+                if (!mem::Rd(b + kBagHolder, holder) || holder || !mem::Read(b + kBagPos, pos, sizeof(pos))) continue;
+                const double dx = pos[0] - s.xf.pos.x, dy = pos[1] - s.xf.pos.y, dz = pos[2] - s.xf.pos.z;
+                const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (!(d <= found_d)) continue;
+                found_d = d;
+            }
             found = static_cast<int>(i), found_li = static_cast<std::uintptr_t>(li);
         }
         if (found < 0) {
-            Log("[dev] cargo adopt refused: Sam holds no piece of NameCode %u", want);
-            return Put(msg, cap, "cargo adopt refused: Sam holds no piece of that NameCode"), false;
+            Log("[dev] cargo adopt refused: %s of NameCode %u", ground ? "no piece on the ground within 10 m of Sam" : "Sam holds no piece", want);
+            return Put(msg, cap, ground ? "cargo adopt refused: no piece of that NameCode on the ground within 10 m" : "cargo adopt refused: Sam holds no piece of that NameCode"),
+                   false;
         }
         g_cargo.erase(std::remove_if(g_cargo.begin(), g_cargo.end(), [&](const CargoPiece& c) { return c.index == static_cast<std::uint32_t>(found); }),
                       g_cargo.end());
@@ -1525,8 +1538,8 @@ bool CargoCmd(double op_v, double n, double count, char* msg, std::size_t cap) {
         CargoPiece c;
         c.index = static_cast<std::uint32_t>(found), c.li = found_li, c.code = want;
         g_cargo.push_back(c);
-        Log("[dev] cargo adopt: piece #%d (NameCode %u = 0x%08X, held by Sam) remembered: dev_cargo 2 drops it, 3 picks it up (%zu remembered)", found, want, want,
-            g_cargo.size());
+        Log("[dev] cargo adopt: piece #%d (NameCode %u = 0x%08X, %s) remembered: dev_cargo 2 drops it, 3 picks it up (%zu remembered)", found, want, want,
+            ground ? "on the ground near Sam" : "held by Sam", g_cargo.size());
         return Put(msg, cap, "cargo adopt: piece #%d remembered", found), true;
     }
     devcargo::Piece pieces[kCargoKeep];

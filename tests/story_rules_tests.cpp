@@ -2,6 +2,7 @@
 // crc32 instruction computes it), the episode from the two facts, the mission states, the summary line and its state fold,
 // the story-point load rule for every session kind, and the [Slot] text of a checkpoint.dat. No game.
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <initializer_list>
 #include <string>
@@ -1431,9 +1432,9 @@ void TestBeatArm() {
     CHECK(!DemoBeatArm(-1) && !DemoBeatArm(kDemoCount) && !DemoArmable(-1, kRowsAll, true, true));
 }
 
-// GitHub issue #2 extra D1 (cut_room_together): the private room's story rows. The 13 named class G rows (reviewed 'room') and the
-// 12 room_parent rows reviewed ok; never the room-feature intros 54-57, never a non-room row, never a boss row; the root table's
-// room roots of those rows are what the link window keys on (RootClassOf keeps the G rows a private room root: never pulled).
+// The private room's story rows (first written for GitHub issue #2 extra D1, the room together, removed for GitHub issue #27).
+// The 13 named class G rows (reviewed 'room') and the 12 room_parent rows reviewed ok; never the room-feature intros 54-57, never
+// a non-room row, never a boss row (RootClassOf keeps the G rows a private room root: never pulled).
 void TestRoomStoryRows() {
     using namespace st::storycat;
     const int want[] = {53, 58, 70, 71, 80, 81, 91, 92, 100, 114, 116, 127, 134};
@@ -1897,6 +1898,36 @@ void TestMirrorDelete() {
     CHECK(MirrorDeleteDecide(in).go == MirrorDelGo::go);
 }
 
+// GitHub issue #27: the cutscene lengths of the short gate (cut_short_s) and the private room passages of the move guard.
+void TestCutLengths() {
+    using namespace st::storycat;
+    CHECK(std::fabs(DemoRowSeconds(16) - 1771 / 60.0) < 0.01);  // cs02_s00850: 29.5 s (two-games-cutscene-follow-kind1's)
+    CHECK(DemoRowSeconds(1) > 200);                             // cs00_s00200, the prologue's long one
+    CHECK(DemoRowSeconds(-1) < 0 && DemoRowSeconds(100000) < 0);
+    int shorts = 0, known = 0;
+    for (int r = 0; r < kDemoCount; ++r) {
+        const double s = DemoRowSeconds(r);
+        if (s >= 0) ++known;
+        if (s >= 0 && s < 15) ++shorts;
+    }
+    CHECK(known > 150 && shorts > 10 && shorts < 80);  // 40 of 193 rows under 15 s at the time of writing
+    bool lift = false, room = false;
+    int passages = 0;
+    for (int i = 0; i < kRootCount; ++i) {
+        const RootRow& r = kRoots[i];
+        if (!RootRoomPassage(r.guid)) continue;
+        ++passages;
+        if (r.name && std::strcmp(r.name, "sqCs50S00914") == 0) lift = true;
+        if (RootClassOf(r) == kRootRoom) room = true;
+        CHECK(r.row != 16 && r.row != 1);
+    }
+    CHECK(lift && room && passages > 5);
+    const std::uint8_t zero[16] = {};
+    CHECK(!RootRoomPassage(zero) && RootSeconds(zero) < 0);
+    for (int i = 0; i < kRootCount; ++i)
+        if (kRoots[i].row == 16) CHECK(std::fabs(RootSeconds(kRoots[i].guid) - DemoRowSeconds(16)) < 0.01);
+}
+
 int main() {
     TestEpisodes();
     TestCrc();
@@ -1925,6 +1956,7 @@ int main() {
     TestCutRows4Proof();
     TestOrderMirror();
     TestMirrorDelete();
+    TestCutLengths();
     std::printf("story_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

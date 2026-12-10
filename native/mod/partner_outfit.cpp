@@ -404,6 +404,11 @@ bool OwnSuitColour(std::uintptr_t p, std::uintptr_t* addr, std::uint8_t* value) 
     return true;
 }
 
+std::uintptr_t LocalInventory(std::uintptr_t p) noexcept {
+    std::uintptr_t inv = 0, sc = 0;
+    return Available() && PlayerParts(p, &inv, &sc) ? inv : 0;
+}
+
 bool TestSetOwnSuitColour(std::uintptr_t p, std::uint8_t colour) noexcept {
     std::uintptr_t inv = 0, sc = 0;
     if (!Available() || colour > 16 || !PlayerParts(p, &inv, &sc)) return false;

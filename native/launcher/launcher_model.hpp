@@ -95,8 +95,13 @@ struct DebugOptions {
     // Gunfire: your partner's shots shown on your screen with the game's own muzzle flash, tracer and impacts, visual only
     // (session.ini shots_sync; the mod's default is on, so only shots_sync=0 is written; docs/enemy-sync.md 7.5).
     bool partner_gunfire = true;
-    // Off: each player (Host, Join, both local-test games) picks Sam or Fragile (porter suit); on, every offered
-    // character (core::PickCharacter). Launcher-only: session.ini just gets the resulting my_character.
+    // Friendly fire (the host's session rule; Play > Host and the Local test card, default off): you and your partner can hurt
+    // each other with gunfire and fists (tackles, cargo, blasts by the same relay, untested), full damage. session.ini friendly_fire=1, written
+    // only for a host (Host, the Local test's host) and only when on; the guest's game follows the host's rule over the link.
+    // Vehicles keep their own per-player option (partner_vehicle_damage).
+    bool friendly_fire = false;
+    // Retired 2026-12-08 (the user's decision: every offered character is selectable for every player, no Debug gate): still
+    // read from and saved to launcher-settings.json "debug" "allow_other_characters" so older files keep it, but it does nothing.
     bool allow_other_characters = false;
     // The host-held save (docs/coop-session.md, M1): Host writes host_save=1. The host plays on its own saves and its save
     // holds the co-op progress. Join always runs the guest on the host's save (round 33: the guest never has a save, this
@@ -284,9 +289,8 @@ public:
     virtual void set_player_name(const std::string& name) = 0;
     // Join: the character you appear as on the other player's screen (session.ini my_character, a
     // key of core::OfferedCharacters(); default Fragile (porter suit)). Host: the same for the host
-    // (launcher-settings.json "host_character"; default Sam). Sam and Fragile (porter suit) are always
-    // accepted, any other offered body only with DebugOptions::allow_other_characters (else the
-    // setter keeps the pick it had). Both players may pick the same one. On your own screen you
+    // (launcher-settings.json "host_character"; default Sam). Any offered body is accepted (2026-12-08: no
+    // Debug gate); an unknown key is not (the setter keeps the pick it had). Both players may pick the same one. On your own screen you
     // appear as it too (DebugOptions::self_character); cutscenes always show Sam on both screens.
     virtual std::string my_character() const = 0;
     virtual void set_my_character(const std::string& key) = 0;

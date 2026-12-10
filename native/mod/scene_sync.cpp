@@ -14,7 +14,6 @@
 #include "automation.hpp"
 #include "coop_session.hpp"
 #include "cut_follow.hpp"
-#include "room_together.hpp"
 #include "cut_mirror.hpp"
 #include "movie_follow.hpp"
 #include "dev_tools.hpp"
@@ -23,6 +22,7 @@
 #include "log.hpp"
 #include "partner_tackle.hpp"
 #include "mission_watch.hpp"
+#include "move_fade.hpp"
 #include "mule_theft.hpp"
 #include "bot_share.hpp"
 #include "carrier_share.hpp"
@@ -53,6 +53,8 @@
 #include "player_sync.hpp"
 #include "real_body.hpp"
 #include "rescue_rules.hpp"
+#include "room_rules.hpp"
+#include "story_catalogue.hpp"
 #include "ride_together.hpp"
 #include "scene_rules.hpp"
 #include "notice_rules.hpp"
@@ -61,6 +63,7 @@
 #include "shot_sync.hpp"
 #include "enemy_sync.hpp"
 #include "enemy_phit.hpp"
+#include "friendly_fire.hpp"
 #include "shot_wire.hpp"
 #include "story_catalogue.hpp"
 #include "story_jump.hpp"
@@ -225,7 +228,21 @@ struct Cfg {
     bool skip_relay_test = false; // ... cut_skip_relay_test=1 in a hidden run (the host): his SKIP is not sent (the stuck-copy test)
     bool force = false;           // GitHub issue #2 r5 stage 5: cut_force=1 with the cut follow on (CAPS3 kCap3Force, informational)
     bool area_early = false;      // GitHub issue #2 r5 stage 6: cut_follow_area_early=1, cut_follow_area_s > 0, the cut follow on (the early section follow)
+    bool move_room_guard = false; // GitHub issue #27: move_room_guard=1 (no automatic move near a private room; R::MoveGuardWhy)
 } g_cfg;
+// ---------------------------------------------------------------- GitHub issue #27: the move guard (move_room_guard)
+// This game's and the partner's private room state and the room passages (the lift, the room's own cutscenes), each tick;
+// scene::MoveGuard() gives R::MoveGuardWhy's refusal to every automatic move (cut_follow.cpp's pull and plan teleport,
+// coop_session.cpp's teleports to the host, this file's fast travel follow, faint regroup and arrival placement).
+struct MoveGuardState {
+    bool local_in = false;
+    double local_left_ms = -1;     // when this game's room state last cleared (-1 never)
+    unsigned local_edges = 0;      // its enter / leave edges this session (the fast travel follow's drop)
+    bool passage = false;
+    double passage_end_ms = -1;
+    const char* last = nullptr;    // the last refusal logged
+} g_mg;
+std::atomic<const char*> g_mg_why{nullptr};
 // Round 38 (G33): the guest's 'Keep playing' (the F9 menu's button through coop_session, or scene 9): taken by Presence.
 std::atomic<bool> g_keep_req{false};
 std::atomic<const char*> g_keep_src{""};
@@ -418,6 +435,7 @@ struct Link {
     std::uint32_t peer_caps3 = 0;  // GitHub issue #2 r5 stage 3: the partner's CAPS3 (0 until one came: an older build sends none)
     bool peer_caps3_seen = false;
     std::uint64_t tx_caps3 = 0, tx_resync = 0, rx_resync = 0;
+    std::uint64_t tx_fhit = 0, rx_fhit = 0;  // friendly fire's FHIT
     std::uint64_t tx_movie = 0, rx_movie = 0;  // GitHub issue #2 extra D3
     std::uint64_t tx_facts = 0, rx_facts = 0, rx_factreq = 0;  // GitHub issue #2 r5 stage 4
 } g_ln;
@@ -594,6 +612,7 @@ struct FastState {
     std::uint32_t peer_no = 0;    // its newest FAST's number
     bool follow = false;          // the guest: the host's FAST end (moved) waits to be followed
     double follow_since = 0;
+    unsigned follow_room_edges = 0;  // GitHub issue #27: her room edges (g_mg.local_edges) at his FAST end
     R::FastMsg peer;              // ... that FAST end
     double follow_from[3] = {};   // where she was (the check line)
     const char* wait_why = nullptr;  // the last wait reason logged
@@ -722,7 +741,9 @@ void SendHello(double now) {
     // GitHub issue #2 r5 stage 3: CAPS3 right after (caps2 is full); an older build counts it as bad, nothing else
     const std::uint32_t caps3 = (g_cfg.resync ? R::kCap3Resync : 0) | (cutmirror::MirrorTakes() ? R::kCap3FactMirror : 0) |  // r5 stage 4
                                 (g_cfg.force ? R::kCap3Force : 0) |                                                        // r5 stage 5
-                                (moviefollow::Takes() ? R::kCap3MovieFollow : 0);                                          // extra D3
+                                (moviefollow::Takes() ? R::kCap3MovieFollow : 0) |                                         // extra D3
+                                (carshare::TakesRide() ? R::kCap3CarrierRide : 0) |                                        // carrier ride
+                                ff::Caps3();  // friendly fire: the Rule bit (both), the On bit (the host's friendly_fire=1)
     std::uint8_t c3[R::kScnCaps3Size];
     if (!Send(c3, R::EncodeCaps3(g_ln.seq, caps3, c3, sizeof(c3)))) return;
     ++g_ln.tx_caps3;
@@ -776,6 +797,7 @@ void NewGeneration(std::uint32_t gen) {
     g_ln.gen = gen;
     g_pc = PartnerCut{};
     moviefollow::OnNewLink();  // issue #2 extra D3 review fix: the host's flashback serials are per process
+    ff::OnNewLink();           // friendly fire: off until the new link's CAPS3
     g_stag.have_peer = false;   // Stage D: the new link's partner sends its own tag
     g_stag.sent_any = false;
     g_al.sent_any = false;      // Stage E: the host's AREA again at once
@@ -1013,6 +1035,7 @@ void Drain(double now) {
             }
             g_ln.peer_caps3_seen = true;
             g_ln.peer_caps3 = c3;
+            ff::OnPeerCaps3(c3);  // friendly fire: the guest follows the host's bits
         } else if (h.type == R::kScnResync) {  // GitHub issue #2 r5 stage 3: the guest asks the host for a resync
             R::ResyncMsg m;
             if (!R::DecodeResync(b, n, m)) {
@@ -1033,6 +1056,9 @@ void Drain(double now) {
             }
             ++g_ln.rx_facts;
             if (g_ln.peer_hello && g_cfg.role == 2) cutmirror::OnFacts(m, now);
+        } else if (h.type == R::kScnFhit) {  // friendly fire: the partner's strike on our Sam (friendly_fire.cpp gates and applies it)
+            ++g_ln.rx_fhit;
+            if (g_ln.peer_hello) ff::OnFhit(b, n);
         } else if (h.type == R::kScnMovie) {  // GitHub issue #2 extra D3: the host's private-room flashback (the guest)
             moviefollow::MovieMsg m;
             if (!moviefollow::DecodeMovie(b, n, m)) {
@@ -1168,14 +1194,8 @@ void Presence(double now) {
     in.partner_since = g_pc.since;
     // round 33 S3: a cutscene the cut follow started on both (cutfollow::LinkWindowMs) links within 30 s
     const bool both = partner_cut && g_lc.kind != 0;
-    // GitHub issue #2 extra D1 (cut_room_together): a story room row's copies (each player's own room) link within 120 s
     const double cut_window = cutfollow::LinkWindowMs(g_lc.cut_no, g_pc.cut.cut_no);
-    const double room_window = both && !g_ep.linked ? roomtogether::LinkWindowMs(g_lc.guid, now) : 0;
-    const bool guid_linked =
-        both && !g_ep.linked && R::Linked(g_lc.guid, g_lc.guid_since, g_pc.cut.guid, g_pc.guid_first, room_window > cut_window ? room_window : cut_window);
-    if (guid_linked && room_window > cut_window && !R::Linked(g_lc.guid, g_lc.guid_since, g_pc.cut.guid, g_pc.guid_first, cut_window))
-        Log("[room] together: a story room row's copies link by the room window (begins %.1f s apart, within %.0f s)", (g_lc.guid_since - g_pc.guid_first) / 1000.0,
-            room_window / 1000.0);
+    const bool guid_linked = both && !g_ep.linked && R::Linked(g_lc.guid, g_lc.guid_since, g_pc.cut.guid, g_pc.guid_first, cut_window);
     // round 34: the guest's copy of the host's section intro (no root GUID, no CUTPLAN: each game's own begins at its arrival)
     const bool intro_linked = both && !g_ep.linked && !guid_linked && g_cfg.intro_link && R::IntroLinked(IntroNow(now));
     in.linked = both && (g_ep.linked || guid_linked || intro_linked);
@@ -2526,6 +2546,10 @@ void ArrivalTick(double now, const Local& l, game::Entity* local) {
     char gm[200] = {};
     in.can = pos_ok && l.area_ok && static_cast<int>(l.area) == g_arr.target && !LocalLoading(l) && !ride::Carried() && coop::WorldReady(nullptr) &&
              !storyjump::FollowBusy() && now >= g_arr.next_try;
+    if (const char* gw = g_mg_why.load(); in.can && gw) {  // GitHub issue #27: the move guard (she waits; the arrival ends as before)
+        in.can = false;
+        std::snprintf(gm, sizeof(gm), "%s", gw);
+    }
     if (in.can) in.can = game::PlacementGate(gm, sizeof(gm)) == 0;
     if (pos_ok && now >= g_arr.ray_next && now - g_arr.landed_ms >= R::kArrivalSettleMs) {
         g_arr.ray_next = now + 500.0;
@@ -2566,6 +2590,7 @@ void ArrivalTick(double now, const Local& l, game::Entity* local) {
         const double p3[3] = {hp[0], hp[1], hp[2]};
         double at[3];
         R::BesideHost(p3, yaw, riding, at);
+        movefade::Cover("the arrival beside the host");  // GitHub issue #27 (move_fade=1)
         if (game::TeleportLocalPlayer(at[0], at[1], at[2] + 0.5, game::TeleportMode::place, m, sizeof(m))) {
             ++g_arr.snaps;
             g_arr.placed_host = true;   // once: the next decision is done
@@ -3021,6 +3046,43 @@ void OwnWho(char* out, std::size_t cap) {
     else if (g_cfg.role == 1) std::snprintf(out, cap, "his %s", word);
     else std::snprintf(out, cap, "%s", word);
 }
+bool LocalPassage() {
+    return g_lc.kind != 0 && storycat::RootRoomPassage(g_lc.guid);
+}
+bool PartnerPassage(double now) {
+    return g_pc.have && g_pc.cut.kind != 0 && now - g_pc.rx_ms <= R::kPartnerStaleMs && storycat::RootRoomPassage(g_pc.cut.guid);
+}
+void MoveGuardTick(double now, const Local& l) {
+    const bool in = roomrules::InRoom(l.gs_ok, l.cur, l.req);
+    if (in != g_mg.local_in) {
+        ++g_mg.local_edges;
+        if (!in) g_mg.local_left_ms = now;
+        g_mg.local_in = in;
+    }
+    const bool passage = LocalPassage() || PartnerPassage(now);
+    if (g_mg.passage && !passage) g_mg.passage_end_ms = now;
+    g_mg.passage = passage;
+    R::MoveGuardIn gi;
+    gi.on = g_cfg.move_room_guard;
+    gi.local_room = in;
+    gi.local_left_ago_ms = g_mg.local_left_ms >= 0 ? now - g_mg.local_left_ms : -1;
+    bool pin = false;
+    const bool visits = sync::PartnerRoomVisit(&pin, nullptr, nullptr);
+    const bool cut_room = g_pc.have && g_pc.cut.kind != 0 && now - g_pc.rx_ms <= R::kPartnerStaleMs && (g_pc.cut.flags & R::kFlagInRoom) != 0;
+    gi.partner_room = (visits && pin) || cut_room;
+    const double pleft = sync::PartnerRoomLeftMs();
+    gi.partner_left_ago_ms = visits && !pin && pleft > 0 ? now - pleft : -1;
+    gi.passage = passage;
+    gi.passage_ago_ms = g_mg.passage_end_ms >= 0 ? now - g_mg.passage_end_ms : -1;
+    const char* why = R::MoveGuardWhy(gi);
+    if (why != g_mg.last) {
+        if (why) Log("[scene] move guard: automatic moves refused: %s", why);
+        else if (g_mg.last) Log("[scene] move guard: automatic moves allowed again");
+        g_mg.last = why;
+    }
+    g_mg_why.store(why);
+}
+
 void FaintTick(double now, const Local& l, game::Entity* local) {
     g_faint_peer.store(g_cfg.faint_regroup && PeerCan(R::kCapFaint));
     g_ft.text[0] = 0;
@@ -3159,7 +3221,10 @@ void FaintTick(double now, const Local& l, game::Entity* local) {
             g_ft.told_no_pos = false;
         } else if (!host_ok) {
             std::snprintf(m, sizeof(m), "no fresh host position");
+        } else if (const char* gw = g_mg_why.load()) {
+            std::snprintf(m, sizeof(m), "%s", gw);  // GitHub issue #27: the move guard (tried again until kRegroupTryMs, then not placed)
         } else if (game::PlacementGate(m, sizeof(m)) == 0 && !LocalLoading(l)) {
+            movefade::Cover("the regroup");  // GitHub issue #27 (move_fade=1)
             const bool ok = game::TeleportLocalPlayer(hp[0], hp[1], hp[2] + 0.5, game::TeleportMode::place, m, sizeof(m));
             if (ok) {
                 ++g_ft.regroups;
@@ -3251,6 +3316,7 @@ void OnPartnerFast(const R::FastMsg& m, double now) {
         R::FastFollowText(name, m.jump_m, g_fast.banner, sizeof(g_fast.banner));
         g_fast.follow = true;
         g_fast.follow_since = now;
+        g_fast.follow_room_edges = g_mg.local_edges;
         g_fast.peer = m;
         g_fast.wait_why = nullptr;
         g_fast.next_try = 0;
@@ -3317,6 +3383,13 @@ void FastTick(double now, const Local& l, game::Entity* local) {
             g_fast.follow = false;
         }
     }
+    // GitHub issue #27 (move_room_guard): a pending follow is dropped when she is in her private room or entered / left one since
+    // his FAST (her own trip, a safe house): it never fires minutes later when she comes out
+    if (guest && g_fast.follow && R::FastFollowRoomDrop(g_cfg.move_room_guard, g_mg.local_in, g_fast.follow_room_edges, g_mg.local_edges)) {
+        Log("[scene] fast travel follow: dropped (%s since his FAST, %.1f s ago: move_room_guard)",
+            g_mg.local_in ? "she is in her private room" : "she entered or left her private room", (now - g_fast.follow_since) / 1000.0);
+        g_fast.follow = false;
+    }
     // the guest: the host's fast travel followed
     if (guest && g_fast.follow) {
         double hp[3] = {};
@@ -3340,6 +3413,12 @@ void FastTick(double now, const Local& l, game::Entity* local) {
         fi.since_ms = now - g_fast.follow_since;
         char gm[200] = {};
         fi.can = pos_ok && !travel && !LocalLoading(l) && !ride::Carried() && coop::WorldReady(nullptr) && g_ft.back_at <= 0;
+        // GitHub issue #27: the move guard (the host in his room after his trip, or out of it under 10 s): she waits (90 s, then the
+        // hold-F offer as before)
+        if (const char* gw = g_mg_why.load(); fi.can && gw) {
+            fi.can = false;
+            std::snprintf(gm, sizeof(gm), "%s", gw);
+        }
         if (fi.can && now >= g_fast.next_try) fi.can = game::PlacementGate(gm, sizeof(gm)) == 0;
         else if (fi.can) fi.can = false;  // the 1 s retry pace
         const R::FastAct a = R::FastFollow(fi);
@@ -3347,6 +3426,7 @@ void FastTick(double now, const Local& l, game::Entity* local) {
         if (a == R::FastAct::teleport) {
             char m[200] = {};
             g_fast.next_try = now + kFastRetryMs;
+            movefade::Cover("the fast travel follow");  // GitHub issue #27: the game's own screen fade (move_fade=1)
             if (game::TeleportLocalPlayer(hp[0], hp[1], hp[2] + 0.5, game::TeleportMode::place, m, sizeof(m))) {
                 ++g_fast.follows;
                 for (int i = 0; i < 3; ++i) g_fast.follow_from[i] = pos[i];
@@ -3549,6 +3629,8 @@ void Install(const Config& cfg) noexcept {
     g_cfg.sub = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.sync && cfg.sub_relay;
     g_cfg.ft_follow = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.sync && cfg.ft_follow;
     g_cfg.frange_follow = cfg.frange_follow;
+    g_cfg.move_room_guard = cfg.move_room_guard;
+    Log("[scene] move guard %s", g_cfg.move_room_guard ? "on (move_room_guard=1: no automatic move while either player is in a private room, under 10 s after one was left, or in a room passage cutscene)" : "off (move_room_guard=0)");
     InstallChecks();
     if (g_cfg.probes || g_cfg.stage_c) InstallHooks();
     Log("[scene] cutscene presence %s (role %s, cutscene_hold=%d, host_save=%d)", g_cfg.sync ? "on" : "off (cutscene_sync=0)", RoleText(g_cfg.role),
@@ -3714,6 +3796,7 @@ void Tick(double now_ms, game::Entity* local) noexcept {
     if (want_local) {
         l = ReadLocal(local);
         UpdateLocal(l, now_ms);
+        MoveGuardTick(now_ms, l);    // GitHub issue #27: the move guard (private rooms, their passages)
         CutRootTick(local, now_ms);  // GitHub issue #2 stage 1: "[scene] cut begin #N" and the named roots (log only)
         ProbeTick(l, now_ms);
         HostSectionTick(now_ms, l);  // Stage E: the host's area tracker (section_follow=1 needs cutscene_sync=1)
@@ -3806,6 +3889,8 @@ void Tick(double now_ms, game::Entity* local) noexcept {
     cutmirror::MirrorTick(now_ms);  // GitHub issue #2 r5 stage 4: the fact mirror (before the guest's follow start reads her Scenes)
     if (g_cfg.cut_follow) cutfollow::Tick(now_ms);  // round 33 S3: the host's plan, the guest's start and its drift line
 }
+
+const char* MoveGuard() noexcept { return g_mg_why.load(); }
 
 LocalCutView GetLocalCut() noexcept {
     LocalCutView v;
@@ -3954,6 +4039,22 @@ bool SendFactReq(std::uint32_t crc, const char** why) noexcept {
     if (why) *why = w;
     return w == nullptr;
 }
+// Friendly fire: FHIT, only to a partner whose CAPS3 say kCap3FriendlyFireRule (friendly_fire.cpp sends it).
+bool PeerTakesFhit() noexcept {
+    return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3FriendlyFireRule) != 0;
+}
+bool SendFhit(const ffrules::FhitMsg& m, const char** why) noexcept {
+    const char* w = !PeerTakesFhit() ? "the partner does not take FHIT (no link, or its CAPS3 lack the friendly-fire rule)" : nullptr;
+    if (!w) {
+        std::uint8_t b[R::kScnFhitSize];
+        const std::size_t n = ffrules::EncodeFhit(g_ln.seq, m, b, sizeof(b));
+        if (!n) w = "the message does not encode";
+        else if (!Send(b, n)) w = "the link refused the send";
+        else ++g_ln.tx_fhit;
+    }
+    if (why) *why = w;
+    return w == nullptr;
+}
 // GitHub issue #2 extra D3: MOVIE, only to a guest whose CAPS3 say kCap3MovieFollow (movie_follow.cpp sends it).
 bool PeerTakesMovie() noexcept {
     return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3MovieFollow) != 0;
@@ -4015,6 +4116,10 @@ bool PeerTakesVehicleCargo() noexcept { return g_vcar_peer.load(); }
 bool PeerTakesMuleTheft() noexcept { return g_mtheft_peer.load(); }
 bool PeerTakesBots() noexcept { return g_bots_peer.load(); }
 bool PeerTakesCarriers() noexcept { return g_carriers_peer.load(); }
+// Carrier ride: CAR1 SEAT and the ranked holds, only with a partner whose CAPS3 say kCap3CarrierRide (carrier_share.cpp).
+bool PeerTakesCarrierRide() noexcept {
+    return g_carriers_peer.load() && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3CarrierRide) != 0;
+}
 bool PeerTakesVehicleBattery() noexcept { return g_vbat_peer.load(); }
 bool PeerTakesGarage() noexcept { return g_garage_peer.load(); }
 bool PeerTakesOnlineVehicles() noexcept { return g_online_peer.load(); }

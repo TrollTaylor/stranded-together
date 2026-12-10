@@ -38,7 +38,7 @@ waitlog 5 \[scene\] the guest is down \(
 waitlog 5 \[scene\] the guest asks for your newest save \(ask #1
 waitlog 5 \[coop\] host: the partner is down \(ask #1\): offering your newest save as a story follow \(load #2, world #1\)
 screenshot 01-host-guest-down
-@guest waitlog 30 \[coop\] guest: story follow: teleport to the host \(debug action #[0-9]+: Teleport to partner\)
+@guest waitlog 30 \[coop\] guest: story follow: (teleport to the host \(debug action #[0-9]+: Teleport to partner\)|no teleport to the host: she is [0-9.]+ m from him already)
 @guest waitlog 1 \[coop\] guest: story follow: loading the host's save #2 after [0-9.]+ s: she is down in the open world \(KnotSpace\)
 @guest waitlog 1 \[coop\] guest: story follow: in the host's world #1 again \(save #2\)
 wait 3000
@@ -59,7 +59,7 @@ waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #3, worl
 @guest waitlog 5 \[dev\] kill #2: Sam's health [0-9.]+ -> 0\.0 / [0-9.]+ \(the game's health setter 0x1427400F0\): he dies
 @guest waitlog 25 \[coop\] guest: story follow: loading the host's save #3 after [0-9.]+ s: she is down in the open world \(KnotSpace\)
 @guest waitnew 60 \[coop\] guest: story follow verified \(episode
-@guest waitnew 40 \[coop\] guest: story follow: teleport to the host \(debug action #[0-9]+: Teleport to partner\)
+@guest waitnew 40 \[coop\] guest: story follow: (teleport to the host \(debug action #[0-9]+: Teleport to partner\)|no teleport to the host: she is [0-9.]+ m from him already)
 wait 3000
 @both action log_positions
 @guest screenshot 03-guest-back-b

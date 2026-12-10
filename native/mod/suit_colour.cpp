@@ -446,6 +446,13 @@ void ConfigureGuestPick(bool on, const std::wstring& dir) noexcept {
     }
 }
 
+bool GuestPickOn() noexcept {
+    AcquireSRWLockShared(&g_pick_lock);
+    const bool on = g_pick_on;
+    ReleaseSRWLockShared(&g_pick_lock);
+    return on;
+}
+
 std::uint8_t GuestColour(std::uint8_t cur) noexcept {
     std::uint32_t world = 0;
     const bool ready = coop::WorldReady(&world);

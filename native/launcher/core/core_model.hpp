@@ -54,8 +54,8 @@ std::string GuestPickFromSettings(const json::Value& settings, const std::string
 // real saves, so no host backup is made.
 struct LocalTestChoices {
     std::string name;              // the player name ("" = none)
-    std::string host_character;    // the stored host pick (PickCharacter(.., kHostCharacter) applies the Debug option)
-    std::string guest_character;   // the stored guest pick (PickCharacter(.., kGuestCharacter) applies the Debug option)
+    std::string host_character;    // the stored host pick (PickCharacter(.., kHostCharacter): any offered key, else Sam)
+    std::string guest_character;   // the stored guest pick (PickCharacter(.., kGuestCharacter): any offered key, else Fragile)
     bool host_pad = false;         // "Pads on the host too"
     int fps = 60;                  // "Frame rate" (v0.23): 30, 60 (default), 120 or 0 = the game's maximum (LocalTestFps)
     std::string secret;            // "" = a new one

@@ -20,6 +20,7 @@
 #include "scene_rules.hpp"
 #include "order_relay.hpp"
 #include "cargo_strip.hpp"
+#include "guest_cosmetics.hpp"
 #include "guest_kit.hpp"
 #include "res_ledger.hpp"
 #include "bb_state.hpp"
@@ -28,8 +29,8 @@
 #include "far_apart.hpp"
 #include "sub_relay.hpp"
 #include "order_timers.hpp"
+#include "move_fade.hpp"
 #include "movie_follow.hpp"
-#include "room_together.hpp"
 #include "story_lock.hpp"
 #include "mission_watch.hpp"
 #include "native_ui.hpp"
@@ -80,6 +81,7 @@
 #include "enemy_l1_probe.hpp"
 #include "enemy_target.hpp"
 #include "enemy_phit.hpp"
+#include "friendly_fire.hpp"
 #include "truck_v3.hpp"
 #include "odradek_sync.hpp"
 #include "enemy_sync.hpp"
@@ -1354,13 +1356,16 @@ void Init(const Config& config, const std::wstring& mod_dir) noexcept {
     // Only for a Fragile guest: the pick rewrites her Sam's suit colour byte to follow Fragile's colour, which a Sam guest
     // must keep as the game has it. A Fragile host needs nothing: his own save keeps his pick (FragileColour follows his
     // Sam's byte), and the issue #6 starting-suit row goes by the body, not the role.
+    // GitHub issue #29: every other guest character (Sam, Fragile id 3, any body) keeps her Sam's own suit colour byte across
+    // the host's loads through guest_cosmetics.cpp (the role decides there, not the body; it leaves the byte to this pick).
     const bool fragile_self = g_own_body && std::strcmp(g_own_body->key, "fragile_suit") == 0;
     suitcol::ConfigureGuestPick(realbody::HookInstalled() && (config.fragile_suit_colour || config.fragile_textures) && config.role == Role::guest &&
                                     config.host_save && fragile_self,
                                 mod_dir);
     if (config.role == Role::guest && config.host_save && !fragile_self)
-        Log("[suit] guest: her character is '%s', not Fragile: no remembered suit colour pick (her Sam's suit colour stays the game's own)",
-            g_own_body ? g_own_body->key : "sam");
+        Log("[suit] guest: her character is '%s', not Fragile: no remembered suit colour pick (her Sam's own suit colour is kept across "
+            "the host's loads by guest_cosmetics=%d, GitHub issue #29)",
+            g_own_body ? g_own_body->key : "sam", config.guest_cosmetics);
     // GitHub issue #6: Sam's story suit on both screens (the sam_mule body for the starting suit; Fragile's start row)
     realbody::ConfigureSamVariant(config.partner_sam_variant);
     suitcol::ConfigureStory(realbody::HookInstalled() && g_own_body && std::strcmp(g_own_body->key, "fragile_suit") == 0, config.fragile_start_colour);
@@ -1994,7 +1999,8 @@ void Tick() noexcept {
         // The real shared vehicles (section 23.15): while the partner drives one of our real vehicles here, its body sits at
         // that vehicle's transform times the partner's seat (the vehicle moves by its own physics; the body never drifts off it).
         // Riding together (section 24): the partner rides OUR vehicle as its passenger: its body sits at our vehicle times the seat.
-        else if (!ride::PassengerTarget(&target)) vdrive::SeatTarget(g_ring.PlayTime(now, delay), &target);
+        // Carrier ride (carrier_share.hpp): the partner rides one of our floating carriers: its body sits on that carrier times its SEAT.
+        else if (!carshare::RiderTarget(&target) && !ride::PassengerTarget(&target)) vdrive::SeatTarget(g_ring.PlayTime(now, delay), &target);
         vin.have_play = true, vin.play_ms = g_ring.PlayTime(now, delay);
         vin.have_body = true, vin.body = target;
         sndf.have_root = true, sndf.root = target;
@@ -2154,6 +2160,7 @@ void Tick() noexcept {
         l1probe::Tick(cin, now);  // round 27 M1 (enemy_l1_probe.hpp): the L1 probe, hidden runs; its release's second step
         etarget::Tick(cin, now);  // round 27 M2 / M3 (enemy_target.hpp): the partner stimulus, SPV1, the target pick (keys default off)
         ephit::Tick(cin, now);    // round 28 P1 (enemy_phit.hpp): the attack probe's body record, ring drain and watch (key default off)
+        ff::Tick(cin, now);       // friendly fire (friendly_fire.hpp): the capture target, FHIT sends, the applies on our Sam
         truckv3::Tick(now);  // round 28 P2 (truck_v3.hpp): the get-off ring drained, the watch (vehicle_truck_probe=1 only)
     }
 
@@ -2252,6 +2259,7 @@ void Tick() noexcept {
     ordertimers::Tick(now);      // round 39 G46: the order timers' lines, the guest's hold snapshot and her timer sync (order_timers.hpp)
     cargostrip::Tick(now);       // round 40 G50: her copy of the host's order cargo after each load (cargo_strip.hpp)
     guestkit::Tick(now);         // round 42 G62: her own kit across loads of the host's save, after G50's strip (guest_kit.hpp)
+    guestcos::Tick(now);         // GitHub issue #29: her own cosmetics across loads of the host's save (guest_cosmetics.hpp)
     ledger::Tick(now);           // round 42 G63: the host pays for what the guest spends (res_ledger.hpp)
     bbstate::Tick(now, g_local);  // round 42 G64: this game's BB to the partner, the partner's on its pod prop (bb_state.hpp)
     wcargo::Tick(now);            // round 43 G68: cargo on the ground to the partner, the partner's as props, the host's table
@@ -2265,7 +2273,7 @@ void Tick() noexcept {
     garage::Tick(now);            // round 44 G82: the parking census (PARK), her store guard's sharing flag
     storylock::Tick(now);        // round 39 G41: the guest lock's relay lines and checks, her terminal note (story_lock.hpp)
     moviefollow::Tick(now);      // GitHub issue #2 extra D3: the host's private-room flashbacks in her own room (movie_follow.hpp); dev_flashback's watch
-    roomtogether::Tick(now);     // GitHub issue #2 extra D1: her own private room with the host's (room_together.hpp); dev_room's watch
+    movefade::Tick(now);         // GitHub issue #27: the fade in after an automatic move's cover (move_fade.hpp)
     missionwatch::Tick(now);     // round 39 G45: the mission steps' lines, the host's NODE, the guest's hold state (mission_watch.hpp)
     texshare::Tick(now, coop::WorldReady(nullptr) || (!coop::Active() && g_local_valid));  // Fragile's edited textures over the link (texture_share.hpp)
     if (coop::PlainNoticeWanted()) {   // host_save=0 for a host / guest: the features it costs (round 40: the log and the F9 menu header; no banner)

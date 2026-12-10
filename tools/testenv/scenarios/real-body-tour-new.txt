@@ -1,0 +1,409 @@
+# New character bodies, the tour (docs/real-partner-body.md section 48; the user's decision 2026-12-08: every body on the
+# 77-joint layout, every outfit variant). Every body of ids 17..86 worn as the HOST's self view in turn (`self_view 1 <id> 4`),
+# on the launcher's own Local test files, with Sam's cap (accessory type 15) and glasses (type 13) worn and the host's camera
+# turned to his front. A body passes when its `[self] showing '<key>' in place of Sam` line appears (it streamed in, `Validate`
+# mapped all 77 joints by name on the BE39C83F layout, its own pose latched: the `latched ... ratio` line) and its frame
+# shows it drawn in Sam's pose (standing, resting or climbing: Sam slides off the platform during the tour, run
+# 20261209-092405); a body that never loads, is refused, draws nothing or stands wrong stays `offered=false`
+# (body_table.cpp). The frames also show what each model's own head wears against Sam's cap and glasses (body_fit.hpp
+# `cover`). Each wait is optional (?), so one body that never loads does not end the tour.
+# The host plays the porter (`@host ini my_character=porter`, id 2, the launcher's Recommended row) with head_cover=1: the
+# guest's screen never gets his cap and glasses (the sender drops covered head items), and at the end his own self view
+# wears the porter with Sam's real cap and glasses hidden (C1), shown again with `gear 41 0` (C2), hidden again (C3).
+# (complete-100, as real-body-tour-all: the story pack's Continue is Sam in the Seam, run 20261209-091150, where nothing
+# can be seen; that run still proved ids 17..51 load, validate and latch.)
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios real-body-tour-new -SeedSaves complete-100 -GuestSeed profile-only -Id all-characters
+# Passed: run 20261209-092405 (317 steps; 64 bodies offered, see section 48 for the six that are not).
+# covers: partner-body self-view gear
+role host
+graphics low
+timeout 900
+launcherini local-test
+@host ini my_character=porter
+@host ini head_cover=1
+start control 200
+@both goto mknot-road
+wait 5000
+@guest action self_view 15 1
+@guest pad none 2400 ly=32767
+wait 1500
+action gear 14 15 1
+action gear 14 13 1
+wait 2500
+pad none 1300 rx=32767
+@guest pad none 1300 rx=32767
+wait 2500
+waitlog 20 \[cover\] head cover on
+action gear 41 2
+screenshot 00-host-front
+@guest screenshot 00-guest-sees-host
+# id 17: sam_wear (Sam (casual clothes))
+action self_view 1 17 4
+?waitlog 30 \[self\] (showing 'sam_wear' in place of Sam|body 'sam_wear' will not be tried|self view off: body 'sam_wear')
+wait 2500
+screenshot 17-sam_wear
+# id 18: sam_private (Sam (private room clothes))
+action self_view 1 18 4
+?waitlog 30 \[self\] (showing 'sam_private' in place of Sam|body 'sam_private' will not be tried|self view off: body 'sam_private')
+wait 2500
+screenshot 18-sam_private
+# id 19: sam_private_v01 (Sam (private room clothes, variant))
+action self_view 1 19 4
+?waitlog 30 \[self\] (showing 'sam_private_v01' in place of Sam|body 'sam_private_v01' will not be tried|self view off: body 'sam_private_v01')
+wait 2500
+screenshot 19-sam_private_v01
+# id 20: sam_private_wet (Sam (private room clothes, wet))
+action self_view 1 20 4
+?waitlog 30 \[self\] (showing 'sam_private_wet' in place of Sam|body 'sam_private_wet' will not be tried|self view off: body 'sam_private_wet')
+wait 2500
+screenshot 20-sam_private_wet
+# id 21: sam_private_tar (Sam (private room clothes, tar))
+action self_view 1 21 4
+?waitlog 30 \[self\] (showing 'sam_private_tar' in place of Sam|body 'sam_private_tar' will not be tried|self view off: body 'sam_private_tar')
+wait 2500
+screenshot 21-sam_private_tar
+# id 22: sam_naked (Sam (naked))
+action self_view 1 22 4
+?waitlog 30 \[self\] (showing 'sam_naked' in place of Sam|body 'sam_naked' will not be tried|self view off: body 'sam_naked')
+wait 2500
+screenshot 22-sam_naked
+# id 23: sam_mule_flutter (Sam (MULE suit, flutter))
+action self_view 1 23 4
+?waitlog 30 \[self\] (showing 'sam_mule_flutter' in place of Sam|body 'sam_mule_flutter' will not be tried|self view off: body 'sam_mule_flutter')
+wait 2500
+screenshot 23-sam_mule_flutter
+# id 24: sam_child (Sam (child))
+action self_view 1 24 4
+?waitlog 30 \[self\] (showing 'sam_child' in place of Sam|body 'sam_child' will not be tried|self view off: body 'sam_child')
+wait 2500
+screenshot 24-sam_child
+# id 25: fragile_aged (Fragile (aged))
+action self_view 1 25 4
+?waitlog 30 \[self\] (showing 'fragile_aged' in place of Sam|body 'fragile_aged' will not be tried|self view off: body 'fragile_aged')
+wait 2500
+screenshot 25-fragile_aged
+# id 26: fragile_naked (Fragile (naked))
+action self_view 1 26 4
+?waitlog 30 \[self\] (showing 'fragile_naked' in place of Sam|body 'fragile_naked' will not be tried|self view off: body 'fragile_naked')
+wait 2500
+screenshot 26-fragile_naked
+# id 27: fragile_v01 (Fragile (black suit, variant))
+action self_view 1 27 4
+?waitlog 30 \[self\] (showing 'fragile_v01' in place of Sam|body 'fragile_v01' will not be tried|self view off: body 'fragile_v01')
+wait 2500
+screenshot 27-fragile_v01
+# id 28: diehardman_fbk (Die-Hardman (flashback))
+action self_view 1 28 4
+?waitlog 30 \[self\] (showing 'diehardman_fbk' in place of Sam|body 'diehardman_fbk' will not be tried|self view off: body 'diehardman_fbk')
+wait 2500
+screenshot 28-diehardman_fbk
+# id 29: cliff_fbk (Cliff (flashback))
+action self_view 1 29 4
+?waitlog 30 \[self\] (showing 'cliff_fbk' in place of Sam|body 'cliff_fbk' will not be tried|self view off: body 'cliff_fbk')
+wait 2500
+screenshot 29-cliff_fbk
+# id 30: cliff_vietnam (Cliff (Vietnam war, tar))
+action self_view 1 30 4
+?waitlog 30 \[self\] (showing 'cliff_vietnam' in place of Sam|body 'cliff_vietnam' will not be tried|self view off: body 'cliff_vietnam')
+wait 2500
+screenshot 30-cliff_vietnam
+# id 31: cliff_tar (Cliff (tar))
+action self_view 1 31 4
+?waitlog 30 \[self\] (showing 'cliff_tar' in place of Sam|body 'cliff_tar' will not be tried|self view off: body 'cliff_tar')
+wait 2500
+screenshot 31-cliff_tar
+# id 32: cliff_naked (Cliff (naked))
+action self_view 1 32 4
+?waitlog 30 \[self\] (showing 'cliff_naked' in place of Sam|body 'cliff_naked' will not be tried|self view off: body 'cliff_naked')
+wait 2500
+screenshot 32-cliff_naked
+# id 33: deadman_lab (Deadman (lab coat))
+action self_view 1 33 4
+?waitlog 30 \[self\] (showing 'deadman_lab' in place of Sam|body 'deadman_lab' will not be tried|self view off: body 'deadman_lab')
+wait 2500
+screenshot 33-deadman_lab
+# id 34: deadman_wet (Deadman (wet))
+action self_view 1 34 4
+?waitlog 30 \[self\] (showing 'deadman_wet' in place of Sam|body 'deadman_wet' will not be tried|self view off: body 'deadman_wet')
+wait 2500
+screenshot 34-deadman_wet
+# id 35: deadman_v01 (Deadman (variant 1))
+action self_view 1 35 4
+?waitlog 30 \[self\] (showing 'deadman_v01' in place of Sam|body 'deadman_v01' will not be tried|self view off: body 'deadman_v01')
+wait 2500
+screenshot 35-deadman_v01
+# id 36: deadman_v02 (Deadman (variant 2))
+action self_view 1 36 4
+?waitlog 30 \[self\] (showing 'deadman_v02' in place of Sam|body 'deadman_v02' will not be tried|self view off: body 'deadman_v02')
+wait 2500
+screenshot 36-deadman_v02
+# id 37: mama_v01 (Mama (variant))
+action self_view 1 37 4
+?waitlog 30 \[self\] (showing 'mama_v01' in place of Sam|body 'mama_v01' will not be tried|self view off: body 'mama_v01')
+wait 2500
+screenshot 37-mama_v01
+# id 38: mama_particle (Mama (particles))
+action self_view 1 38 4
+?waitlog 30 \[self\] (showing 'mama_particle' in place of Sam|body 'mama_particle' will not be tried|self view off: body 'mama_particle')
+wait 2500
+screenshot 38-mama_particle
+# id 39: lockne_ben (Lockne (variant))
+action self_view 1 39 4
+?waitlog 30 \[self\] (showing 'lockne_ben' in place of Sam|body 'lockne_ben' will not be tried|self view off: body 'lockne_ben')
+wait 2500
+screenshot 39-lockne_ben
+# id 40: amelie_red (Amelie (red dress))
+action self_view 1 40 4
+?waitlog 30 \[self\] (showing 'amelie_red' in place of Sam|body 'amelie_red' will not be tried|self view off: body 'amelie_red')
+wait 2500
+screenshot 40-amelie_red
+# id 41: amelie_wet (Amelie (red dress, wet))
+action self_view 1 41 4
+?waitlog 30 \[self\] (showing 'amelie_wet' in place of Sam|body 'amelie_wet' will not be tried|self view off: body 'amelie_wet')
+wait 2500
+screenshot 41-amelie_wet
+# id 42: amelie_v02 (Amelie (variant 2))
+action self_view 1 42 4
+?waitlog 30 \[self\] (showing 'amelie_v02' in place of Sam|body 'amelie_v02' will not be tried|self view off: body 'amelie_v02')
+wait 2500
+screenshot 42-amelie_v02
+# id 43: amelie_gold (Amelie (gold))
+action self_view 1 43 4
+?waitlog 30 \[self\] (showing 'amelie_gold' in place of Sam|body 'amelie_gold' will not be tried|self view off: body 'amelie_gold')
+wait 2500
+screenshot 43-amelie_gold
+# id 44: amelie_bridget (Amelie (Bridget's body))
+action self_view 1 44 4
+?waitlog 30 \[self\] (showing 'amelie_bridget' in place of Sam|body 'amelie_bridget' will not be tried|self view off: body 'amelie_bridget')
+wait 2500
+screenshot 44-amelie_bridget
+# id 45: higgs_gold (Higgs (gold mask))
+action self_view 1 45 4
+?waitlog 30 \[self\] (showing 'higgs_gold' in place of Sam|body 'higgs_gold' will not be tried|self view off: body 'higgs_gold')
+wait 2500
+screenshot 45-higgs_gold
+# id 46: higgs_porter (Higgs (porter disguise))
+action self_view 1 46 4
+?waitlog 30 \[self\] (showing 'higgs_porter' in place of Sam|body 'higgs_porter' will not be tried|self view off: body 'higgs_porter')
+wait 2500
+screenshot 46-higgs_porter
+# id 47: higgs_tar (Higgs (tar))
+action self_view 1 47 4
+?waitlog 30 \[self\] (showing 'higgs_tar' in place of Sam|body 'higgs_tar' will not be tried|self view off: body 'higgs_tar')
+wait 2500
+screenshot 47-higgs_tar
+# id 48: higgs_amelie (Higgs (Amelie's beach))
+action self_view 1 48 4
+?waitlog 30 \[self\] (showing 'higgs_amelie' in place of Sam|body 'higgs_amelie' will not be tried|self view off: body 'higgs_amelie')
+wait 2500
+screenshot 48-higgs_amelie
+# id 49: bridget (Bridget)
+action self_view 1 49 4
+?waitlog 30 \[self\] (showing 'bridget' in place of Sam|body 'bridget' will not be tried|self view off: body 'bridget')
+wait 2500
+screenshot 49-bridget
+# id 50: bridget_young (Bridget (young, flashback))
+action self_view 1 50 4
+?waitlog 30 \[self\] (showing 'bridget_young' in place of Sam|body 'bridget_young' will not be tried|self view off: body 'bridget_young')
+wait 2500
+screenshot 50-bridget_young
+# id 51: lisa (Lisa)
+action self_view 1 51 4
+?waitlog 30 \[self\] (showing 'lisa' in place of Sam|body 'lisa' will not be tried|self view off: body 'lisa')
+wait 2500
+screenshot 51-lisa
+# id 52: porter_v01 (Porter (variant 1))
+action self_view 1 52 4
+?waitlog 30 \[self\] (showing 'porter_v01' in place of Sam|body 'porter_v01' will not be tried|self view off: body 'porter_v01')
+wait 2500
+screenshot 52-porter_v01
+# id 53: porter_v02 (Porter (variant 2))
+action self_view 1 53 4
+?waitlog 30 \[self\] (showing 'porter_v02' in place of Sam|body 'porter_v02' will not be tried|self view off: body 'porter_v02')
+wait 2500
+screenshot 53-porter_v02
+# id 54: bridges_captain (Bridges captain)
+action self_view 1 54 4
+?waitlog 30 \[self\] (showing 'bridges_captain' in place of Sam|body 'bridges_captain' will not be tried|self view off: body 'bridges_captain')
+wait 2500
+screenshot 54-bridges_captain
+# id 55: bridges_captain_v01 (Bridges captain (variant))
+action self_view 1 55 4
+?waitlog 30 \[self\] (showing 'bridges_captain_v01' in place of Sam|body 'bridges_captain_v01' will not be tried|self view off: body 'bridges_captain_v01')
+wait 2500
+screenshot 55-bridges_captain_v01
+# id 56: bridges_member (Bridges member)
+action self_view 1 56 4
+?waitlog 30 \[self\] (showing 'bridges_member' in place of Sam|body 'bridges_member' will not be tried|self view off: body 'bridges_member')
+wait 2500
+screenshot 56-bridges_member
+# id 57: bridges_member_v01 (Bridges member (variant))
+action self_view 1 57 4
+?waitlog 30 \[self\] (showing 'bridges_member_v01' in place of Sam|body 'bridges_member_v01' will not be tried|self view off: body 'bridges_member_v01')
+wait 2500
+screenshot 57-bridges_member_v01
+# id 58: bridges_driver (Bridges driver)
+action self_view 1 58 4
+?waitlog 30 \[self\] (showing 'bridges_driver' in place of Sam|body 'bridges_driver' will not be tried|self view off: body 'bridges_driver')
+wait 2500
+screenshot 58-bridges_driver
+# id 59: bridges_driver_v01 (Bridges driver (variant))
+action self_view 1 59 4
+?waitlog 30 \[self\] (showing 'bridges_driver_v01' in place of Sam|body 'bridges_driver_v01' will not be tried|self view off: body 'bridges_driver_v01')
+wait 2500
+screenshot 59-bridges_driver_v01
+# id 60: bridges_driver_ntm (Bridges driver (variant 2))
+action self_view 1 60 4
+?waitlog 30 \[self\] (showing 'bridges_driver_ntm' in place of Sam|body 'bridges_driver_ntm' will not be tried|self view off: body 'bridges_driver_ntm')
+wait 2500
+screenshot 60-bridges_driver_ntm
+# id 61: guard_fbk (Bridges guard (flashback))
+action self_view 1 61 4
+?waitlog 30 \[self\] (showing 'guard_fbk' in place of Sam|body 'guard_fbk' will not be tried|self view off: body 'guard_fbk')
+wait 2500
+screenshot 61-guard_fbk
+# id 62: medic_v01 (Bridges medic (variant))
+action self_view 1 62 4
+?waitlog 30 \[self\] (showing 'medic_v01' in place of Sam|body 'medic_v01' will not be tried|self view off: body 'medic_v01')
+wait 2500
+screenshot 62-medic_v01
+# id 63: doctor (Bridges doctor)
+action self_view 1 63 4
+?waitlog 30 \[self\] (showing 'doctor' in place of Sam|body 'doctor' will not be tried|self view off: body 'doctor')
+wait 2500
+screenshot 63-doctor
+# id 64: doctor_f (Bridges doctor (woman))
+action self_view 1 64 4
+?waitlog 30 \[self\] (showing 'doctor_f' in place of Sam|body 'doctor_f' will not be tried|self view off: body 'doctor_f')
+wait 2500
+screenshot 64-doctor_f
+# id 65: security (Security police)
+action self_view 1 65 4
+?waitlog 30 \[self\] (showing 'security' in place of Sam|body 'security' will not be tried|self view off: body 'security')
+wait 2500
+screenshot 65-security
+# id 66: security_v01 (Security police (variant 1))
+action self_view 1 66 4
+?waitlog 30 \[self\] (showing 'security_v01' in place of Sam|body 'security_v01' will not be tried|self view off: body 'security_v01')
+wait 2500
+screenshot 66-security_v01
+# id 67: security_v02 (Security police (variant 2))
+action self_view 1 67 4
+?waitlog 30 \[self\] (showing 'security_v02' in place of Sam|body 'security_v02' will not be tried|self view off: body 'security_v02')
+wait 2500
+screenshot 67-security_v02
+# id 68: security_v02b (Security police (variant 2b))
+action self_view 1 68 4
+?waitlog 30 \[self\] (showing 'security_v02b' in place of Sam|body 'security_v02b' will not be tried|self view off: body 'security_v02b')
+wait 2500
+screenshot 68-security_v02b
+# id 69: security_v03 (Security police (variant 3))
+action self_view 1 69 4
+?waitlog 30 \[self\] (showing 'security_v03' in place of Sam|body 'security_v03' will not be tried|self view off: body 'security_v03')
+wait 2500
+screenshot 69-security_v03
+# id 70: security_v04 (Security police (variant 4))
+action self_view 1 70 4
+?waitlog 30 \[self\] (showing 'security_v04' in place of Sam|body 'security_v04' will not be tried|self view off: body 'security_v04')
+wait 2500
+screenshot 70-security_v04
+# id 71: demens (Demens (MULE terrorist))
+action self_view 1 71 4
+?waitlog 30 \[self\] (showing 'demens' in place of Sam|body 'demens' will not be tried|self view off: body 'demens')
+wait 2500
+screenshot 71-demens
+# id 72: demens_v01 (Demens (MULE terrorist, variant))
+action self_view 1 72 4
+?waitlog 30 \[self\] (showing 'demens_v01' in place of Sam|body 'demens_v01' will not be tried|self view off: body 'demens_v01')
+wait 2500
+screenshot 72-demens_v01
+# id 73: prepper (Prepper)
+action self_view 1 73 4
+?waitlog 30 \[self\] (showing 'prepper' in place of Sam|body 'prepper' will not be tried|self view off: body 'prepper')
+wait 2500
+screenshot 73-prepper
+# id 74: prepper_f (Prepper (woman))
+action self_view 1 74 4
+?waitlog 30 \[self\] (showing 'prepper_f' in place of Sam|body 'prepper_f' will not be tried|self view off: body 'prepper_f')
+wait 2500
+screenshot 74-prepper_f
+# id 75: prepper_f_v01 (Prepper (woman, variant))
+action self_view 1 75 4
+?waitlog 30 \[self\] (showing 'prepper_f_v01' in place of Sam|body 'prepper_f_v01' will not be tried|self view off: body 'prepper_f_v01')
+wait 2500
+screenshot 75-prepper_f_v01
+# id 76: soldier_ww1 (Soldier (World War I, tar))
+action self_view 1 76 4
+?waitlog 30 \[self\] (showing 'soldier_ww1' in place of Sam|body 'soldier_ww1' will not be tried|self view off: body 'soldier_ww1')
+wait 2500
+screenshot 76-soldier_ww1
+# id 77: soldier_ww1_v02 (Soldier (World War I, tar, variant 2))
+action self_view 1 77 4
+?waitlog 30 \[self\] (showing 'soldier_ww1_v02' in place of Sam|body 'soldier_ww1_v02' will not be tried|self view off: body 'soldier_ww1_v02')
+wait 2500
+screenshot 77-soldier_ww1_v02
+# id 78: soldier_ww1_v03 (Soldier (World War I, tar, variant 3))
+action self_view 1 78 4
+?waitlog 30 \[self\] (showing 'soldier_ww1_v03' in place of Sam|body 'soldier_ww1_v03' will not be tried|self view off: body 'soldier_ww1_v03')
+wait 2500
+screenshot 78-soldier_ww1_v03
+# id 79: soldier_ww1_v04 (Soldier (World War I, tar, variant 4))
+action self_view 1 79 4
+?waitlog 30 \[self\] (showing 'soldier_ww1_v04' in place of Sam|body 'soldier_ww1_v04' will not be tried|self view off: body 'soldier_ww1_v04')
+wait 2500
+screenshot 79-soldier_ww1_v04
+# id 80: soldier_ww2 (Soldier (World War II))
+action self_view 1 80 4
+?waitlog 30 \[self\] (showing 'soldier_ww2' in place of Sam|body 'soldier_ww2' will not be tried|self view off: body 'soldier_ww2')
+wait 2500
+screenshot 80-soldier_ww2
+# id 81: soldier_ww2_v01 (Soldier (World War II, variant 1))
+action self_view 1 81 4
+?waitlog 30 \[self\] (showing 'soldier_ww2_v01' in place of Sam|body 'soldier_ww2_v01' will not be tried|self view off: body 'soldier_ww2_v01')
+wait 2500
+screenshot 81-soldier_ww2_v01
+# id 82: soldier_ww2_v02 (Soldier (World War II, variant 2))
+action self_view 1 82 4
+?waitlog 30 \[self\] (showing 'soldier_ww2_v02' in place of Sam|body 'soldier_ww2_v02' will not be tried|self view off: body 'soldier_ww2_v02')
+wait 2500
+screenshot 82-soldier_ww2_v02
+# id 83: soldier_ww2_v03 (Soldier (World War II, variant 3))
+action self_view 1 83 4
+?waitlog 30 \[self\] (showing 'soldier_ww2_v03' in place of Sam|body 'soldier_ww2_v03' will not be tried|self view off: body 'soldier_ww2_v03')
+wait 2500
+screenshot 83-soldier_ww2_v03
+# id 84: soldier_ww2_v04 (Soldier (World War II, variant 4))
+action self_view 1 84 4
+?waitlog 30 \[self\] (showing 'soldier_ww2_v04' in place of Sam|body 'soldier_ww2_v04' will not be tried|self view off: body 'soldier_ww2_v04')
+wait 2500
+screenshot 84-soldier_ww2_v04
+# id 85: soldier_vietnam (Soldier (Vietnam War))
+action self_view 1 85 4
+?waitlog 30 \[self\] (showing 'soldier_vietnam' in place of Sam|body 'soldier_vietnam' will not be tried|self view off: body 'soldier_vietnam')
+wait 2500
+screenshot 85-soldier_vietnam
+# id 86: soldier_afghan (Soldier (Afghanistan))
+action self_view 1 86 4
+?waitlog 30 \[self\] (showing 'soldier_afghan' in place of Sam|body 'soldier_afghan' will not be tried|self view off: body 'soldier_afghan')
+wait 2500
+screenshot 86-soldier_afghan
+# ---- the head cover on the porter (id 2): Sam's cap and glasses hidden on both screens
+action self_view 1 2 4
+?waitlog 30 \[self\] showing 'porter' in place of Sam
+wait 3000
+action gear 41 2
+screenshot C1-host-self-porter-covered
+@guest screenshot C1-guest-sees-porter-covered
+action gear 41 0
+wait 3000
+action gear 41 2
+screenshot C2-host-self-porter-cap-shown
+@guest screenshot C2-guest-sees-porter-cap-shown
+action gear 41 1
+wait 3000
+action gear 41 2
+screenshot C3-host-self-porter-covered-again
+@guest screenshot C3-guest-sees-porter-covered-again
+action self_view 0
+wait 2500
+screenshot 99-sam-again

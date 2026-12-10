@@ -1,0 +1,68 @@
+# GitHub issue #32 ("Connecting message stuck on host"; docs/world-sync.md "The connecting icon (#32)"): the net probe and the
+# gate's leak-proof mirroring flag on both games, hidden, on the launcher's own Local test files (world sync on):
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-net-probe -SeedSaves story-pack -GuestSeed profile-only -Id issue-32-connecting -Title "#32 net probe"
+# The game's own 'connecting' icon is bit 2 of the HUD's SaveLoadIconHUD mask; its writer 0x1430AC3E0 sets it while a login
+# attempt runs (DSNetLoginManager +0x309) or while online-inventory operations are pending at a facility slot. net_probe=1
+# reads it and its inputs every 200 ms (read only) and logs the login state's changes and the icon's ON / OFF / still-ON.
+# A. Both games: the probe's byte checks pass ("net probe ON"), the gate is on, the login state is logged once read.
+# Story point 14 (manualsave14, postgame Episode 15: the open world with its structures; the prologue's latest save walks
+# into a cutscene, run 20261209-182316). Note: both test games share one account, so the guest's login ends the host's
+# session (his login state 7 -> 3 when she joins, no attempt, the icon stays off: runs 20261209-182130 / -182316).
+# B. The host walks about 12 s and back, then teleports to the guest (a stream-in; optional: refused in a cutscene) and both
+#    stand 20 s: world sync on, his census and her mirrors run, the mod's own calls (ScopeMirroring) come and go.
+# C. world_sync 13 on both: the gate's counts with "mirroring leaks 0" and the probe's line: the icon OFF on the host.
+# Pass: every step; no "still ON" warning and no "mirroring flag leaked" on either game; no OTGC write; the run's own checks
+# (saves unchanged, 0 game-server writes, steam stats guard). A hidden run cannot leave a real safe house (the room exit is
+# not scriptable), so the safe-house exit of the report is not reproduced here.
+# covers: gate world-sync
+role host
+graphics low
+timeout 300
+launcherini local-test
+ini net_probe=1
+start story 14 control 200
+waitlog 30 \[gate\] net probe ON \(host\)
+@guest waitlog 30 \[gate\] net probe ON \(guest\)
+waitlog 30 \[gate\] online gate ON \(host, hidden run\)
+@guest waitlog 30 \[gate\] online gate ON \(guest, locked for the session, hidden run\)
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 90 \[coop\] guest: in the world after
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 30 \[gate\] net: login state -?[0-9]+ -> [0-9]+
+@guest waitlog 30 \[gate\] net: login state -?[0-9]+ -> [0-9]+
+action world_sync 13
+waitnew 10 \[gate\] net probe gate \(host\): icon
+@guest action world_sync 13
+@guest waitnew 10 \[gate\] net probe gate \(guest\): icon
+# ---- B. the host walks, comes back, joins her
+log B: HOST WALKS
+pad none 6000 ly=32767
+wait 800
+pad none 600 rx=32767
+pad none 600 rx=32767
+pad none 6000 ly=32767
+wait 1500
+screenshot B1-host-walked
+?action teleport_to_partner
+wait 20000
+screenshot B2-host-by-her
+@guest screenshot B2-guest
+# ---- C. the counts
+log C: COUNTS
+@guest action world_sync 13
+@guest waitnew 10 \[gate\] gate: dropped .* mirroring leaks 0
+@guest waitlog 1 \[gate\] net probe gate \(guest\): icon
+action world_sync 13
+waitnew 10 \[gate\] gate: dropped .* mirroring leaks 0
+until 60 3000 \[gate\] net probe gate \(host\): icon off => action world_sync 13
+nolog \[gate\] net: the game's 'connecting' icon still ON
+@guest nolog \[gate\] net: the game's 'connecting' icon still ON
+nolog \[gate\] mirroring flag leaked
+@guest nolog \[gate\] mirroring flag leaked
+nolog \[gate\] net probe OFF
+@guest nolog \[gate\] net probe OFF
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

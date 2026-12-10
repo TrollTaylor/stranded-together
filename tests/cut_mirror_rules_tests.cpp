@@ -574,16 +574,6 @@ void TestMirrorDecide() {
     MirrorFactIn o = Fact(kMClsF, 1, 0);
     o.owner_followed = true;
     CHECK(MirrorFactDecide(o).act == MirrorAct::defer && !MirrorFactDecide(o).hard);
-    // GitHub issue #2 extra D1: a story room row her own room entry waits for: its own facts wait too (rising F, any class)
-    o = Fact(kMClsF, 1, 0);
-    o.owner_room = true;
-    CHECK(MirrorFactDecide(o).act == MirrorAct::defer && !MirrorFactDecide(o).hard && std::strstr(MirrorFactDecide(o).why, "private room"));
-    o = Fact(kMClsC, 0, 1);
-    o.owner_room = true;
-    CHECK(MirrorFactDecide(o).act == MirrorAct::defer);
-    o = Fact(kMClsF, 1, 1);  // equal: nothing to hold
-    o.owner_room = true;
-    CHECK(MirrorFactDecide(o).act == MirrorAct::none);
     // F: the owner's network runs here, his cut runs, it ended < 2 s ago; >= 2 s or never planned: set
     o = Fact(kMClsF, 1, 0);
     o.owner_net_running = true;

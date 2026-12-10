@@ -481,9 +481,6 @@ struct MirrorFactIn {
     // owner-row suppression: a row whose own fact (AlreadyPlaying / force / finished) it is is followed here now, or ended
     // here less than kMirrorFollowTailMs ago (from its CUTPLAN to her end + 5 s)
     bool owner_followed = false;
-    // GitHub issue #2 extra D1 (cut_room_together): an owner row is a story room row her own room entry waits for or runs
-    // (roomtogether::OwnerHeld): its own facts wait, else his "played" unloads her Scene before she plays it
-    bool owner_room = false;
     // F: an owner row's network runs here (busy, not its wait loop); his cut of an owner row runs; it ended this long ago (-1:
     // he never planned it, or long ago)
     bool owner_net_running = false;
@@ -514,7 +511,6 @@ inline MirrorFactOut MirrorFactDecide(const MirrorFactIn& in) noexcept {
         return o.why = "a success fact while its mission may be in progress here (cut_mirror_success=0: route R2 / the resync)", o;
     o.act = MirrorAct::defer;
     if (in.owner_followed) return o.why = "its row is followed here (its own facts wait for her end + 5 s)", o;
-    if (in.owner_room) return o.why = "its row waits for her own private room (cut_room_together)", o;
     if (in.cls == kMClsF && !falling) {
         if (in.owner_net_running) return o.why = "its row's network runs here", o;
         if (in.owner_cut_live) return o.why = "the host's cut of its row runs", o;

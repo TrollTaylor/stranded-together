@@ -46,7 +46,7 @@ waitlog 10 \[coop\] host: story follow offer \(autosave[0-9]+\): load #[0-9]+, w
 log HOST: OFFERED
 @guest waitlog 120 \[coop\] guest: story follow verified \(episode
 log GUEST: FOLLOWED
-@guest waitlog 60 \[coop\] guest: story follow: teleport to the host
+@guest waitlog 60 \[coop\] guest: story follow: (teleport to the host|no teleport to the host: she is [0-9.]+ m from him already)
 wait 5000
 action world_sync 18 -1
 waitnew 10 \[world\] roads: [0-9]+ auto-pavers, [0-9]+ complete, [0-9]+ worn.*, crc 0x[0-9A-F]{8}; why asked, host

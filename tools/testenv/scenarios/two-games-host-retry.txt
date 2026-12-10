@@ -42,7 +42,7 @@ action story_save 1
 waitnew 30 \[story\] save here: written to manualsave[0-9]+
 waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+, repatriation\): load #[0-9]+
 @guest waitlog 90 \[coop\] guest: story follow verified \(episode
-@guest waitlog 30 \[coop\] guest: story follow: teleport to the host \(debug action
+@guest waitlog 30 \[coop\] guest: story follow: (teleport to the host \(debug action|no teleport to the host: she is [0-9.]+ m from him already)
 wait 3000
 @both action log_positions
 @guest screenshot 02-guest-after-follow

@@ -52,10 +52,11 @@ marker or the one picked; `marker-teleport.txt` adds markers through the game's 
 | A cap / hat | `gear 14 15 1` the Bridges cap (36 Santa hat, 49 headcrab, 50 hair ornament; `0` takes it off): the inventory's own worn flag, the game puts it on |
 | Glasses | `gear 14 13 1` / `gear 14 14 1` (the two glasses types); `gear 14` lists the accessory entries |
 | Cap colour | `gear 15 <0..24>` |
+| Glasses colours | `gear 23 <0 A lens / 1 B lens / 2 A frame / 3 B frame> <0..63>`; GitHub issue #29: `guest_cosmetics 0` reads the guest's look back from her Sam's inventory and compares it with her snapshot (coop-session.md "Her own cosmetics across loads") |
 | Boots' durability | `dev_boots 0` read, `dev_boots 1 <percent>` set (SetShoesLifeByRate), `dev_boots 2 1` a 1 s meter, `dev_items 1` new boots |
 | God mode / ammo / refill | `dev_god 2`, `dev_ammo 1`, `dev_refill` |
 | Weapons and gear (round 22; `20261125-130606-dev-give-solo`) | `dev_give 1` weapons, `2` throwables, `3` tools, `4` equipment, `5` supplies, `6` late, `7` custom; `dev_give 0 <code> [count]` one listed code (the page's **Give ...** buttons; sandboxed saves only; up to `dev_give_max_kg` 30 kg a press; `dev-give-solo.txt`) |
-| Delivery cargo (round 37; `20261203-225142-dev-cargo-solo`) | `dev_cargo 1 <n> [count]` one of 6 listed order cargo NameCodes (`6 <code>` by code), `2` drop the newest given piece, `3` pick it up again, `4` status, `5` the game's cargo catalogue, `7 <percent>` wear the newest given piece on Sam (round 40 G55: its contents life and coating, for the cargo condition sync; `two-games-cargo-cond`) (sandboxed saves only; dev_give's switch and budget; `dev-cargo-solo.txt`; docs/debug-actions.md "Dev cargo") |
+| Delivery cargo (round 37; `20261203-225142-dev-cargo-solo`) | `dev_cargo 1 <n> [count]` one of 6 listed order cargo NameCodes (`6 <code>` by code), `2` drop the newest given piece, `3` pick it up again, `4` status, `5` the game's cargo catalogue, `7 <percent>` wear the newest given piece on Sam (round 40 G55: its contents life and coating, for the cargo condition sync; `two-games-cargo-cond`), `10 <code> [1]` remember a piece Sam holds (1: the nearest of that NameCode on the ground within 10 m, a save's piece; GitHub issue #31, `two-games-cargo-follow`) so `2` / `3` drop / pick it up (sandboxed saves only; dev_give's switch and budget; `dev-cargo-solo.txt`; docs/debug-actions.md "Dev cargo") |
 | Death (round 38; `20261204-003528-two-games-guest-down-open`) | `dev_kill`: Sam's health to 0 through the game's own health setter (sandboxed saves only; "Dev kill" below) |
 | Game Over (round 38; `20261204-011014-two-games-guest-gameover`) | `dev_gameover [reason]`: the game's own GameOver request, a voidout's by default (sandboxed saves only; "Dev gameover" below) |
 | A faint (round 38; `20261204-015347-two-games-host-faint`) | `dev_faint [x y [z]]`: the game's own Faint request, Sam wakes at the point given (sandboxed saves only; "Dev faint" below) |
@@ -73,6 +74,16 @@ Read-only censuses, with no tier gate (they write nothing): `enemy_census` (docs
 37 (roadmap G28), `actor_census <tag> [kinds] [radius]`, the delivery bots, floating carriers and world cargo with keys
 that match across two worlds (docs/debug-actions.md "Actor census"; `two-games-actor-census`,
 `tools\testenv\actor-census-compare.py`).
+
+The net probe (GitHub issue #32, session.ini `net_probe=1`, default; read only, no tier gate, every role): the game's own
+"connecting" icon and its inputs (login state and attempt, online-inventory counter, facility slot), logged on change as
+`[gate] net: ...`; `world_sync 13` prints the probe's line with the gate's counts (`mirroring leaks n`). docs/world-sync.md
+"The connecting icon (#32)".
+
+Carrier ride (session.ini `carrier_ride=1`, default 0; docs/coop-session.md "Carrier ride"): `carriers 7` stands Sam beside a
+carrier, `carriers 8` forces / marks spares, `carriers 9` the ride summary, `carriers 10` leaves near mirrors awake (dev tools
+and redirected saves only; docs/debug-actions.md "Carriers"). With the dev tools on, the log reads the game's cart ride prompt
+and the ride action's cart targeting (read only).
 
 ### Dev kill (`dev_kill`; round 38, roadmap G31)
 
@@ -122,6 +133,19 @@ class (dev tools on, a sandboxed save only: never on a real save), refused durin
 flow or point manager, or within 30 s of the last; byte-checked (the command and its two operands, the request and its record
 id 8, the flow's gs request, the point lookup and the flow's call of it) and run under `__try`. From the open world it does not complete: in runs `20261204-155036` (a terrorist camp's point, no room) and `20261204-160842` (the prepper shelter 'Evo-devo Biologist', point 216, with a room) the game went straight to `PrivateRoom|FastTravel|Loading|SystemPause|DirectIntoPrivateRoom`, then stayed black in `PrivateRoom|FastTravel|Setup|DirectIntoPrivateRoom` for 90 / 140 s (the flow travels through the destination's private room: its first state hands the point to `0x1426B99C0`, which keeps the point's `+0xC0` as the room, `0x1FFFFF` none). So the op refuses unless forced (`dev_fasttravel <id> 1`; the game must then be closed), takes only a point with a room (`+0xC0`), and its automatic pick takes delivery bases, prepper shelters and safe houses (place types 0..4). Details and logs:
 docs/debug-actions.md "dev_fasttravel".
+
+### Friendly fire (`friendly_fire`; the host's launcher toggle, docs/coop-session.md "Friendly fire")
+
+Tools tab, row **Friendly fire**. `friendly_fire 0` (any session): the status, `[ff] status: ff (<side>): rule on|off (key k,
+partner CAPS3 0x..), ff_melee m, capture on|off, hooked h; caught n ..., sent n (unsent, limited, relay off), rx n (bad),
+applied n (hurt, no drop), refused n (dodged), faults n; our Sam health h stamina s; query lane armed|ready|off (hits,
+misses, too old, other attacks)`. Hidden runs or dev_tools=1 only: `friendly_fire 1 <attack> [owner]` strikes our own Sam
+with that attack (owner 1 the partner body, the default; 2 none; 3 our Sam) through the FHIT apply and logs `[ff] FHIT
+struck` / `[ff] FHIT applied ... health a -> b, stamina c -> d`; `friendly_fire 2 <0|1>` the 60 s probe (every query of our
+Sam's tested by the lane, hit or miss, and every hit on the partner body at OnHit); `friendly_fire 3 <attack> [dx m]` a test
+FHIT to the partner at her body (dx metres east of it: a dodged strike). Scenario ini keys: `friendly_fire`, `ff_melee`
+(launcher-ini overrides too). Runs: `two-games-ff-shots`, `two-games-ff-off`, `two-games-ff-melee`, probe `two-games-ff-probe`
+(docs/hidden-testing.md "Friendly fire").
 
 ## Story tools
 
@@ -635,23 +659,34 @@ new copy of its cargo (strip_order_cargo=1; Order 3 only, and only while her wor
 The testenv ini allow-lists take it (and `story_follow_quicksave`, as a launcherini test switch, for its run); the `[config]
 story_follow=...` line ends with it. No new dev op: `story 0` / `story_order 0 N` read her copy.
 
-**The private room together key (GitHub issue #2 extra D1).** Rules and runs: coop-session.md "Private room together (D1)".
-`cut_room_together` (default 0: R1 failed, see there) and `cut_room_return` (default 0). New dev op `dev_room` (debug action
-"Dev room", dev tools on a sandboxed save; `DecideNow(Tool::world)` and the real-save refusal): `dev_room -1` logs the status
-(the byte checks, the room flow's flags, the room points of Sam's area and the nearest, the story room rows pending here);
-`dev_room <point id>` (0: the nearest room point) calls WakeupPrivateRoomStateById on the game thread and starts the watch
-(`[room] together: +N s ...` lines, the room flow record's dump, `STALL` after 30 s without progress). The testenv ini
-allow-lists take both keys; the `[config] cut_pull=...` line ends with them.
+**The private room together key (GitHub issue #2 extra D1), removed.** `cut_room_together`, `cut_room_return`, `cut_room_exit`
+and the dev op `dev_room` (debug action "Dev room") were removed for GitHub issue #27 (coop-session.md "Fewer teleports
+(issue #27)"); the testenv ini allow-lists refuse the three keys now. The record of its routes: coop-session.md "Private
+room together (D1), removed".
+
+**Fewer teleports (GitHub issue #27).** New keys `cut_short_s` (default 15), `move_room_guard` (1), `story_follow_near_m` (30),
+`move_fade` (1); `cut_pull_max_m` defaults to 120. The testenv ini allow-lists take all four; the `[config] cut_pull=...` line
+ends with them. New debug action "Move fade" (`move_fade`, tab tools): 0 the status line (the key, the 23 byte checks, the
+game's fade state), 1 (hidden runs or dev tools) a test cover now: the game's own FadeOutScreen (Black, Immediately), then
+FadeInScreen (Black, Middle) 0.7 s later, its states logged (`[move] fade: test cover: the state ...`).
 
 **The flashback movies key (GitHub issue #2 extra D3).** Rules and runs: coop-session.md "Flashback movies together (D3)".
-`cut_movie_follow` (default 0 since the D1-D4 review: her room lifts her out about 18 s after a followed flashback, a
-mod-caused exit; both roles of a host_save=1 session): the host's private-room flashbacks play in the guest's own private
-room. New dev op `dev_flashback` (debug action "Dev flashback", dev tools on a sandboxed save;
+`cut_movie_follow` (default 1 since run `20261208-191626-two-games-flashback-follow`; both roles of a host_save=1 session):
+the host's private-room flashbacks play in the guest's own private room, and after the movie her room's own exit lifts her
+out with him (a vanilla flashback is part of leaving the room; the game's exit, not the mod's). New dev op `dev_flashback` (debug action "Dev flashback", dev tools on a sandboxed save;
 `DecideNow(Tool::world)` and the real-save refusal): `dev_flashback -1` (or 0) logs the status (the byte checks, the game
 state, the flashback network's instances, the three facts, the GameMovie resource); `dev_flashback <1..25> <cliff 0|1>` sets
 the three facts in this game's world for that table row (only in the private room, no movie playing, the network
 registered, and not within 45 s of a private-room movie's end here: a second one set then crashed both games, run
-20261208-111900) and starts the watch (`[cut] flashback follow: +N s ...` lines). The testenv ini allow-lists take the key; the
+20261208-111900) and starts the watch (`[cut] flashback follow: +N s ...` lines). The set gate refuses it first while Sam's
+SequenceComponent is bound (+0x50 set, +0x78 0: the crash's own predicate) or this room's exit runs
+(`ldf_common_play_exit_privateroom`, `ldf_common_term_exitprivateroom`): `dev_flashback refused: her Sam is bound to a
+sequence ...`. `dev_flashback <row> <cliff> 1` takes the room's EXIT path instead (the EnumFact entry,
+`ldfn_is_enabled_specified_flashback` 1, `ldf_common_play_exit_privateroom` 1: the host's real leaving flashback through the
+change-clothes network); it is refused while that network is not registered, which is the case in the idle room (run
+20261208-190514), so it has never played. The status adds a line `status: the room's exit: ...` (Sam's SequenceComponent,
+the two exit facts, the two networks, the gate), and for 40 s after any room movie `after the movie +N s: ...` lines show the
+room's exit tail. The testenv ini allow-lists take the key; the
 `[config] cut_pull=...` line ends with it.
 
 ### The page (Dev tools tab, Story section)
@@ -694,9 +729,8 @@ census, "Loaded only"), **Play cutscene**, **Stop**, **Restore Sam**, **Log row*
 | `two-games-cutscene-relay-script-alone` | issue #2 r5 stage 7: the same hold, but the host fires nothing: his pull goes back after 5 s, her set is made after `cut_relay_script_s` (20 s) and she plays row 59 alone; its chain's set is not held again (the alone-run gate) |
 | `two-games-cutscene-pull-beat` | issue #2 extra D4 (`cut_pull_beats=1`, `@guest ini cut_relay=0`): point 13, row 40 cs50_s01010 (a mission beat); the host sets its gate fact #38 (the mirror takes it to her) and stands at its scene origin, she 15 m east; her `story_cut 1 40 2` begins her copy; the host's kind 1 pull by its root puts him at her place; his `story_cut 1 40` there begins his; linked on both; his skip ends hers |
 | `two-games-order-mirror` | issue #2 extra D2 (`@guest ini story_guest_order_mirror=3`, `ini story_follow_quicksave=0`): point 11; the host completes Order 2 by request and starts Order 3 (id 30); her game starts it in her world (`start requested here`, `started here: attempt 4`), deletes her copy of its body bag (`no duplicate` at +15 s), refuses her lab complete of it; then his own save is offered and she verifies Order 3 (run `20261208-084511-two-games-order-mirror`) |
-| `room-together-wakeup` | issue #2 extra D1 R1 (solo, story point 13): `dev_room -1` (status: 9/9 byte checks, room point 104 at 2 m), `dev_room 0`; expects the room's load and its playable state; FAILS by design finding: the room flow starts but nothing loads (runs `20261208-093321` / `20261208-094509-room-together-wakeup`) |
-| `flashback-lab` | issue #2 extra D3 P1 (solo, story points 13 and 12): `dev_flashback -1` in the field (network not registered) and in the room; `dev_flashback 2 0` plays to its end; point 12 again, `dev_flashback 6 0` skipped by `scene 2` / `scene 4` (run `20261208-102717-flashback-lab`) |
-| `two-games-flashback-follow` | issue #2 extra D3 P2 (story point 12, launcherini, `cut_movie_follow=1`): the host's `dev_flashback 6 0` sends MOVIE, the guest plays it in her own room, linked; his pause and skip relayed; his second `dev_flashback` right after is refused (the 45 s after-flashback window) (runs `20261208-103230` / `20261208-104318` / `20261208-112746-two-games-flashback-follow`) |
+| `flashback-lab` | issue #2 extra D3 P1 + the set gate (solo, story points 13 and 12): `dev_flashback -1` in the field (network not registered) and in the room (the gate open, Sam free); `dev_flashback 6 0 1` refused (no change-clothes network in the idle room); `dev_flashback 2 0` plays to its end, the exit tail binds Sam, a second `dev_flashback` is refused by the gate, the room's own lift takes him out (runs `20261208-102717`, `20261208-190903-flashback-lab`) |
+| `two-games-flashback-follow` | issue #2 extra D3 P2 (story point 12, launcherini, the default `cut_movie_follow=1`, no ini override): the host's `dev_flashback 6 0` sends MOVIE, the guest plays it in her own room, linked; his pause and skip relayed; his second `dev_flashback` right after is refused (the set gate, or the 45 s window); both games leave their rooms by their own lift (runs `20261208-103230` / `20261208-104318` / `20261208-112746` / `20261208-191626-two-games-flashback-follow`) |
 | `story-cut-force-14` | issue #2 r5 stage 8 (solo, story point 14): `story_cut 4` / `6` of the since-4 rows; row 24 cs03_s00150 forced (`story_cut 5` / `7`): stage 0's Scene GUID spawns the row's network, its play fact is taken, but no cutscene begins post-game (mission 140's script); 64 / 110 / 126 refused (run `20261208-061101-story-cut-force-14`) |
 | `story-cut-x2-probe` | issue #2 r5 stage 8 (solo, story point 13, read only but the goto): the X2 row 195 cs76_s02450 at its Scene's origin: the Scene spawns, no network comes (its Scene script spawns it at Order 6's delivery), so no idle start (run `20261208-061304-story-cut-x2-probe`) |
 | `two-games-cut-conditions-probe` | issue #2 r5 stage 1 (R1; two games, launcher inis, `-GuestSeed profile-only`): both probe rows 16, 17, 18, 40, 59, 62 and list the allow-list; the guest's `story_fact 1 38 1` (#33 before stage 4's list) and her row 40 Scene re-evaluated by the game (run `20261208-001502-two-games-cut-conditions-probe`) |

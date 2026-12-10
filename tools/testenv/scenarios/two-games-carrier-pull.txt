@@ -74,12 +74,15 @@ waitlog 10 \[carriers\] host: the guest released carrier 0x[0-9A-F]+ .*the host'
 @guest waitlog 10 \[carriers\] guest: carrier 0x[0-9A-F]+ is the host's again
 @guest action carriers 3 1
 @guest waitnew 5 \[carriers\] guest: dev pull on: carrier 0x[0-9A-F]+
-@guest waitnew 15 \[carriers\] guest: carrier 0x[0-9A-F]+ granted: hers \(epoch [1-9][0-9]*\)
+# (her grant can come before the waitnew above ends: run 20261209-105209)
+@guest waitlog 15 \[carriers\] guest: carrier 0x[0-9A-F]+ granted: hers \(epoch 3\)
 wait 1500
 action carriers 6 0
 waitnew 10 \[carriers\] host: the guest claims carrier 0x[0-9A-F]+ .*granted \(epoch 1\)
 waitlog 5 \[carriers\] host: dev: every carrier record's ownership starts over .*; 1 was the guest's
-waitlog 5 \[carriers\] host: the guest's frame of carrier 0x[0-9A-F]+ \(her epoch [1-9][0-9]*\) while it is his \(epoch 0\): BACK again sent
+# either her stale frame reaches him first (his BACK again) or his epoch-0 frame reaches her first (she takes it, the line below;
+# run 20261209-105005): both end in her re-claim, granted (epoch 1)
+waitlog 5 \[carriers\] host: (the guest's frame of carrier 0x[0-9A-F]+ \(her epoch [1-9][0-9]*\) while it is his \(epoch 0\): BACK again sent|the guest claims carrier 0x[0-9A-F]+ .*granted \(epoch 1\))
 @guest waitlog 5 \[carriers\] guest: (carrier 0x[0-9A-F]+ is the host's again \(epoch 0; her view was stale\)|the host's frame of carrier 0x[0-9A-F]+ \(epoch 0; hers was [1-9])
 wait 1500
 action carriers 6 1

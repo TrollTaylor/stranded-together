@@ -28,6 +28,9 @@ bool Enabled() noexcept;         // configured on and available
 // session with fragile_suit_colour on. GuestColour(her Sam's colour) -> the colour Fragile wears (game thread).
 void ConfigureGuestPick(bool on, const std::wstring& dir) noexcept;
 std::uint8_t GuestColour(std::uint8_t cur) noexcept;
+// GitHub issue #29: the pick rule above is on (a Fragile guest on a host-held save): her Sam's suit colour byte is its, so
+// guest_cosmetics.cpp leaves that byte alone.
+bool GuestPickOn() noexcept;
 // GitHub issue #6 (docs/real-partner-body.md section 27.2): Fragile follows Sam's story suit. `fragile_player`: this game's
 // character is fragile_suit; `start_colour` session.ini fragile_start_colour (-1: kStartSuitRow, 0..16 a forced row).
 void ConfigureStory(bool fragile_player, int start_colour) noexcept;
