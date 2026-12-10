@@ -17,6 +17,9 @@ ini partner_body=real
 @guest ini self_character=1
 @guest ini self_keep_load=0
 @guest ini body_stall_ms=1500
+# GitHub issue #33: body_load_fast (default 1) starts no self spawn inside a load, so this issue #1 path (a spawn in the
+# load) is pinned to the v1.0.6 loads
+@guest ini body_load_fast=0
 waitready 90
 @guest waitready 120
 waitlog 120 \[overlay\] input attached

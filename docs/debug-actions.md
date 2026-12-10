@@ -1825,6 +1825,11 @@ Scenarios: `collision`, `collision-off`, `two-games-collision`, `two-games-all`.
   n hides, n shown again, n faults`. A character covers when its fit row (native/mod/body_fit.hpp) says so: the sender
   never sends a covered head item, and the self view hides Sam's own cap and glasses entities (`[cover] Sam's <item> <p>
   hidden: '<key>' covers its own head`). Scenario `real-body-tour-new` (C1-C3).
+* `action gear 42 <0|1|2>` (GitHub issue #34; docs/real-partner-body.md section 50; `session.ini hood_suit_only`, default
+  1): Sam's raised hood only on a porter-suit body. 0 / 1 off (v1.0.6: on every body) / on at run time (the hood goes from
+  a body without a porter suit at once, and its hat stays on in the rain), 2 the status line: `[hood] hood_suit_only on|off:
+  partner body <key> (hood up|none, carrier live|none), self body <key> (...); our character keeps its hat in the rain |
+  hides its hat under a hood`. Scenario `two-games-hood-suit`.
 * `action gear 37 <0|1>` (round 20 cap probe, hidden runs; docs/textures.md "For developers"): does the per-drawable texture
   override reach a worn cap's entity? 0 our head accessories (Sam's own entities on her head under the self view), 1 the
   partner's head props (joints 31..34). Per entity: `[tex] cap probe <who> <p> <class>: +0xB8 <p> <class>, drawable <p>, n
@@ -3205,6 +3210,19 @@ Code: `native/mod/steam_selftest.{hpp,cpp}` (`steamtest::Command`), the transpor
 | `steam_selftest` | `0` | The last verdict: `verdict pass\|fail[, reason r]; messages to self delivered\|not_delivered\|not_run; messages-leg pair ok\|<reason>\|not_run`. |
 | `steam_selftest` | `1` | On its own thread (45 s cap): G `[steamtest] G: Steam ready (Messages002 yes, Sockets012 yes, Utils004 yes)`; P an in-process `CreateSocketPair` (no network loopback) with two of our SteamTransports on the connection leg, the session.ini send config applied (`[steamtest] steam=config; ...; result=ok`) and two link v2 ends: `[steamtest] P: pair handshake N ms, frames 500/500, reliable 64/64, released N/N, bad identity 0, send_fail 0, faults 0, send config ok`; M `SendMessageToUser` to our own SteamID on test channel 0x5354: `[steamtest] M: SendMessageToUser(self) result 1 (1 = ok), received 1 (matching 1, from our own id 1) ...`; E (when M delivered) two of our transports on the Messages leg through our own SteamID (channels 0x5355 / 0x5356): `[steamtest] E: messages-leg handshake N ms, frames N/300 ..., reliable 32/32, released N/N, ...; quick status read (...)`; last `[steamtest] verdict pass\|fail (...)`. A fault inside steamclient sets the process-wide fault latch (as the link's own transport would). |
 
+### Visit selftest (`visit_selftest`; friendly visits; [coop-session.md](coop-session.md) "Friendly visits")
+
+Code: `native/mod/visit.{hpp,cpp}` (`visit::Command`), the lobby proof in `native/mod/steam_lobby.{hpp,cpp}`
+(`lobby::Command`). Row **Visit selftest** on the Dev tab. No UI: log lines only. Op 1 is test only (a hidden run, or dev
+tools on with this game's saves redirected) and is refused while a visit uses the lobbies in this game.
+
+| Action | Numbers | What it does |
+|---|---|---|
+| `visit_selftest` | `0` | `[visit] visit: <host\|visitor\|off>, <state>, matchmaking <broker\|lobbies\|none>, link <per-visit\|as configured>; visit selftest: <the lobby selftest's last verdict>`. |
+| `visit_selftest` | `1` | On its own thread (45 s cap; Steam acquired in a UDP game too): `[lobby] interfaces: SteamMatchMaking009 = <ptr> (user n), SteamUtils009 = <ptr>; 20 flat exports byte-checked`; S1 CreateLobby (public, 2) polled to its `LobbyCreated_t`; S2 SetLobbyData `st=1 st_build st_selftest=1 st_open=0` + joinable, read back (no visitor ever matches a selftest lobby); S3 members 1, member 0 and the owner are us; S4 a chat line (`STV1 selftest`, no code) to our own lobby read back with GetLobbyChatEntry; S5 RequestLobbyList with the selftest filter, worldwide (whether the account's own lobby is listed is logged as it is: on 2026-12-10 it was not); S6 LeaveLobby; `[lobby] verdict pass\|fail (<reason>): <facts>`. |
+| `visit_selftest` | `2` | Hidden runs only, a visitor during a visit: the rule probe. Sends straight to the host what her own game never sends in a visit (her config forces those off), as a modified visitor would: a forged LDG1 spend (1 chiral crystal), a lethal HIT (key 0x3FFE, attack 0x47), a VOWN CLAIM of a roadster (0x041FFE) and a CUTASK. `[visit] probe: ...` per message, then `[visit] visitor: the rule probe: visit probe: ledger probe sent; lethal probe sent; claim probe sent; cutask probe sent`. The host must answer each with `[visit] host: refused (<rule>): ...`. |
+| `visit_selftest` | `3` | The refusal counts of this visit: `[visit] visit refusals: remreq n, ledger n, lethal n, claim n, cutask n, pull n, vehicle_hit n, blocked n (rules on\|off)`. |
+
 ### Throw sync (`throw_sync`; round 46 M12 G101; config `throw_sync`; [coop-session.md](coop-session.md) "Throws")
 
 Code: `native/mod/throw_sync.{hpp,cpp}` (`throws::Command`), the rules in `native/mod/throw_rules.hpp` (`KindOf`, `PropKeyOf`,
@@ -3290,6 +3308,7 @@ come from `dev_cargo 1 <n>` (give) and `dev_cargo 2` (drop).
 | `world_cargo` | `2 [sid]` | The guest: a pick-up request to the host for his piece `sid` (0 or none: the nearest prop drawn of his cargo): `[wcargo] guest: pick-up request #n sent to the host for his piece sid s (NameCode 0x...) at (...)`; the host logs his table's verdict, she logs his answer (and, when refused, the one info-log line). Sends only; nothing in either world changes. |
 | `world_cargo` | `3 <0\|1>` | The host, test only: 1 the table grants a request when it can although G69's hand-over does not carry it (the table only: no proxy, no piece moves; the race test); 0 back: `[wcargo] host: test: grants are on (the table only)`. |
 | `world_cargo` | `4` | The guest (GitHub issue #31, `cargo_follow=1`; coop-session.md "Her copy follows his piece"): her follows of the host's pieces, one `[wcargo] guest: follow status: the host's piece #i NameCode 0x... sid s, first at (...): <where it first lay \| carried by the host (her copy hidden) \| her copy at his piece's place \| her copy taken by her \| no copy of hers>; her copy slot j (on the ground \| taken: on her Sam or a holder \| gone) at (...), n place(s); at its first place in her world now: k piece(s) of that NameCode` per follow. Read only. The host: refused (his world is never moved). |
+| `world_cargo` | `5 [NameCode] [m]` | The guest, dev tools and redirected saves (the v1.0.6 Local test report, `cargo_spawn`; coop-session.md "A piece with no copy of hers"): her Sam put `m` (default 0.9) from her copy of the host's piece lying on the ground (a made copy first, else a moved one; optionally of that NameCode), on the far side from his Sam, facing it, through `dev_goto` (`waitworld 45 goto` after it): `[wcargo] guest: to her made|moved copy (slot #j) of the host's piece #i NameCode 0x... sid s at (...): her Sam to (...), 0.9 m from it, facing it (...): goto #n: ...`. For the pad pick-up of a run (pad Y, the game's Carry on Back). |
 
 ### Hand-over (`handover`; round 43 M9 G69; config `handover`; [coop-session.md](coop-session.md) "Hand-over")
 

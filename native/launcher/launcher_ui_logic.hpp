@@ -173,6 +173,7 @@ struct Options {
     //            [--transport steam|udp] [--udp-peer <ip>] [--udp-port-local <n>] [--udp-port-peer <n>]
     std::wstring write_role;        // host | join | echo | solo | local-test
     std::wstring write_out;         // local-test: --out <dir> (host.ini + guest.ini go there)
+    bool write_second_guest = false;  // local-test: --second-guest (guest2.ini too, the host's max_players=3)
     std::wstring write_code;
     std::wstring write_transport;
     std::wstring write_udp_peer;

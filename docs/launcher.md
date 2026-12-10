@@ -272,6 +272,18 @@ Three tabs (`ui::DebugTab`):
   and `incoming\` wiped, your profile kept). With the option off, the old local test (each game on its own copy; a
   `local-guest` left without slots by a host-save test gets its copy back). v0.18.0's local test wrote no `host_save`
   at all: none of those features ran in a play test and nothing said so.
+* **A second guest** (2026-12-10, more than two players stage 0; `"test_save"` `"second_guest"`, off by default and
+  only written when on): a third game, started a few seconds after the guest (`instances\guest2`, sandbox
+  `local-guest2` prepared like `local-guest`, UDP port 27557, `instance_number=3`, the guest's character and pad); the
+  host's file gets `max_players=3`. The card says plainly that the second guest is linked and present only (enemies,
+  BTs, vehicles, cargo and other interactions stay between the host and the first guest) and shows her pid and link
+  state. docs/coop-session.md "More than two players".
+* **Players** (Play > Host, 2026-12-10, more than two players stage 1; launcher-settings.json `"debug"` `"host_players"`,
+  2 by default and saved only when 3): "2 players (you and one guest)" or "3 players (you and two guests)". With 3 the
+  host's session.ini gets `max_players=3` (`--write-session host` too); the join code is the same for both guests. The
+  note under it says plainly what the second guest gets (she sees the others, follows the host's story and cutscenes and
+  gets his save) and what stays with the first guest (enemies, BTs, vehicles, cargo, deliveries, handing over; her voice,
+  sounds and gear are not shown yet). docs/coop-session.md "More than two players (stage 1: presence)".
 * **Never silent when they are off.** With Host holds the save off, Host and the local test card say what that
   costs (Join always plays on the host's save) ("no waiting screen, no shared vehicles, no riding together, no vehicle hits"). While a game runs, the Play
   page's session note, the In game page and the local test card show the mod's own `features_off` line from
@@ -641,8 +653,9 @@ too, and a `partner_body` other than `real` or `holo`. `self_character=1` is wri
 (host or guest) whose `my_character` is set and is not `sam`, and only when the Debug option is on and
 Partner body is Real character (`core::ApplyDebugOptions`); the mod treats a missing key as off.
 
-`host_save=1` is written only for a host or a guest; a guest's needs `sandbox_saves=coop-guest` (or `local-guest`,
-the local test's guest game: `core::IsHostSaveGuestSandbox`) and `sandbox_foreign_saves=1` in the same file
+`max_players` (2 or 3) is written only for a host and only above 2; `instance_number=3` only with `second_instance`
+(the Local test's third game). `host_save=1` is written only for a host or a guest; a guest's needs
+`sandbox_saves=coop-guest` (or `local-guest` / `local-guest2`, the local test's guest games: `core::IsHostSaveGuestSandbox`) and `sandbox_foreign_saves=1` in the same file
 (`MakeSessionIniText` refuses anything else, and `host_save` for echo or solo). A guest without it gets an explicit
 `host_save=0` (round 33: the mod reads a guest file without the key as `host_save=1`). `--write-session` follows the
 Debug option for a host (no backup); a join always seeds `coop-guest` first and writes `host_save=1` with
@@ -652,6 +665,32 @@ The sandbox keys are written only together (`MakeSessionIniText` refuses `second
 `[A-Za-z0-9_-]{1,40}`, other `local_input`/`local_window` values, `frame_cap` outside 15..240).
 The local test's files are `stranded_together\instances\host|guest\session.ini` (the games get
 `ST_INSTANCE_DIR=instances\host|guest`), never `stranded_together\session.ini`.
+
+Friendly visits (docs/coop-session.md "Friendly visits"): the mod reads `visits`, `visit`, `visit_len_s`,
+`visit_cooldown_s`, `visit_ep_max`, `visit_blocked`, `visit_lobby` and (hidden runs only) `visit_test_broker`. The
+launcher writes them only for these two (a missing key is off, so every other file stays byte for byte as before; the Local
+test never writes them):
+
+* Play > Host with "Allow friendly visitors" ticked (DebugOptions `allow_visitors`, launcher-settings.json
+  "debug"."allow_visitors", off by default), Host holds the save on and the Steam transport: `visits=1`,
+  `visit_len_s=<visit_minutes * 60>` (10 / 20 / 30 / 60 min, "visit_minutes"), `visit_lobby=1`, `visit_blocked` when set.
+* Play > Join, "Visit someone" (`LauncherModel::visit`): role=guest on the coop-guest sandbox exactly like Join
+  (`PrepareCoopGuest`: host_save=1, sandbox_saves=coop-guest, sandbox_foreign_saves=1), transport steam, NO secret and NO
+  peer_steamid, `visit=1`, `visit_ep_max` (the "Hosts up to" pick, "visit_ep_max", 1..15), `visit_lobby=1`,
+  `visit_blocked`. Refused in LAN mode, without Steam, and (review, round 11) while "Hosts up to" still says "Choose your
+  episode" (`core::VisitEpisodeProblem`: the launcher cannot read the visitor's own episode, and "any episode" by default made
+  the spoiler filter do nothing; `st_launcher_core_tests` VisitEpisodePick).
+* The notes (review, round 11): "Allow friendly visitors" says a friend's code does not work while a visitor is in the world
+  (untick it when a friend is about to join); "3 players" says three players over Steam (three PCs) has not been tested;
+  the Local test's "A second guest" says her voice and sounds are not relayed yet.
+
+`MakeSessionIniText` refuses: `visits` without a host with host_save, `visit_len_s` outside 30..7200, `visit` on anything but
+a host_save guest on the coop-guest (or local-guest) redirect with sandbox_foreign_saves (no visit without the redirect),
+`visit_ep_max` outside 0..15 or without `visit`, `visit_lobby` / `visit_blocked` without either, a block list that is not
+individual SteamID64s separated by single commas (32 at most; `NormalizeVisitBlockList` makes the typed form canonical). A
+Steam guest still needs `peer_steamid` and a secret unless it is a visitor. The block list field and the tally (counted
+from `stranded_together\visit-tally.txt`, which the mod appends one line to per finished visit) are on both pages.
+`st_launcher_core_tests` VisitSettings covers the settings round trip, the writer, the parser and each refusal.
 
 `core::MakeSessionIniText` validates every field (canonical secret, individual
 SteamID64, canonical IPv4, port ranges) and `core::ParseSessionIniText` reads
@@ -812,7 +851,9 @@ page's saved options and `one_shot=1`, prints the host code, and leaves the
 file until the game reads it, `--end-session` or the next launcher start with
 the game closed. `--selftest` also reports the mod state and `package.json`.
 
-`--write-session local-test --out <dir>` writes the local two-player test's `host.ini` and `guest.ini` into `<dir>`
+`--write-session local-test --out <dir> [--second-guest]` writes the local two-player test's `host.ini` and `guest.ini`
+(with `--second-guest` also `guest2.ini` and the host's `max_players=3`; only the flag decides, never the stored card
+option, so two-game hidden runs stay two-game) into `<dir>`
 only (never into the game folder, nothing seeded, no game started): `core::MakeLocalTestInis` + `MakeSessionIniText`
 with the Debug options and test-save picks read (read only) from that game folder's `launcher-settings.json`, the
 launcher's defaults without one (`core::RunWriteLocalTestIni`). The hidden test environment plays exactly these files

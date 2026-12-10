@@ -2537,6 +2537,37 @@ void TestFastTravel() {
     CHECK(FastFollow(w) == FastAct::nearby);
     w = in, w.host_fresh = false, w.since_ms = kFastAutoMs;  // 90 s without the conditions: the offer
     CHECK(FastFollow(w) == FastAct::offer && std::strcmp(FastActName(FastAct::offer), "offer") == 0);
+    // GitHub issue #27 follow-up (ft_room_offer=1): he sits in his private room (30 s after his FAST end); a quick walk out
+    // is no sitting
+    CHECK(!FastRoomSat(true, kFastRoomSitMs - 1) && FastRoomSat(true, kFastRoomSitMs) && !FastRoomSat(false, kFastRoomSitMs + 5000));
+    // held for it: waits (no 90 s offer while he is in there), the offer once the guard clears (never the teleport), dropped
+    // after kFastRoomHoldMaxMs still in there
+    w = in, w.host_room = true, w.can = false;
+    CHECK(FastFollow(w) == FastAct::wait && std::strstr(FastWaitText(w), "private room") != nullptr);
+    w.since_ms = kFastAutoMs + 1000;
+    CHECK(FastFollow(w) == FastAct::wait);
+    w.since_ms = kFastRoomHoldMaxMs;
+    CHECK(FastFollow(w) == FastAct::room_drop && std::strcmp(FastActName(FastAct::room_drop), "room_drop") == 0);
+    w = in, w.host_room_held = true;  // the guard cleared, everything ready: the offer, not the teleport
+    CHECK(FastFollow(w) == FastAct::offer);
+    w = in, w.host_room_held = true, w.gap_m = 20;  // he came out beside her
+    CHECK(FastFollow(w) == FastAct::nearby);
+    w = in, w.host_room = true, w.where = RegroupWhere::host_section;
+    CHECK(FastFollow(w) == FastAct::elsewhere);
+    // MoveGuardPartnerRoom: only the partner's room (in it, or out under 10 s), never this game's own
+    MoveGuardIn mg;
+    mg.on = true, mg.partner_room = true;
+    CHECK(MoveGuardPartnerRoom(mg));
+    mg.local_room = true;
+    CHECK(!MoveGuardPartnerRoom(mg));
+    mg = MoveGuardIn{}, mg.on = true, mg.partner_left_ago_ms = 4000;
+    CHECK(MoveGuardPartnerRoom(mg));
+    mg.partner_left_ago_ms = kMoveRoomAfterMs + 1;
+    CHECK(!MoveGuardPartnerRoom(mg));
+    mg = MoveGuardIn{}, mg.on = true, mg.passage = true;
+    CHECK(!MoveGuardPartnerRoom(mg));
+    mg = MoveGuardIn{}, mg.partner_room = true;  // move_room_guard=0
+    CHECK(!MoveGuardPartnerRoom(mg));
     // the travel hold: start to end, at most 60 s
     TravelHold th;
     CHECK(!TravelHeld(th, 1000));
@@ -3288,8 +3319,8 @@ void TestResyncWire() {
     std::uint32_t c2 = 0;
     CHECK(!DecodeCaps(b, n, c2));  // a CAPS3 is no CAPS
     CHECK(EncodeCaps3(1, 0, b, kScnCaps3Size - 1) == 0);
-    static_assert(kCap3Known == 0x7F && kCap3FactMirror == 1 && kCap3Resync == 2 && kCap3Force == 4 && kCap3MovieFollow == 8 &&
-                      kCap3FriendlyFireRule == 0x10 && kCap3FriendlyFireOn == 0x20 && kCap3CarrierRide == 0x40,
+    static_assert(kCap3Known == 0xFF && kCap3FactMirror == 1 && kCap3Resync == 2 && kCap3Force == 4 && kCap3MovieFollow == 8 &&
+                      kCap3FriendlyFireRule == 0x10 && kCap3FriendlyFireOn == 0x20 && kCap3CarrierRide == 0x40 && kCap3VisitLike == 0x80,
                   "the caps3 bits");
     // RESYNC
     ResyncMsg m;

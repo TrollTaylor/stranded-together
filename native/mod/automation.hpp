@@ -57,6 +57,9 @@ namespace st::automation {
 // Reads automation=1 / automation_mute from <mod_dir>\session.ini.
 bool Init(const std::wstring& mod_dir) noexcept;
 bool Enabled() noexcept;
+// <game>\stranded_together (the first game's mod folder, also for a second instance; "" before EarlyInit). Friendly visits'
+// test broker (visit.cpp) shares <base>\automation\visit-broker between the two games of a hidden run.
+const wchar_t* BaseModDir() noexcept;
 // <mod>utomation\out (screenshots, results), or empty when automation is off.
 std::wstring OutDir() noexcept;
 bool MuteRequested() noexcept;

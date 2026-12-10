@@ -136,6 +136,32 @@ Endpoint Session::peer() const noexcept {
 
 bool Session::has_peer() const noexcept { return config_.role == Role::guest || current_.valid; }
 
+bool Session::OwnsEndpoint(const Endpoint& from) const noexcept {
+    if (config_.role != Role::host) return false;
+    return (current_.valid && SameEndpoint(from, current_.endpoint)) || (pinned_ && SameEndpoint(from, pinned_peer_));
+}
+
+bool Session::PendingFrom(const Endpoint& from) const noexcept {
+    for (const auto& slot : pending_)
+        if (slot.used && SameEndpoint(from, slot.endpoint)) return true;
+    return false;
+}
+
+bool Session::HasSession(std::uint64_t sid) const noexcept {
+    if (current_.valid && current_.sid == sid) return true;
+    for (const auto& slot : pending_)
+        if (slot.used && slot.keys.sid == sid) return true;
+    return false;
+}
+
+bool Session::FreeFor(const Endpoint& from, std::uint64_t now_ms) const noexcept {
+    if (config_.role != Role::host || pinned_ || state_ == LinkState::off || state_ == LinkState::disabled) return false;
+    if (current_.valid && state_ != LinkState::lost) return false;
+    for (const auto& slot : pending_)
+        if (slot.used && !SameEndpoint(from, slot.endpoint) && now_ms - slot.created_ms < kSlotHoldMs) return false;
+    return true;
+}
+
 bool Session::SealKeys(std::uint8_t (&tx)[kSealKeyBytes], std::uint8_t (&rx)[kSealKeyBytes]) const noexcept {
     if (!current_.valid) {
         SecureZero(tx, sizeof(tx));
@@ -830,6 +856,49 @@ void Session::GuestTimer(std::uint64_t now_ms) noexcept {
     if (current_.valid && (state_ == LinkState::connected || state_ == LinkState::reconnecting)) TimerLive(current_, now_ms);
 }
 
+// ---------------------------------------------------------------- friendly visits
+void Session::Rekey(const HmacKey& psk) noexcept {
+    if (config_.role != Role::host) return;
+    config_.psk = psk;
+    DeriveHandshakeKey(config_.psk, hs_);
+    for (auto& slot : pending_) {
+        SecureZero(&slot, sizeof(slot));
+        slot = Pending{};
+    }
+}
+
+void Session::Unpin(bool pin_first) noexcept {
+    if (config_.role != Role::host) return;
+    pinned_ = false;
+    pinned_peer_ = Endpoint{};
+    pin_event_sent_ = false;
+    config_.pin_first_peer = pin_first;
+}
+
+bool Session::EndCurrent(std::uint64_t now_ms) noexcept {
+    if (config_.role != Role::host || !current_.valid) return false;
+    const bool was_connected = state_ == LinkState::connected;
+    const std::uint64_t last_rx = current_.last_rx_ms;
+    SecureZero(&current_, sizeof(current_));
+    current_ = Live{};
+    peer_closed_ = false;
+    if (state_ != LinkState::off && state_ != LinkState::disabled) state_ = LinkState::listening;
+    if (was_connected) {
+        Event e = MakeEvent(EventKind::lost);
+        e.after_ms = static_cast<std::uint32_t>(now_ms - last_rx);
+        Push(e);
+    }
+    return true;
+}
+
+void Session::Stop() noexcept {
+    SecureZero(&current_, sizeof(current_));
+    SecureZero(&next_, sizeof(next_));
+    current_ = Live{};
+    next_ = Live{};
+    state_ = LinkState::off;
+}
+
 bool Session::OnPeerClose(std::uint64_t now_ms) noexcept {
     if (state_ != LinkState::connected || !current_.valid) return false;
     if (config_.role == Role::host) {
@@ -851,6 +920,58 @@ void Session::OnTimer(std::uint64_t now_ms) noexcept {
     if (state_ == LinkState::off || state_ == LinkState::disabled) return;
     if (config_.role == Role::host) HostTimer(now_ms);
     else GuestTimer(now_ms);
+}
+
+// ---------------------------------------------------------------- the host's star (more than two players)
+void SessionSet::Start(const SessionConfig& config, const SessionIo& io, unsigned guests, std::uint64_t now_ms) noexcept {
+    guests_ = guests < 1 ? 1u : guests > kMaxGuests ? kMaxGuests : guests;
+    SessionConfig host = config;
+    host.role = Role::host;
+    for (unsigned i = 0; i < guests_; ++i) slots_[i].Start(host, io, now_ms);
+}
+
+unsigned SessionSet::Route(const std::uint8_t* data, std::size_t size, const Endpoint& from, std::uint64_t now_ms) const noexcept {
+    Header h{};
+    if (DecodeHeader(data, size, h) != DecodeResult::ok) return 0;  // slot 0 answers or drops it as a lone session
+    if (h.type == PacketType::hello) {
+        for (unsigned i = 0; i < guests_; ++i)
+            if (slots_[i].OwnsEndpoint(from)) return i;  // its own slot: a reconnect, a duplicate
+        for (unsigned i = 0; i < guests_; ++i)
+            if (slots_[i].PendingFrom(from)) return i;   // its handshake in progress
+        for (unsigned i = 0; i < guests_; ++i)
+            if (!slots_[i].live() && slots_[i].FreeFor(from, now_ms)) return i;  // a never used (or reset) slot first
+        for (unsigned i = 0; i < guests_; ++i)
+            if (slots_[i].FreeFor(from, now_ms)) return i;  // then a lost one
+        return 0;  // full: slot 0 refuses it (busy, or pinned)
+    }
+    if (h.type == PacketType::confirm || h.type == PacketType::data) {
+        for (unsigned i = 0; i < guests_; ++i)
+            if (slots_[i].HasSession(h.session_id)) return i;
+    }
+    return 0;
+}
+
+Delivery SessionSet::OnDatagram(const std::uint8_t* data, std::size_t size, const Endpoint& from, std::uint64_t now_ms,
+                                unsigned* slot) noexcept {
+    const unsigned i = Route(data, size, from, now_ms);
+    if (slot) *slot = i;
+    return slots_[i].OnDatagram(data, size, from, now_ms);
+}
+
+void SessionSet::OnTimer(std::uint64_t now_ms) noexcept {
+    for (unsigned i = 0; i < guests_; ++i) slots_[i].OnTimer(now_ms);
+}
+
+unsigned SessionSet::connected() const noexcept {
+    unsigned n = 0;
+    for (unsigned i = 0; i < guests_; ++i) n += slots_[i].state() == LinkState::connected ? 1u : 0u;
+    return n;
+}
+
+bool SessionSet::AllPinned() const noexcept {
+    for (unsigned i = 0; i < guests_; ++i)
+        if (!slots_[i].pinned()) return false;
+    return true;
 }
 
 } // namespace stcoop::link

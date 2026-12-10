@@ -100,6 +100,19 @@ struct DebugOptions {
     // only for a host (Host, the Local test's host) and only when on; the guest's game follows the host's rule over the link.
     // Vehicles keep their own per-player option (partner_vehicle_damage).
     bool friendly_fire = false;
+    // More than two players, stage 1 (Play > Host, "Players"; docs/coop-session.md "More than two players"): 2 (default) or 3, written
+    // for a host only as session.ini max_players=3 (nothing for 2). Two guests may join the same join code; the second one sees,
+    // follows and gets the host's save, but enemies, BTs, vehicles and cargo stay between the host and the first guest.
+    int host_players = 2;
+    // Friendly visits (docs/coop-session.md "Friendly visits"). allow_visitors (Play > Host, "Allow friendly visitors", default
+    // off): a Host session also takes one random Stranded Together visitor at a time with no prompt while no friend is linked
+    // (session.ini visits=1, visit_len_s = visit_minutes * 60, visit_lobby=1). visit_ep_max (Play > Join, "Visit someone"): only
+    // hosts at that episode or earlier (0 = any; the spoiler filter). visit_blocked: the block list (SteamID64s, "id,id"), both
+    // ways. Nothing of it is written while allow_visitors is off and no visit is started.
+    bool allow_visitors = false;
+    int visit_minutes = 20;
+    int visit_ep_max = 0;
+    std::string visit_blocked;
     // Retired 2026-12-08 (the user's decision: every offered character is selectable for every player, no Debug gate): still
     // read from and saved to launcher-settings.json "debug" "allow_other_characters" so older files keep it, but it does nothing.
     bool allow_other_characters = false;
@@ -236,6 +249,10 @@ struct LocalTestView {
     std::string guest_character = "sam";   // the guest game's my_character
     // What either game reports off (link-status.json "features_off"): "Host: ...", "Guest: ..." lines; "" = all on.
     std::string features_off;
+    // More than two players, stage 0: the option "A second guest" (a third game; link and presence only) and that game.
+    bool second_guest = false;
+    std::uint32_t guest2_pid = 0;
+    std::string guest2_state;
 };
 
 // Tools > Fragile's textures (docs/textures.md): the game's suit and boots textures extracted into a folder of PNGs the
@@ -308,6 +325,21 @@ public:
         return true;
     }
     virtual bool join(const std::string& code, std::string& error_out) = 0;
+    // Friendly visits (Play > Join, "Visit someone"): the game starts as a visitor (session.ini role=guest visit=1 on the
+    // coop-guest sandbox, no code); it finds a host that allows visitors, plays one visit, then goes back to the title.
+    virtual bool visit(std::string& error_out) {
+        error_out = "Visits are not available here.";
+        return false;
+    }
+    // The session runs as a visit (Role::join with visit=1).
+    virtual bool session_visit() const { return false; }
+    // The tally (stranded_together\visit-tally.txt, one line per finished visit, written by the mod): visits you made where
+    // you reached the host's world ("Porters helped"), and visitors who reached yours ("Visitors who helped you").
+    struct VisitTally {
+        int helped = 0;
+        int helpers = 0;
+    };
+    virtual VisitTally visit_tally() const { return {}; }
     virtual bool solo_test(std::string& error_out) = 0;
     // Debug > Debug tools only: role=solo (the in-game debug menu and logging, no partner, no network).
     virtual bool debug_solo(std::string& error_out) = 0;
@@ -379,6 +411,7 @@ public:
     virtual bool reset_test_saves(std::string& error_out) = 0;
     virtual LocalTestView local_test() const = 0;
     virtual void set_local_test_host_pad(bool on) = 0;
+    virtual void set_local_test_second_guest(bool on) = 0;   // persisted, like host_pad (not while the test runs)
     virtual void set_local_test_fps(int fps) = 0;   // persisted, like host_pad (30 / 60 / 120 / 0 = maximum)
     virtual void set_local_test_host_character(const std::string& key) = 0;    // persisted, like host_pad
     virtual void set_local_test_guest_character(const std::string& key) = 0;   // persisted, like host_pad

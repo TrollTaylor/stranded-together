@@ -58,6 +58,29 @@ void TestStall() {
     CHECK(RetryDelayMs(false) == 10000);
 }
 
+// GitHub issue #33: body_load_fast (the user's v1.0.6 Local tests: 25.7-26.7 s and 8.2-8.6 s from the load's end to the body)
+void TestLoadFast() {
+    static_assert(kDefaultLoadFast, "body_load_fast defaults on (hidden run 20261209-232611)");
+    // the spawn waits for the load to end, only with the key on, and at most kMaxLoadWaitMs
+    CHECK(SpawnWaitsForLoad(true, true, 16562, 16562));
+    CHECK(SpawnWaitsForLoad(true, true, 16562, 21889));
+    CHECK(!SpawnWaitsForLoad(true, false, 16562, 21890));  // the load is over: spawn
+    CHECK(!SpawnWaitsForLoad(false, true, 16562, 16562));  // key off: the v1.0.6 spawn during the load
+    CHECK(!SpawnWaitsForLoad(true, true, 0, kMaxLoadWaitMs + 1));  // a load state that never ends no longer holds it
+    // the resident stall: prepper resident at 18.578 (2 s after its start), never finished
+    CHECK(!ResidentStallDue(true, 0, 4000, 30000));          // not seen resident: the plain 20 s timeout only
+    CHECK(!ResidentStallDue(true, 18578, 4000, 22578));      // exactly the limit: not yet
+    CHECK(ResidentStallDue(true, 18578, 4000, 22579));       // 4 s after resident: stuck (the user's ran to 36.578)
+    CHECK(!ResidentStallDue(false, 18578, 4000, 36578));     // key off: the v1.0.6 20 s timeout
+    CHECK(!ResidentStallDue(true, 18578, 0, 36578));         // body_stall_ms=0: off
+    // the retry waits
+    CHECK(RetryDelayMs(true, false, true) == kRetryAfterStallMs && RetryDelayMs(true, true, false) == kRetryAfterStallMs);
+    CHECK(RetryDelayMs(false, true, true) == kRetryAfterGoneMs && kRetryAfterGoneMs < 1000);
+    CHECK(RetryDelayMs(false, true, false) == kRetryAfterFailMs);   // key off: the 10 s after "entity gone" as before
+    CHECK(RetryDelayMs(false, false, true) == kRetryAfterFailMs);   // a timeout or a cancel still waits 10 s
+    CHECK(RetryDelayMs(false, false, false) == RetryDelayMs(false));
+}
+
 void TestFailures() {
     FailCount c;
     CHECK(!CountFailure(c, 16, 3) && c.n == 1 && c.body == 16);  // 1 of 3: tried again
@@ -116,6 +139,7 @@ int main() {
     TestKeys();
     TestPlayerChanged();
     TestStall();
+    TestLoadFast();
     TestFailures();
     TestNewWorld();
     TestBodyBits();

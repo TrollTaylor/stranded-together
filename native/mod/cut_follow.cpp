@@ -28,6 +28,7 @@
 #include "story_catalogue.hpp"
 #include "story_jump.hpp"
 #include "story_state.hpp"
+#include "visit.hpp"
 
 namespace st::cutfollow {
 namespace {
@@ -1913,6 +1914,16 @@ void NewLinkSessionTick(double now) noexcept {
 
 void PullTick(double now) noexcept {
     if (!g_cfg.pull) return;
+    // friendly visits (visit_rules.hpp Rule::pull): no cutscene pulls in either direction while a visit is set up or runs (the
+    // visitor waits while the host is in a cutscene); a pull already placed goes back once
+    if (visit::RulesOn()) {
+        if (g_pull.st != PullSt::idle) {
+            visit::Refused(visit::Rule::pull, g_pull.st == PullSt::placed ? "a pull in place: Sam goes back" : "a pull waiting for its cut: dropped");
+            if (g_pull.st == PullSt::placed) PullBack(now);
+            else if (g_pull.st == PullSt::gating) g_pull.st = PullSt::idle;
+        }
+        return;
+    }
     const scene::CutSync cs = scene::GetCutSync();
     TrailTick(now);
     // this game's own cut
@@ -1971,7 +1982,7 @@ void PullTick(double now) noexcept {
 void PullFromAsk(const R::CutAskMsg& m, int row, double now) noexcept {
     // a pull at her cut's begin still waiting (a menu, say) is taken over: it would give up kCutPullRetryMs after her begin, a few
     // seconds after this ask, while her hold waits up to cut_relay_wait_s
-    if (!g_cfg.pull || g_cfg.role != 1 || (g_pull.st != PullSt::idle && g_pull.st != PullSt::gating)) return;
+    if (!g_cfg.pull || g_cfg.role != 1 || (g_pull.st != PullSt::idle && g_pull.st != PullSt::gating) || visit::RulesOn()) return;
     if (g_pull.fired_for != 0 && g_pull.fired_for == g_pull.partner_cut && now - g_pull.fired_ms < 60000) return;  // fired for her cut already
     if (g_pull.st == PullSt::gating) Log("[scene] cut pull: %s: the pull for it is taken over by CUTASK #%u", PullWhat(), m.ask_no);
     g_pull.from_ask = true;
@@ -2330,6 +2341,21 @@ void OnPlan(const scenerules::CutPlanMsg& m, double now_ms) noexcept {
 
 void OnAsk(const scenerules::CutAskMsg& m, double now_ms) noexcept {
     if (g_cfg.role != 1) return;
+    // friendly visits (visit_rules.hpp Rule::cutask): a visitor's held trigger never holds or pulls the host: answered refused
+    // (she plays it alone), whatever her game sent
+    if (visit::RulesOn()) {
+        R::CutAnsMsg a;
+        a.ask_no = m.ask_no;
+        a.verdict = R::kAnsRefused;
+        a.reason = R::kAnsWhyOff;
+        const char* why = nullptr;
+        const bool sent = scene::SendCutAns(a, &why);
+        char d[96];
+        std::snprintf(d, sizeof(d), "CUTASK #%u: answered refused%s%s", m.ask_no, sent ? "" : " (CUTANS not sent: ", sent ? "" : (why ? why : "?"));
+        if (!sent) std::strncat(d, ")", sizeof(d) - std::strlen(d) - 1);
+        visit::Refused(visit::Rule::cutask, d);
+        return;
+    }
     const scene::CutSync cs = scene::GetCutSync();
     const int row = storycat::FindDemoNet(m.net, m.play, g_cfg.rows);
     const storycat::DemoRow* d = storycat::Demo(row);
@@ -2431,6 +2457,24 @@ double LinkWindowMs(std::uint32_t local_cut_no, std::uint32_t partner_cut_no) no
     if (g_cfg.role == 2 && partner_cut_no != 0 && partner_cut_no == g_guest.started_cut_no)
         return partner_cut_no == g_area_late_cut ? R::FollowLinkWindowMs(g_cfg.area_s) : R::kFollowLinkWindowMs;
     return R::kLinkWindowMs;
+}
+
+bool VisitProbeAsk(char* msg, std::size_t cap) noexcept {
+    // a modified visitor's CUTASK (a held trigger with made-up network ids), straight to the host
+    if (g_cfg.role != 2) return std::snprintf(msg, cap, "cutask probe: the guest only"), false;
+    R::CutAskMsg m;
+    m.ask_no = 0xF0000000u | ++g_asks;
+    m.row = 0;
+    std::memset(m.net, 0x5A, sizeof(m.net));
+    std::memset(m.play, 0xA5, sizeof(m.play));
+    double p[3] = {};
+    LocalPos(p);
+    for (int k = 0; k < 3; ++k) m.pos[k] = static_cast<float>(p[k]);
+    m.area = R::kNoArea;
+    const char* why = nullptr;
+    const bool sent = scene::SendCutAsk(m, &why);
+    Log("[visit] probe: a forged CUTASK #%u (row %d) %s%s", m.ask_no, m.row, sent ? "sent to the host" : "NOT sent: ", sent ? "" : (why ? why : "?"));
+    return std::snprintf(msg, cap, "cutask probe %s", sent ? "sent" : "not sent"), sent;
 }
 
 }  // namespace st::cutfollow

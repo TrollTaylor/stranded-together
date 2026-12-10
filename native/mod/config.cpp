@@ -593,6 +593,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.ft_follow = ParseBool(v);
             continue;
         }
+        if (k == "ft_room_offer") {  // GitHub issue #27 follow-up: scene_sync.cpp (the follow held by his room becomes the offer)
+            c.ft_room_offer = ParseBool(v);
+            continue;
+        }
         if (k == "partner_map_marker") {  // round 41 G59: partner_map.cpp (the host on the guest's map)
             c.partner_map_marker = ParseBool(v);
             continue;
@@ -603,6 +607,14 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "cargo_follow") {  // GitHub issue #31: world_cargo.cpp (her own copy follows the host's piece)
             c.cargo_follow = ParseBool(v);
+            continue;
+        }
+        if (k == "guest_title_early") {  // GitHub issue #35: coop_session.cpp Install (the guest's waiting title from the start)
+            c.guest_title_early = ParseBool(v);
+            continue;
+        }
+        if (k == "cargo_spawn") {  // v1.0.6 Local test report: world_cargo.cpp (a piece of his with no copy of hers made in her sandbox)
+            c.cargo_spawn = ParseBool(v);
             continue;
         }
         if (k == "handover") {  // round 43 (M9 G69): handover.cpp (one of the host's pieces carried by the guest as a proxy)
@@ -673,6 +685,28 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "pin_guest") {  // round 48 (M14 G24): link.cpp (the Steam host takes only its first guest SteamID)
             c.pin_guest = ParseBool(v);
+            continue;
+        }
+        if (k == "max_players") {  // more than two players, stage 0: link.cpp (the host's star)
+            const long n = std::strtol(v.c_str(), nullptr, 10);
+            c.max_players = n < 2 ? 2 : n > 3 ? 3 : static_cast<int>(n);
+            if (c.max_players != n) Log("[config] max_players=%s is not 2..3: %d", v.c_str(), c.max_players);
+            continue;
+        }
+        if (k == "visits" || k == "visit" || k == "visit_lobby" || k == "visit_test_broker") {  // friendly visits (visit.cpp)
+            (k == "visits" ? c.visits : k == "visit" ? c.visit : k == "visit_lobby" ? c.visit_lobby : c.visit_test_broker) = ParseBool(v);
+            continue;
+        }
+        if (k == "visit_len_s" || k == "visit_cooldown_s" || k == "visit_ep_max") {  // friendly visits
+            const long n = std::strtol(v.c_str(), nullptr, 10);
+            const long lo = k == "visit_len_s" ? 30 : 0, hi = k == "visit_len_s" ? 7200 : k == "visit_cooldown_s" ? 86400 : 15;
+            const int clamped = static_cast<int>(n < lo ? lo : n > hi ? hi : n);
+            (k == "visit_len_s" ? c.visit_len_s : k == "visit_cooldown_s" ? c.visit_cooldown_s : c.visit_ep_max) = clamped;
+            if (clamped != n) Log("[config] %s=%s is not %ld..%ld: %d", k.c_str(), v.c_str(), lo, hi, clamped);
+            continue;
+        }
+        if (k == "visit_blocked") {  // friendly visits: the block list (visit_rules.hpp ParseBlockList)
+            c.visit_blocked = v;
             continue;
         }
         if (k == "log_redact") {  // round 48 (M14 G24): log.cpp (no SteamID, public IP or code in the raw log)
@@ -794,6 +828,10 @@ Config LoadConfig(const std::wstring& dir) {
             if (c.body_load_tries > 10) c.body_load_tries = 10;
             continue;
         }
+        if (k == "body_load_fast") {  // GitHub issue #33
+            c.body_load_fast = ParseBool(v);
+            continue;
+        }
         if (k == "body_stall_ms") {
             c.body_stall_ms = std::atoi(v.c_str());
             if (c.body_stall_ms < 0) c.body_stall_ms = 0;
@@ -907,6 +945,10 @@ Config LoadConfig(const std::wstring& dir) {
             }
             if (k == "head_cover") {
                 c.head_cover = ParseBool(v);
+                continue;
+            }
+            if (k == "hood_suit_only") {  // GitHub #34: partner_gear.cpp HoodBodyOk
+                c.hood_suit_only = ParseBool(v);
                 continue;
             }
             if (k == "odradek_pose") {
@@ -1202,7 +1244,7 @@ Config LoadConfig(const std::wstring& dir) {
             else Log("[config] session.ini:%d debug_menu_key '%s' not understood; keeping F9", lineno, v.c_str());
         } else if (k == "automation" || k == "automation_mute" || k == "automation_save_root" || k == "automation_foreign_saves" ||
                    k == "automation_isolate" || k == "automation_exit_trace" || k == "sandbox_foreign_saves" || k == "appdir_settings" ||
-                   k == "second_instance") {
+                   k == "second_instance" || k == "instance_number") {
             // read by automation.cpp before the one-shot rename (DllMain)
         } else if (k == "automation_run_dir") {
             c.automation_run_dir = v;  // hidden runs: the run's folder (only a textures_dir inside it is read)
@@ -1316,6 +1358,23 @@ Config LoadConfig(const std::wstring& dir) {
         tg = cfgval::TargetDefaults(c.enemy_hits, tg, c.enemy_partner_stim_set, c.enemy_target_pick_set, c.enemy_target_redirect_set);
         c.enemy_partner_stim = tg.stim, c.enemy_target_pick = tg.pick, c.enemy_target_redirect = tg.redirect;
     }
+    // Friendly visits (visit_rules.hpp kVisitRules): a visitor game forces the visit ruleset on itself, whatever the ini says. The
+    // host enforces the same on its side (each module's visit::RulesOn refusal), so a modified visitor gets nothing more.
+    if (c.role == Role::guest && c.visit) {
+        c.friendly_fire = false;
+        c.ff_melee = false;
+        c.shots_friendly_fire = false;
+        c.partner_vehicle_damage = false;
+        c.enemy_hits_lethal = false;
+        c.resource_ledger = 0;
+        c.cut_pull = false;
+        c.cut_relay = false;
+        c.store_guard = true;
+        c.story_guest_order_mirror = 0;
+        c.newgame_together = false;
+        Log("[config] visit=1 (a visitor): the visit ruleset forced here: friendly_fire=0 ff_melee=0 shots_friendly_fire=0 partner_vehicle_damage=0 "
+            "enemy_hits_lethal=0 resource_ledger=0 cut_pull=0 cut_relay=0 store_guard=1 story_guest_order_mirror=0 newgame_together=0");
+    }
     Log("[config] role=%s transport=%s peer=%llu udp=%s:%u->%u send_hz=%u interp=%ums debug_menu=%d key=0x%X",
         RoleName(c.role), c.transport == Transport::udp ? "udp" : "steam",
         static_cast<unsigned long long>(c.peer_steam_id), c.udp_peer.c_str(), c.udp_port_local, c.udp_port_peer,
@@ -1338,10 +1397,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.local_input.empty() ? "-" : c.local_input.c_str());
     if (c.mouse_lock) Log("[config] mouse_lock=1: the cursor stays inside the game window that is in front");
     Log("[config] partner_body=%s partner_holo=%08X partner_marker=%d partner_voice=%d partner_character=%s my_character=%s "
-        "self_character=%d self_fit=%d self_keep_load=%d body_load_tries=%d body_stall_ms=%d pose_hook=%d",
+        "self_character=%d self_fit=%d self_keep_load=%d body_load_tries=%d body_stall_ms=%d body_load_fast=%d pose_hook=%d",
         PartnerBodyName(c.partner_body), c.partner_holo, c.partner_marker, c.partner_voice ? 1 : 0,
         c.partner_character.empty() ? "-" : c.partner_character.c_str(), c.my_character.empty() ? "-" : c.my_character.c_str(),
-        c.self_character ? 1 : 0, c.self_fit ? 1 : 0, c.self_keep_load ? 1 : 0, c.body_load_tries, c.body_stall_ms, c.pose_hook ? 1 : 0);
+        c.self_character ? 1 : 0, c.self_fit ? 1 : 0, c.self_keep_load ? 1 : 0, c.body_load_tries, c.body_stall_ms, c.body_load_fast ? 1 : 0, c.pose_hook ? 1 : 0);
     Log("[config] name_tags=%d font=%s name=%s", c.name_tags ? 1 : 0, c.name_tag_game_font ? "game" : "default", c.player_name.empty() ? "- (Steam name)" : "set");
     Log("[config] partner_collision=%d layer=%d height=%.2f", c.partner_collision ? 1 : 0, c.partner_collision_layer,
         static_cast<double>(c.partner_collision_height));
@@ -1382,12 +1441,13 @@ Config LoadConfig(const std::wstring& dir) {
         c.move_room_guard ? 1 : 0, c.story_follow_near_m, c.move_fade ? 1 : 0);
     Log("[config] newgame_together=%d newgame_together_wait_s=%d newgame_together_adopt=%d newgame_together_auto=%d", c.newgame_together ? 1 : 0,
         c.newgame_together_wait_s, c.newgame_together_adopt ? 1 : 0, c.newgame_together_auto ? 1 : 0);
+    Log("[config] guest_skip_logos=%d guest_title_early=%d", c.guest_skip_logos ? 1 : 0, c.guest_title_early ? 1 : 0);  // GitHub issue #35
     Log("[config] cut_diff=%d cut_diff_lock_s=%d", c.cut_diff ? 1 : 0, c.cut_diff_lock_s);
     Log("[config] section_intro_link=%d", c.section_intro_link ? 1 : 0);
     Log("[config] section_rescue=%d", c.section_rescue ? 1 : 0);
     Log("[config] down_rejoin=%d", c.down_rejoin ? 1 : 0);
     Log("[config] faint_regroup=%d", c.faint_regroup ? 1 : 0);
-    Log("[config] ft_follow=%d", c.ft_follow ? 1 : 0);
+    Log("[config] ft_follow=%d ft_room_offer=%d", c.ft_follow ? 1 : 0, c.ft_room_offer ? 1 : 0);
     Log("[config] frange_follow=%d", c.frange_follow ? 1 : 0);
     Log("[config] partner_map_marker=%d", c.partner_map_marker ? 1 : 0);
     Log("[config] ping_relay=%d", c.ping_relay ? 1 : 0);
@@ -1396,12 +1456,17 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] look_sync=%d", c.look_sync ? 1 : 0);    // round 48 (M14 G120 / G128)
     Log("[config] settings_match=%d difficulty_follow=%d", c.settings_match ? 1 : 0, c.difficulty_follow ? 1 : 0);  // round 48 (M14 G126)
     Log("[config] pin_guest=%d log_redact=%d steam_invite=%d", c.pin_guest ? 1 : 0, c.log_redact ? 1 : 0, c.steam_invite ? 1 : 0);  // round 48 (M14 G24 / G25)
+    Log("[config] max_players=%d", c.max_players);  // more than two players, stage 0
+    Log("[config] visits=%d visit=%d visit_len_s=%d visit_cooldown_s=%d visit_ep_max=%d visit_lobby=%d visit_test_broker=%d visit_blocked=%s",
+        c.visits ? 1 : 0, c.visit ? 1 : 0, c.visit_len_s, c.visit_cooldown_s, c.visit_ep_max, c.visit_lobby ? 1 : 0, c.visit_test_broker ? 1 : 0,
+        c.visit_blocked.empty() ? "-" : "(set)");  // friendly visits
     Log("[config] steam_send_rate_min_kbs=%u steam_send_rate_max_kbs=%u steam_send_buffer_kb=%u", c.steam_send_rate_min_kbs, c.steam_send_rate_max_kbs,
         c.steam_send_buffer_kb);  // round 49 (M15 G131)
     Log("[config] throw_sync=%d war_gimmicks=%d", c.throw_sync ? 1 : 0, c.war_gimmicks ? 1 : 0);  // round 47 (M13 G111): war_gimmicks
     Log("[config] section_content=%d postgame_follow=%d", c.section_content ? 1 : 0, c.postgame_follow ? 1 : 0);  // round 47 (M13 G112 + G113)
     Log("[config] world_cargo=%d", c.world_cargo ? 1 : 0);
     Log("[config] cargo_follow=%d", c.cargo_follow ? 1 : 0);
+    Log("[config] cargo_spawn=%d", c.cargo_spawn ? 1 : 0);
     Log("[config] handover=%d", c.handover ? 1 : 0);
     Log("[config] delivery=%d", c.delivery ? 1 : 0);
     Log("[config] store_guard=%d", c.store_guard ? 1 : 0);
@@ -1487,6 +1552,7 @@ Config LoadConfig(const std::wstring& dir) {
         c.boss_fallback ? 1 : 0);
     Log("[config] odradek_gear=%d", c.odradek_gear ? 1 : 0);
     Log("[config] head_cover=%d", c.head_cover ? 1 : 0);
+    Log("[config] hood_suit_only=%d", c.hood_suit_only ? 1 : 0);  // GitHub #34
     Log("[config] odradek_pose=%d", c.odradek_pose ? 1 : 0);
     Log("[config] odradek_scan_sync=%d", c.odradek_scan_sync ? 1 : 0);
     Log("[config] enemy_take_know=%d enemy_take_know_secs=%.0f enemy_take_camp=%d enemy_ticket_return=%d enemy_single_hold_vehicle=%d "

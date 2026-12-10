@@ -143,5 +143,8 @@ bool OwnerOf(std::uint32_t host_id, std::uint8_t* owner, std::uint32_t* epoch) n
 // (0 off), 13 <0/1> v0.20's follower (before / after runs), 14 <place> (tests) the vehicle put at 1 the road's start, 2 the
 // downhill's top, 3 its bottom, 15 <ms> the input lead, 16 <kp> <ki>, 17 <kyaw> <tau>, 18 <max dv> <max corr> the gains.
 bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// Friendly visits (hidden runs, the visitor: visit.cpp Command op 2): a forged VOWN CLAIM (get on as the driver) to the host, as a
+// modified visitor would send it; the host must deny it (visit_rules.hpp Rule::claim: passenger only).
+bool VisitProbeClaim(char* msg, std::size_t cap) noexcept;
 
 }  // namespace st::vdrive

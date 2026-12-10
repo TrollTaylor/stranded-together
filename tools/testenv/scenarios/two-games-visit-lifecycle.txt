@@ -1,0 +1,100 @@
+# Friendly visits, step 4 (docs/coop-session.md "Friendly visits"; visit.cpp, visit_rules.hpp, link.cpp): a whole visit on one PC
+# through the test broker (visit_test_broker=1: the host's open line and the per-visit code in <mod>\automation\visit-broker,
+# the UDP loopback link; the run's automation folder goes at the end). Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-visit-lifecycle -SeedSaves story-pack -GuestSeed profile-only -Id b-v1
+# The launcher's Local test files, plus: the host visits=1 (a 60 s visit, no pause after it), the guest visit=1 (its episode
+# limit 15). The guest is the visitor: its link is held back at boot (session.ini's code is never used), it searches at its
+# title ("Looking for someone to visit...").
+# V1 the host in the world, safe, no friend linked: open (open.txt); the visitor finds it, joins (join.txt); the host takes it
+#    with no prompt: a fresh per-visit secret (code.txt), link::VisitBegin (the per-visit key, the visitor pinned when it
+#    connects), the late join held, a fresh autosave asked of the game at the next safe point.
+# V2 the visitor's held link starts (Retarget) with the per-visit code; the link connects; VIS1 INFO (1 min).
+# V3 the fresh autosave is written; the late join offers the newest save; the visitor loads it at its title and lands next to
+#    the host automatically (the teleport, or none: she is next to him already).
+# V4 the host's timer (from the visitor's arrival) ends the visit: VIS1 END (timer); the visitor's QuitGame to its title ("Visit
+#    over"), its link parks (CLOSE); the host cuts the session, unpins, the friends' code back; the partner is torn down.
+# V5 the pause (0 s) is over: the host opens again; the visitor stays at its title (one visit per game run).
+# Pass: every step; host saves unchanged except its own autosave, 0 game-server writes (the run's own checks).
+# covers: visits host-save link
+role host
+graphics low
+timeout 600
+launcherini local-test
+@host ini visits=1
+@host ini visit_len_s=60
+@host ini visit_cooldown_s=0
+@host ini visit_test_broker=1
+@guest ini visit=1
+@guest ini visit_ep_max=15
+@guest ini visit_test_broker=1
+waitready 90
+@guest waitready 120
+waitlog 10 \[config\] visits=1 visit=0 visit_len_s=60 visit_cooldown_s=0 visit_ep_max=0 visit_lobby=0 visit_test_broker=1 visit_blocked=-
+@guest waitlog 10 \[config\] visits=0 visit=1 visit_len_s=1200 visit_cooldown_s=600 visit_ep_max=15 visit_lobby=0 visit_test_broker=1 visit_blocked=-
+waitlog 30 \[visit\] host: visits=1: open while safe in the world with no friend linked \(no prompt\); matchmaking the test broker
+@guest waitlog 30 \[link\] visit=1: the link is held back until a host is found
+@guest waitlog 30 \[visit\] visitor: visit=1: the link waits for a host's per-visit code; matchmaking the test broker
+@guest waitlog 60 \[visit\] visitor: searching \(test broker; your episode limit 15\)
+@guest nolog \[link\] CONNECTED
+# the host into the world (the guest stays at its title: the host-held save guest never starts a world itself)
+waitlog 120 \[overlay\] input attached
+wait 15000
+until 120 5000 \[coop\] host: title Continue => pad A 150
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+waitlog 60 \[coop\] host: in the world \(load #1\)
+@guest screenshot V0-visitor-searching
+# ---- V1 open, found, joined, taken
+waitlog 120 \[visit\] host: open for a visitor \(test broker: open.txt written; episode [0-9]+\)
+@guest waitlog 30 \[visit\] visitor: a host is open \(test broker; episode [0-9]+, the same build\)
+@guest waitlog 30 \[visit\] visitor: joining \(test broker: join.txt written\)
+waitlog 30 \[visit\] host: a visitor joined \(\(broker\)\): taken \(no prompt\); the per-visit code handed over \(never logged\)
+waitlog 5 \[link\] visit: the per-visit code is in: the friends' code is refused until the visit ends
+waitlog 5 \[coop\] host: late join held
+waitlog 5 \[visit\] host: a fresh autosave first
+# ---- V2 the held link starts with the per-visit code
+@guest waitlog 30 \[visit\] visitor: the per-visit code came \(test broker; never logged\)
+@guest waitlog 10 \[link\] visit: the held link starts now
+@guest waitlog 10 \[visit\] visitor: the link to the host starts
+waitlog 90 \[visit\] host: the visitor's link is up \(visit 1 of this run\)
+waitlog 5 \[visit\] host: VIS1 INFO sent: yes
+@guest waitlog 90 \[visit\] visitor: the link is up: the host's world comes
+@guest waitlog 30 \[visit\] visitor: the host's visit INFO: 1 min
+# ---- V3 the fresh autosave, the late join, the arrival next to the host
+waitlog 90 \[visit\] host: the fresh autosave: (an autosave|autosave[0-9]+) written; the late join goes on
+waitlog 5 \[coop\] host: late join free again
+waitlog 60 \[coop\] host: the partner is waiting while you are in the world: offering the newest save \(late join
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitlog 30 \[coop\] guest: visit: the host's save is loaded: teleport next to the host
+@guest waitlog 40 \[coop\] guest: visit \(late join\): (teleport to the host|no teleport to the host: she is [0-9.]+ m from him already)
+@guest waitlog 30 \[visit\] visitor: in the host's world: visiting
+waitlog 30 \[visit\] host: the visitor is in the world: the timer runs \(60 s\)
+wait 8000
+screenshot V3-host-with-visitor
+@guest screenshot V3-visitor-next-to-host
+# ---- V4 the timer ends the visit
+waitlog 90 \[visit\] host: the visit ends \(the visit's time is up, from visiting\)
+waitnew 60 \] teardown \(
+waitlog 5 \[visit\] host: VIS1 END the visit's time is up sent: yes
+@guest waitlog 30 \[visit\] visitor: the host's visit END \(the visit's time is up\)
+@guest waitlog 20 \[visit\] visitor: the visit is over \(the visit's time is up; was visiting\): Quit Game to the title, the link parks
+@guest waitlog 10 \[coop\] guest: the visit is over: QuitGame \(0x142642B20\)
+@guest waitlog 10 \[link\] visit over: the link parks \(CLOSE sent\)
+waitlog 30 \[visit\] host: visit over \(the visit's time is up\): the visitor's link cut, unpinned, the friends' code back
+waitlog 5 \[link\] visit over: the visitor's session (cut|was gone already); unpinned; the friends' code works again
+@guest waitlog 60 \[coop\] guest: back at the title .* after QuitGame \(the visit is over\)
+wait 5000
+@guest screenshot V4-visitor-title-visit-over
+screenshot V4-host-alone
+# ---- V5 open again; the visitor does not search again
+waitlog 30 \[visit\] host: the pause after the visit is over: open again when safe
+wait 5000
+action visit_selftest 0
+waitnew 10 \[visit\] visit: host, open, matchmaking broker, link as configured
+@guest action visit_selftest 0
+@guest waitnew 10 \[visit\] visit: visitor, over, matchmaking broker
+@both action log_status
+wait 2000
+@guest quit
+wait 3000
+quit

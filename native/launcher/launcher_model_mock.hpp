@@ -64,6 +64,9 @@ public:
     bool has_saved_code() const override { return !saved_secret_.empty(); }
     bool new_code(std::string& error_out) override;
     bool join(const std::string& code, std::string& error_out) override;
+    bool visit(std::string& error_out) override;   // friendly visits: a join with no code
+    bool session_visit() const override { return session_visit_; }
+    VisitTally visit_tally() const override { return VisitTally{3, 1}; }
     bool solo_test(std::string& error_out) override;
     bool debug_solo(std::string& error_out) override;
     bool cancel_launch(std::string& error_out) override;
@@ -142,6 +145,7 @@ public:
     }
     LocalTestView local_test() const override;
     void set_local_test_host_pad(bool on) override { host_pad_ = on; }
+    void set_local_test_second_guest(bool on) override { second_guest_ = on; }
     void set_local_test_fps(int fps) override { fps_ = fps; }
     void set_local_test_host_character(const std::string& key) override;
     void set_local_test_guest_character(const std::string& key) override;
@@ -184,6 +188,7 @@ public:
     void set_update_info(const UpdateInfo& info) { update_ = info; update_started_ = -1.0; }
 
 private:
+    bool session_visit_ = false;
     struct Session {
         Role role = Role::host;
         Transport transport = Transport::steam;
@@ -221,6 +226,7 @@ private:
         return v;
     }();
     bool host_pad_ = false;
+    bool second_guest_ = false;
     int fps_ = 60;
     std::string local_host_character_ = "sam";       // core::kHostCharacter
     std::string guest_character_ = "fragile_suit";   // core::kGuestCharacter

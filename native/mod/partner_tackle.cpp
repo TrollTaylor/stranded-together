@@ -24,6 +24,7 @@
 #include "vehicle_drive.hpp"
 #include "vehicle_share.hpp"
 #include "vehicle_wire.hpp"
+#include "visit.hpp"
 
 namespace st::vhit {
 namespace {
@@ -644,7 +645,8 @@ void RamBlockLog(Veh& r, trules::Block b, const vwire::VKey& key, double speed, 
 void TryHit(const vdrive::DrivenView& view, bool ram) {
     trules::GateIn g;
     g.feature_on = ram ? g_rams.load() : g_on.load();
-    g.friendly_fire = ram ? true : g_cfg_damage;
+    // friendly visits (visit_rules.hpp Rule::vehicle_hit): forced off while a visit is set up or runs (this game decides for its Sam)
+    g.friendly_fire = ram ? true : g_cfg_damage && !visit::RulesOn();
     g.have_vehicle = true;
     const std::uintptr_t v = view.entity;
     const std::uintptr_t sam = reinterpret_cast<std::uintptr_t>(g_in.local);
@@ -830,6 +832,12 @@ bool OnCrash(std::uintptr_t vehicle_entity, double dv_mps, double speed_mps) noe
     }
     if (!g_cfg_damage) {
         Log("[vhit] crash exit (dv %.1f m/s): no hit, partner_vehicle_damage=0", dv_mps);
+        return false;
+    }
+    if (visit::RulesOn()) {
+        char d[64];
+        std::snprintf(d, sizeof(d), "a crash exit (dv %.1f m/s): no hit", dv_mps);
+        visit::Refused(visit::Rule::vehicle_hit, d);
         return false;
     }
     if (!(g_groups & kGDirect) || g_direct_broken) {

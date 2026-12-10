@@ -194,6 +194,7 @@ struct InterpBuf {
 
 SeqLock<Capture> g_capture;
 SeqLock<ApplyBuf> g_apply;  // the partner slot's published frame
+SeqLock<ApplyBuf> g_apply2;  // the second partner slot's published frame (stage 1)
 SeqLock<InterpBuf> g_interp;  // the partner slot's bracketing frames (smooth bit kSmoothDetourInterp)
 std::atomic<bool> g_interp_on{false};  // the newest publish was an InterpBuf (a mirror frame clears it)
 
@@ -288,14 +289,24 @@ struct BodySlot {
     selfload::FailCount fails;
     bool resident_at_start = false;
     bool last_stall = false;
+    // GitHub issue #33 (body_load_fast, the self slot only): when the loading spawner's resource was first seen resident (0:
+    // not yet; the resident stall counts from it) and whether the last failed poll was the game removing a live body ("entity
+    // gone": SelfTick then spawns again after 0.5 s, not 10 s).
+    double resident_since_ms = 0;
+    bool last_gone = false;
     // Update frequency (DriveFreq): the entity it was read on, its own value then, attempts.
     std::uintptr_t freq_e = 0;
     std::uint8_t freq_orig = 0xFF;
     unsigned freq_calls = 0;
 };
-BodySlot g_slots[2];
+// More than two players, stage 1 (docs/coop-session.md "More than two players"): slot 2 is the second partner (extra_partner.cpp:
+// a host's second guest, a guest's other guest). Its pose comes from its own ring and published frame (g_apply2, no per-update
+// interpolation); no gear props, outfit, colours, textures, collision or enemy stimulus on it yet. Never used in a two-player
+// session (nothing begins it there).
+BodySlot g_slots[3];
 BodySlot& g_p = g_slots[0];   // partner / debug
 BodySlot& g_me = g_slots[1];  // self view
+BodySlot& g_p2 = g_slots[2];  // the second partner (stage 1)
 Counters& g_ct = g_slots[0].ct;  // also counts Sam's captures and every detour call
 
 // Self view, detour side.
@@ -2320,7 +2331,7 @@ bool ComposePartner(BodySlot& b, Joint (&cur)[kJ], bool stats) {
         if (stats) g_last_play.store(play < ib.key[0] ? ib.key[0] : play > ib.key[ib.n - 1] ? ib.key[ib.n - 1] : play, std::memory_order_relaxed);
     } else {
         ApplyBuf a;
-        if (!g_apply.Read(a)) {
+        if (!(&b == &g_slots[2] ? g_apply2 : g_apply).Read(a)) {
             if (stats) b.ct.torn.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
@@ -2465,7 +2476,7 @@ void ApplyBody(BodySlot& b, std::uintptr_t sm, bool live) {
     if (live && !from_menu && !t_forcing) DrawnRecord(c.j[kSamRoot].t);  // the drawn meter (section 38.2)
     const bool meter = g_gm_on.load(std::memory_order_relaxed) && !from_menu;
     // Gear props on the partner (or debug) body: its world transform now, the pose just written.
-    if (!live && (g_gear_n[0].load(std::memory_order_acquire) || meter)) {
+    if (!live && &b == &g_slots[0] && (g_gear_n[0].load(std::memory_order_acquire) || meter)) {
         Xf w;
         if (ReadWorld(owner, &w)) {
             if (meter) GmRecBody(0, w);
@@ -3102,7 +3113,8 @@ void Detour(void* sm, float dt) {
         }
     }
     if (!s || (s != g_sam_sm.load(std::memory_order_relaxed) && s != g_p.sm.load(std::memory_order_relaxed) &&
-               s != g_me.sm.load(std::memory_order_relaxed) && s != g_menu_sm.load(std::memory_order_relaxed)))
+               s != g_me.sm.load(std::memory_order_relaxed) && s != g_menu_sm.load(std::memory_order_relaxed) &&
+               s != g_p2.sm.load(std::memory_order_relaxed)))
         return;
     g_inflight.fetch_add(1, std::memory_order_seq_cst);
     g_ct.calls.fetch_add(1, std::memory_order_relaxed);
@@ -3133,6 +3145,10 @@ void Detour(void* sm, float dt) {
         }
         ApplyBody(g_me, s, true);
         t_pred_cand_ok = false;
+    } else if (s == g_p2.sm.load(std::memory_order_seq_cst)) {
+        if (!t_forcing) g_p2.game_updates.fetch_add(1, std::memory_order_relaxed);
+        g_p2.updates.fetch_add(1, std::memory_order_relaxed);
+        ApplyBody(g_p2, s, false);
     }
     g_inflight.fetch_sub(1, std::memory_order_seq_cst);
 }
@@ -3473,11 +3489,13 @@ bool g_hood_row_look[2] = {};       // the row is a bound look's (edited / ready
 double g_now = 0;                  // the tick's clock (link::NowMsPrecise), for debug-started spawns
 
 void ResetSlot(BodySlot& b) {
-    if (&b == &g_slots[0]) outfit::Forget(g_dress);
-    suitcol::Forget(&b == &g_slots[0] ? g_suit_p : g_suit_me);
-    ftex::Forget(&b == &g_slots[0] ? g_tex_p : g_tex_me);
-    g_hood_row[&b == &g_slots[0] ? 0 : 1] = -1;
-    g_hood_row_look[&b == &g_slots[0] ? 0 : 1] = false;
+    if (&b != &g_slots[2]) {  // stage 1: the second partner slot has no outfit, colours, textures or hood of its own yet
+        if (&b == &g_slots[0]) outfit::Forget(g_dress);
+        suitcol::Forget(&b == &g_slots[0] ? g_suit_p : g_suit_me);
+        ftex::Forget(&b == &g_slots[0] ? g_tex_p : g_tex_me);
+        g_hood_row[&b == &g_slots[0] ? 0 : 1] = -1;
+        g_hood_row_look[&b == &g_slots[0] ? 0 : 1] = false;
+    }
     b.owner = Owner::none;
     b.phase = Phase::idle;
     b.spawn = holo::Spawn{};
@@ -3506,6 +3524,7 @@ void Refuse(BodySlot& slot, const bodies::Body* b, const char* why, bool transie
 bool g_self_keep_load = selfload::kDefaultKeepLoad;
 unsigned g_body_load_tries = selfload::kDefaultLoadTries;
 int g_body_stall_ms = selfload::kDefaultStallMs;
+bool g_body_load_fast = selfload::kDefaultLoadFast;  // GitHub issue #33 (session.ini body_load_fast)
 
 // A load that failed without saying anything about the body (the 20 s timeout, the game's cancel, a stall). The partner slot
 // refuses the body at once, as before: player_sync's fallback chain (PickBody, DriveReal) waits on that refusal. The self slot
@@ -3548,6 +3567,7 @@ bool Teardown(BodySlot& b, const char* why) {
     }
     // round 27 M4: the destroy guard no longer watches it
     if (&b == &g_p) rmhook::Watch(rmhook::kWatchBody, 0);
+    if (&b == &g_p2) rmhook::Watch(rmhook::kWatchBody2, 0);  // more than two players: the second partner's body
     // Player collision: the partner body's capsule leaves the world while the body is still live
     // (a teardown that cannot remove the entity must not leave an invisible wall).
     if (&b == &g_p && b.spawn.e) collision::BodyGoing(b.spawn.e);
@@ -3738,6 +3758,7 @@ BeginResult BeginSlot(BodySlot& slot, const bodies::Body& body, const game::Worl
         RefInfo ref;
         const bool ref_ok = sp.sp && ReadRef(reinterpret_cast<std::uintptr_t>(sp.sp) + 0x188, &ref);
         slot.resident_at_start = selfload::ResidentAtStart(ref_ok, ref.prio, ref.obj);
+        slot.resident_since_ms = 0;
     }
     slot.phase = Phase::loading;
     slot.started_ms = now_ms;
@@ -3750,17 +3771,20 @@ double g_next_stats_ms = 0;
 
 PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
     slot.last_stall = false;
+    slot.last_gone = false;
     if (slot.phase == Phase::idle) return PollResult::idle;
     if (slot.phase == Phase::live) {
         // round 27 M4 (docs/enemy-sync.md 16.2): the destroy guard saw the game begin removing the partner entity (its
         // RemoveEntityNow detour, before the entity can be freed): the slot is dropped without touching the entity (the game is
         // removing it already: no remove of ours, no collision or hood write-back)
-        if (&slot == &g_p && rmhook::Removed(rmhook::kWatchBody, reinterpret_cast<std::uintptr_t>(slot.spawn.e))) {
+        // (more than two players: the second partner's slot the same, on its own watch slot kWatchBody2)
+        const int watch = &slot == &g_p ? rmhook::kWatchBody : &slot == &g_p2 ? rmhook::kWatchBody2 : -1;
+        if (watch >= 0 && rmhook::Removed(watch, reinterpret_cast<std::uintptr_t>(slot.spawn.e))) {
             Set(why, cap, "the real body entity %p is being removed by the game (seen before the free)", slot.spawn.e);
             Log("[%s] the real body entity %p is being removed by the game (seen before the free): its slot dropped, the entity not touched", slot.tag,
                 slot.spawn.e);
-            l1probe::ReleaseBeforeFree("a real body being removed by the game");
-            etarget::ReleaseBeforeFree("a real body being removed by the game");
+            if (&slot == &g_p) l1probe::ReleaseBeforeFree("a real body being removed by the game");
+            if (&slot == &g_p) etarget::ReleaseBeforeFree("a real body being removed by the game");
             Unpublish(slot);
             slot.spawn.e = nullptr;
             Teardown(slot, "entity being removed by the game");
@@ -3776,18 +3800,40 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
         Unpublish(slot);
         slot.spawn.e = nullptr;
         Teardown(slot, "entity gone");
+        slot.last_gone = true;  // issue #33: not a load failure (SelfTick's retry wait)
         return PollResult::failed;
     }
     char w[200] = {};
     switch (holo::SpawnPoll(slot.spawn, w, sizeof(w))) {
-        case holo::SpawnState::loading:
+        case holo::SpawnState::loading: {
+            // Issue #33 (body_load_fast=1): a fresh load whose resource became resident while it ran (box prio negative, object
+            // set) and that has not finished body_stall_ms after that is stuck too (the user's v1.0.6 Local tests: prepper,
+            // sam_child and higgs resident 2 s after their start, never finished, the 20 s timeout and 10 s more).
+            if (&slot == &g_me && g_body_load_fast && !slot.resident_at_start && slot.resident_since_ms == 0) {
+                RefInfo ref;
+                if (slot.spawn.sp && ReadRef(reinterpret_cast<std::uintptr_t>(slot.spawn.sp) + 0x188, &ref) &&
+                    selfload::ResidentAtStart(true, ref.prio, ref.obj)) {
+                    slot.resident_since_ms = now_ms;
+                    Log("[%s] '%s': its resource is resident %.2f s after the spawn started; the spawner not finished yet (a stall "
+                        "after %d ms more)",
+                        slot.tag, slot.body ? slot.body->key : "?", (now_ms - slot.started_ms) / 1000, g_body_stall_ms);
+                }
+            }
+            const bool resident_stall =
+                &slot == &g_me && selfload::ResidentStallDue(g_body_load_fast, slot.resident_since_ms, g_body_stall_ms, now_ms);
             // Issue #1: the self view's resident load that has not finished in body_stall_ms is stuck (a spawner started right
             // after our own realize-and-remove of the same resource never completes): cancelled and spawned again at once.
-            if (&slot == &g_me && selfload::StallDue(slot.resident_at_start, g_body_stall_ms, now_ms - slot.started_ms)) {
+            if (resident_stall ||
+                (&slot == &g_me && selfload::StallDue(slot.resident_at_start, g_body_stall_ms, now_ms - slot.started_ms))) {
                 const bodies::Body* b = slot.body;
                 Set(why, cap, "'%s' stalled", b ? b->key : "?");
-                Log("[%s] '%s' stalled: its resource was resident at the start but the spawner has not finished in %.1f s", slot.tag,
-                    b ? b->key : "?", (now_ms - slot.started_ms) / 1000);
+                if (resident_stall)
+                    Log("[%s] '%s' stalled: its resource has been resident for %.1f s but the spawner has not finished (%.1f s since "
+                        "the start; body_load_fast=1)",
+                        slot.tag, b ? b->key : "?", (now_ms - slot.resident_since_ms) / 1000, (now_ms - slot.started_ms) / 1000);
+                else
+                    Log("[%s] '%s' stalled: its resource was resident at the start but the spawner has not finished in %.1f s", slot.tag,
+                        b ? b->key : "?", (now_ms - slot.started_ms) / 1000);
                 LogSpawnerRef(slot.tag, slot.spawn.sp, "stalled");
                 Teardown(slot, "stalled");
                 LoadFailed(slot, b, "stalled");
@@ -3808,6 +3854,7 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
                 LogSpawnerRef(slot.tag, slot.spawn.sp, "loading");
             }
             return PollResult::loading;
+        }
         case holo::SpawnState::cancelled: {
             LogSpawnerRef(slot.tag, slot.spawn.sp, "cancelled");
             const bodies::Body* b = slot.body;
@@ -3863,6 +3910,7 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
     selfload::Forget(slot.fails);  // issue #1: a body that loads starts its failure count anew
     // round 27 M4: the destroy guard watches the partner entity (the game's removal seen before the free; PollSlot drops it)
     if (&slot == &g_p) rmhook::Watch(rmhook::kWatchBody, reinterpret_cast<std::uintptr_t>(e));
+    if (&slot == &g_p2) rmhook::Watch(rmhook::kWatchBody2, reinterpret_cast<std::uintptr_t>(e));  // the second partner (its own slot)
     slot.logged_latch = false;
     // Without a body the stats ran every 10 s; a body removed within that wait (a debug tour
     // spends about 6 s on each) never got its latch line (run 20261116-194441: 9 of 16 missing).
@@ -3941,6 +3989,15 @@ std::uint32_t g_self_shows = 0, g_self_unshows = 0, g_self_repairs = 0;
 // window of the stall guard and its hold.
 const char* g_self_load = nullptr;  // LoadOrSetup's reason last tick (nullptr: none)
 double g_self_load_from_ms = 0, g_self_load_end_ms = -1e18;
+// GitHub issue #33: the time from a load to the self body (one "[self] load timing" line at the first show after each load,
+// whatever body_load_fast says) and the once-per-load line of the spawn that waits for the load's end (body_load_fast=1).
+struct SelfLoadTiming {
+    bool armed = false;         // a load began; its first show not logged yet
+    double first_spawn_ms = 0;  // the first spawn started since the load began (0: none)
+    unsigned spawns = 0, fails = 0;
+    double waited_for = -1;     // the load (g_self_load_from_ms) the "waits for the load" line was logged for
+};
+SelfLoadTiming g_self_lt;
 ULONGLONG g_self_shown_at = 0;      // GetTickCount64 of the last show
 double g_self_stall_until_ms = 0;  // the stall guard's hold: not shown again before this ...
 std::uint64_t g_self_stall_state = 0;  // ... while the game state flags are still these
@@ -4114,7 +4171,7 @@ void SelfUnshow(const char* why) {
     if (e && !hid) Teardown(g_me, "the self body could not be hidden");
 }
 
-bool SelfShow(std::uintptr_t sam) {
+bool SelfShow(std::uintptr_t sam, double now_ms) {
     game::Entity* e = g_me.spawn.e;
     if (!partner::SetVisible(e, true)) {
         Log("[self] the body could not be made visible: Sam stays");
@@ -4137,6 +4194,15 @@ bool SelfShow(std::uintptr_t sam) {
         "fit %s",
         g_me.body ? g_me.body->key : "?", static_cast<unsigned long long>(m), g_self_follow.load(), g_self_shows,
         fit ? fit : "on (Sam's hidden skeleton takes the body's bone lengths: his gear sits on the body)");
+    if (g_self_lt.armed && !g_self_load) {
+        // Issue #33: measured from the load's end (the world playable), its start and the first spawn of this load.
+        Log("[self] load timing: '%s' shown %.2f s after the load ended (%.2f s after it began; the first spawn %.2f s before the show; "
+            "%u spawn(s), %u failed; body_load_fast=%d)",
+            g_me.body ? g_me.body->key : "?", (now_ms - g_self_load_end_ms) / 1000.0, (now_ms - g_self_load_from_ms) / 1000.0,
+            g_self_lt.first_spawn_ms > 0 ? (now_ms - g_self_lt.first_spawn_ms) / 1000.0 : -1.0, g_self_lt.spawns, g_self_lt.fails,
+            g_body_load_fast ? 1 : 0);
+        g_self_lt.armed = false;
+    }
     return true;
 }
 
@@ -4675,6 +4741,7 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
         game::DescribeGameStateFlags(gstate, d, sizeof(d));
         if (load_now && !g_self_load) {
             g_self_load_from_ms = now_ms;
+            g_self_lt = SelfLoadTiming{true, 0, 0, 0, g_self_lt.waited_for};  // issue #33: the load timing starts anew
             Log("[self] the game is loading or settling: %s (state %s, load mask 0x%X)%s", load_now, d, lmask,
                 g_self_shown && loading ? ": Sam shown for it" : "");
         } else if (!load_now) {
@@ -4768,12 +4835,26 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
             g_self_off_transient = g_me.refused_transient.Has(look->id);  // issue #1: a new world turns it on again
             return;
         }
+        // Issue #33 (body_load_fast=1): no spawn while the game loads a world. A spawn in the load hung (the 20 s timeout) or
+        // was removed with the old world (10 s more); started once the load is over it loads in well under a second. Sam is
+        // shown meanwhile (the load rule above never shows the body in a load anyway).
+        if (selfload::SpawnWaitsForLoad(g_body_load_fast, load_now != nullptr, g_self_load_from_ms, now_ms)) {
+            if (g_self_lt.waited_for != g_self_load_from_ms) {
+                g_self_lt.waited_for = g_self_load_from_ms;
+                Log("[self] '%s' waits for the load to end before it spawns (body_load_fast=1; %s)", look->key, load_now);
+            }
+            return;
+        }
         game::WorldTransform at{};
         if (!game::TryGetTransform(local, &at)) return;
         char why[200] = {};
         g_me.start_hidden = true;
         const BeginResult r = BeginSlot(g_me, *look, at, Owner::self, now_ms, why, sizeof(why));
-        if (r == BeginResult::started) g_self_spawn_sam = sam;
+        if (r == BeginResult::started) {
+            g_self_spawn_sam = sam;
+            if (g_self_lt.armed && g_self_lt.first_spawn_ms == 0) g_self_lt.first_spawn_ms = now_ms;
+            ++g_self_lt.spawns;
+        }
         else {
             g_me.start_hidden = false;
             Log("[self] could not start '%s': %s", look->key, why);
@@ -4785,7 +4866,9 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
     char why[200] = {};
     const PollResult pr = PollSlot(g_me, now_ms, why, sizeof(why));
     if (pr == PollResult::failed) {
-        g_self_retry_ms = now_ms + selfload::RetryDelayMs(g_me.last_stall);  // issue #1: a stall respawns after 0.25 s
+        // issue #1: a stall respawns after 0.25 s; issue #33 (body_load_fast=1): a body the game removed after 0.5 s
+        g_self_retry_ms = now_ms + selfload::RetryDelayMs(g_me.last_stall, g_me.last_gone, g_body_load_fast);
+        ++g_self_lt.fails;
         return;
     }
     if (g_me.phase != Phase::live) return;
@@ -4858,7 +4941,7 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
         return;
     }
     if (!g_self_shown) {
-        if (!SelfShow(sam)) SelfNotShown("show failed");
+        if (!SelfShow(sam, now_ms)) SelfNotShown("show failed");
         return;
     }
     SetOurReason(sam, true);  // re-assert (the game's own writes are not atomic)
@@ -5928,6 +6011,7 @@ void Meter(double now_ms) {
 bool InstallHook() noexcept {
     if (g_hook) return true;
     g_me.tag = "self";
+    g_p2.tag = "real2";
     LARGE_INTEGER f;
     if (QueryPerformanceFrequency(&f) && f.QuadPart > 0) g_qpc_per_ms = static_cast<double>(f.QuadPart) / 1000.0;
     if (!CheckHookSites()) {
@@ -5979,6 +6063,96 @@ bool Move(const game::WorldTransform& at) noexcept {
 }
 
 bool Remove(const char* why) noexcept { return Teardown(g_p, why); }
+
+// ---- More than two players, stage 1: the second partner's body (slot 2, "real2"; extra_partner.cpp).
+namespace {
+constexpr unsigned kRing2 = 64;
+RingSlot g_ring2[kRing2];
+unsigned g_ring2_head = 0, g_ring2_count = 0;
+std::uint32_t g_apply2_seq = 0;
+RingSlot& Ring2At(unsigned i) { return g_ring2[(g_ring2_head + i) % kRing2]; }
+}  // namespace
+
+BeginResult BeginExtra(const bodies::Body& body, const game::WorldTransform& at, double now_ms, char* why, std::size_t cap) noexcept {
+    return BeginSlot(g_p2, body, at, Owner::partner, now_ms, why, cap);
+}
+PollResult PollExtra(double now_ms, char* why, std::size_t cap) noexcept { return PollSlot(g_p2, now_ms, why, cap); }
+bool MoveExtra(const game::WorldTransform& at) noexcept {
+    game::Entity* e = ExtraEntity();
+    return e && game::TrySetTransform(e, at);
+}
+bool RemoveExtra(const char* why) noexcept { return Teardown(g_p2, why); }
+Phase ExtraPhase() noexcept { return g_p2.phase; }
+const bodies::Body* ExtraBody() noexcept { return g_p2.body; }
+bool ExtraRefused(std::uint8_t id) noexcept { return g_p2.refused.Has(id); }
+game::Entity* ExtraEntity() noexcept {
+    if (g_p2.phase != Phase::live || !holo::SpawnAlive(g_p2.spawn)) return nullptr;
+    return g_p2.spawn.e;
+}
+bool PushExtraFrame(const wire::JointFrame& f, double key_ms) noexcept {
+    if (f.joint_count != kJ || f.layout_hash != wire::kSamLayoutHash) return false;
+    if (g_ring2_count && key_ms <= Ring2At(g_ring2_count - 1).key_ms) return false;
+    RingSlot& r = g_ring2[(g_ring2_head + g_ring2_count) % kRing2];
+    r.key_ms = key_ms;
+    r.f = f;
+    if (g_ring2_count < kRing2) ++g_ring2_count;
+    else g_ring2_head = (g_ring2_head + 1) % kRing2;
+    return true;
+}
+void ResetExtraFrames() noexcept { g_ring2_head = g_ring2_count = 0; }
+bool ExtraFrameSpan(double* oldest_ms, double* newest_ms) noexcept {
+    if (!g_ring2_count) return false;
+    if (oldest_ms) *oldest_ms = Ring2At(0).key_ms;
+    if (newest_ms) *newest_ms = Ring2At(g_ring2_count - 1).key_ms;
+    return true;
+}
+// The frame at play_ms (blended between the two around it), published for the slot's own model update: PublishFrame's
+// translations (the received root / pelvis, else the local Sam's), into g_apply2.
+bool SampleExtra(double play_ms) noexcept {
+    if (!g_ring2_count) return false;
+    static wire::JointFrame out;
+    const RingSlot& newest = Ring2At(g_ring2_count - 1);
+    const RingSlot& oldest = Ring2At(0);
+    if (play_ms >= newest.key_ms || g_ring2_count == 1) {
+        out = newest.f;
+    } else if (play_ms <= oldest.key_ms) {
+        out = oldest.f;
+    } else {
+        unsigned i = g_ring2_count - 1;
+        while (i > 0 && Ring2At(i - 1).key_ms > play_ms) --i;
+        const RingSlot& a = Ring2At(i - 1);
+        const RingSlot& b = Ring2At(i);
+        const double span = b.key_ms - a.key_ms;
+        wire::BlendJoints(a.f, b.f, span > 0 ? static_cast<float>((play_ms - a.key_ms) / span) : 1.0f, out);
+    }
+    static ApplyBuf a;
+    Capture c;
+    if (!g_capture.Read(c)) return false;  // no local Sam pose for the fallback translations yet
+    a.seq = ++g_apply2_seq;
+    a.play = play_ms;
+    for (unsigned j = 0; j < kJ; ++j) a.q[j] = j < out.joint_count ? out.q[j] : wire::Quat{};
+    std::memcpy(a.fb, c.j, sizeof(a.fb));
+    std::memcpy(a.troot, c.j[kSamRoot].t, sizeof(a.troot));
+    std::memcpy(a.tpelvis, c.j[kSamPelvis].t, sizeof(a.tpelvis));
+    for (unsigned i = 0; i < out.t_count; ++i) {
+        if (out.t_joint[i] == kSamRoot) std::memcpy(a.troot, out.t[i], sizeof(a.troot));
+        if (out.t_joint[i] == kSamPelvis) std::memcpy(a.tpelvis, out.t[i], sizeof(a.tpelvis));
+    }
+    g_apply2.Write(a);
+    return true;
+}
+void ExtraCounters(ExtraStats* out) noexcept {
+    if (!out) return;
+    out->applies = g_p2.ct.applies.load(std::memory_order_relaxed);
+    out->updates = g_p2.updates.load(std::memory_order_relaxed);
+    out->torn = g_p2.ct.torn.load(std::memory_order_relaxed);
+    out->rejects = g_p2.ct.rejects.load(std::memory_order_relaxed);
+    out->aba = g_p2.ct.aba.load(std::memory_order_relaxed);
+    out->wpm_fail = g_p2.ct.wpm_fail.load(std::memory_order_relaxed);
+    out->faults = g_p2.ct.faults.load(std::memory_order_relaxed);
+    out->forced = g_p2.forced;
+    out->latched = g_p2.latch_state.load(std::memory_order_relaxed) != 0;
+}
 
 void PublishGear(GearSlot slot, const GearProp* props, unsigned n) noexcept {
     const int i = slot == GearSlot::self ? 1 : 0;
@@ -6618,6 +6792,10 @@ bool SlotIsFragileSuit(GearSlot slot) noexcept {
     const BodySlot& b = g_slots[slot == GearSlot::self ? 1 : 0];
     return b.phase == Phase::live && IsFragileSuit(b.body) && holo::SpawnAlive(b.spawn);
 }
+const bodies::Body* SlotLiveBody(GearSlot slot) noexcept {
+    const BodySlot& b = g_slots[slot == GearSlot::self ? 1 : 0];
+    return b.phase == Phase::live && b.body && holo::SpawnAlive(b.spawn) ? b.body : nullptr;
+}
 
 bool HoodRow(GearSlot slot, std::uint8_t* row, bool* from_look) noexcept {
     const int r = g_hood_row[slot == GearSlot::self ? 1 : 0];
@@ -7049,13 +7227,18 @@ void ConfigureSamVariant(bool on) noexcept {
         on ? "our Sam in the starting suit is the sam_mule body on the other screen (the porter suit stays demo_sam_clean)"
            : "our Sam is always the porter-suit body on the other screen (v1.0.2)");
 }
-void ConfigureSelfLoad(bool keep_load, int tries, int stall_ms) noexcept {
+void ConfigureSelfLoad(bool keep_load, int tries, int stall_ms, bool fast) noexcept {
     g_self_keep_load = keep_load;
     g_body_load_tries = selfload::ClampTries(tries);
     g_body_stall_ms = selfload::ClampStallMs(stall_ms);
+    g_body_load_fast = fast;
     Log("[self] loads: self_keep_load=%d (%s), body_load_tries=%u, body_stall_ms=%d%s", keep_load ? 1 : 0,
         keep_load ? "a load in flight is kept when the local player entity changes" : "torn down on a player change (the v1.0.1 rule)",
         g_body_load_tries, g_body_stall_ms, g_body_stall_ms > 0 ? "" : " (the stall detector off)");
+    Log("[self] body_load_fast=%d (GitHub #33): %s", fast ? 1 : 0,
+        fast ? "no self spawn while the game loads a world (it starts when the load ends), a resource resident but unfinished "
+               "after body_stall_ms is a stall, a body the game removed is spawned again after 0.5 s"
+             : "the v1.0.6 loads (the self spawn may start in a load; 10 s after a body the game removed)");
 }
 void ConfigureSelfFit(bool on) noexcept {
     g_fit_cfg.store(on);
@@ -7203,6 +7386,7 @@ void EmergencyStop() noexcept {
     g_hms_n.store(0, std::memory_order_seq_cst);  // Sam's update stops correcting head items (partner_gear puts the movers back)
     Unpublish(g_p);
     Unpublish(g_me);
+    Unpublish(g_p2);
     // Sam first (fault-free checked), then the body.
     std::uint64_t m = 0;
     const bool cleared = g_self_sam && SetOurReason(g_self_sam, false, &m);
@@ -7431,6 +7615,10 @@ void Tick(game::Entity* local, bool local_active, double now_ms) noexcept {
     DriveModel(g_me, local_active || g_menu_active);
     DriveFreq(g_p, local_active);
     DriveFreq(g_me, local_active);
+    if (g_p2.phase != Phase::idle) {  // stage 1: the second partner's body (a three-player session only)
+        DriveModel(g_p2, local_active);
+        DriveFreq(g_p2, local_active);
+    }
     DriveGearFreq(local_active, now_ms);
     DrivePoseTargets(local_active);
     DriveBootsTarget(local_active);

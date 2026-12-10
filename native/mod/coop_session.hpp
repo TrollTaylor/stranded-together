@@ -54,6 +54,16 @@ int SessionRole() noexcept;
 // guest: the loaded save's). False at the title, while loading, or without a session. vehicle_share.cpp asks the host for
 // its vehicles each time the guest's counter changes.
 bool WorldReady(std::uint32_t* load_counter) noexcept;
+// ---- Friendly visits (visit.cpp; docs/coop-session.md "Friendly visits"). Game thread.
+// The host: its partner's GSTATE says "in the world" (fresh: under 3 s old) on a connected link.
+bool PartnerInWorld() noexcept;
+// The host: the first reason this is no safe point for a save now (the follow save's FollowSaveBlock: a cutscene, menu,
+// terminal, boss fight, load, ride, drive, ...), nullptr when safe; "no session" off the host of a running session.
+const char* HostSafeBlock() noexcept;
+// The host: while on, the late join's offer of the newest save waits (a visit's fresh autosave is not written yet).
+void HoldLateJoin(bool on) noexcept;
+// The guest: QuitGame to the title (byte-checked, watched), as the host's return to the title does.
+void GuestQuitToTitle(double now, const char* why) noexcept;
 // Any thread. This game's own world serial: the host's world counter; the guest's own count of host saves it loaded into
 // the world (a story-follow load too, which keeps WorldReady's counter: the host's world did not change). State that
 // belongs to this game's rebuilt world (suit_colour.cpp) is keyed on it.

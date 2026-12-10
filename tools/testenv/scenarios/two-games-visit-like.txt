@@ -1,0 +1,67 @@
+# Friendly visits, the reward (docs/coop-session.md "Friendly visits"; visit_rules.hpp ThanksLikes, like_relay.cpp
+# SendVisitThanks / OnHostThanks): at the visit's end the host sends the visitor a thank-you LIKE (type 12, host -> guest, only
+# to a visitor whose CAPS3 say kCap3VisitLike), shown on her HUD with the game's own like-counter pop (presentation only); she
+# holds Quit Game a few seconds for it. The launcher's tally gets one line on each side. One PC, the test broker. Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-visit-like -SeedSaves story-pack -GuestSeed profile-only -Id b-v2
+# L1 the visitor's show path (byte checks) is on; the visit runs 60 s.
+# L2 the end: the host's thank-you (5 + minutes / 2 + 3 per build + 1 per hit, 50 at most): sent; the visitor: rx, shown (the pop
+#    queued), then Quit Game; "Visit over"; the tally lines ("helper" on the host, "helped" on the visitor).
+# Pass: every step; saves unchanged except the host's own autosave; 0 game-server writes (the run's own checks).
+# covers: visits likes host-save link
+role host
+graphics low
+timeout 900
+launcherini local-test
+@host ini visits=1
+@host ini visit_len_s=60
+@host ini visit_cooldown_s=600
+@host ini visit_test_broker=1
+@guest ini visit=1
+@guest ini visit_ep_max=15
+@guest ini visit_test_broker=1
+waitready 90
+@guest waitready 120
+waitlog 10 \[config\] visits=1 visit=0 visit_len_s=60 visit_cooldown_s=600 visit_ep_max=0 visit_lobby=0 visit_test_broker=1 visit_blocked=-
+@guest waitlog 10 \[config\] visit=1 \(a visitor\): the visit ruleset forced here: friendly_fire=0 ff_melee=0 shots_friendly_fire=0 partner_vehicle_damage=0 enemy_hits_lethal=0 resource_ledger=0 cut_pull=0 cut_relay=0 store_guard=1 story_guest_order_mirror=0 newgame_together=0
+@guest waitlog 10 \[config\] visits=0 visit=1 visit_len_s=1200 visit_cooldown_s=600 visit_ep_max=15 visit_lobby=0 visit_test_broker=1 visit_blocked=-
+@guest waitlog 30 \[like\] visitor: the host's thank-you likes are shown here \(the like counter pop; byte checks ok; CAPS3 kCap3VisitLike\)
+@guest waitlog 60 \[visit\] visitor: searching \(test broker; your episode limit 15\)
+# the host into the world (the visitor stays at its title until it is taken)
+waitlog 120 \[overlay\] input attached
+wait 15000
+until 120 5000 \[coop\] host: title Continue => pad A 150
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+waitlog 60 \[coop\] host: in the world \(load #1\)
+# ---- the visit starts (the lifecycle run proves each step; here only the milestones)
+waitlog 120 \[visit\] host: open for a visitor \(test broker: open.txt written; episode [0-9]+\)
+waitlog 60 \[visit\] host: a visitor joined \(\(broker\)\): taken \(no prompt\)
+waitlog 120 \[visit\] host: the visitor's link is up \(visit 1 of this run\)
+waitlog 10 \[visit\] host: SetPlayedWith skipped \(the test broker: no SteamID\)
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitlog 60 \[visit\] visitor: in the host's world: visiting
+waitlog 30 \[visit\] host: the visitor is in the world: the timer runs \(60 s\)
+wait 8000
+@guest screenshot L1-visitor-visiting
+# ---- L2 the end: the thank-you
+waitlog 90 \[visit\] host: the visit ends \(the visit's time is up, from visiting\)
+waitlog 5 \[like\] host: the thank-you to the visitor: [0-9]+ like\(s\) \(id 0x[0-9A-F]+\) sent
+waitlog 5 \[visit\] host: the thank-you: [0-9]+ like\(s\) to the visitor \(arrived 1, [0-9]+ min, 0 build\(s\), 0 hit\(s\)\): sent
+@guest waitlog 15 \[like\] visitor: rx [0-9]+ thank-you like\(s\) from the host \(id 0x[0-9A-F]+\)
+@guest waitlog 10 \[visit\] visitor: the visit ends: 6 s for the host's thank-you before Quit Game
+@guest waitlog 10 \[like\] visitor: shown #1: [0-9]+ like\(s\) from .*: the like counter pop queued
+@guest wait 700
+@guest screenshot L2-visitor-thank-you-pop
+@guest waitlog 10 \[like\] visitor: pop #1: the counter
+@guest waitlog 20 \[visit\] visitor: the visit is over \(the visit's time is up; was visiting\)
+@guest waitlog 10 \[visit\] the launcher's tally: "helped [0-9]+" added
+waitlog 30 \[visit\] host: visit over \(the visit's time is up\)
+waitlog 5 \[visit\] the launcher's tally: "helper [0-9]+" added
+@guest waitlog 60 \[coop\] guest: back at the title .* after QuitGame \(the visit is over\)
+wait 3000
+@guest screenshot L3-visitor-visit-over
+@both action log_status
+wait 2000
+@guest quit
+wait 3000
+quit

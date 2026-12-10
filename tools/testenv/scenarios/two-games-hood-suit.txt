@@ -1,0 +1,145 @@
+# GitHub issue #34 (docs/real-partner-body.md section 50; session.ini hood_suit_only): "Hood shouldnt show on any characters who
+# don't have the porter suit". Sam's raised rain hood (the exo carrier's hood, section 37) is drawn only on a body that wears a
+# porter suit (body_fit.hpp kPorterSuitIds), on both screens; every other accessory stays. The launcher's own Local test
+# files, the picks named as the launcher writes them (my_character, self_character=1): the host plays Fragile in her porter
+# suit (a porter-suit body), the guest plays Mama (the user's Local test of 2026-12-10, guest_character=mama: the porter
+# hood on Mama on both screens). Both wear Sam's cap (type 15) and glasses (type 13); heavy timefall at the Mountain Knot
+# road raises both Sams' real hoods. Checks:
+#   1. the guest's self body 'mama' and the host's partner body 'mama' get no raised hood (no carrier hood line on either);
+#      the host's self body and the guest's partner body 'fragile_suit' get it (the carrier's hood up on both);
+#   2. Mama keeps Sam's glasses and, with no hood drawn, his cap in the rain (her hat in the rain, section 26.8), on both
+#      screens (the stills R1-*);
+#   3. the guest's self view swapped to Deadman (7, bareheaded: the glasses and cap stay) and Die-Hardman (4: no hood; his
+#      mask covers Sam's real cap and glasses, the head cover of section 48; the cap's rain prop, decided by our character
+#      Mama, still shows on him in this debug swap), then Mama again;
+#   4. the control: `gear 42 0` on both brings the hood back on Mama (v1.0.6), `gear 42 1` takes it off again.
+# The key's default (1, no ini line): the launcher writes none. Passed with `ini hood_suit_only=1` before the default flip:
+# run 20261209-225204 (97 steps); on the default: run 20261209-230442 (112 steps).
+# Pass: the log lines below; no FAULT, no OTGC WRITE, both games exit 0.
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-hood-suit -SeedSaves complete-100 -GuestSeed profile-only -Id b-i34
+# covers: hood gear self-view partner-body
+role host
+graphics low
+timeout 480
+launcherini local-test
+@host ini my_character=fragile_suit
+@host ini self_character=1
+@guest ini my_character=mama
+@guest ini self_character=1
+start control 200
+waitlog 10 \[config\] hood_suit_only=1
+@guest waitlog 10 \[config\] hood_suit_only=1
+@guest waitlog 10 \[fit\] hood_suit_only=1 \(GitHub #34\): Sam's raised hood only on a porter-suit body; our character 'mama' wears no porter suit: no hood, its hat stays on in the rain
+waitlog 10 \[fit\] hood_suit_only=1 \(GitHub #34\): Sam's raised hood only on a porter-suit body; our character 'fragile_suit' wears a porter suit: the hood on it
+waitlog 60 \[self\] showing 'fragile_suit' in place of Sam
+@guest waitlog 60 \[self\] showing 'mama' in place of Sam
+waitlog 60 \[sync\] partner body: real 'mama'
+@guest waitlog 60 \[sync\] partner body: real 'fragile_suit'
+@both action dev_weather 0
+@both goto mknot-road
+wait 6000
+@guest pad none 2400 ly=32767
+wait 1500
+@both action gear 14 15 1
+@both action gear 14 13 1
+wait 2500
+@both action gear 14
+# the cameras to the front of each Sam; the partner pinned 2 m beyond him along the view, facing the camera
+pad none 1300 rx=32767
+@guest pad none 1300 rx=32767
+wait 2500
+action collision 6 2.0
+@guest action collision 6 2.0
+wait 2500
+screenshot C1-host-clear
+@guest screenshot C1-guest-clear
+# ---- 1, 2. heavy timefall: both Sams' real hoods up
+@both action dev_weather 2
+waitlog 90 \[hood\] our Sam's hood: [a-z ]+, up \(state 6\)
+@guest waitlog 90 \[hood\] our Sam's hood: [a-z ]+, up \(state 6\)
+waitlog 30 \[hood\] self body 'fragile_suit' wears a porter suit: Sam's raised hood is drawn on it \(hood_suit_only=1\)
+waitlog 30 \[hood\] partner body 'mama' wears no porter suit: no raised hood on it \(hood_suit_only=1\)
+@guest waitlog 30 \[hood\] self body 'mama' wears no porter suit: no raised hood on it \(hood_suit_only=1\)
+@guest waitlog 30 \[hood\] partner body 'fragile_suit' wears a porter suit: Sam's raised hood is drawn on it \(hood_suit_only=1\)
+waitlog 30 \[exo-self\] carrier [0-9A-Fa-fx]+ hood: up
+@guest waitlog 30 \[exo\] carrier [0-9A-Fa-fx]+ hood: up
+# her hat in the rain: Mama keeps Sam's cap (no hood is drawn on her)
+@guest waitlog 30 \[headgear\] her hat in the rain: the inventory's hat and hood sites verified \(our character has no hood: on\)
+@guest waitlog 30 \[headgear\] Sam's hood is up \(state [0-9]+\): the game hides his worn cap00 .*stays on her
+wait 4000
+screenshot R1-host-sees-self-hood-and-mama
+@guest screenshot R1-guest-sees-self-mama-and-host-hood
+# the host's camera turned about 60 degrees so Mama (pinned 2 m beyond his Fragile along the old view) shows beside her
+pad none 450 rx=-32767
+wait 1200
+screenshot R1c-host-sees-mama-side
+pad none 450 rx=32767
+wait 800
+action collision 3 0
+@guest action collision 3 0
+wait 1500
+@guest screenshot R1b-guest-self-mama
+screenshot R1b-host-self-fragile
+# no hood on Mama on either screen (her self carrier on the guest, the host's carrier of her)
+@guest nolog \[exo-self\] carrier [0-9A-Fa-fx]+ hood: (up|unfolding)
+nolog \[exo\] carrier [0-9A-Fa-fx]+ hood: (up|unfolding)
+@guest action gear 42 2
+action gear 42 2
+# ---- 3. the guest's self view: Deadman, Die-Hardman, Mama again
+@guest action self_view 1 7 4
+@guest waitlog 30 \[self\] showing 'deadman' in place of Sam
+@guest waitlog 30 \[hood\] self body 'deadman' wears no porter suit: no raised hood on it \(hood_suit_only=1\)
+@guest wait 3000
+@guest screenshot S1-guest-self-deadman
+@guest action self_view 1 4 4
+@guest waitlog 30 \[self\] showing 'diehardman' in place of Sam
+@guest waitlog 30 \[hood\] self body 'diehardman' wears no porter suit: no raised hood on it \(hood_suit_only=1\)
+@guest wait 3000
+@guest screenshot S2-guest-self-diehardman
+@guest action self_view 1 9 4
+@guest waitlog 30 \[self\] showing 'mama' in place of Sam
+@guest wait 2000
+@guest nolog \[exo-self\] carrier [0-9A-Fa-fx]+ hood: (up|unfolding)
+nolog \[exo\] carrier [0-9A-Fa-fx]+ hood: (up|unfolding)
+# ---- 4. the control: the hood on every body again (v1.0.6), then only on the porter suit
+@both action gear 42 0
+@guest waitlog 30 \[exo-self\] carrier [0-9A-Fa-fx]+ hood: up
+waitlog 30 \[exo\] carrier [0-9A-Fa-fx]+ hood: up
+wait 3000
+action collision 6 2.0
+@guest action collision 6 2.0
+wait 2500
+screenshot K0-host-sees-mama-hood-v106
+pad none 450 rx=-32767
+wait 1200
+screenshot K0c-host-sees-mama-hood-v106-side
+pad none 450 rx=32767
+wait 800
+@guest screenshot K0-guest-self-mama-hood-v106
+action gear 42 1
+waitnew 30 \[hood\] partner body 'mama' wears no porter suit: no raised hood on it \(hood_suit_only=1\)
+@guest action gear 42 1
+@guest waitnew 30 \[hood\] self body 'mama' wears no porter suit: no raised hood on it \(hood_suit_only=1\)
+@guest waitlog 30 \[exo-self\] carrier [0-9A-Fa-fx]+ hood: none
+waitlog 30 \[exo\] carrier [0-9A-Fa-fx]+ hood: none
+wait 3000
+screenshot K1-host-sees-mama-no-hood
+pad none 450 rx=-32767
+wait 1200
+screenshot K1c-host-sees-mama-no-hood-side
+pad none 450 rx=32767
+wait 800
+@guest screenshot K1-guest-self-mama-no-hood
+@guest action gear 42 2
+action gear 42 2
+action collision 3 0
+@guest action collision 3 0
+@both action dev_weather 0
+wait 2000
+nolog \[exo\].*FAULT
+@guest nolog \[exo\].*FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

@@ -897,6 +897,10 @@ void SandboxRules() {
               sb::RenamedMutex("DeathStrandingDCAppMutex2").empty() && sb::RenamedMutex("Other").empty() && sb::RenamedMutex(nullptr).empty() &&
               sb::RenamedMutexW(L"DeathStrandingDCAppMutex") == L"DeathStrandingDCAppMutex-StrandedTogether-2",
           "second instance: only ds.exe's single-instance mutex is renamed");
+    Check(sb::RenamedMutex("DeathStrandingDCAppMutex", 3) == "DeathStrandingDCAppMutex-StrandedTogether-3" &&
+              sb::RenamedMutexW(L"Global\\DeathStrandingDCAppMutex", 3) == L"Global\\DeathStrandingDCAppMutex-StrandedTogether-3" &&
+              sb::RenamedMutex("DeathStrandingDCAppMutex", 7) == "DeathStrandingDCAppMutex-StrandedTogether-2" && sb::ClampInstance(0) == 2,
+          "more than two players: the third game (instance_number=3) has a mutex name of its own; anything else is instance 2");
     sb::Request r;
     Check(sb::Decide(r) == sb::Mode::none, "no keys: nothing installed (every normal launch)");
     r.sandbox = "test";
@@ -1116,6 +1120,8 @@ void SandboxRules() {
     Check(te::ScenarioIniKeyAllowed("friendly_fire") && te::ScenarioIniKeyAllowed("ff_melee"), "scenario ini: friendly_fire / ff_melee allowed");
     Check(te::ScenarioIniKeyAllowed("cargo_follow") && te::LauncherIniOverrideAllowed("cargo_follow") && !te::ScenarioIniKeyAllowed("cargo_follo"),
           "cargo_follow (GitHub issue #31) is a scenario ini key and a launcher ini test switch");
+    Check(te::ScenarioIniKeyAllowed("cargo_spawn") && te::LauncherIniOverrideAllowed("cargo_spawn") && !te::ScenarioIniKeyAllowed("cargo_spaw"),
+          "cargo_spawn (the v1.0.6 Local test cargo report) is a scenario ini key and a launcher ini test switch");
     Check(te::LauncherIniOverrideAllowed("carrier_ride") && te::ScenarioIniKeyAllowed("carrier_ride") && !te::LauncherIniOverrideAllowed("carrier_rid"),
           "carrier_ride may be set on the launcher's files and in a scenario ini (the carrier ride runs)");
     Check(te::ScenarioIniKeyAllowed("cut_relay") && te::LauncherIniOverrideAllowed("cut_relay") && !te::LauncherIniOverrideAllowed("cut_relay_wait"),
@@ -1142,6 +1148,8 @@ void SandboxRules() {
           "scenario ini: boss_puppet_hits allowed (round 35 puppet phase 3), over the launcher ini too");
     Check(te::ScenarioIniKeyAllowed("coop_test_title_off") && te::ScenarioIniKeyAllowed("guest_skip_logos"),
           "scenario ini: coop_test_title_off and guest_skip_logos allowed");
+    Check(te::ScenarioIniKeyAllowed("guest_title_early") && te::LauncherIniOverrideAllowed("guest_title_early"),
+          "guest_title_early (GitHub issue #35) is a scenario ini key and a launcher ini test switch");
     Check(te::ScenarioIniKeyAllowed("enemy_take_know") && te::ScenarioIniKeyAllowed("enemy_take_know_secs") && te::ScenarioIniKeyAllowed("enemy_take_camp") &&
               te::ScenarioIniKeyAllowed("enemy_ticket_return") && te::ScenarioIniKeyAllowed("enemy_single_hold_vehicle") &&
               te::ScenarioIniKeyAllowed("enemy_single_rule") && te::LauncherIniOverrideAllowed("enemy_take_know") && !te::ScenarioIniKeyAllowed("enemy_take"),
@@ -1184,6 +1192,17 @@ void SandboxRules() {
     Check(!te::ParseScenario("role host\ngraphics low\nlauncherini local-test\n@guest ini partner_collision=0\nquit\n", &sc, &err),
           "scenario: launcherini refuses @guest ini");
     Check(!te::ParseScenario("role host\nlauncherini local-test\nquit\n", &sc, &err), "scenario: launcherini needs graphics low");
+    // more than two players, stage 0: "players 3" (a third game on the launcher's guest2.ini) and "@guest2 <step>"
+    Check(te::ParseScenario("role host\ngraphics low\nlauncherini local-test\nplayers 3\n@guest2 waitready 60\n@guest2 waitlog 30 \\[link\\] CONNECTED\nquit\n",
+                            &sc, &err) && sc.players == 3 && sc.steps.size() == 3 && sc.steps[0].target == 3 && sc.steps[1].target == 3 &&
+              sc.steps[1].kind == te::StepKind::waitlog,
+          "scenario: players 3 + @guest2 steps", err);
+    Check(te::ParseScenario("role host\ngraphics low\nlauncherini local-test\nquit\n", &sc, &err) && sc.players == 2, "scenario: two players by default");
+    Check(!te::ParseScenario("role host\ngraphics low\nlauncherini local-test\n@guest2 waitready 60\nquit\n", &sc, &err),
+          "scenario: @guest2 needs players 3");
+    Check(!te::ParseScenario("role host\ngraphics low\nplayers 3\nquit\n", &sc, &err), "scenario: players 3 needs launcherini local-test");
+    Check(!te::ParseScenario("role solo\nplayers 3\nquit\n", &sc, &err), "scenario: players 3 needs role host");
+    Check(!te::ParseScenario("role host\ngraphics low\nlauncherini local-test\nplayers 4\nquit\n", &sc, &err), "scenario: players 2|3 only");
     // round 6 T2: launcherini may add the test switches of Fragile's textures / the v0.23 tint, nothing else
     Check(te::ParseScenario("role host\ngraphics low\nlauncherini local-test\nini fragile_suit_colour=1\n@guest ini textures_send=0\nquit\n", &sc, &err) &&
               sc.ini.size() == 1 && sc.guest_ini.size() == 1,

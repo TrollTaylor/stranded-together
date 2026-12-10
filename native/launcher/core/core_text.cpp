@@ -85,7 +85,9 @@ int ParseFunctionKey(const std::string& text) {
 std::string FunctionKeyName(int key) { return key >= 1 && key <= 12 ? "F" + std::to_string(key) : std::string(); }
 
 // ---- Secrets, Steam IDs -------------------------------------------------------
-bool IsHostSaveGuestSandbox(const std::string& name) { return name == kCoopGuestSandbox || name == kLocalTestGuestSandbox; }
+bool IsHostSaveGuestSandbox(const std::string& name) {
+    return name == kCoopGuestSandbox || name == kLocalTestGuestSandbox || name == kLocalTestGuest2Sandbox;
+}
 
 bool IsCanonicalSecret(const std::string& secret) {
     if (secret.size() != 20) return false;
@@ -110,6 +112,36 @@ bool IsIndividualSteamId64(const std::string& text) {
         id = id * 10 + static_cast<std::uint64_t>(c - '0');
     }
     return (id >> 32) == 0x01100001ull && (id & 0xFFFFFFFFull) != 0;
+}
+
+std::string VisitEpisodeProblem(int visit_ep_max) {
+    if (visit_ep_max >= 1 && visit_ep_max <= 15) return "";
+    return "Choose under Hosts up to the latest episode you have reached first, so no host further on spoils your story.";
+}
+
+bool NormalizeVisitBlockList(const std::string& typed, std::string& out) {
+    std::string result, cur;
+    int n = 0;
+    bool ok = true;
+    auto flush = [&] {
+        if (cur.empty()) return;
+        if (!IsIndividualSteamId64(cur) || ++n > 32) ok = false;
+        else result += (result.empty() ? "" : ",") + cur;
+        cur.clear();
+    };
+    for (char c : typed) {
+        if (c == ',' || c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ';') flush();
+        else cur += c;
+    }
+    flush();
+    if (!ok) return false;
+    out = result;
+    return true;
+}
+
+bool VisitBlockListValid(const std::string& text) {
+    std::string canon;
+    return NormalizeVisitBlockList(text, canon) && canon == text;
 }
 
 std::string SteamId64FromAccount(std::uint32_t account) {
@@ -235,7 +267,9 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
         error = "transport must be steam or udp";
         return false;
     }
-    if ((host || guest) && !IsCanonicalSecret(s.secret)) {
+    // Friendly visits: a visitor boots without a host or a code (the visit hands one over); any secret given must still be canonical.
+    const bool visitor_no_code = guest && s.visit && s.secret.empty();
+    if ((host || guest) && !visitor_no_code && !IsCanonicalSecret(s.secret)) {
         error = "the secret must be 20 canonical Crockford base32 characters";
         return false;
     }
@@ -243,7 +277,7 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
         error = "the secret must be 20 canonical Crockford base32 characters";
         return false;
     }
-    if (guest && !udp && !IsIndividualSteamId64(s.peer_steamid)) {
+    if (guest && !udp && !s.visit && !IsIndividualSteamId64(s.peer_steamid)) {
         error = "a Steam guest needs the host's SteamID64";
         return false;
     }
@@ -289,11 +323,45 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
         error = "host_save is only for a host or a guest";
         return false;
     }
+    if (s.max_players < 2 || s.max_players > 3 || (s.max_players > 2 && !host)) {
+        error = "max_players is 2 or 3, and above 2 only for a host";
+        return false;
+    }
+    if (s.instance_number != 0 && (s.instance_number != 3 || !s.second_instance)) {
+        error = "instance_number is 3 (the third game on this PC), with second_instance";
+        return false;
+    }
     // The one rule of the host-held save: a guest never runs it on its own saves. The private folder's keys come with
     // host_save, or nothing is written.
     if (guest && s.host_save && (!IsHostSaveGuestSandbox(s.sandbox_saves) || !s.sandbox_foreign_saves)) {
         error = std::string("a host_save guest needs sandbox_saves=") + kCoopGuestSandbox + " (or " + kLocalTestGuestSandbox +
                 " in the local test) and sandbox_foreign_saves=1 (it never runs on its own saves)";
+        return false;
+    }
+    // Friendly visits (docs/coop-session.md "Friendly visits").
+    if (s.visits && (!host || !s.host_save)) {
+        error = "visits=1 (Allow friendly visitors) is for a host with host_save=1 only";
+        return false;
+    }
+    if (s.visits && (s.visit_len_s < 30 || s.visit_len_s > 7200)) {
+        error = "visit_len_s must be 30 to 7200";
+        return false;
+    }
+    if (s.visit && (!guest || !s.host_save || !IsHostSaveGuestSandbox(s.sandbox_saves) || !s.sandbox_foreign_saves)) {
+        error = std::string("visit=1 (Visit someone) is for a guest on the coop-guest redirect only: host_save=1, sandbox_saves=") +
+                kCoopGuestSandbox + " and sandbox_foreign_saves=1 (a visit never runs on the visitor's own saves)";
+        return false;
+    }
+    if (s.visit_ep_max < 0 || s.visit_ep_max > 15 || (s.visit_ep_max && !s.visit)) {
+        error = "visit_ep_max is 0 to 15, and only with visit=1";
+        return false;
+    }
+    if ((s.visit_lobby || !s.visit_blocked.empty()) && !s.visits && !s.visit) {
+        error = "visit_lobby and visit_blocked need visits=1 or visit=1";
+        return false;
+    }
+    if (!VisitBlockListValid(s.visit_blocked)) {
+        error = "visit_blocked is SteamID64s separated by commas";
         return false;
     }
     if (s.story_guest_lock < 0 || s.story_guest_lock > 3) {
@@ -376,11 +444,18 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
         if (s.sandbox_foreign_saves) t += "sandbox_foreign_saves=1\n";
         if (s.appdir_settings) t += "appdir_settings=1\n";
         if (s.second_instance) t += "second_instance=1\n";
+        if (s.second_instance && s.instance_number == 3) t += "instance_number=3\n";
     }
     // Round 33: the mod takes a guest ini without host_save for host_save=1 (the guest never has a save), so a guest without
     // it (the local test's old mode, on its own redirected folder) says host_save=0.
     if (s.host_save) t += "host_save=1\n";
     else if (guest) t += "host_save=0\n";
+    if (host && s.max_players > 2) t += "max_players=" + std::to_string(s.max_players) + "\n";
+    if (s.visits) t += "visits=1\nvisit_len_s=" + std::to_string(s.visit_len_s) + "\n";   // friendly visits (only when on)
+    if (s.visit) t += "visit=1\n";
+    if (s.visit_ep_max) t += "visit_ep_max=" + std::to_string(s.visit_ep_max) + "\n";
+    if (s.visit_lobby) t += "visit_lobby=1\n";
+    if (!s.visit_blocked.empty()) t += "visit_blocked=" + s.visit_blocked + "\n";
     if (!s.local_input.empty()) t += "local_input=" + s.local_input + "\n";
     if (s.frame_cap) t += "frame_cap=" + std::to_string(s.frame_cap) + "\n";
     if (!s.local_window.empty()) t += "local_window=" + s.local_window + "\n";
@@ -453,6 +528,14 @@ bool ParseSessionIniText(const std::string& text, SessionIni& out, std::string& 
         else if (k == "sandbox_foreign_saves") out.sandbox_foreign_saves = IniBool(v);
         else if (k == "appdir_settings") out.appdir_settings = IniBool(v);
         else if (k == "second_instance") out.second_instance = IniBool(v);
+        else if (k == "instance_number") ok = ParseIntStrict(v, 2, 3, out.instance_number);
+        else if (k == "max_players") ok = ParseIntStrict(v, 2, 3, out.max_players);
+        else if (k == "visits") ok = (v == "0" || v == "1") && (out.visits = v == "1", true);
+        else if (k == "visit") ok = (v == "0" || v == "1") && (out.visit = v == "1", true);
+        else if (k == "visit_lobby") ok = (v == "0" || v == "1") && (out.visit_lobby = v == "1", true);
+        else if (k == "visit_len_s") ok = ParseIntStrict(v, 30, 7200, out.visit_len_s);
+        else if (k == "visit_ep_max") ok = ParseIntStrict(v, 0, 15, out.visit_ep_max);
+        else if (k == "visit_blocked") ok = VisitBlockListValid(v) && (out.visit_blocked = v, true);
         else if (k == "host_save") out.host_save = IniBool(v);
         else if (k == "local_input") out.local_input = v;
         else if (k == "frame_cap") ok = ParseIntStrict(v, 0, 240, out.frame_cap);

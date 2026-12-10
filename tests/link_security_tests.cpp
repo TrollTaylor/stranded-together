@@ -308,6 +308,112 @@ void TestPinning() {
     RunPin(false);
 }
 
+// ---- Friendly visits: the host's per-visit key and pin (link.cpp VisitBegin / VisitEnd), the visitor's Stop.
+// A is the first visitor, B the second; F the friend (the hosting session's own code) is played by B's session with the friend
+// key. Every guest is a fresh Session started with the key it holds.
+void TestVisitRekey() {
+    g_net.clear();
+    g_a_cut = false;
+    Net net;
+    char friend_secret[lk::kSecretChars], visit1[lk::kSecretChars], visit2[lk::kSecretChars];
+    std::memcpy(friend_secret, lk::kLabSecret, lk::kSecretChars);
+    std::memcpy(visit1, "ABCDEFGHJKMNPQRSTVWX", lk::kSecretChars);
+    std::memcpy(visit2, "0123456789ABCDEFGHJK", lk::kSecretChars);
+    lk::HmacKey kf{}, k1{}, k2{};
+    lk::DerivePsk(friend_secret, kf);
+    lk::DerivePsk(visit1, k1);
+    lk::DerivePsk(visit2, k2);
+    lk::SessionConfig hc{};
+    hc.role = lk::Role::host;
+    hc.play = true;
+    hc.exact_filter = false;
+    hc.pin_first_peer = false;  // a UDP host: no pin of its own
+    std::strncpy(hc.build, "test", lk::kBuildSize);
+    hc.psk = kf;
+    lk::SessionConfig gc = hc;
+    gc.role = lk::Role::guest;
+    gc.peer = kHost;
+    net.host.Start(hc, lk::SessionIo{nullptr, &SendHost, &Rand}, net.now);
+    // The visit begins: the per-visit key, the visitor pinned on its commit.
+    net.host.Rekey(k1);
+    net.host.Unpin(true);
+    CHECK(net.host.pin_first() && !net.host.pinned());
+    // The friend's code (the old key) is refused while the visit runs: unauthenticated bad_code.
+    lk::SessionConfig fc = gc;
+    fc.psk = kf;
+    net.b.Start(fc, lk::SessionIo{nullptr, &SendB, &Rand}, net.now);
+    net.b_on = true;
+    net.a_on = false;
+    net.Step(1500);
+    CHECK(net.b.state() != lk::LinkState::connected && net.host.state() != lk::LinkState::connected);
+    CHECK(net.b.reject_reason() == lk::RejectReason::bad_code);
+    net.b_on = false;
+    // Visitor A with the per-visit key: connected and pinned.
+    lk::SessionConfig ac = gc;
+    ac.psk = k1;
+    net.a.Start(ac, lk::SessionIo{nullptr, &SendA, &Rand}, net.now);
+    net.a_on = true;
+    net.Step(1500);
+    CHECK(net.host.state() == lk::LinkState::connected && net.a.state() == lk::LinkState::connected);
+    CHECK(net.host.pinned() && stcoop::lab::SameEndpoint(net.host.pinned_peer(), kA));
+    // Another account with the same per-visit key (a leaked code): pinned out.
+    lk::SessionConfig bc = gc;
+    bc.psk = k1;
+    net.b.Start(bc, lk::SessionIo{nullptr, &SendB, &Rand}, net.now);
+    net.b_on = true;
+    net.Step(1500);
+    CHECK(net.b.state() == lk::LinkState::rejected && net.b.reject_reason() == lk::RejectReason::pinned);
+    net.b_on = false;
+    // The visit ends: the visitor's session is cut, the pin cleared, the friend key back.
+    const std::size_t lost_before = net.HostEvents(lk::EventKind::lost);
+    CHECK(net.host.EndCurrent(net.now));
+    CHECK(!net.host.EndCurrent(net.now));  // only once
+    net.host.Unpin(false);
+    net.host.Rekey(kf);
+    CHECK(net.host.state() == lk::LinkState::listening && !net.host.live() && !net.host.pinned());
+    net.Step(20);
+    CHECK(net.HostEvents(lk::EventKind::lost) == lost_before + 1);
+    // The old visitor's session is gone (its DATA is wrong_session) and its reconnect with the old visit key is refused.
+    const std::uint64_t wrong_before = net.host.stats().drops[static_cast<unsigned>(lk::DropReason::wrong_session)];
+    net.Step(lk::kGuestReconnectMs + 3000);
+    CHECK(net.host.stats().drops[static_cast<unsigned>(lk::DropReason::wrong_session)] > wrong_before);
+    CHECK(net.host.state() != lk::LinkState::connected);
+    CHECK(net.a.state() != lk::LinkState::connected);
+    // The visitor parks (its visit is over): silent.
+    net.a.Stop();
+    CHECK(net.a.state() == lk::LinkState::off);
+    const std::uint64_t a_tx = net.a.stats().tx_packets;
+    net.Step(3000);
+    CHECK(net.a.stats().tx_packets == a_tx);
+    net.a_on = false;
+    // The friend's code works again after the visit.
+    net.b.Start(fc, lk::SessionIo{nullptr, &SendB, &Rand}, net.now);
+    net.b_on = true;
+    net.Step(1500);
+    CHECK(net.host.state() == lk::LinkState::connected && net.b.state() == lk::LinkState::connected);
+    CHECK(!net.host.pinned());  // a UDP host without its own pin: nothing pinned
+    CHECK(net.host.EndCurrent(net.now));
+    net.b_on = false;
+    net.Step(lk::kGuestReconnectMs + 1000);
+    // A second visit with a second key: a second visitor (A's endpoint again, a new game run) is accepted; the first visit's
+    // key is refused now.
+    net.host.Rekey(k2);
+    net.host.Unpin(true);
+    net.a.Start(ac, lk::SessionIo{nullptr, &SendA, &Rand}, net.now);  // the old key
+    net.a_on = true;
+    net.Step(1500);
+    CHECK(net.a.state() != lk::LinkState::connected && net.a.reject_reason() == lk::RejectReason::bad_code);
+    lk::SessionConfig a2 = gc;
+    a2.psk = k2;
+    net.a.Start(a2, lk::SessionIo{nullptr, &SendA, &Rand}, net.now);
+    net.Step(1500);
+    CHECK(net.host.state() == lk::LinkState::connected && net.a.state() == lk::LinkState::connected && net.host.pinned());
+    // Rekey drops pending handshakes made under the old key, never the current session.
+    net.host.Rekey(kf);
+    net.Step(1500);
+    CHECK(net.host.state() == lk::LinkState::connected && net.a.state() == lk::LinkState::connected);
+}
+
 // ---- Redaction.
 std::string Red(const char* in) {
     char buf[512];
@@ -454,6 +560,7 @@ int main() {
     TestSealKeySchedule();
     TestSecretText();
     TestPinning();
+    TestVisitRekey();
     TestRedaction();
     TestInviteRules();
     if (g_fail) {

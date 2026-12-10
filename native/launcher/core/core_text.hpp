@@ -32,6 +32,9 @@ inline constexpr char kCoopGuestSandbox[] = "coop-guest";
 // The local two-player test's second game (Debug > Test saves > Local test; core_sandbox.hpp kLocalGuestSandbox is the
 // same name). With the host-held save it is that test's guest folder: prepared like coop-guest (SeedSessionGuest).
 inline constexpr char kLocalTestGuestSandbox[] = "local-guest";
+// More than two players, stage 0: the local test's third game, the second guest ("A second guest" on the Local test card;
+// core_sandbox.hpp kLocalGuest2Sandbox is the same name). Prepared like local-guest.
+inline constexpr char kLocalTestGuest2Sandbox[] = "local-guest2";
 // The folders a host-held save guest may run on (MakeSessionIniText's rule): coop-guest (Join) and local-guest (the local
 // two-player test). Never "" (the real saves) and never a test-save folder the host plays on.
 bool IsHostSaveGuestSandbox(const std::string& name);
@@ -40,6 +43,14 @@ bool IsHostSaveGuestSandbox(const std::string& name);
 bool IsCanonicalSecret(const std::string& secret);   // 20 characters of kAlphabet
 std::string NewSecret();                              // 100 bits: alphabet[random & 31] x 20
 bool IsIndividualSteamId64(const std::string& text);  // 17 digits, no leading zero, individual account
+// Friendly visits' block list (session.ini visit_blocked): "" or individual SteamID64s separated by single commas, 32 at most.
+bool VisitBlockListValid(const std::string& text);
+// The block list as typed (commas, blanks, new lines between the IDs): the canonical "id,id" form; false (out untouched) when an
+// entry is not an individual SteamID64 or there are more than 32.
+bool NormalizeVisitBlockList(const std::string& typed, std::string& out);
+// Play > Join "Visit someone": the "Hosts up to" pick (DebugOptions::visit_ep_max, 1..15) must be made first, so a visitor is
+// never matched with a host further on in the story by default. "" when it may start; else the line the page shows.
+std::string VisitEpisodeProblem(int visit_ep_max);
 std::string SteamId64FromAccount(std::uint32_t account);   // "" for 0
 bool IsCanonicalIPv4(const std::string& text);        // a.b.c.d, no leading zeros
 // A display name the ini can carry: printable ASCII, no '#', ';', '=' or quotes, 1..32 chars.
@@ -73,6 +84,24 @@ struct SessionIni {
     bool sandbox_foreign_saves = false;   // skip ds.exe's save-owner check (another account's save)
     bool appdir_settings = false;     // the game folder's settings.cfg -> the sandbox's settings.cfg
     bool second_instance = false;     // the second game on this PC (its single-instance mutex is renamed)
+    int instance_number = 0;          // 3: the third game on this PC (its own mutex name; with second_instance); 0 = not written
+    // More than two players, stage 0 (docs/coop-session.md "More than two players"): a host taking two guests. Written only
+    // for a host and only above 2 (max_players=3), so two-player files stay byte for byte the same.
+    int max_players = 2;
+    // Friendly visits (docs/coop-session.md "Friendly visits"; the mod's visit.cpp). All off by default, and nothing of it is
+    // written then, so two-player files stay byte for byte the same.
+    //   visits (a host with host_save): "Allow friendly visitors": visits=1 and visit_len_s (30..7200).
+    //   visit (a guest, Play > "Visit someone"): visit=1 on the coop-guest sandbox (sandbox_saves=coop-guest or local-guest,
+    //     sandbox_foreign_saves=1, host_save=1; refused without that redirect), no code: a Steam visitor needs neither
+    //     peer_steamid nor secret (the visit hands one over). visit_ep_max (0..15; 0 = not written) is the spoiler filter.
+    //   visit_lobby (with visits or visit): matchmaking through Steam lobbies. visit_blocked (with visits or visit): SteamID64s
+    //     separated by commas, the launcher's block list.
+    bool visits = false;
+    int visit_len_s = 1200;
+    bool visit = false;
+    int visit_ep_max = 0;
+    bool visit_lobby = false;
+    std::string visit_blocked;
     // The host-held save session (M1, docs/coop-session.md): the host plays on its own saves and the guest's game only
     // ever runs on the private coop-guest folder, loading the copy of the host's save the link brings. Written as
     // host_save=1 for a host or a guest. A guest with host_save is refused unless sandbox_saves=coop-guest and

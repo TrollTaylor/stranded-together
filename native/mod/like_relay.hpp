@@ -38,4 +38,14 @@ void Tick(game::Entity* local, bool local_ok, double now_ms) noexcept;
 // saves redirected.
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
+// ---- friendly visits: the host's thank-you at the visit's end (visit_rules.hpp ThanksLikes; the reverse direction, host -> guest)
+// Any thread: a visitor game (visit=1) shows the host's thank-you here (its show path's byte checks passed): scene_sync's CAPS3 say
+// kCap3VisitLike only then. VisitShows: the same (visit.cpp holds the Quit Game a few seconds for it).
+bool TakesVisitThanks() noexcept;
+bool VisitShows() noexcept;
+// Game thread (scene_sync's SCN1 drain, the visitor): the host's thank-you LIKE.
+void OnHostThanks(const scenerules::LikeMsg& m, std::uint32_t gen, double now_ms) noexcept;
+// Game thread (visit.cpp, the host at the visit's end): `likes` sent to the visitor (false with why: no kCap3VisitLike, the link).
+bool SendVisitThanks(unsigned likes, const char** why) noexcept;
+
 }  // namespace st::likes

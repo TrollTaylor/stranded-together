@@ -22,6 +22,9 @@
 //             (section 26.8; Fragile's bodies).
 //   feet      kFeetOwn: her own boots (the Fragile porter suit's boots_look, section 30); kFeetScaled: the body's feet
 //             scaled under Sam's boots (section 21; every other body).
+//   porter_suit  the body wears a porter suit (kPorterSuitIds, GitHub #34): with session.ini hood_suit_only=1 only these
+//             bodies have Sam's raised rain hood drawn on them (the exo carrier's hood, section 37); every other body
+//             keeps the rest of Sam's gear and wears his hat in the rain instead (HatInRain).
 
 #include <cstddef>
 #include <cstdint>
@@ -46,7 +49,21 @@ struct Fit {
     bool hoodless = false;
     std::uint8_t feet = kFeetScaled;
     bool derived = true;                   // no row of its own: all from the defaults
+    bool porter_suit = true;               // kPorterSuitIds (GitHub #34): the raised hood may be drawn on it (no body: Sam's own)
 };
+
+// GitHub #34 (the user: "Hood shouldnt show on any characters who don't have the porter suit"): the bodies whose outfit is a
+// porter suit, from body_table.cpp: Sam in the porter suit (1) and in the starting suit, which the sender shows as the MULE
+// suit bodies (15, 23: real_body.cpp LookBodyId sends a Sam in the starting suit as 'sam_mule'), the porter in the suit (2)
+// and its variants (52, 53), Fragile in her porter suit (16) and Higgs in his porter disguise (46, the Bridges porter suit:
+// the tour frame 46-higgs_porter of run 20261209-092405). Not: the plain porter "no suit" (6), Sam's casual, private room,
+// naked and child bodies, Fragile's other outfits, the Bridges uniforms, the story characters, the soldiers.
+inline constexpr std::uint8_t kPorterSuitIds[] = {1, 2, 15, 16, 23, 46, 52, 53};
+constexpr bool WearsPorterSuit(std::uint8_t body_id) noexcept {
+    for (std::uint8_t id : kPorterSuitIds)
+        if (id == body_id) return true;
+    return false;
+}
 
 // Fragile's head (fgl_head_def; both Fragile bodies share it): runs 20261118-105952-self-headgear and 20261120-024449-fragile-caps
 // (section 26.3): the glasses 1.1 cm up, 0.4 cm back; cap00 4.2 cm, cap01 3.5, cap02 4.0, cap03 3.8 cm up, 1.2 cm back.
@@ -116,6 +133,7 @@ constexpr Fit Derive(std::uint8_t body_id, std::uint8_t table_flags) noexcept {
     Fit f;
     f.body_id = body_id;
     f.odra = (table_flags & kFlagSamSkeleton) ? kOdraShoulder : kOdraChest;
+    f.porter_suit = body_id == 0 || WearsPorterSuit(body_id);  // id 0: Sam's own model, his own hood
     return f;
 }
 
@@ -142,6 +160,19 @@ constexpr Fit For(std::uint8_t body_id, std::uint8_t table_flags) noexcept {
     f.hoodless = r->hoodless;
     f.feet = r->feet;
     return f;
+}
+
+// GitHub #34: is Sam's raised rain hood drawn on this body? Always with hood_suit_only=0 (v1.0.6: on every body); else only
+// on a porter-suit body.
+constexpr bool HoodDrawn(const Fit& f, bool suit_only) noexcept { return !suit_only || f.porter_suit; }
+
+// Does the hat the game hides under Sam's raised hood stay on this body (section 26.8, partner_gear.cpp ReadHoodHat)? On a
+// body without a hood of its own drawn: Fragile's rows (`hoodless`), and with hood_suit_only=1 every body without a porter
+// suit (no hood is drawn on it, so his hat stays on in the rain). Never a hat the body's own head covers (`cover` with
+// head_cover on): that hat is not worn on it at all.
+constexpr bool HatInRain(const Fit& f, bool suit_only, bool cover_on) noexcept {
+    if (cover_on && (f.cover & kCoverHats)) return false;
+    return f.hoodless || !HoodDrawn(f, suit_only);
 }
 
 // Is head item `item` (0..7) hidden on this body: glasses items 0..3, hats 4..7.

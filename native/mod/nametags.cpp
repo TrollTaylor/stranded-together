@@ -270,6 +270,16 @@ void Init(const Config& config) noexcept {
             overlay::Installed() ? "" : "; but the overlay is not installed, nothing can be drawn");
 }
 
+// More than two players, stage 1: the second partner's body (player_sync's ExtraTick, before Tick) and whether it is current.
+game::Entity* g_extra_e = nullptr;
+bool g_extra_fresh = false;
+std::uint32_t g_logged_extra_hash = 0;
+
+void SetExtra(game::Entity* body, bool fresh) noexcept {
+    g_extra_e = body;
+    g_extra_fresh = fresh;
+}
+
 void Tick(game::Entity* local, bool local_active, game::Entity* partner, bool partner_fresh, double now) noexcept {
     if (!g_on && !g_self_test) {
         if (g_net && now >= g_next_name_ms) {  // keep the link told that we send nothing
@@ -318,11 +328,43 @@ void Tick(game::Entity* local, bool local_active, game::Entity* partner, bool pa
         nametag::ComposeLabel(g_own[0] ? g_own : "You", nullptr, false, false, label, sizeof(label));
         std::strncat(label, " (test)", sizeof(label) - std::strlen(label) - 1);
     } else {
-        if (!partner || !partner_fresh) return Hide("no partner shown");
-        // A real body the game keeps hidden (entity flag 0x2 clear) gets no tag over nothing.
+        // More than two players, stage 1: the second partner's tag (name only), drawn even when the first partner has none.
+        double xpos[3];
+        bool xhead = false;
+        std::uint64_t xf = 0;
+        const bool extra = g_net && g_extra_e && g_extra_fresh && partner::ReadFlags(g_extra_e, &xf) && (xf & 0x2) && AnchorOver(g_extra_e, xpos, &xhead);
+        const char* first_why = nullptr;
         std::uint64_t pf = 0;
-        if (partner == realbody::LiveEntity() && (!partner::ReadFlags(partner, &pf) || !(pf & 0x2))) return Hide("the partner body is hidden");
-        if (!AnchorOver(partner, pos, &head)) return Hide("partner position unreadable");
+        if (!partner || !partner_fresh) first_why = "no partner shown";
+        // A real body the game keeps hidden (entity flag 0x2 clear) gets no tag over nothing.
+        else if (partner == realbody::LiveEntity() && (!partner::ReadFlags(partner, &pf) || !(pf & 0x2))) first_why = "the partner body is hidden";
+        else if (!AnchorOver(partner, pos, &head)) first_why = "partner position unreadable";
+        if (first_why && !extra) return Hide(first_why);
+        if (extra) {
+            char xname[wire::kMaxNameBytes + 1] = {};
+            const link::ExtraInfo xi = link::GetExtraInfo();
+            if (xi.have_name) std::snprintf(xname, sizeof(xname), "%s", xi.name);
+            char xlabel[96] = {};
+            // the second partner is a guest on every screen (the host's second guest, a guest's other guest): never "Host"
+            nametag::ComposeLabel(xname, g_own, false, false, xlabel, sizeof(xlabel));
+            const std::uint32_t h = nametag::NameHash(xlabel);
+            if (h != g_logged_extra_hash) {
+                g_logged_extra_hash = h;
+                Log("[tags] second partner label: %zu B fnv %08X", std::strlen(xlabel), h);
+            }
+            if (first_why) {  // only the second partner's tag this tick
+                f.show = true;
+                f.count = 1;
+                std::memcpy(f.tags[0].anchor, xpos, sizeof(xpos));
+                std::snprintf(f.tags[0].text, sizeof(f.tags[0].text), "%s", xlabel);
+                SetHidden("");
+                overlay::tags::Publish(f);
+                return;
+            }
+            std::memcpy(f.tags[1].anchor, xpos, sizeof(xpos));
+            std::snprintf(f.tags[1].text, sizeof(f.tags[1].text), "%s", xlabel);
+            f.count = 2;
+        }
         if (g_net) {
             char peer[wire::kMaxNameBytes + 1] = {};
             std::uint32_t gen = 0;
@@ -345,7 +387,7 @@ void Tick(game::Entity* local, bool local_active, game::Entity* partner, bool pa
         Log("[tags] anchor: %s", head ? "over the head joint" : "over the root (no readable head)");
     }
     f.show = true;
-    f.count = 1;
+    if (f.count < 1) f.count = 1;  // stage 1: 2 when the second partner's tag was set above
     std::memcpy(f.tags[0].anchor, pos, sizeof(pos));
     std::snprintf(f.tags[0].text, sizeof(f.tags[0].text), "%s", label);
     if (std::strcmp(label, g_last_label) != 0) {

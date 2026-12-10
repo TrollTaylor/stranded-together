@@ -134,6 +134,14 @@ public:
     void SetPeer(std::uint64_t id, std::uint64_t now_ms) noexcept;
     std::uint64_t peer() const noexcept { return peer_; }
     std::uint64_t last_peer() const noexcept { return last_peer_; }
+    // More than two players (stage 0): the host's peer set. Slot 0 is SetPeer's peer (with its last peer); slots
+    // 1..kMaxPeers-1 hold the other committed guests, accepted and polled as the peer is and never counted in the cap.
+    // Empty in a two-player session (SetPeer only), so that path is unchanged. An id set in one slot leaves the others.
+    static constexpr unsigned kMaxPeers = 2;  // link::kMaxGuests
+    void SetPeerSlot(unsigned slot, std::uint64_t id, std::uint64_t now_ms) noexcept;
+    std::uint64_t peer_at(unsigned slot) const noexcept;
+    // Any slot's peer or the last peer.
+    bool IsPeer(std::uint64_t id) const noexcept;
     bool Denied(std::uint64_t id, std::uint64_t now_ms) const noexcept;
     bool Accepted(std::uint64_t id) const noexcept;
     void AddKnown(std::uint64_t id, KnownKind kind, std::uint64_t now_ms) noexcept;
@@ -153,6 +161,7 @@ private:
     const Entry* Find(std::uint64_t id) const noexcept;
     void DenyFor(std::uint64_t id, std::uint64_t now_ms) noexcept;
     std::uint64_t self_ = 0, peer_ = 0, last_peer_ = 0, peer_rx_ms_ = 0, last_peer_rx_ms_ = 0;
+    std::uint64_t extra_[kMaxPeers - 1]{}, extra_rx_ms_[kMaxPeers - 1]{};  // slots 1.. of the peer set
     Entry entries_[kMaxNonPeer]{};
     Deny deny_[kDenyEntries]{};
     unsigned deny_next_ = 0;
@@ -315,6 +324,8 @@ public:
     // Host: the committed session peer (any thread; the accept policy takes it
     // on the transport thread).
     void set_peer(std::uint64_t id) noexcept;
+    // More than two players (stage 0): a committed guest of host slot `slot` (0 = set_peer; 1.. the policy's peer set).
+    void set_peer_slot(unsigned slot, std::uint64_t id) noexcept;
     // Any thread.
     void set_accepting(bool accepting) noexcept { accepting_ = accepting ? 1 : 0; }
     bool accepting() const noexcept { return accepting_ != 0; }
@@ -373,6 +384,7 @@ private:
     PendingKnown known_pending_[16]{};
     unsigned known_count_ = 0;
     std::uint64_t pending_peer_ = 0;  // under known_lock_
+    std::uint64_t pending_extra_[SteamAcceptPolicy::kMaxPeers - 1]{};  // under known_lock_: set_peer_slot 1..
     // Ids whose last accept (callback or poll) returned true (mark_live).
     static constexpr unsigned kLiveEntries = SteamAcceptPolicy::kKnownEntries + SteamAcceptPolicy::kMaxNonPeer + 2;
     std::uint64_t live_[kLiveEntries]{};

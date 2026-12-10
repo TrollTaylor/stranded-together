@@ -147,6 +147,17 @@ FHIT to the partner at her body (dx metres east of it: a dodged strike). Scenari
 (launcher-ini overrides too). Runs: `two-games-ff-shots`, `two-games-ff-off`, `two-games-ff-melee`, probe `two-games-ff-probe`
 (docs/hidden-testing.md "Friendly fire").
 
+### Visit selftest (`visit_selftest`; friendly visits, docs/coop-session.md "Friendly visits")
+
+Op 0 the visit status (role, machine state, matchmaking, whether the per-visit key is in) and the lobby selftest's last
+verdict; op 1 (hidden runs, or dev tools on redirected saves) the one-PC Steam lobby proof: a public selftest lobby of our
+own (`st_selftest=1`, `st_open=0`: never a visitor's match), its data, membership and a chat line read back, a lobby list,
+left. Op 2 (hidden runs, a visitor during a visit) the rule probe: a forged LDG1 spend, lethal HIT, VOWN CLAIM and CUTASK
+sent straight to the host, which must refuse each; op 3 the host's refusal counts. Details and the log lines:
+docs/debug-actions.md "Visit selftest". Proven in `20261210-020900-visit-lobby-selftest` (op 1) and
+`20261210-031102-two-games-visit-rules` (ops 2 and 3). "Dev build remove" takes a third number: with id 0, the nearest
+structure of that type (the visit run dismantles the host's postbox, then her own generator).
+
 ## Story tools
 
 ### What works

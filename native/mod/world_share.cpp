@@ -37,6 +37,7 @@
 #include "scene_sync.hpp"
 #include "world_rules.hpp"
 #include "world_wire.hpp"
+#include "visit.hpp"
 
 namespace st::wshare {
 namespace {
@@ -1568,6 +1569,7 @@ void HostApplyGBuild(const wwire::GBuild& gb, std::uint16_t flags) {
     char who[64] = {};
     if (!link::PeerName(who, sizeof(who), nullptr, nullptr) || !who[0]) std::snprintf(who, sizeof(who), "the guest");
     Log("[world] host: contributor: %s built hid %u (%s) (log only, no UI row)", who, hid, wrules::TypeName(in.type));
+    if (visit::RulesOn()) visit::NoteBuilt(hid);  // friendly visits: hers to dismantle again during this visit (Rule::remreq)
 }
 
 void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n) {
@@ -1663,6 +1665,16 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n)
             wwire::Rem b;
             if (!wwire::DecodeRem(m, n, &hh, &b)) return void(++c_bad);
             const CEnt* c = CenById(b.hid);
+            // Friendly visits (visit_rules.hpp Rule::remreq): while a visit is set up or runs, the visitor dismantles or picks up
+            // only what she built during this visit; anything else of the host's stays (ADD again), whatever her game sent
+            if (visit::RulesOn() && !visit::BuiltThisVisit(b.hid)) {
+                char d[112];
+                std::snprintf(d, sizeof(d), "REMREQ hid %u (%s, %s): REFUSED%s", b.hid, c ? wrules::TypeName(c->type) : "not here",
+                              wwire::RemName(static_cast<std::uint8_t>(b.reason)), c ? ", ADD again (anim 0)" : "");
+                visit::Refused(visit::Rule::remreq, d);
+                if (c) SendAdd(b.hid, c->cp, nullptr);
+                break;
+            }
             // round 5: a dev removal (dev_build_remove on the guest) only where our own saves are sandboxed
             if ((h.flags & wwire::kFlagDev) && !dev::DecideNow(devrules::Tool::structure).ok()) {
                 Log("[world] host: REMREQ hid %u (%s) is a dev removal and our saves are real: REFUSED%s", b.hid, wwire::RemName(static_cast<std::uint8_t>(b.reason)),
@@ -3283,7 +3295,7 @@ bool Dump(const double (&v)[3], char* msg, std::size_t cap) {
     return true;
 }
 
-const CEnt* Nearest(Census& c, std::uint32_t id, bool synced_only) {
+const CEnt* Nearest(Census& c, std::uint32_t id, bool synced_only, int type = -1) {
     if (id) {
         for (const CEnt& e : c.all)
             if (e.id == id) return &e;
@@ -3295,6 +3307,7 @@ const CEnt* Nearest(Census& c, std::uint32_t id, bool synced_only) {
     double bd = 1e18;
     for (const CEnt& e : c.all) {
         if (synced_only && (!(Tracked(e.type) || (!Active() && wrules::IsSynced(e.type, true, true))) || e.removing())) continue;  // solo tools: ladders too
+        if (type >= 0 && static_cast<int>(e.type) != type) continue;  // dev_build_remove's third number: that type only
         const double d = std::hypot(e.pos[0] - sam.pos.x, e.pos[1] - sam.pos.y);
         if (d < bd) bd = d, best = &e;
     }
@@ -3701,9 +3714,9 @@ bool DevRemove(const double (&v)[3], char* msg, std::size_t cap) {
     if (!g_checks_ok || !g_remove_ok) return Put(msg, cap, "structures are off: %s", g_off), false;
     Census c;
     if (!RunCensus(c)) return Put(msg, cap, "no construction manager"), false;
-    const CEnt* e = Nearest(c, static_cast<std::uint32_t>(v[0]), true);
+    const CEnt* e = Nearest(c, static_cast<std::uint32_t>(v[0]), true, v[0] == 0 && v[2] > 0 ? static_cast<int>(v[2]) : -1);
     if (!e) return Put(msg, cap, "no such structure"), false;
-    // 0 = the nearest: a dismantle, unless <2> asks for the removal bits (round 44 G79: the decay stand-in on the host)
+    // 0 = the nearest (of type v[2] when given: friendly visits' scenario picks the host's structure or hers by type): a dismantle, unless <2> asks for the removal bits (round 44 G79: the decay stand-in on the host)
     const bool manual = v[1] == 2 ? false : v[1] != 0 || v[0] == 0;
     if (manual) {
         // through our detour, as the player's dismantle (the guest then sends REMREQ); without the detour (solo) the game's own call

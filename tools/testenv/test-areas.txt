@@ -27,6 +27,8 @@ area boot implicit         : the mod loads, hooks, overlay up, title, Continue, 
 area saves implicit        : the save redirect, foreign-save bypass, saves compared by hash (every run)
 area testenv implicit      : the supervisor, the automation channel, Start-TestRun.ps1 (every run)
 area link implicit-host    : the link v2 session, transports, pose frames between two games
+area visits                : friendly visits (visits=1 host / visit=1 visitor): visit.cpp's controllers, the test broker, link::VisitBegin / VisitEnd / Retarget / Park, VIS1, the Steam lobbies (steam_lobby.cpp, the visit selftest); gates two-games-visit-lifecycle, two-games-visit-rules (the ruleset enforced on the host), two-games-visit-like (the thank-you), visit-lobby-selftest
+area players3              : more than two players, stage 0 (max_players=3): the host's star of link sessions, presence relayed between guests, the third game (instance_number=3, local-guest2, players 3 / @guest2; gates three-games-link)
 area overlay               : the F9 menu, ImGui overlay, input, mouse lock, debug actions
 area gate                  : the online gate: nothing the mod creates goes online (drops checked in the log)
 area launcher              : the launcher's core: session.ini it writes (Local test), install, textures extraction start
@@ -107,7 +109,7 @@ area presence              : round 48 M14 G121 / G122 / G129: the partner's pres
 area throws                : round 46 M12 G101: throwables on the other screen (throw_sync: one byte-checked detour on DSThrowable's MsgEntityInit sees this game's throws, THR1 samples on channel 6 with the scene CAPS kCap2Throw, the partner draws them as collision-off w_* cutscene props along the arc; her grenade's blast on a mirror named hers by the throw rule in the HIT capture; the test op throw_sync 1; gates two-games-grenades)
 area war-gimmicks          : round 47 M13 G111: the war sections' gimmicks (war_gimmicks: the census of shell launchers, airplanes and fixed guns in WW1 / WW2 / Vietnam, one byte-checked detour on the launcher's fire 0x142DF9460 that makes no shell on a host_save=1 guest in the host's section, the test burst war_gimmicks 1; throw_sync's second detour on DSShell's MsgEntityInit sends the host's war shells as THR1 Kind::war_shell with the scene CAPS kCap2WarShells, drawn on her screen as collision-off props; war_gimmicks; gates two-games-war-gimmicks-ww1)
 area section-content       : round 47 M13 G112 + G113: the story content beyond the follow and the DC rematches (section_content: the catalogue of m510 / m590 / m660 / m800-820 and the rematches 20xxx / 25xxx in the host's orders in progress, "[content]" lines with a rematch's co-op path, the guest's one native info-log line on his start; the host's post-game return after the staff roll: his story follow armed whatever the story and the follow save; section_content 0|1|2; gates two-games-postgame-follow, two-games-rematch-content)
-area world-cargo           : round 43 M9 G68: cargo on the ground in both worlds (world_cargo: the 1 Hz census of the baggage manager's pieces on no holder with an entity near each Sam, BAG1 on channel 6 with the scene CAPS kCap2WorldCargo, the partner's pieces as collision-off bag_model props, the host's cargo table with session ids, owners and the guest's pick-up requests; GitHub issue #31: the guest's own copy follows the host's piece (cargo_follow: hidden while he carries his, moved with the game's baggage transform setter 0x142CB2E00 to where he puts it down); gates two-games-world-cargo, two-games-cargo-follow)
+area world-cargo           : round 43 M9 G68: cargo on the ground in both worlds (world_cargo: the 1 Hz census of the baggage manager's pieces on no holder with an entity near each Sam, BAG1 on channel 6 with the scene CAPS kCap2WorldCargo, the partner's pieces as collision-off bag_model props, the host's cargo table with session ids, owners and the guest's pick-up requests; GitHub issue #31: the guest's own copy follows the host's piece (cargo_follow: hidden while he carries his, moved with the game's baggage transform setter 0x142CB2E00 to where he puts it down; cargo_spawn: a piece of his with no copy of hers made in her sandbox with the game's CreateBaggage 0x142CD1450, deleted when he picks his up); gates two-games-world-cargo, two-games-cargo-follow, two-games-cargo-spawn)
 area handover             : round 43 M9 G69: one of the host's pieces carried by the guest (handover: the host's grant handler on world_cargo's table, his piece left where it lies, BAG1 types 4 / 5 with the scene CAPS kCap2Handover, her proxy by the game's CreateAndAddBaggageToPlayer with his condition, its end on a link loss / her reload / his pick-up through the game's DeleteBaggage, the exactly-once return and its count; handover; gates two-games-handover)
 area delivery             : round 43 M9 G67 + G74: her delivery of the host's order cargo completed in his world (delivery: the guest's detour on the terminal delivery evaluation 0x1433B28E0 takes a proxy of his piece out of her delivery, BAG1 types 6 / 7 with the scene CAPS kCap2Delivery, the host's check against his hold, his piece delivered through the game's own request builder / evaluation / post, his ledger exactly once per delivery id, one info-log line on both games; delivery; gates two-games-delivery)
 area store-guard           : round 43 M9 G70 + G72 phase 1: the host_save=1 guest's lockers, postboxes, MULE posts and recycling refused in her sandbox (store_guard: the guest's detour on the cargo menu's move 0x142D1A590 returns the game's own refusal 3 for a take from / a store into her private locker, the shared locker, a postbox or a MULE post and a move onto the terminal's recycle shelf, one line in her info log; store_guard; gates two-games-store-guard)
@@ -213,6 +215,10 @@ native/mod/quickstart.*                quickstart
 native/mod/config_values.hpp           none
 native/mod/config.*                    boot
 native/mod/status.*                    link
+native/mod/players_rules.hpp           players3
+native/mod/visit_rules.hpp             visits
+native/mod/visit.*                     visits host-save
+native/mod/steam_lobby.*               visits
 native/mod/link.*                      link
 native/mod/online_gate.*               gate
 native/mod/steam_stats*                gate
@@ -578,6 +584,8 @@ native/mod/dllmain.cpp      ~ping::|ping_relay                                  
 native/mod/debug_actions.*  ~DoPing|ping::|ping_relay|Action::ping                              ping
 native/mod/partner_map.*    ~OurMarker                                                          ping
 native/mod/link.*           ~HEY1|PopHey|HeyCounts|kHeyMax|g_hey|RxHey                         hey
+native/mod/link.*           ~VIS1|PopVisit|VisitCounts|kVisitMax|g_vis_|RxVis|Retarget|VisitBegin|VisitEnd|Park|g_link_held  visits
+native/mod/coop_session.*   ~visit::|HoldLateJoin|PartnerInWorld|HostSafeBlock|g_hold_late_join  visits
 native/mod/scene_rules.hpp  ~kCap2|kScnCaps|EncodeCaps|DecodeCaps                               hey
 native/mod/scene_sync.*     ~kCap2|kScnCaps|g_hey_peer|PeerTakesHey|hey::|peer_caps|tx_caps|rx_caps  hey
 native/mod/config.*         ~hey_relay                                                          hey
@@ -663,6 +671,7 @@ native/mod/scene_rules.hpp  ~kCap2WorldCargo                                    
 native/mod/scene_sync.*     ~kCap2WorldCargo|g_wcargo_peer|PeerTakesWorldCargo|wcargo::          world-cargo
 native/mod/config.*         ~world_cargo                                                        world-cargo
 native/mod/config.*         ~cargo_follow                                                       world-cargo
+native/mod/config.*         ~cargo_spawn                                                        world-cargo
 native/mod/player_sync.*    ~wcargo::                                                           world-cargo
 native/mod/dllmain.cpp      ~wcargo::|world_cargo                                               world-cargo
 native/mod/debug_actions.*  ~DoWorldCargo|wcargo::|world_cargo|Action::world_cargo              world-cargo
@@ -929,6 +938,18 @@ native/mod/pose_wire.*      ~kGearPoseOdra|kGearOdraPoseCap|kGearPoseKnown      
 native/mod/real_body.*      ~kOdra(Arm|Body)PoseTarget|GearPoseApplies|kMaxPoseTargets        odradek-pose
 native/mod/player_sync.*    ~TakeSendPose                                                     odradek-pose held-items
 native/mod/link.*           ~kKQueue                                                          odradek-pose
+native/mod/link.*           ~g_star|Star|[Rr]elayed|max_players|g_players                      players3
+native/mod/link.*           ~[Ee]xtra|SaveTo|SaveFrom|GuestSlot|KeptScene|g_kept_scene|ToEveryGuest players3
+native/mod/player_sync.*    ~ExtraTick|[Ee]xtra|g_x\.|Partner\s                             players3 partner-body
+native/mod/real_body.*      ~[Ee]xtra|g_p2|g_apply2|g_ring2|slots\[3\]|g_slots\[2\]          players3 partner-body
+native/mod/nametags.*       ~SetExtra|g_extra|second\spartner                                 players3 name-tags
+native/mod/overlay/overlay_tags.hpp ~kMaxTags                                                players3 name-tags
+native/mod/coop_session.*   ~Guest2|g_g2|ev\.to|\bto\s=                                     players3 host-save
+native/launcher/*           ~host_players|kPlayersThreeNote|hostplayers                       launcher-ui
+native/net/link_session.cpp ~SessionSet                                                      players3
+native/testenv/supervisor.cpp ~g2\.|guest2                                                    players3
+native/launcher/core/*      ~second_guest|guest2|max_players|instance_number                 players3
+native/mod/sandbox.*        ~instance|MutexSuffix                                             players3
 native/mod/exo_parts.hpp    ~[Hh]ood                                                          hood
 native/mod/player_sync.*    ~vehicle                                                          vehicle-share
 native/mod/sandbox.*        ~host_save|refuse                                                 host-save

@@ -293,7 +293,19 @@ bool MockModel::join(const std::string& code, std::string& error_out) {
         error_out = check.message.empty() ? "Paste the code your partner sent you." : check.message;
         return false;
     }
+    session_visit_ = false;
     return StartSession(Role::join, error_out);
+}
+
+bool MockModel::visit(std::string& error_out) {
+    if (transport() != Transport::steam) {
+        error_out = "Visits go through Steam: switch Connection to Steam (Advanced).";
+        return false;
+    }
+    session_visit_ = true;
+    if (StartSession(Role::join, error_out)) return true;
+    session_visit_ = false;
+    return false;
 }
 
 bool MockModel::solo_test(std::string& error_out) { return StartSession(Role::echo, error_out); }
@@ -474,6 +486,7 @@ std::string MockModel::host_character() const {
 LocalTestView MockModel::local_test() const {
     LocalTestView v;
     v.host_pad = host_pad_;
+    v.second_guest = second_guest_;
     v.fps = fps_;
     v.host_character = core::PickCharacter(local_host_character_, core::kHostCharacter);
     v.guest_character = core::PickCharacter(guest_character_, core::kGuestCharacter);

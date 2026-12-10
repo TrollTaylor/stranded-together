@@ -912,7 +912,7 @@ void LogSaves() noexcept {
         Log("%s foreign saves: %s", Tag(), g_foreign_note[0] ? g_foreign_note : "NOT bypassed (no result recorded)");
     if (sandbox::MutexRenameInstalled())
         Log("%s second instance: CreateMutexA/W(Ex) hooked, %s is renamed to %s%s in this process (self-test passed)", Tag(),
-            sandbox::kAppMutex, sandbox::kAppMutex, sandbox::kMutexSuffix);
+            sandbox::kAppMutex, sandbox::kAppMutex, sandbox::MutexSuffix(sandbox::MutexInstance()));
     g_log_ready.store(true, std::memory_order_release);
     FlushSeen();
 }
@@ -1859,6 +1859,7 @@ bool WaitForGameD3D12(unsigned timeout_ms, bool log_create_device) noexcept {
 }
 
 bool Enabled() noexcept { return g_enabled.load(); }
+const wchar_t* BaseModDir() noexcept { return g_base_mod_dir; }
 std::wstring OutDir() noexcept { return g_enabled.load() ? g_out : std::wstring(); }
 bool SavesRedirected() noexcept { return g_rd_active.load(); }
 const wchar_t* SavesScratchRoot() noexcept { return g_rd_active.load() && g_scratch[0] ? g_scratch : nullptr; }
@@ -2098,6 +2099,7 @@ void EarlyInit() noexcept {
             else if (k == "sandbox_foreign_saves") req.sandbox_foreign = b;
             else if (k == "appdir_settings") req.appdir_settings = b;
             else if (k == "second_instance") req.second_instance = b;
+            else if (k == "instance_number") req.instance_number = sandbox::ClampInstance(static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10)));
             else if (k == "role") role_guest = lv == "guest";
             else if (k == "host_save") host_save = b;
             else if (k == "automation_save_root" && !v.empty()) {  // tests: an extra root (UTF-8)
@@ -2231,7 +2233,10 @@ void EarlyInit() noexcept {
         }
     }
     // A second game on this PC: only with the redirect proven (two games never share one save tree).
-    if (!why[0] && req.second_instance) sandbox::InstallMutexRename(why, sizeof(why));
+    if (!why[0] && req.second_instance) {
+        sandbox::SetMutexInstance(req.instance_number);  // more than two players: the third game's own mutex name
+        sandbox::InstallMutexRename(why, sizeof(why));
+    }
     if (why[0]) {
         g_rd_active.store(false);
         RefuseAndExit(why);

@@ -125,12 +125,66 @@ void TestCover() {
         CHECK(!(f.hoodless && (f.cover & bodyfit::kCoverHats)));
     }
 }
+
+// GitHub #34: the raised hood only on the porter-suit bodies (hood_suit_only=1); every other body wears Sam's hat in the rain.
+void TestPorterSuit() {
+    // the list (body_table.cpp keys): Sam's suits, the porters in the suit, Fragile's porter suit, Higgs' porter disguise
+    for (const char* key : {"sam", "porter", "sam_mule", "fragile_suit", "sam_mule_flutter", "higgs_porter", "porter_v01", "porter_v02"}) {
+        const bodies::Body* b = bodies::FindByKey(key);
+        CHECK(b != nullptr);
+        CHECK(FitOf(key).porter_suit);
+        CHECK(bodyfit::HoodDrawn(FitOf(key), true) && bodyfit::HoodDrawn(FitOf(key), false));
+    }
+    for (const char* key : {"mama", "diehardman", "deadman", "fragile", "fragile_v01", "fragile_aged", "fragile_naked", "porter_plain", "prepper",
+                            "sam_child", "sam_wear", "sam_private", "sam_naked", "higgs", "guard", "medic", "bridges_member", "soldier_ww1"}) {
+        const bodyfit::Fit f = FitOf(key);
+        CHECK(!f.porter_suit);
+        CHECK(!bodyfit::HoodDrawn(f, true));
+        CHECK(bodyfit::HoodDrawn(f, false));  // hood_suit_only=0: v1.0.6, the hood on every body
+    }
+    // every id in the list names a table body; the count matches the table
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < bodies::Count(); ++i) {
+        const bodies::Body& b = bodies::At(i);
+        const bodyfit::Fit f = bodyfit::For(b.id, b.flags);
+        CHECK(f.porter_suit == bodyfit::WearsPorterSuit(b.id));
+        n += f.porter_suit ? 1u : 0u;
+    }
+    CHECK(n == sizeof(bodyfit::kPorterSuitIds));
+    for (std::uint8_t id : bodyfit::kPorterSuitIds) CHECK(bodies::FindById(id) != nullptr);
+    // no body (id 0) and the default Fit: Sam's own model, his own hood
+    CHECK(bodyfit::For(0, bodyfit::kFlagSamSkeleton).porter_suit);
+    CHECK(bodyfit::Fit{}.porter_suit);
+    CHECK(!bodyfit::WearsPorterSuit(0) && !bodyfit::WearsPorterSuit(255));
+    // the hat in the rain: with hood_suit_only=0 exactly Fragile's rows (v1.0.6, section 26.8)
+    for (std::size_t i = 0; i < bodies::Count(); ++i) {
+        const bodies::Body& b = bodies::At(i);
+        const bodyfit::Fit f = bodyfit::For(b.id, b.flags);
+        CHECK(bodyfit::HatInRain(f, false, true) == f.hoodless);
+        CHECK(bodyfit::HatInRain(f, false, false) == f.hoodless);
+        // with hood_suit_only=1: every body without a hood drawn, unless its own head covers Sam's hats (head_cover on)
+        const bool want = (f.hoodless || !f.porter_suit) && !(f.cover & bodyfit::kCoverHats);
+        CHECK(bodyfit::HatInRain(f, true, true) == want);
+        CHECK(bodyfit::HatInRain(f, true, false) == (f.hoodless || !f.porter_suit));
+    }
+    CHECK(bodyfit::HatInRain(FitOf("mama"), true, true));
+    CHECK(bodyfit::HatInRain(FitOf("deadman"), true, true));
+    CHECK(!bodyfit::HatInRain(FitOf("diehardman"), true, true));  // his mask covers Sam's cap: never worn on him
+    CHECK(bodyfit::HatInRain(FitOf("diehardman"), true, false));   // head_cover=0: he wears it, and keeps it in the rain
+    CHECK(!bodyfit::HatInRain(FitOf("sam"), true, true));          // his own hood hides it, as in the game
+    CHECK(!bodyfit::HatInRain(FitOf("sam_mule"), true, true));
+    CHECK(!bodyfit::HatInRain(FitOf("porter"), true, true));
+    CHECK(bodyfit::HatInRain(FitOf("fragile_suit"), true, true));  // unchanged: her hood is drawn and hides it (OwnHoodDrawnUp)
+    CHECK(bodyfit::HatInRain(FitOf("fragile"), true, true));
+    CHECK(!bodyfit::HatInRain(bodyfit::Fit{}, true, true));
+}
 }  // namespace
 
 int main() {
     TestFragileUnchanged();
     TestDerived();
     TestCover();
+    TestPorterSuit();
     std::printf("body_fit_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

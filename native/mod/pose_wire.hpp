@@ -871,4 +871,16 @@ std::size_t EncodeVehicle(const VehicleFrame& f, std::uint8_t* out, std::size_t 
 // (but 0xFF), an offset beyond +-8 m, a non-finite rotation.
 bool DecodeVehicle(const std::uint8_t* data, std::size_t size, VehicleFrame& out) noexcept;
 
+// More than two players, stage 0 (link.cpp, docs/coop-session.md "More than two players"): the FRAME messages that draw a
+// player on another screen (presence), which a host with max_players 3 forwards from one guest to the other in RELAYED
+// messages: pose STP1, joints STJ1, name STN1, gear STC1 / STR1 / STV1 / STK1, sound STA1, ride STM1. Not the shared
+// vehicles' drive frames (STD1) or the combat frames: those stay between the host and his first guest.
+inline bool IsPresenceFrame(const std::uint8_t* data, std::size_t size) noexcept {
+    if (!data || size < 5 || data[0] != 'S' || data[1] != 'T' || data[3] != '1') return false;
+    switch (data[2]) {
+    case 'P': case 'J': case 'N': case 'C': case 'R': case 'V': case 'K': case 'A': case 'M': return true;
+    default: return false;
+    }
+}
+
 }  // namespace st::wire

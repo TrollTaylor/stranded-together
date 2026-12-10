@@ -62,6 +62,7 @@ private:
     void PlayPage(Phase phase);
     void HostTab(Phase phase, const InstallChecks& checks);
     void JoinTab(Phase phase);
+    void VisitBlockList(bool session);   // friendly visits: the block list field (Host and Join)
     void SoloTab(Phase phase);
     void AdvancedSection(bool session);
     void SessionNote(Phase phase);
@@ -103,6 +104,9 @@ private:
     std::string checked_text_ = "\x01";
     CodeCheck checked_;
     std::string hosted_code_;
+    char block_buf_[640] = {};      // friendly visits: the block list as typed
+    bool block_buf_init_ = false;
+    std::string block_note_;
     std::string code_note_;   // round 49 (G09): after New code
     std::string play_error_;
     double copied_until_ = -1.0;

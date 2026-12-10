@@ -472,9 +472,10 @@ enum ScnCap3 : std::uint32_t {
     kCap3FriendlyFireRule = 0x10,
     kCap3FriendlyFireOn = 0x20,
     kCap3CarrierRide = 0x40,  // carrier ride (carrier_share.cpp, carrier_ride=1): this game ranks the holds and takes CAR1 SEAT (kind 7)
+    kCap3VisitLike = 0x80,    // friendly visits: a visitor game (visit=1) shows the host's thank-you LIKE (type 12 host -> guest; like_relay.cpp)
 };
 inline constexpr std::uint32_t kCap3Known =
-    kCap3FactMirror | kCap3Resync | kCap3Force | kCap3MovieFollow | kCap3FriendlyFireRule | kCap3FriendlyFireOn | kCap3CarrierRide;
+    kCap3FactMirror | kCap3Resync | kCap3Force | kCap3MovieFollow | kCap3FriendlyFireRule | kCap3FriendlyFireOn | kCap3CarrierRide | kCap3VisitLike;
 inline std::size_t EncodeCaps3(std::uint16_t seq, std::uint32_t caps3, std::uint8_t* out, std::size_t cap) {
     if (!out || cap < kScnCaps3Size) return 0;
     std::size_t at = detail::Head(out, kScnCaps3, seq);
@@ -1883,9 +1884,18 @@ inline constexpr double kFastDestM = 100.0;       // his pose within this of his
 inline constexpr double kFastHoldMaxMs = 60000.0; // the partner's travel hold (mirrors kept) lasts at most this long
 inline constexpr std::uint64_t kGsFastTravel = 1ull << 12;  // DSGameState bit 12, FastTravel
 // The guest's step after the host's FAST end (moved).
-enum class FastAct : std::uint8_t { wait, teleport, nearby, offer, elsewhere, off };
+// GitHub issue #27 follow-up (ft_room_offer=1): every fast travel of the game ends in the destination's private room, so his
+// FAST end always comes while he is in there; a quick walk out (the lift) keeps the automatic follow. A host still in his room
+// kFastRoomSitMs after his FAST end SITS there: her follow then waits for him at most kFastRoomHoldMaxMs (no 90 s offer while
+// he is in there or out under 10 s) and becomes the hold-F / pad X offer once the guard clears, never an automatic teleport
+// later; still held at the cap: dropped (room_drop).
+inline constexpr double kFastRoomSitMs = 30000.0;
+inline constexpr double kFastRoomHoldMaxMs = 300000.0;
+enum class FastAct : std::uint8_t { wait, teleport, nearby, offer, elsewhere, off, room_drop };
 struct FastFollowIn {
     bool on = false;          // ft_follow=1, a host_save=1 guest in a live session
+    bool host_room = false;   // ft_room_offer=1, he sat in his room (FastRoomSat) and the guard refuses now for it (in it, or out < 10 s)
+    bool host_room_held = false;  // ft_room_offer=1, he sat in his room since his FAST end and the guard is clear now
     RegroupWhere where = RegroupWhere::ok;
     bool where_known = true;  // her area read (a read gap: wait)
     bool host_fresh = false;  // a live pose of his within kFaintPoseFreshMs
@@ -1899,6 +1909,8 @@ inline FastAct FastFollow(const FastFollowIn& in) {
     if (!in.on) return FastAct::off;
     if (in.where_known && in.where != RegroupWhere::ok) return FastAct::elsewhere;
     if (in.gap_m >= 0 && in.gap_m <= kRegroupNearM) return FastAct::nearby;
+    if (in.host_room) return in.since_ms < kFastRoomHoldMaxMs ? FastAct::wait : FastAct::room_drop;
+    if (in.host_room_held) return FastAct::offer;
     if (in.since_ms >= kFastAutoMs) return FastAct::offer;
     if (!in.where_known || !in.host_fresh || in.host_riding || in.host_to_dest_m < 0 || in.host_to_dest_m > kFastDestM || !in.can || in.gap_m < 0)
         return FastAct::wait;
@@ -1911,11 +1923,14 @@ inline const char* FastActName(FastAct a) {
         case FastAct::nearby: return "nearby";
         case FastAct::offer: return "offer";
         case FastAct::elsewhere: return "elsewhere";
+        case FastAct::room_drop: return "room_drop";
         default: return "off";
     }
 }
 // Why the automatic follow waits (the log's words; the first reason only).
 inline const char* FastWaitText(const FastFollowIn& in) {
+    if (in.host_room) return "the host sits in his private room (ft_room_offer: the offer once he is out)";
+    if (in.host_room_held) return "the host was in his private room (ft_room_offer)";
     if (!in.where_known) return "her area unknown";
     if (!in.host_fresh) return "no live pose of the host yet";
     if (in.host_riding) return "the host is in a vehicle";
@@ -3714,6 +3729,13 @@ inline const char* MoveGuardWhy(const MoveGuardIn& in) {
     if (recent(in.partner_left_ago_ms)) return "the partner left its private room under 10 s ago (move_room_guard)";
     if (recent(in.passage_ago_ms)) return "a private room's lift or room cutscene ended under 10 s ago (move_room_guard)";
     return nullptr;
+}
+// ft_room_offer: the host sits in his private room after his trip: still in it kFastRoomSitMs after his FAST end.
+inline bool FastRoomSat(bool host_in_room_now, double since_fast_end_ms) { return host_in_room_now && since_fast_end_ms >= kFastRoomSitMs; }
+// The guard refuses because of the PARTNER's private room (in it, or left under 10 s ago), not this game's own (ft_room_offer).
+inline bool MoveGuardPartnerRoom(const MoveGuardIn& in) {
+    if (!MoveGuardWhy(in) || in.local_room) return false;
+    return in.partner_room || (in.partner_left_ago_ms >= 0 && in.partner_left_ago_ms < kMoveRoomAfterMs);
 }
 // The guest's pending fast travel follow of the host's is dropped (never made later) when her own room state changed since his
 // FAST (she entered or left her private room: her own trip, or a safe house) or she is in her room now; move_room_guard only.

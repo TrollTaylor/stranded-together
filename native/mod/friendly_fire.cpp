@@ -13,6 +13,8 @@
 #include "enemy_sync.hpp"
 #include "ff_rules.hpp"
 #include "game_actions.hpp"
+#include "visit.hpp"
+#include "visit_rules.hpp"
 #include "log.hpp"
 #include "native_ui.hpp"
 #include "partner_source.hpp"
@@ -194,7 +196,7 @@ void Apply(const R::FhitMsg& m, bool test, int owner_mode) noexcept {
     double f[3] = {};
     const bool sam = g_sam_ok && Feet(g_sam, f);
     R::FhitGateIn g;
-    g.rule_on = test || g_on.load(std::memory_order_relaxed);
+    g.rule_on = test || On();
     g.have_sam = sam;
     if (sam) {
         const double dx = f[0] - m.pos[0], dy = f[1] - m.pos[1], dz = f[2] + 1.0 - m.pos[2];
@@ -307,8 +309,11 @@ void OnNewLink() noexcept {
     Update("a new link session: off until the partner's CAPS3");
 }
 
-bool On() noexcept { return g_on.load(std::memory_order_relaxed); }
-bool BulletsHurt() noexcept { return g_on.load(std::memory_order_relaxed) || g_dev_override.load(std::memory_order_relaxed); }
+// Friendly visits: forced off while a visit is set up or runs on this game (visit_rules.hpp FriendlyFireAllowed; the user's decision).
+bool On() noexcept { return visit::FriendlyFireAllowed(g_on.load(std::memory_order_relaxed), visit::ForceFfOff()); }
+bool BulletsHurt() noexcept {
+    return !visit::ForceFfOff() && (g_on.load(std::memory_order_relaxed) || g_dev_override.load(std::memory_order_relaxed));
+}
 
 void NoteCaught(const Caught& c) noexcept {
     g_caught.fetch_add(1, std::memory_order_relaxed);
@@ -351,7 +356,7 @@ void Tick(const ecombat::TickIn& in, double now) noexcept {
     // the capture target: the partner body while the relay runs (the rule on, ff_melee) or the probe is on
     const bool probe = g_probe_until > now;
     if (!probe && g_target_probe) Log("[ff] probe off (its 60 s are over)");
-    const bool want = (g_on.load(std::memory_order_relaxed) && g_melee) || probe;
+    const bool want = (On() && g_melee) || probe;
     const std::uintptr_t target = want && g_body && ecombat::FfHooked() ? g_body : 0;
     if (target != g_target || probe != g_target_probe) {
         ecombat::SetFfBody(target, probe);
@@ -395,7 +400,7 @@ void Tick(const ecombat::TickIn& in, double now) noexcept {
     // our strikes caught at OnHit: FHIT to the partner (the relay), counted only otherwise (the probe)
     Caught c;
     for (int i = 0; i < 16 && Pop(c); ++i) {
-        if (!g_on.load(std::memory_order_relaxed) || !g_melee) {
+        if (!On() || !g_melee) {
             ++g_n.relay_off;
             continue;
         }

@@ -859,14 +859,27 @@ inline int HeldNowOf(Where w) noexcept { return w == Where::on_sam ? 1 : w == Wh
 // again, followed again. Picked up by her: hers (her sandbox only; his world never changes: his piece simply stays his, its prop
 // is not drawn while it lies where she took hers). Never the host's world: his side keeps props. Pure part; world_cargo.cpp
 // does the game side (tests/world_cargo_rules_tests.cpp).
+//
+// The user's Local test report after v1.0.6 ("I grabbed cargo and dropped it as host and it showed up on the guest screen but
+// they couldn't pick it up"; session.ini cargo_spawn, the guest): a piece he put down that has NO copy in her world (he carried
+// it in from his back or inventory: kFromSam, no origin; or her copy went: his pick-up revoked her grant and deleted it, a
+// search at the origin found nothing) was a collision-off prop. With cargo_spawn=1 her game makes a REAL piece of that NameCode
+// at his piece's place in HER sandbox (the game's own CreateBaggage export; never his world, never a save) and it follows like a
+// copy from the save: his pick-up deletes it again (the game's DeleteBaggage; no hidden piece left by her), his next drop makes
+// a new one, her pick-up makes it hers (the host's table sees her copy picked up: the hand-over grants his order cargo, she
+// carries it as the proxy, exactly one owner). Off (the default until its run): every step below is as before.
 inline constexpr unsigned kFollowMax = 32;
 inline constexpr double kFollowMoveM = 0.3;  // his piece moved this far from where hers was put: hers is put there again
+inline constexpr double kSpawnM = kCensusRadiusM;  // cargo_spawn: only a piece of his this close to her Sam is made in her world
+inline constexpr unsigned kSpawnFailMax = 3;       // cargo_spawn: makes that failed (refused or never arrived) before his piece stays a prop
+inline constexpr double kSpawnWaitMs = 6000;       // cargo_spawn: the made piece must be in her baggage array within this
 enum class FollowSt : std::uint8_t {
     watch = 0,  // his piece lies where it first lay (hers, if any, lies there too: the twin rule; nothing moves)
     parked,     // he carries it: her copy hidden where it lies, out of her census
     placed,     // he put it down elsewhere: her copy moved to his piece's place and shown; his prop is not drawn
     hers,       // she picked her copy up: never followed again (his prop not drawn while his piece lies where she took hers)
-    lost,       // no copy of hers at the origin (or it went): his piece is a prop as before
+    lost,       // no copy of hers at the origin (or it went): his piece is a prop as before (cargo_spawn: one is made)
+    making,     // cargo_spawn: a piece of that NameCode requested at his piece's place in her world (its slot not known yet)
 };
 inline const char* FollowText(FollowSt s) noexcept {
     switch (s) {
@@ -875,6 +888,7 @@ inline const char* FollowText(FollowSt s) noexcept {
         case FollowSt::placed: return "her copy at his piece's place";
         case FollowSt::hers: return "her copy taken by her";
         case FollowSt::lost: return "no copy of hers";
+        case FollowSt::making: return "her copy being made at his piece's place";
     }
     return "?";
 }
@@ -886,10 +900,16 @@ struct Follow {
     float origin[3] = {};  // where his piece lay when his census first had it on the ground
     FollowSt st = FollowSt::watch;
     int her_idx = -1;      // her copy's slot (-1: not matched)
-    float target[3] = {};  // where her copy was put last (placed)
+    float target[3] = {};  // where her copy was put last (placed), or asked for (making)
     float taken[3] = {};   // hers: where her copy lay when she took it
     double seen_ms = 0;    // his census had it last
     unsigned places = 0;
+    // cargo_spawn
+    bool no_origin = false;    // first seen on the ground after it was on his Sam (kFromSam): no copy of hers can lie there
+    bool made = false;         // her copy is a piece her game made (CreateBaggage), not one her save put there
+    double make_ms = 0;        // making: asked then
+    unsigned spawn_fails = 0;  // makes refused or never arrived (kSpawnFailMax: his piece stays a prop)
+    unsigned makes = 0;        // pieces made for it
 };
 // Her copy as read now from her world (its slot, her_idx).
 struct HerView {
@@ -904,6 +924,8 @@ enum class FollowDo : std::uint8_t {
     place,    // put her copy at his piece's place and show it (st -> placed; target = his place)
     release,  // she took her copy: show it again (st -> hers)
     gone,     // her copy is not in her world any more (st -> lost)
+    spawn,    // cargo_spawn: make a piece of that NameCode at his piece's place in her world (st -> making; SpawnWanted first)
+    unmake,   // cargo_spawn: he picked his piece up (or it left his world): her made copy deleted (st -> lost)
 };
 inline const char* FollowDoText(FollowDo d) noexcept {
     switch (d) {
@@ -913,23 +935,32 @@ inline const char* FollowDoText(FollowDo d) noexcept {
         case FollowDo::place: return "place";
         case FollowDo::release: return "release";
         case FollowDo::gone: return "gone";
+        case FollowDo::spawn: return "spawn";
+        case FollowDo::unmake: return "unmake";
     }
     return "?";
 }
 // One step of one follow. `p`: his piece in his current census (nullptr: not in it: out of his census, delivered, in a vehicle:
 // nothing changes). `her`: her copy read now (only when her_idx >= 0). The caller carries the action out and then calls
 // FollowDone (or FollowSearched after a search). Pure decision: the state changes in FollowDone.
-inline FollowDo FollowStep(const Follow& f, const Piece* p, const HerView& her) noexcept {
-    if (!f.used || f.st == FollowSt::lost) return FollowDo::none;
-    if (f.st == FollowSt::hers) return FollowDo::none;  // FollowCovers / FollowNoteHers handle it
+// `spawn_on` (cargo_spawn=1): a lost follow whose piece lies on his ground asks for a made copy (spawn; the caller checks
+// SpawnWanted), a made copy is deleted when he picks his piece up (unmake) or when `his_gone` (his complete census no longer has
+// it although its place lies well inside it: delivered or gone from his world), and her taken copy that left her world (a
+// revoke deleted her proxy, she delivered it) ends the follow's "hers" (gone -> lost: his next drop gets a new copy).
+// spawn_on false: exactly the steps before cargo_spawn.
+inline FollowDo FollowStep(const Follow& f, const Piece* p, const HerView& her, bool spawn_on = false, bool his_gone = false) noexcept {
+    if (!f.used || f.st == FollowSt::making) return FollowDo::none;  // making: the caller looks for the new slot
+    if (f.st == FollowSt::lost) return spawn_on && p && !(p->flags & kHeld) ? FollowDo::spawn : FollowDo::none;
+    if (f.st == FollowSt::hers) return spawn_on && f.her_idx >= 0 && !her.known ? FollowDo::gone : FollowDo::none;  // FollowCovers handles the rest
     if (f.her_idx >= 0) {
         if (!her.known) return FollowDo::gone;
         if (her.taken) return FollowDo::release;
     }
-    if (!p) return FollowDo::none;
+    if (!p) return spawn_on && f.made && f.st == FollowSt::placed && his_gone ? FollowDo::unmake : FollowDo::none;
     const bool held = (p->flags & kHeld) != 0;
     if (held) {
         if (f.st == FollowSt::parked) return FollowDo::none;
+        if (spawn_on && f.made && f.her_idx >= 0) return FollowDo::unmake;
         return f.her_idx < 0 ? FollowDo::search : FollowDo::park;
     }
     if (f.st == FollowSt::watch && Dist(p->pos, f.origin) <= kTwinM) return FollowDo::none;  // never moved: the twin rule
@@ -951,7 +982,14 @@ inline void FollowDone(Follow& f, FollowDo d, bool ok, const Piece* p) noexcept 
             std::memcpy(f.taken, f.st == FollowSt::placed ? f.target : f.origin, sizeof(f.taken));
             f.st = FollowSt::hers;
             break;
-        case FollowDo::gone: f.st = FollowSt::lost, f.her_idx = -1; break;
+        case FollowDo::gone: f.st = FollowSt::lost, f.her_idx = -1, f.made = false; break;
+        case FollowDo::spawn:  // asked (ok) or refused: a refusal counts against kSpawnFailMax
+            if (ok && p) {
+                f.st = FollowSt::making, f.her_idx = -1, f.made = false;
+                std::memcpy(f.target, p->pos, sizeof(f.target));
+            } else ++f.spawn_fails;
+            break;
+        case FollowDo::unmake: f.st = FollowSt::lost, f.her_idx = -1, f.made = false; break;
         default: break;
     }
 }
@@ -960,10 +998,38 @@ inline void FollowSearched(Follow& f, int her_idx) noexcept {
     if (her_idx < 0) f.st = FollowSt::lost;
     f.her_idx = her_idx;
 }
-// His piece is not drawn as a prop for her: her copy lies at its place (placed), or she took her copy where his still lies (hers).
+// cargo_spawn: a lost follow's spawn goes ahead only for his piece on the ground within kSpawnM of her Sam (`dist`; < 0 unknown:
+// no), with no piece of hers of that NameCode lying there (`twin`), not granted to her (kOwnGuest: she carries its proxy), and
+// fewer than kSpawnFailMax failed makes.
+inline bool SpawnWanted(const Follow& f, const Piece& p, double dist, bool twin) noexcept {
+    if (!f.used || f.st != FollowSt::lost || (p.flags & (kHeld | kOwnGuest)) || twin) return false;
+    if (f.spawn_fails >= kSpawnFailMax) return false;
+    return dist >= 0 && dist <= kSpawnM;
+}
+// cargo_spawn: a piece of hers already lies at his piece's place (a copy with no entity now, the search's find): it is her copy
+// there (placed, not made: it is moved, hidden and shown like a copy from the save, never deleted).
+inline void FollowAdopt(Follow& f, int her_idx, const Piece& p) noexcept {
+    f.st = FollowSt::placed, f.her_idx = her_idx, f.made = false;
+    std::memcpy(f.target, p.pos, sizeof(f.target));
+}
+// cargo_spawn: the made piece is in her world at slot her_idx (placed at his piece's place, made: deleted when he picks his up).
+inline void FollowMade(Follow& f, int her_idx) noexcept {
+    if (f.st != FollowSt::making || her_idx < 0) return;
+    f.st = FollowSt::placed, f.her_idx = her_idx, f.made = true;
+    ++f.places, ++f.makes;
+}
+// cargo_spawn: the made piece did not arrive within kSpawnWaitMs: lost again (counts against kSpawnFailMax).
+inline bool FollowMakeLate(const Follow& f, double now_ms) noexcept { return f.st == FollowSt::making && now_ms - f.make_ms > kSpawnWaitMs; }
+inline void FollowMakeFailed(Follow& f) noexcept {
+    if (f.st != FollowSt::making) return;
+    f.st = FollowSt::lost, f.her_idx = -1, f.made = false;
+    ++f.spawn_fails;
+}
+// His piece is not drawn as a prop for her: her copy lies at its place (placed), or she took her copy where his still lies (hers),
+// or (cargo_spawn) her copy is being made there.
 inline bool FollowCovers(const Follow& f, const Piece& p) noexcept {
     if (!f.used || f.host_idx != p.idx || f.code != p.code || (p.flags & kHeld)) return false;
-    if (f.st == FollowSt::placed) return Dist(p.pos, f.target) <= kTwinM;
+    if (f.st == FollowSt::placed || f.st == FollowSt::making) return Dist(p.pos, f.target) <= kTwinM;
     if (f.st == FollowSt::hers) return Dist(p.pos, f.taken) <= kTwinM;
     return false;
 }
@@ -988,8 +1054,9 @@ struct Follows {
         return false;
     }
     // One census of the host's: each piece on the ground seen for the first time gets its origin (a full table drops the oldest
-    // entry that has nothing of hers bound: watch or lost). Returns the count added.
-    unsigned Learn(const Piece* p, unsigned n, double now_ms) noexcept {
+    // entry that has nothing of hers bound: watch or lost). Returns the count added. `spawn_on` (cargo_spawn): a piece first seen
+    // on the ground after it was on his Sam (kFromSam) gets a follow too, with no origin, lost from the start (a copy is made).
+    unsigned Learn(const Piece* p, unsigned n, double now_ms, bool spawn_on = false) noexcept {
         unsigned added = 0;
         for (unsigned i = 0; i < n; ++i) {
             Follow* x = Find(p[i].idx, p[i].code);
@@ -1001,7 +1068,8 @@ struct Follows {
             if (p[i].flags & kHeld) continue;  // first seen on his Sam: no origin known
             // Review fix: first seen on the ground after it was on his Sam this session (kFromSam: he dropped, threw or spilled it):
             // where it lies is his drop spot, not where the save has it, so no copy of hers can lie there; no origin, no follow.
-            if (p[i].flags & kFromSam) continue;
+            const bool no_origin = (p[i].flags & kFromSam) != 0;
+            if (no_origin && !spawn_on) continue;
             Follow* slot = nullptr;
             for (Follow& y : f)
                 if (!y.used) {
@@ -1018,15 +1086,20 @@ struct Follows {
             *slot = Follow{};
             slot->used = true, slot->host_idx = p[i].idx, slot->code = p[i].code, slot->sid = p[i].sid, slot->seen_ms = now_ms;
             std::memcpy(slot->origin, p[i].pos, sizeof(slot->origin));
+            if (no_origin) slot->no_origin = true, slot->st = FollowSt::lost;
             ++added;
         }
         return added;
     }
     // Her world was loaded again: her slots are not valid any more and her copies lie where her save has them (back at the
-    // origin): every follow starts again from watch (his pieces' origins stay: his world did not change).
+    // origin): every follow starts again from watch (his pieces' origins stay: his world did not change). A follow with no
+    // origin (cargo_spawn: his piece was carried in) starts again from lost (her made copy went with her world: a new one is made).
     void HerWorldReset() noexcept {
         for (Follow& x : f)
-            if (x.used) x.st = FollowSt::watch, x.her_idx = -1, x.places = 0;
+            if (x.used) {
+                x.st = x.no_origin ? FollowSt::lost : FollowSt::watch, x.her_idx = -1, x.places = 0;
+                x.made = false, x.spawn_fails = 0, x.make_ms = 0;
+            }
     }
     void Clear() noexcept {
         for (Follow& x : f) x = Follow{};

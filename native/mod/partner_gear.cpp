@@ -2871,7 +2871,12 @@ struct HoodHat {
     unsigned logs = 0;
 } g_hood;
 bool g_hood_on = true;        // `gear 22 <0/1>`
-bool g_own_hoodless = false;  // Init: the character both screens show for us has no hood
+// GitHub #34 (session.ini hood_suit_only / `gear 42 <0/1/2>`): Sam's raised hood drawn only on a porter-suit body (body_fit.hpp
+// kPorterSuitIds); 0: on every body (v1.0.6).
+bool g_hood_suit_only = true;
+// The character both screens show for us has no hood drawn: Fragile's rows (v1.0.6), and with hood_suit_only every body
+// without a porter suit, unless its own head covers Sam's hats (body_fit.hpp HatInRain). Its worn hat stays on in the rain.
+bool OwnHoodless() { return bodyfit::HatInRain(g_own_fit, g_hood_suit_only, g_head_cover_cfg); }
 int g_hood_sites = -1;        // -1 not checked, 0 mismatch (off), 1 ok
 constexpr std::uintptr_t kInvHood = 0x4970, kInvAccList = 0x37F9, kAccStride = 0x40, kAccWorn = 0x1D;
 struct HatSlot {
@@ -2962,7 +2967,7 @@ bool HoodSites() {
             break;
         }
     g_hood_sites = ok ? 1 : 0;
-    if (ok) Log("[headgear] her hat in the rain: the inventory's hat and hood sites verified (%s)", g_own_hoodless ? "our character has no hood: on" : "our character has a hood: not used");
+    if (ok) Log("[headgear] her hat in the rain: the inventory's hat and hood sites verified (%s)", OwnHoodless() ? "our character has no hood: on" : "our character has a hood: not used");
     return ok;
 }
 
@@ -3125,7 +3130,7 @@ void ReadHoodHat(std::uintptr_t p, std::uintptr_t inv, const Xf& sam, double now
     int found_res = -1, found_item = -1;
     const char* found_name = "";
     std::int32_t hood = 0;
-    const bool sites = g_own_hoodless && HoodSites() && Rd(inv + kInvHood, hood);
+    const bool sites = OwnHoodless() && HoodSites() && Rd(inv + kInvHood, hood);
     const bool own_hood = sites && OwnHoodDrawnUp();  // her own hood is drawn up over it (section 37): the hat hides under it
     if (g_hood_on && sites && hood >= 5 && hood <= 12 && !own_hood) {
         for (const HatSlot& hs : kHats) {
@@ -4621,11 +4626,29 @@ bool HoodSlotDone(std::uintptr_t apd, int slot) {
     return layer >= 0 && Rd(Q(Q(apd + 0x68) + 0x88) + 0x110ull * static_cast<unsigned>(layer) + 0x88, fl) && (fl & 0xFFFFFFFDu) == 0;
 }
 
+// GitHub #34: the slot's body may have the raised hood drawn on it (hood_suit_only: a porter-suit body only; no live body:
+// nothing to draw it on). One line per slot when the answer changes.
+int g_hood_body_logged[2] = {-1, -1};
+bool HoodBodyOk(const PropSet& s) {
+    if (!g_hood_suit_only) return true;
+    const bodies::Body* b = realbody::SlotLiveBody(s.slot);
+    const bool ok = b && bodyfit::HoodDrawn(bodyfit::For(b->id, b->flags), true);
+    const int code = (b ? b->id : 0) * 2 + (ok ? 1 : 0);
+    int& logged = g_hood_body_logged[s.slot == realbody::GearSlot::self ? 1 : 0];
+    if (b && code != logged) {
+        logged = code;
+        Log("[hood] %s body '%s' %s (hood_suit_only=1)", s.slot == realbody::GearSlot::self ? "self" : "partner", b->key,
+            ok ? "wears a porter suit: Sam's raised hood is drawn on it" : "wears no porter suit: no raised hood on it");
+    }
+    return ok;
+}
+
 // The slot's hood reading: the state (0 none) and type (-1 none), our own for the self slot, the sender's bytes for the
-// partner slot. False: no reading (or the hood is off).
+// partner slot. False: no reading (or the hood is off, or, GitHub #34, the slot's body wears no porter suit).
 bool SlotHood(const PropSet& s, int* state, int* type, bool* alt) {
     *state = 0, *type = -1, *alt = false;
     if (g_hood_mode == 0) return false;
+    if (!HoodBodyOk(s)) return false;
     if (s.slot == realbody::GearSlot::self) {
         if (!g_hoodr.valid) return false;
         *state = g_hoodr.state, *type = g_hoodr.type, *alt = g_hoodr.alt;
@@ -4864,7 +4887,8 @@ void HairTick(PropSet& s, game::Entity* body, double now) {
 // Her hood is drawn up on her (her hat hides under it, section 26.8): our reading up, the hood and the carrier on, our
 // own carrier not refused.
 bool OwnHoodDrawnUp() {
-    return g_hoodr.valid && g_hood_mode != 0 && g_exo_on && !g_sets[1].exo.refused && HoodLookupOk() && exo::HoodHidesHat(exo::HoodPhaseOf(g_hoodr.state));
+    return g_hoodr.valid && g_hood_mode != 0 && g_exo_on && !g_sets[1].exo.refused && HoodLookupOk() && exo::HoodHidesHat(exo::HoodPhaseOf(g_hoodr.state)) &&
+           bodyfit::HoodDrawn(g_own_fit, g_hood_suit_only);  // GitHub #34
 }
 
 // Round 12 (section 37.5): the colour row her suit wears on the slot's body (-1 unknown, or not her porter suit: the carrier
@@ -6378,14 +6402,18 @@ void Init(const Config& config) noexcept {
         const bodies::OwnChoice own = bodies::ChooseOwn(config.my_character.c_str());
         // the fit row (body_fit.hpp, section 48): replaces the key tests "fragile*" (no hood, the Odradek on the chest)
         g_own_fit = own.body ? bodyfit::For(own.body->id, own.body->flags) : bodyfit::Fit{};
-        g_own_hoodless = g_own_fit.hoodless;
         g_own_fragile = g_own_fit.odra == bodyfit::kOdraChest;
         g_head_cover_cfg = config.head_cover;
+        g_hood_suit_only = config.hood_suit_only;
         Log("[fit] our character '%s': %s row; head offsets %s, head cover %s%s (head_cover=%d), Odradek on the %s, %s, feet %s",
             own.body ? own.body->key : "sam", g_own_fit.derived ? "derived" : "its own", g_own_fit.head_row ? "tuned" : "none",
             (g_own_fit.cover & bodyfit::kCoverHats) ? "hats" : "-", (g_own_fit.cover & bodyfit::kCoverGlasses) ? "+glasses" : "",
             g_head_cover_cfg ? 1 : 0, g_own_fit.odra == bodyfit::kOdraChest ? "chest" : "left shoulder",
             g_own_fit.hoodless ? "no hood (her hat in the rain)" : "Sam's hood", g_own_fit.feet == bodyfit::kFeetOwn ? "own boots" : "scaled under Sam's boots");
+        if (g_hood_suit_only)
+            Log("[fit] hood_suit_only=1 (GitHub #34): Sam's raised hood only on a porter-suit body; our character '%s' %s", own.body ? own.body->key : "sam",
+                g_own_fit.porter_suit ? "wears a porter suit: the hood on it" : OwnHoodless() ? "wears no porter suit: no hood, its hat stays on in the rain"
+                                                                                       : "wears no porter suit: no hood (its own head covers Sam's hats)");
     }
     g_boots_sync = config.boots_sync;
     g_odra_on = config.odradek_gear;
@@ -7328,7 +7356,7 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
             // her hat in the rain (section 26.8): the worn hat the game hides under Sam's hood drawn on her, on / off
             g_hood_on = v[1] != 0;
             std::snprintf(msg, cap, "her hat in the rain %s (our character %s; sites %s; now %s, hood state %d)", g_hood_on ? "on" : "off",
-                          g_own_hoodless ? "has no hood" : "has a hood: not used", g_hood_sites < 0 ? "not checked yet" : g_hood_sites ? "ok" : "MISMATCH",
+                          OwnHoodless() ? "has no hood" : "has a hood: not used", g_hood_sites < 0 ? "not checked yet" : g_hood_sites ? "ok" : "MISMATCH",
                           g_hood.e ? g_hood.name : "no hat hidden", g_hood.hood);
             Log("[headgear] %s", msg);
             return true;
@@ -7790,6 +7818,25 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
             std::snprintf(msg, cap, "cap probe: %u entit%s, the override reaches %u", n, n == 1 ? "y" : "ies", ok);
             Log("[tex] cap probe: %s", msg);
             return n > 0;
+        }
+        case 42: {
+            // GitHub #34: Sam's raised hood only on a porter-suit body (session.ini hood_suit_only): 0 / 1 off / on, 2 status
+            const int a = static_cast<int>(v[1]);
+            if (a == 0 || a == 1) {
+                g_hood_suit_only = a != 0;
+                g_hood_body_logged[0] = g_hood_body_logged[1] = -1;
+            } else if (a != 2) {
+                std::snprintf(msg, cap, "gear 42: 0 / 1 the hood on every body / only on a porter-suit body, 2 status");
+                return false;
+            }
+            const bodies::Body* pb = realbody::SlotLiveBody(realbody::GearSlot::partner);
+            const bodies::Body* sb = realbody::SlotLiveBody(realbody::GearSlot::self);
+            std::snprintf(msg, cap, "hood_suit_only %s: partner body %s (hood %s, carrier %s), self body %s (hood %s, carrier %s); our character %s",
+                          g_hood_suit_only ? "on" : "off", pb ? pb->key : "none", exo::HoodShowName(g_sets[0].exo.hood.show),
+                          g_sets[0].exo.p.live ? "live" : "none", sb ? sb->key : "none", exo::HoodShowName(g_sets[1].exo.hood.show),
+                          g_sets[1].exo.p.live ? "live" : "none", OwnHoodless() ? "keeps its hat in the rain" : "hides its hat under a hood");
+            Log("[hood] %s", msg);
+            return true;
         }
         case 41: {
             // section 48: the head cover (session.ini head_cover): 0 / 1 off / on, 2 status

@@ -381,6 +381,7 @@ struct Proxy {
     Kind kind = Kind::order;
     std::uint8_t life = cargorules::kCondUnknown, coat = cargorules::kCondUnknown;
     bool her_copy = false;
+    bool untagged = false;  // her copy with no order key of its own (world_cargo's cargo_spawn made it): tagged as a made proxy is
     int slot = -1;
     std::uint32_t serial = 0;  // her world (coop::LocalWorldSerial) the proxy lives in
     double t_make = 0, t_made = 0;

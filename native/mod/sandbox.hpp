@@ -51,6 +51,12 @@ constexpr const wchar_t* kActiveFile = L"sandbox-active.txt";       // in the in
 constexpr const wchar_t* kInstanceEnv = L"ST_INSTANCE_DIR";
 constexpr const char* kAppMutex = "DeathStrandingDCAppMutex";
 constexpr const char* kMutexSuffix = "-StrandedTogether-2";
+// More than two players, stage 0: the third game on one PC (the Local test's second guest, a hidden run's guest2) is
+// instance 3 (session.ini instance_number=3 with second_instance=1): its mutex is kAppMutex + "-StrandedTogether-3".
+// Instance 2 (the default) is the second game's kMutexSuffix, byte for byte.
+inline constexpr unsigned kMaxInstance = 3;
+inline unsigned ClampInstance(unsigned n) { return n == 3 ? 3u : 2u; }
+inline const char* MutexSuffix(unsigned instance) { return ClampInstance(instance) == 3 ? "-StrandedTogether-3" : kMutexSuffix; }
 // The host-held save session's guest folder (stranded_together\sandbox\coop-guest; the launcher's
 // core::kCoopGuestSandbox is the same name).
 constexpr const char* kCoopGuestSandbox = "coop-guest";
@@ -98,7 +104,7 @@ inline std::wstring ModDirFor(const std::wstring& exe_dir, const std::wstring& i
 
 // The second instance's name for ds.exe's single-instance mutex: "" when `name` is not that
 // mutex (exact name, optionally with a Local\ or Global\ namespace prefix, which is kept).
-inline std::string RenamedMutex(const char* name) {
+inline std::string RenamedMutex(const char* name, unsigned instance = 2) {
     if (!name) return {};
     std::string n(name, strnlen(name, 512));
     std::string prefix;
@@ -109,16 +115,16 @@ inline std::string RenamedMutex(const char* name) {
             break;
         }
     if (n != kAppMutex) return {};
-    return prefix + n + kMutexSuffix;
+    return prefix + n + MutexSuffix(instance);
 }
-inline std::wstring RenamedMutexW(const wchar_t* name) {
+inline std::wstring RenamedMutexW(const wchar_t* name, unsigned instance = 2) {
     if (!name) return {};
     std::string narrow;
     for (const wchar_t* p = name; *p && narrow.size() < 512; ++p) {
         if (*p > 0x7E || *p < 0x20) return {};
         narrow += static_cast<char>(*p);
     }
-    const std::string r = RenamedMutex(narrow.c_str());
+    const std::string r = RenamedMutex(narrow.c_str(), instance);
     return std::wstring(r.begin(), r.end());
 }
 
@@ -150,6 +156,7 @@ struct Request {
     bool sandbox_foreign = false;     // sandbox_foreign_saves=1
     bool appdir_settings = false;     // appdir_settings=1
     bool second_instance = false;     // second_instance=1
+    unsigned instance_number = 2;     // instance_number=3: the third game on this PC (its own mutex name)
     // ST_INSTANCE_DIR is set in the environment (any value): only the launcher's local test and
     // the testenv supervisor start such a game, always with a redirected session.ini. Without one
     // (a one-shot file already consumed, deleted, or ds.exe restarted itself) it must not run on
@@ -313,6 +320,9 @@ inline std::string LowGraphicsSettingsCfgAt(unsigned fps) {
 // creates kAppMutex + kMutexSuffix instead of kAppMutex. MinHook must be initialised.
 // False (and *why) when a required hook could not be installed.
 bool InstallMutexRename(char* why, std::size_t cap) noexcept;
+// Before InstallMutexRename: which instance this game is (2 default, 3 the third game; anything else is 2).
+void SetMutexInstance(unsigned instance) noexcept;
+unsigned MutexInstance() noexcept;
 // How often the rename happened (0 until ds.exe's static initializer ran).
 unsigned long MutexRenames() noexcept;
 bool MutexRenameInstalled() noexcept;

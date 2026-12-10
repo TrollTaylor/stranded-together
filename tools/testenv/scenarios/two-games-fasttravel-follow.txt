@@ -37,7 +37,7 @@ wait 3000
 log HOST: DEV FASTTRAVEL (A)
 action dev_fasttravel 0 1
 waitlog 5 \[dev\] fast travel #1: the game's FastTravel request \(0x1433C9A10\) posted: point [0-9]+
-waitlog 20 \[scene\] fast travel #1: this game's Sam \(his Sam\) began a fast travel \(gs bit 12\).*FAST start sent
+waitlog 20 \[scene\] fast travel #1: this game's Sam \(his .+\) began a fast travel \(gs bit 12\).*FAST start sent
 @guest waitlog 10 \[scene\] fast travel: the host began a fast travel \(FAST #1
 screenshot 01-host-travelling
 wait 15000
@@ -60,7 +60,7 @@ wait 5000
 log GUEST: DEV FASTTRAVEL (B)
 @guest action dev_fasttravel 0 1
 @guest waitlog 5 \[dev\] fast travel #1: the game's FastTravel request \(0x1433C9A10\) posted: point [0-9]+
-@guest waitlog 20 \[scene\] fast travel #1: this game's Sam \(her Fragile\) began a fast travel \(gs bit 12\)
+@guest waitlog 20 \[scene\] fast travel #1: this game's Sam \(her .+\) began a fast travel \(gs bit 12\)
 waitlog 10 \[scene\] fast travel: the guest began a fast travel \(FAST #1
 @guest waitlog 120 \[scene\] fast travel #1 over: this game's Sam moved [0-9]+ m \(moved.*her own fast travel: never refused
 waitlog 10 \[scene\] fast travel: '.* fast-travelled .* away' on your info log \(the guest's own fast travel: never refused

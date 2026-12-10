@@ -54,5 +54,8 @@ bool Takes() noexcept;
 // chiral crystals (guest, sandboxed: AddChiralCrystalCount(-n), sent with the dev flag); 3 the material pieces Sam carries
 // (read only, any role; round 45).
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// Friendly visits (hidden runs, the visitor: visit.cpp Command op 2): a forged LDG1 spend straight to the link, as a modified
+// visitor would send it; the host must refuse it (visit_rules.hpp Rule::ledger).
+bool VisitProbe(char* msg, std::size_t cap) noexcept;
 
 }  // namespace st::ledger

@@ -26,6 +26,7 @@
 #include "truck_v3.hpp"
 #include "vehicle_share.hpp"
 #include "vehicle_sync.hpp"
+#include "visit.hpp"
 
 namespace st::vdrive {
 namespace {
@@ -887,6 +888,28 @@ void OnOwn(std::uint8_t type, const std::uint8_t* msg, std::size_t size, std::ui
         Log("[vdrive] %s: dropped a %s for 0x%06X from world #%u (ours #%u%s)", g_role == 1 ? "host" : "guest",
             vwire::OwnTypeName(static_cast<std::uint8_t>(m.type)), m.key.id, m.world, g_counter,
             g_role == 1 && m.world == g_counter ? ": the guest has not asked for this world's vehicles yet" : "");
+        return;
+    }
+    // Friendly visits (visit_rules.hpp Rule::claim): a visitor rides as a passenger only: every CLAIM (get on as the driver, or a
+    // push) is denied while a visit is set up or runs, whatever her game sent; a vehicle she held comes back to the host.
+    if (g_role == 1 && m.type == vwire::OwnType::claim && visit::RulesOn()) {
+        ++g_claims;
+        ++g_denies;
+        Veh* pv = FindV(m.key.id);
+        vwire::OwnState s = pv ? pv->own : vwire::OwnState{};
+        if (s.owner != vwire::kOwnerHost) {
+            s.owner = vwire::kOwnerHost;
+            ++s.epoch;
+        }
+        if (pv) {
+            pv->own = s;
+            pv->release_detach_ms = now;
+            pv->track.clear();
+        }
+        char d[96];
+        std::snprintf(d, sizeof(d), "CLAIM of %s 0x%06X (%s): DENIED", vwire::KindName(m.key.kind), m.key.id, m.reason == vwire::kClaimPush ? "push" : "get on");
+        visit::Refused(visit::Rule::claim, d);
+        SendOwn(vwire::OwnType::deny, m.key, vwire::kOwnerHost, vwire::kDenyHostDrives, s.epoch, nullptr, nullptr);
         return;
     }
     if (g_role == 1 && m.type == vwire::OwnType::claim && !HostClaimNear(m, now)) return;
@@ -3996,6 +4019,17 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
     return std::snprintf(msg, cap, "vehicle_drive: 0 status, 1 vehicles, 2 native 0/1, 3 ignore m, 4 corrections 0/1, 5 native fx 0/1, 6 kind [m] test push, 7 life test, 8 battery, "
                                    "9 beside, 10 dv spike, 11 fwd lat step, 12 speed laps autopilot, 13 legacy 0/1, 14 place, 15 input lead ms, 16 kp ki, 17 kyaw tau, 18 dv corr, 21 slalom amp period"),
            false;
+}
+
+bool VisitProbeClaim(char* msg, std::size_t cap) noexcept {
+    // a modified visitor's CLAIM of a roadster the host has none of (its id in this world), as her get-on would send it
+    if (g_role != 2 || !g_on.load()) return std::snprintf(msg, cap, "claim probe: the guest with remote driving on only"), false;
+    vwire::VKey k;
+    k.kind = 1;
+    k.id = (vwire::ActorTypeOfKind(1) << 13) | 0x1FFEu;  // a roadster's actor id (KeyValid: the kind in bits 13+)
+    SendOwn(vwire::OwnType::claim, k, vwire::kOwnerGuest, vwire::kClaimDrive, 0, nullptr, nullptr);
+    Log("[visit] probe: a forged VOWN CLAIM of 0x%06X (get on as the driver) sent to the host (world #%u)", k.id, g_counter);
+    return std::snprintf(msg, cap, "claim probe sent"), true;
 }
 
 }  // namespace st::vdrive

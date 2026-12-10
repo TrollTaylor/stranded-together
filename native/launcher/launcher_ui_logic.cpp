@@ -512,6 +512,9 @@ Options ParseCommandLine(const std::vector<std::wstring>& args) {
             ++modes;
         } else if (Is(a, L"--include-dumps")) {
             o.collect_include_dumps = true;
+        } else if (Is(a, L"--second-guest")) {
+            o.write_second_guest = true;
+            session_extras = true;
         } else if (Is(a, L"--out")) {
             if (!has_value || args[i + 1].empty()) { o.error = L"--out needs a folder."; return o; }
             o.write_out = args[++i];
@@ -588,6 +591,8 @@ Options ParseCommandLine(const std::vector<std::wstring>& args) {
         o.error = L"--write-session local-test needs --out <folder> (it never writes into the game folder).";
     else if (o.mode == Options::Mode::write_session && !Is(o.write_role, L"local-test") && !o.write_out.empty())
         o.error = L"--out goes with --write-session local-test.";
+    else if (o.write_second_guest && !(o.mode == Options::Mode::write_session && Is(o.write_role, L"local-test")))
+        o.error = L"--second-guest goes with --write-session local-test.";
     else if (session_flag && o.mock) o.error = L"--mock does not go with --write-session or --end-session.";
     else if ((o.after_update || !o.update_feed.empty() || o.update_now) && (o.mode != Options::Mode::gui || o.mock))
         o.error = L"--after-update, --update-feed and --update-now go with the window on the real model (no --mock).";
@@ -617,6 +622,7 @@ const wchar_t* UsageText() {
            L"    --game-dir <dir>        the game folder (default: this program's folder)\n"
            L"  --write-session local-test --out <dir>   the local two-player test's host.ini + guest.ini, exactly as\n"
            L"                            Debug > Local test writes them, into <dir> (testenv -LauncherIni)\n"
+           L"    --second-guest          also guest2.ini (a third game; the host's max_players=3)\n"
            L"  --end-session [--game-dir <dir>]  remove session.ini again (not while the game runs)\n"
            L"  --collect-logs [--game-dir <dir>] [--out <dir>] [--include-dumps]   Tools > Collect logs without the window:\n"
            L"                            the redacted zip on the Desktop (or in <dir>); prints its path and entries\n"

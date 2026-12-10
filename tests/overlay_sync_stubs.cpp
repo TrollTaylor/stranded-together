@@ -624,3 +624,7 @@ bool Command(int, char* msg, std::size_t cap) noexcept { return std::snprintf(ms
 namespace st::steamtest {  // round 49 (M15 G131, steam_selftest.cpp)
 bool Command(int, char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "steam selftest (stub)"), true; }
 }  // namespace st::steamtest
+
+namespace st::visit {  // friendly visits: the debug action's handler (visit.cpp is not in the harness)
+bool Command(int, char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "visit (stub)"), true; }
+}  // namespace st::visit

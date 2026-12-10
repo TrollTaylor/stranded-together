@@ -523,6 +523,7 @@ struct Run {
     std::wstring run, game, mod_dir, auto_in, auto_out, log_path;
     Owned o;
     Guest g;
+    Guest g2;  // more than two players, stage 0 ("players 3"): the third game, guest2
     te::Scenario scenario;
     ULONGLONG deadline = 0;
     unsigned seq = 0;
@@ -540,7 +541,7 @@ struct Run {
     int failures = 0;
     std::vector<te::Place> places;     // --places
     // waitnew: each game's log size when the previous step started and when this one started
-    unsigned long long log_prev[2] = {}, log_cur[2] = {};
+    unsigned long long log_prev[3] = {}, log_cur[3] = {};  // [2]: guest2
     std::size_t step_index = 0, step_total = 0;  // progress.jsonl
     std::string end_reason;
     std::string error_before;  // sha256 of <game>\error.txt before the run ("" = none)
@@ -636,6 +637,7 @@ void SampleResources(Run& r, bool force = false) {
     std::vector<P> procs;
     if (r.o.process && Alive(r.o)) procs.push_back({r.o.process, r.o.pid, "host"});
     if (r.g.on && r.g.process && WaitForSingleObject(r.g.process, 0) == WAIT_TIMEOUT) procs.push_back({r.g.process, r.g.pid, "guest"});
+    if (r.g2.on && r.g2.process && WaitForSingleObject(r.g2.process, 0) == WAIT_TIMEOUT) procs.push_back({r.g2.process, r.g2.pid, "guest2"});
     if (procs.empty()) return;
     double tot_ws = 0, tot_gpu = 0, tot_cpu = 0, tot_priv = 0;
     for (const P& p : procs) {
@@ -711,7 +713,12 @@ std::string ResourcesJson(const Run& r) {
     return j + b;
 }
 
-bool GuestAlive(const Run& r) { return !r.g.on || !r.g.process || WaitForSingleObject(r.g.process, 0) == WAIT_TIMEOUT; }
+bool OneGuestAlive(const Guest& g) { return !g.on || !g.process || WaitForSingleObject(g.process, 0) == WAIT_TIMEOUT; }
+bool GuestAlive(const Run& r) { return OneGuestAlive(r.g) && OneGuestAlive(r.g2); }
+// A step's guest game: target 1 the guest, 3 guest2 (players 3); nullptr: the first game.
+Guest* GuestFor(Run& r, int target) { return target == 1 && r.g.on ? &r.g : target == 3 && r.g2.on ? &r.g2 : nullptr; }
+const char* TargetPrefix(int target) { return target == 1 ? "@guest " : target == 2 ? "@both " : target == 3 ? "@guest2 " : ""; }
+int LogIndex(int target) { return target == 1 ? 1 : target == 3 ? 2 : 0; }
 
 // Waits `ms` while watching the process and the safety rules. False = stop the run.
 bool Watch(Run& r, DWORD ms) {
@@ -727,8 +734,12 @@ bool Watch(Run& r, DWORD ms) {
             if (r.end_reason.empty()) r.end_reason = "the game exited";
             return false;
         }
-        if (!GuestAlive(r) && !r.g.quit_sent) {  // after "@guest quit" its exit is expected
+        if (!OneGuestAlive(r.g) && !r.g.quit_sent) {  // after "@guest quit" its exit is expected
             if (r.end_reason.empty()) r.end_reason = "the guest game exited";
+            return false;
+        }
+        if (!OneGuestAlive(r.g2) && !r.g2.quit_sent) {
+            if (r.end_reason.empty()) r.end_reason = "the guest2 game exited";
             return false;
         }
         SampleResources(r);
@@ -745,11 +756,12 @@ bool Watch(Run& r, DWORD ms) {
 // Sends one mod command and waits for its .done. Returns ok; detail = the mod's line.
 // target 0: the (first) game; 1: the guest game of a two-game run.
 bool ModCommand(Run& r, const std::string& cmd, std::string* detail, int target = 0) {
-    const bool guest = target == 1 && r.g.on;
-    const std::wstring& in = guest ? r.g.auto_in : r.auto_in;
-    const std::wstring& out = guest ? r.g.auto_out : r.auto_out;
+    Guest* gp = GuestFor(r, target);
+    const bool guest = gp != nullptr;
+    const std::wstring& in = guest ? gp->auto_in : r.auto_in;
+    const std::wstring& out = guest ? gp->auto_out : r.auto_out;
     char name[32];
-    std::snprintf(name, sizeof(name), "%04u", guest ? ++r.g.seq : ++r.seq);
+    std::snprintf(name, sizeof(name), "%04u", guest ? ++gp->seq : ++r.seq);
     const std::wstring base = te::Widen(name);
     const std::wstring done = out + L"\\" + base + L".done";
     if (!te::WriteFileAtomic(in + L"\\" + base + L".tmp", cmd + "\n") ||
@@ -757,7 +769,7 @@ bool ModCommand(Run& r, const std::string& cmd, std::string* detail, int target 
         *detail = "could not write the command file";
         return false;
     }
-    if (cmd.rfind("quit", 0) == 0) (guest ? r.g.quit_sent : r.quit_sent) = true;
+    if (cmd.rfind("quit", 0) == 0) (guest ? gp->quit_sent : r.quit_sent) = true;
     const ULONGLONG end = GetTickCount64() + te::AckTimeoutSeconds(cmd) * 1000ull;
     bool last_look = false;
     while (GetTickCount64() < end || last_look) {
@@ -795,7 +807,8 @@ bool ModCommand(Run& r, const std::string& cmd, std::string* detail, int target 
 
 bool LogMatches(Run& r, const std::regex& re, std::string* line_out, int target = 0, unsigned long long from = 0) {
     std::string text;
-    if (!te::ReadFileBytes(target == 1 && r.g.on ? r.g.log_path : r.log_path, &text)) return false;
+    const Guest* gp = GuestFor(r, target);
+    if (!te::ReadFileBytes(gp ? gp->log_path : r.log_path, &text)) return false;
     std::size_t at = from <= text.size() ? static_cast<std::size_t>(from) : 0;  // a shorter log (rotated): all of it
     if (at > 0 && text[at - 1] != '\n') {  // the offset fell inside a line: from the next one
         const std::size_t nl = text.find('\n', at);
@@ -1001,9 +1014,10 @@ bool TexturesCommand(Run& r, const std::string& cmd, std::string* detail) {
 // Runs one step (recorded). Returns its ok.
 bool RunStep(Run& r, const te::Step& s) {
         // waitnew: the logs' sizes when the previous step started
-        r.log_prev[0] = r.log_cur[0], r.log_prev[1] = r.log_cur[1];
+        r.log_prev[0] = r.log_cur[0], r.log_prev[1] = r.log_cur[1], r.log_prev[2] = r.log_cur[2];
         r.log_cur[0] = FileSize(r.log_path);
         r.log_cur[1] = r.g.on ? FileSize(r.g.log_path) : 0;
+        r.log_cur[2] = r.g2.on ? FileSize(r.g2.log_path) : 0;
         const ULONGLONG t0 = GetTickCount64();
         bool ok = false;
         std::string detail, what;
@@ -1023,9 +1037,10 @@ bool RunStep(Run& r, const te::Step& s) {
                 detail = ok ? "slept" : r.end_reason;
                 break;
             case te::StepKind::waitready: {
-                what = std::string(s.target == 1 ? "@guest " : s.target == 2 ? "@both " : "") + "waitready " + std::to_string(s.seconds);
+                what = std::string(TargetPrefix(s.target)) + "waitready " + std::to_string(s.seconds);
                 const ULONGLONG end = t0 + s.seconds * 1000ull;
                 const auto ready_now = [&]() {
+                    if (s.target == 3) return !r.g2.on || te::FileExists(r.g2.auto_out + L"\\ready.txt");
                     const bool host = s.target == 1 || te::FileExists(r.auto_out + L"\\ready.txt");
                     const bool guest = s.target == 0 || !r.g.on || te::FileExists(r.g.auto_out + L"\\ready.txt");
                     return host && guest;
@@ -1033,14 +1048,14 @@ bool RunStep(Run& r, const te::Step& s) {
                 while (!(ok = ready_now()) && GetTickCount64() < end && Watch(r, 200)) {
                 }
                 std::string ready;
-                te::ReadFileBytes((s.target == 1 ? r.g.auto_out : r.auto_out) + L"\\ready.txt", &ready);
+                te::ReadFileBytes((s.target == 1 ? r.g.auto_out : s.target == 3 ? r.g2.auto_out : r.auto_out) + L"\\ready.txt", &ready);
                 for (char& c : ready)
                     if (c == '\n') c = ' ';
                 detail = ok ? "automation channel up: " + ready : (r.end_reason.empty() ? "no ready.txt" : r.end_reason);
                 break;
             }
             case te::StepKind::waitlog: {
-                what = std::string(s.target == 1 ? "@guest " : "") + "waitlog " + std::to_string(s.seconds) + " " + s.text;
+                what = std::string(TargetPrefix(s.target)) + "waitlog " + std::to_string(s.seconds) + " " + s.text;
                 const std::regex re(s.text);
                 const ULONGLONG end = t0 + s.seconds * 1000ull;
                 while (!(ok = LogMatches(r, re, &detail, s.target)) && GetTickCount64() < end && Watch(r, 500)) {
@@ -1050,9 +1065,9 @@ bool RunStep(Run& r, const te::Step& s) {
             }
             case te::StepKind::waitnew: {
                 // Only lines written since the previous step started (an action's own lines count, older matches never do).
-                what = std::string(s.target == 1 ? "@guest " : "") + "waitnew " + std::to_string(s.seconds) + " " + s.text;
+                what = std::string(TargetPrefix(s.target)) + "waitnew " + std::to_string(s.seconds) + " " + s.text;
                 const std::regex re(s.text);
-                const unsigned long long from = r.log_prev[s.target == 1 ? 1 : 0];
+                const unsigned long long from = r.log_prev[LogIndex(s.target)];
                 const ULONGLONG end = t0 + s.seconds * 1000ull;
                 while (!(ok = LogMatches(r, re, &detail, s.target, from)) && GetTickCount64() < end && Watch(r, 300)) {
                 }
@@ -1061,18 +1076,18 @@ bool RunStep(Run& r, const te::Step& s) {
             }
             case te::StepKind::nolog: {
                 // The whole log so far, once: a line that must never have been written.
-                what = std::string(s.target == 1 ? "@guest " : "") + "nolog " + s.text;
+                what = std::string(TargetPrefix(s.target)) + "nolog " + s.text;
                 std::string line;
                 ok = !LogMatches(r, std::regex(s.text), &line, s.target);
                 detail = ok ? "no matching log line" : "found: " + line;
                 break;
             }
             case te::StepKind::until: {
-                what = std::string(s.target == 1 ? "@guest " : "") + (s.fresh ? "untilnew " : "until ") + s.text + " => " + s.command;
+                what = std::string(TargetPrefix(s.target)) + (s.fresh ? "untilnew " : "until ") + s.text + " => " + s.command;
                 const std::regex re(s.text);
                 const ULONGLONG end = t0 + s.seconds * 1000ull;
                 // untilnew: only lines written since this step started (an older match never ends it)
-                const unsigned long long from = s.fresh ? r.log_cur[s.target == 1 ? 1 : 0] : 0;
+                const unsigned long long from = s.fresh ? r.log_cur[LogIndex(s.target)] : 0;
                 unsigned sent = 0;
                 while (!(ok = LogMatches(r, re, &detail, s.target, from)) && GetTickCount64() < end) {
                     std::string d;
@@ -1102,7 +1117,7 @@ bool RunStep(Run& r, const te::Step& s) {
                     ok = ok1 && ok2;
                     detail = "host: " + d1 + " | guest: " + d2;
                 } else {
-                    what = std::string(s.target == 1 ? "@guest " : "") + s.text;
+                    what = std::string(TargetPrefix(s.target)) + s.text;
                     ok = ModCommand(r, s.text, &detail, s.target);
                 }
                 break;
@@ -1315,7 +1330,7 @@ std::string JsonList(const std::vector<std::string>& v) {
 // code runs) within 10 s, then its "[auto] saves=redirected" log line within 30 s.
 // Anything else ends the run before a scenario step can make the game load a save.
 bool WaitSavesEvidence(Run& r, std::string* detail, int target = 0) {
-    const std::wstring& dir = target == 1 ? r.g.dir : r.mod_dir;
+    const std::wstring& dir = target == 1 ? r.g.dir : target == 3 ? r.g2.dir : r.mod_dir;
     const bool sb = r.args.sandbox_session;
     const std::wstring active = sb ? dir + L"\\sandbox-active.txt" : dir + L"\\automation\\saves-redirect.txt";
     const std::wstring refused = sb ? dir + L"\\sandbox-refused.txt" : dir + L"\\automation\\saves-redirect-failed.txt";
@@ -1382,7 +1397,7 @@ int RunGame(Args& a) {
     }
     te::WriteFileAtomic(r.run + L"\\scenario.txt", text);
     // launcherini: the launcher's own two files (read now; the run refuses before anything changes when they are missing)
-    std::string launcher_host_ini, launcher_guest_ini;
+    std::string launcher_host_ini, launcher_guest_ini, launcher_guest2_ini;
     if (r.scenario.launcher_ini.empty() != a.launcher_ini.empty()) {
         Out("REFUSED: %s", a.launcher_ini.empty() ? "the scenario says 'launcherini': run it with --launcher-ini <dir> (Start-TestRun.ps1 does this itself)"
                                                   : "--launcher-ini given but the scenario has no 'launcherini' line");
@@ -1396,6 +1411,11 @@ int RunGame(Args& a) {
         }
         if (a.sandbox_session || a.no_mod) {
             Out("REFUSED: --launcher-ini does not go with --sandbox-session / --no-mod");
+            return 2;
+        }
+        if (r.scenario.players == 3 && !te::ReadFileBytes(d + L"\\guest2.ini", &launcher_guest2_ini)) {
+            Out("REFUSED: players 3: --launcher-ini %s has no guest2.ini (StrandedTogether.exe --write-session local-test --second-guest)",
+                te::Narrow(d).c_str());
             return 2;
         }
         // The launcher's host-save guest folder has no save slot (SeedSessionGuest): the same for the guest's scratch.
@@ -1417,6 +1437,15 @@ int RunGame(Args& a) {
             Out("REFUSED: role host (two games) needs the full mod (--no-mod given)");
             return 2;
         }
+    }
+    // players 3 (more than two players, stage 0): a third game in <mod>\automation\guest2 (ST_INSTANCE_DIR=automation\guest2)
+    r.g2.on = r.g.on && r.scenario.players == 3;
+    if (r.g2.on) {
+        r.g2.dir = r.mod_dir + L"\\automation\\guest2";
+        r.g2.auto_in = r.g2.dir + L"\\automation\\in";
+        r.g2.auto_out = r.g2.dir + L"\\automation\\out";
+        r.g2.log_path = r.g2.dir + L"\\stranded_together.log";
+        r.g2.scratch = r.g2.dir + L"\\automation\\saves";
     }
     std::string why = PreflightGame(r);
     // --saves <dir>: an explicit save root (tests: a scratch "real" root, also handed to the
@@ -1606,6 +1635,28 @@ int RunGame(Args& a) {
             deployed = false;
         }
         if (deployed) Out("guest game deployed: %s (session.ini role=guest second_instance=1, own scratch saves)", te::Narrow(r.g.dir).c_str());
+        if (deployed && r.g2.on) {
+            // The third game: the launcher's guest2.ini (its own port, instance_number=3), the run's redirect swapped in.
+            te::SessionOptions g2o = go;
+            g2o.port_local = so.port_local + 2;
+            std::vector<std::string> swapped;
+            std::string lerr, g2_text;
+            bool g2_ok = te::HiddenIniFromLauncher(launcher_guest2_ini, g2o, &g2_text, &swapped, &lerr);
+            if (!g2_ok) Out("setup failed: --launcher-ini guest2.ini: %s", lerr.c_str());
+            else {
+                std::string list;
+                for (const std::string& l : swapped) list += (list.empty() ? "" : ", ") + l;
+                Out("launcherini: the guest2 game runs the launcher's own guest2.ini (%s replaced by the run's automation redirect)", list.c_str());
+                te::WriteFileAtomic(r.run + L"\\session-guest2-deployed.ini", g2_text);
+            }
+            deployed = g2_ok && te::EnsureDir(r.g2.auto_in) && te::EnsureDir(r.g2.auto_out) && te::WriteFileAtomic(r.g2.dir + L"\\session.ini", g2_text);
+            if (deployed && appdir) deployed = te::WriteFileAtomic(r.g2.dir + L"\\automation\\settings.cfg", settings_text);
+            if (deployed && !te::SeedScratch(r.run, r.g2.scratch, &err)) {
+                Out("setup failed (guest2): %s", err.c_str());
+                deployed = false;
+            }
+            if (deployed) Out("guest2 game deployed: %s (the launcher's guest2.ini, own scratch saves)", te::Narrow(r.g2.dir).c_str());
+        }
     }
     if (deployed && appdir) Out("graphics: settings.cfg redirected (appdir_settings=1), %zu bytes from %s", settings_text.size(),
                                 a.settings_cfg.empty() ? "sandbox.hpp LowGraphicsSettingsCfg" : te::Narrow(a.settings_cfg).c_str());
@@ -1618,8 +1669,8 @@ int RunGame(Args& a) {
         } else {
             if (game_settings.empty()) game_settings = st::sandbox::LowGraphicsGameSettings();
             const int hn = ApplyGameSettings(scratch, game_settings);
-            const int gn = r.g.on ? ApplyGameSettings(r.g.scratch, game_settings) : 0;
-            Out("graphics: game_settings.cfg overrides merged into %d scratch profile(s)%s", hn + gn, r.g.on ? " (both games)" : "");
+            const int gn = (r.g.on ? ApplyGameSettings(r.g.scratch, game_settings) : 0) + (r.g2.on ? ApplyGameSettings(r.g2.scratch, game_settings) : 0);
+            Out("graphics: game_settings.cfg overrides merged into %d scratch profile(s)%s", hn + gn, r.g2.on ? " (all three games)" : r.g.on ? " (both games)" : "");
         }
     }
     // --seed-saves: the game loads another save (e.g. a 100% completion one) from the scratch
@@ -1648,9 +1699,20 @@ int RunGame(Args& a) {
     } else if (a.guest_profile_only && !r.g.on) {
         Out("--guest-seed profile-only ignored: not a two-game run (scenario role host)");
     }
+    // guest2 is always profile-only: a host-held save guest without a save of its own (stage 0 gets no save yet)
+    if (deployed && r.g2.on) {
+        int slots2 = 0;
+        if (!te::StripScratchSlots(r.g2.scratch, &slots2, &err)) {
+            Out("setup failed (guest2 seed): %s", err.c_str());
+            deployed = false;
+        } else {
+            Out("guest2 seed: profile-only (%d slot folder(s) removed from its scratch)", slots2);
+        }
+    }
     if (deployed) te::WriteFileAtomic(r.run + L"\\saves-scratch-before.txt", te::ManifestWithoutProbe(scratch));
     // The guest's own "before" (a profile-only guest's scratch differs from the host's: its slots were stripped).
     if (deployed && r.g.on) te::WriteFileAtomic(r.run + L"\\saves-guest-scratch-before.txt", te::ManifestWithoutProbe(r.g.scratch));
+    if (deployed && r.g2.on) te::WriteFileAtomic(r.run + L"\\saves-guest2-scratch-before.txt", te::ManifestWithoutProbe(r.g2.scratch));
     DeleteFileW((r.mod_dir + L"\\session.last.ini").c_str());
     if (a.no_mod) Out("--no-mod: winhttp.dll only redirects the saves (no session, no overlay, no game hooks)");
     else
@@ -1735,8 +1797,26 @@ int RunGame(Args& a) {
                 }
             }
         }
+        if (redirected && r.g2.on) {
+            // The third game once the guest's redirect is proven (one at a time; it is the host's second guest slot).
+            if (!Watch(r, 3000)) {
+                Out("a game is gone before guest2 started: %s", r.end_reason.c_str());
+            } else if (!Launch(r.o, r.game + L"\\ds.exe", L"", r.game, true, a.game_stdout ? r.run + L"\\guest2-stdout.txt" : std::wstring(),
+                               {L"ST_INSTANCE_DIR=automation\\guest2"}, &r.g2.process, &r.g2.pid)) {
+                r.end_reason = "the guest2 game could not be started";
+                redirected = false;
+            } else {
+                r.g2.redirected = WaitSavesEvidence(r, &r.g2.evidence, 3);
+                Out("guest2 saves redirect: %s -- %s", r.g2.redirected ? "CONFIRMED" : "NOT CONFIRMED", r.g2.evidence.c_str());
+                if (!r.g2.redirected) {
+                    redirected = false;
+                    evidence += " | guest2: " + r.g2.evidence;
+                    if (r.end_reason.empty() || r.end_reason == "the guest2 game exited") r.end_reason = "guest2 saves not redirected: " + r.g2.evidence;
+                }
+            }
+        }
         if (!redirected) {
-            if (Alive(r.o) || (r.g.on && GuestAlive(r))) KillOwned(r.o, "the save redirect was not confirmed");
+            if (Alive(r.o) || ((r.g.on || r.g2.on) && GuestAlive(r))) KillOwned(r.o, "the save redirect was not confirmed");
             if (r.end_reason.empty() || r.end_reason == "the game exited") r.end_reason = "saves not redirected: " + evidence;
         } else if (!Watch(r, 1000)) {
             Out("the game is gone right after start: %s", r.end_reason.c_str());
@@ -1752,8 +1832,9 @@ int RunGame(Args& a) {
         // The end of the run (final screenshot, quit, exit) stays inside the hard cap.
         r.deadline = hard_end - 5000;
         SampleResources(r, true);
-        const bool guest_alive = r.g.on && r.g.process && GuestAlive(r);
-        if (!r.o.violation && (Alive(r.o) || guest_alive) && redirected) {
+        const bool guest_alive = r.g.on && r.g.process && OneGuestAlive(r.g);
+        const bool guest2_alive = r.g2.on && r.g2.process && OneGuestAlive(r.g2);
+        if (!r.o.violation && (Alive(r.o) || guest_alive || guest2_alive) && redirected) {
             if (!steps_ok && !a.no_mod) {
                 std::string d;
                 if (Alive(r.o)) ModCommand(r, "screenshot zz-final", &d);
@@ -1762,6 +1843,15 @@ int RunGame(Args& a) {
                     ModCommand(r, "screenshot zz-final-guest", &d, 1);
                     Out("final guest screenshot: %s", d.c_str());
                 }
+                if (guest2_alive) {
+                    ModCommand(r, "screenshot zz-final-guest2", &d, 3);
+                    Out("final guest2 screenshot: %s", d.c_str());
+                }
+            }
+            if (guest2_alive && !r.g2.quit_sent && !a.no_mod) {  // the guests first
+                te::WriteFileAtomic(r.g2.auto_in + L"\\9999.tmp", "quit\n");
+                MoveFileExW((r.g2.auto_in + L"\\9999.tmp").c_str(), (r.g2.auto_in + L"\\9999.cmd").c_str(), MOVEFILE_REPLACE_EXISTING);
+                r.g2.quit_sent = true;
             }
             if (guest_alive && !r.g.quit_sent && !a.no_mod) {
                 // the guest first: the host's quit ends its link, which the guest would only log
@@ -1776,8 +1866,9 @@ int RunGame(Args& a) {
             }
             // --no-mod has no quit command
             const ULONGLONG end = std::min<ULONGLONG>(GetTickCount64() + (a.no_mod || a.sandbox_session ? 0 : 30000), hard_end);
-            while ((Alive(r.o) || (r.g.on && r.g.process && GuestAlive(r))) && GetTickCount64() < end) Sleep(250);
-            if (Alive(r.o) || (r.g.on && r.g.process && GuestAlive(r))) KillOwned(r.o, "did not exit after quit");
+            const auto any_guest = [&]() { return (r.g.on && r.g.process && OneGuestAlive(r.g)) || (r.g2.on && r.g2.process && OneGuestAlive(r.g2)); };
+            while ((Alive(r.o) || any_guest()) && GetTickCount64() < end) Sleep(250);
+            if (Alive(r.o) || any_guest()) KillOwned(r.o, "did not exit after quit");
         }
         KillOwned(r.o, "end of run (no-op when everything exited)");
         if (r.g.on && r.g.process) {
@@ -1793,6 +1884,20 @@ int RunGame(Args& a) {
             Out("guest ds.exe exit code %lu (0x%08lX) after %.2f s alive, %.2f s CPU", gcode, gcode, r.g.lifetime_s, r.g.cpu_s);
             CloseHandle(r.g.process);
             r.g.process = nullptr;
+        }
+        if (r.g2.on && r.g2.process) {
+            DWORD gcode = 0;
+            GetExitCodeProcess(r.g2.process, &gcode);
+            r.g2.exit_code = gcode;
+            FILETIME c{}, e{}, k{}, u{};
+            if (GetProcessTimes(r.g2.process, &c, &e, &k, &u)) {
+                const auto t = [](const FILETIME& f) { return (static_cast<unsigned long long>(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+                r.g2.lifetime_s = static_cast<double>(t(e) - t(c)) / 1e7;
+                r.g2.cpu_s = static_cast<double>(t(k) + t(u)) / 1e7;
+            }
+            Out("guest2 ds.exe exit code %lu (0x%08lX) after %.2f s alive, %.2f s CPU", gcode, gcode, r.g2.lifetime_s, r.g2.cpu_s);
+            CloseHandle(r.g2.process);
+            r.g2.process = nullptr;
         }
         DWORD code = 0;
         GetExitCodeProcess(r.o.process, &code);
@@ -1816,7 +1921,7 @@ int RunGame(Args& a) {
     for (const wchar_t* n : {L"saves-redirect.txt", L"saves-redirect-failed.txt", L"exit-trace.txt", L"settings.cfg"})
         CopyFileW((r.mod_dir + L"\\automation\\" + n).c_str(), (got + L"\\" + n).c_str(), FALSE);
     if (te::DirExists(r.auto_out)) te::CopyTree(r.auto_out, r.run + L"\\automation");
-    std::vector<std::string> guest_scratch_changes, sandbox_changes;
+    std::vector<std::string> guest_scratch_changes, guest2_scratch_changes, sandbox_changes;
     if (a.sandbox_session) {
         for (const wchar_t* n : {L"sandbox-active.txt", L"sandbox-refused.txt"})
             CopyFileW((r.mod_dir + L"\\" + n).c_str(), (got + L"\\" + n).c_str(), FALSE);
@@ -1847,6 +1952,24 @@ int RunGame(Args& a) {
             te::WriteFileAtomic(gg + L"\\saves-scratch-after.txt", after);
             guest_scratch_changes = te::DiffManifests(before, after);
             Out("guest scratch saves: %zu change(s) by the guest game (absorbed by its redirect)", guest_scratch_changes.size());
+        }
+    }
+    if (r.g2.on) {
+        const std::wstring gg = r.run + L"\\guest2";
+        te::EnsureDir(gg + L"\\game");
+        for (const wchar_t* n : {L"stranded_together.log", L"stranded_together.prev.log", L"session.last.ini", L"session.ini", L"link-status.json", L"sandbox-refused.txt"})
+            CopyFileW((r.g2.dir + L"\\" + n).c_str(), (gg + L"\\game\\" + n).c_str(), FALSE);
+        for (const wchar_t* n : {L"saves-redirect.txt", L"saves-redirect-failed.txt", L"exit-trace.txt"})
+            CopyFileW((r.g2.dir + L"\\automation\\" + n).c_str(), (gg + L"\\game\\" + n).c_str(), FALSE);
+        if (te::DirExists(r.g2.auto_out)) te::CopyTree(r.g2.auto_out, gg + L"\\automation");
+        if (te::DirExists(r.g2.scratch)) {
+            std::string before;
+            te::ReadFileBytes(r.run + L"\\saves-guest2-scratch-before.txt", &before);
+            DeleteFileW((r.g2.scratch + L"\\.st-redirect-probe").c_str());
+            const std::string after = te::HashManifest(r.g2.scratch);
+            te::WriteFileAtomic(gg + L"\\saves-scratch-after.txt", after);
+            guest2_scratch_changes = te::DiffManifests(before, after);
+            Out("guest2 scratch saves: %zu change(s) by the guest2 game (absorbed by its redirect)", guest2_scratch_changes.size());
         }
     }
     if (!r.resources_csv.empty())
@@ -1961,6 +2084,23 @@ int RunGame(Args& a) {
             stats_states.push_back("guest: " + (ss.empty() ? std::string("no guard ON line") : ss));
             if (ss != "on" && ss.rfind("inactive", 0) != 0) stats_missing = true;
         }
+        log.clear();
+        const bool guest2_log = r.g2.on && te::ReadFileBytes(r.run + L"\\guest2\\game\\stranded_together.log", &log);
+        if (guest2_log) {
+            for (const std::string& w : te::GameServerWrites(log)) server_writes.push_back("guest2: " + w);
+            for (const std::string& w : te::GameServerWritesUnresolved(log)) server_writes.push_back("guest2: " + w);
+            for (const std::string& w : te::GameServerWritesBlocked(log)) writes_blocked.push_back("guest2: " + w);
+            for (const std::string& w : te::SteamStatWrites(log)) stat_writes.push_back("guest2: " + w);
+            online_blocked += te::OnlineBlocked(log);
+        }
+        if (need_gate && r.g2.on) {
+            const std::string gs = guest2_log ? te::GateState(log) : std::string();
+            gate_states.push_back("guest2: " + (gs.empty() ? std::string("no gate line") : gs));
+            if (gs != "on" && gs.rfind("inactive", 0) != 0) gate_missing = true;
+            const std::string ss = guest2_log ? te::StatsGuardState(log) : std::string();
+            stats_states.push_back("guest2: " + (ss.empty() ? std::string("no guard ON line") : ss));
+            if (ss != "on" && ss.rfind("inactive", 0) != 0) stats_missing = true;
+        }
         for (const std::string& g : gate_states) Out("online gate: %s", g.c_str());
         if (gate_missing) {
             Out("online gate: NOT IN for a modded game -- FAIL (game_server_writes cannot be trusted without its OTGC logger)");
@@ -2010,7 +2150,8 @@ int RunGame(Args& a) {
     }
     // round 8: the games' partner caches (blobs received from, or made here for, the other game: game-derived pictures)
     // go with the run too, whatever the scenario's textures lines
-    for (const wchar_t* sub : {L"\\automation\\cache\\partner-textures", L"\\guest\\automation\\cache\\partner-textures"}) {
+    for (const wchar_t* sub : {L"\\automation\\cache\\partner-textures", L"\\guest\\automation\\cache\\partner-textures",
+                               L"\\guest2\\automation\\cache\\partner-textures"}) {
         std::error_code ec3;
         const std::filesystem::path p(r.run + sub);
         if (!std::filesystem::exists(p, ec3)) continue;
@@ -2059,6 +2200,14 @@ int RunGame(Args& a) {
         j += gl;
         j += ",\"guest_saves_evidence\":\"" + te::JsonEscape(r.g.evidence) + "\",\"guest_scratch_changes\":" + JsonList(guest_scratch_changes);
         if (r.g.expect_refused) j += ",\"guest_refused_as_expected\":" + std::string(r.g.refused_ok ? "true" : "false");
+    }
+    j += ",\"three_games\":" + std::string(r.g2.on ? "true" : "false");
+    if (r.g2.on) {
+        char gl[200];
+        std::snprintf(gl, sizeof(gl), ",\"guest2_exit_code\":%lu,\"guest2_alive_s\":%.2f,\"guest2_cpu_s\":%.2f,\"guest2_saves_redirected\":%s", r.g2.exit_code,
+                      r.g2.lifetime_s, r.g2.cpu_s, r.g2.redirected ? "true" : "false");
+        j += gl;
+        j += ",\"guest2_saves_evidence\":\"" + te::JsonEscape(r.g2.evidence) + "\",\"guest2_scratch_changes\":" + JsonList(guest2_scratch_changes);
     }
     j += ",\"graphics_settings_cfg\":\"" + te::JsonEscape(appdir ? (a.settings_cfg.empty() ? std::string("low") : te::Narrow(a.settings_cfg)) : std::string()) + "\"";
     j += ",\"resources\":" + resources;

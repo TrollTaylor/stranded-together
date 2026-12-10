@@ -16,6 +16,8 @@
 #include "coop_session.hpp"
 #include "crash_dump.hpp"
 #include "steam_selftest.hpp"
+#include "steam_lobby.hpp"
+#include "visit.hpp"
 #include "log_rules.hpp"
 #include "quickstart.hpp"
 #include "partner_tackle.hpp"
@@ -369,6 +371,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     // overlay waits for the game's d3d12 below, so the guest's title menu is gated before it can ever be shown.
     st::coop::Install(cfg);
     st::steamtest::Install(cfg);   // round 49 (M15 G131): the Steam selftest op's send config
+    st::lobby::Install(cfg);       // friendly visits: the Steam lobbies' build id (nothing runs until a visit or the selftest wants them)
     // Hidden runs' quickstart (automation_quickstart=, docs/hidden-testing.md "start"): the title page watch and the boot-logo skip
     // go in now too, before the splash's first update.
     st::quickstart::Install(cfg);
@@ -430,7 +433,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::automation::Start(mod_dir, ST_BUILD_ID);  // no-op unless automation=1
     if (st::sandbox::MutexRenameInstalled())
         st::Log("[mod] second instance: mutex=renamed (%lu call(s) of ds.exe's single-instance check went to %s%s)",
-                st::sandbox::MutexRenames(), st::sandbox::kAppMutex, st::sandbox::kMutexSuffix);
+                st::sandbox::MutexRenames(), st::sandbox::kAppMutex, st::sandbox::MutexSuffix(st::sandbox::MutexInstance()));
 
     // From here on an early return means the per-frame tick never runs: the co-op save session (installed above) is
     // stopped too, or the guest would sit behind a waiting screen and a gate nothing ever lifts.
@@ -567,6 +570,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
         st::link::AllowTestImpairment(st::automation::Enabled());
         st::invite::Init(cfg, game_dir);  // round 48 (M14 G25): rich presence and join requests (before Pump registers 337)
         if (!st::link::Start(cfg)) st::Log("[mod] link did not start; see the reason above");
+        st::visit::Install(cfg);  // friendly visits (visits=1 / visit=1 only; docs/coop-session.md "Friendly visits")
     }
     st::sync::Init(cfg, mod_dir);
     g_sync_enabled.store(true, std::memory_order_release);

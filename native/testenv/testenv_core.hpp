@@ -120,6 +120,9 @@ constexpr unsigned StepsSeconds(unsigned limit) {
 //                                too, on the same private desktop (two-game run)
 //   graphics low                 both games read sandbox.hpp's low-quality windowed settings.cfg
 //   @guest <step>                the step goes to the second game (role host); @both <mod command> to both
+//   players 3                    role host + launcherini only (more than two players, stage 0): a third game, guest2, on the
+//                                launcher's guest2.ini (--write-session local-test --second-guest; ST_INSTANCE_DIR
+//                                automation\guest2, port 27557, its own scratch, profile-only); "@guest2 <step>" goes to it
 //   launcherini local-test       role host only: both games run the session.ini the launcher's Local test writes
 //                                (supervisor --launcher-ini <dir>, HiddenIniFromLauncher); no "ini" lines then
 //   timeout <s>                  steps limit, 30..1200 (default 360); the game's lifetime cap follows (RunLifetimeSeconds)
@@ -157,7 +160,7 @@ struct Step {
     bool fresh = false;         // untilnew: only lines written since the step started
     std::uint32_t seconds = 0;  // waitready / waitlog / until
     std::uint32_t ms = 0;       // sleep / until interval
-    int target = 0;             // 0 the first game, 1 the second (guest), 2 both (mod commands, waitready)
+    int target = 0;             // 0 the first game, 1 the second (guest), 2 both (mod commands, waitready), 3 the third (guest2)
 };
 struct Scenario {
     std::string role = "solo";
@@ -178,6 +181,9 @@ struct Scenario {
     // --launcher-ini, and --launcher-ini without this line).
     std::string launcher_ini;
     int launcher_ini_line = 0;
+    // "players 3" (more than two players, stage 0): a third game (guest2) on the launcher's guest2.ini. 2 = the two games.
+    unsigned players = 2;
+    int players_line = 0;
     // "start": the quickstart spec ("" = no start line) and how long the world may take
     std::string quickstart;
     int quickstart_line = 0;

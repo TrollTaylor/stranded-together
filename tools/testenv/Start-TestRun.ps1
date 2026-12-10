@@ -219,9 +219,14 @@ if ($LauncherIni) {
     $launcher = $launcherExe
     if (-not (Test-Path $launcher)) { throw "missing $launcher (build st_launcher first)" }
     $iniDir = Join-Path $run 'launcher-ini'
-    & $launcher --write-session local-test --out $iniDir --game-dir $GameDir | Out-Host
+    # 'players 3' (more than two players, stage 0): the Local test with "A second guest" (guest2.ini too, the host's max_players=3)
+    $threeGames = [bool](Select-String -Path $scenarioFile -Pattern '^\s*players\s+3\s*$' -Quiet)
+    $writeArgs = @('--write-session', 'local-test', '--out', $iniDir, '--game-dir', $GameDir)
+    if ($threeGames) { $writeArgs += '--second-guest' }
+    & $launcher @writeArgs | Out-Host
     if (-not (Test-Path (Join-Path $iniDir 'host.ini')) -or -not (Test-Path (Join-Path $iniDir 'guest.ini'))) { throw "the launcher wrote no local-test ini into $iniDir" }
-    Write-Host "launcher ini: $iniDir (host.ini, guest.ini as the Local test writes them)"
+    if ($threeGames -and -not (Test-Path (Join-Path $iniDir 'guest2.ini'))) { throw "players 3: the launcher wrote no guest2.ini into $iniDir" }
+    Write-Host ("launcher ini: $iniDir (host.ini, guest.ini{0} as the Local test writes them)" -f $(if ($threeGames) { ', guest2.ini' } else { '' }))
     $supArgs += @('--launcher-ini', $iniDir)
 }
 if ($KeepAudio) { $supArgs += '--keep-audio' }

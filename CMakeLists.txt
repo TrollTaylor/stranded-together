@@ -209,6 +209,8 @@ add_library(st_mod SHARED
   native/mod/seh_guard.cpp
   native/mod/crash_dump.cpp
   native/mod/steam_selftest.cpp
+  native/mod/steam_lobby.cpp
+  native/mod/visit.cpp
   native/mod/enemy_wire.cpp
   native/mod/npc_damage.cpp
   native/mod/save_xfer.cpp
@@ -690,6 +692,22 @@ target_include_directories(st_far_rules_tests PRIVATE native/mod)
 target_compile_options(st_far_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_far_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_far_rules_tests COMMAND st_far_rules_tests)
+
+# ---- More than two players, stage 1, the pure part (native/mod/players_rules.hpp): the host's scene messages to every guest, the
+# ones a late second guest gets again, when the second partner's body shows. tests/players_rules_tests.cpp.
+add_executable(st_players_rules_tests tests/players_rules_tests.cpp)
+target_include_directories(st_players_rules_tests PRIVATE native/mod)
+target_compile_options(st_players_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_players_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_players_rules_tests COMMAND st_players_rules_tests)
+# ---- Friendly visits, the pure part (native/mod/visit_rules.hpp): the lobby keys and the visitor's checks, the spoiler filter, the
+# block list, the host's and the visitor's state machines, the end reasons, the visit ruleset, VIS1, the chat code line, the test
+# broker's lines. tests/visit_rules_tests.cpp.
+add_executable(st_visit_rules_tests tests/visit_rules_tests.cpp)
+target_include_directories(st_visit_rules_tests PRIVATE native/mod)
+target_compile_options(st_visit_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_visit_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_visit_rules_tests COMMAND st_visit_rules_tests)
 
 # ---- The guest's own kit across loads of the host's save, the pure part (native/mod/kit_rules.hpp; round 42 M8 G62): who
 # keeps it (the host_save=1 guest on her sandbox), what counts (allow-listed, not the host's), the snapshot guard, the

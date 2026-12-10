@@ -181,6 +181,9 @@ bool PeerTakesTime() noexcept;
 // is linked (its HELLO and CAPS arrived). SendLike sends one of her likes (the guest only; false: not taken, the link, the encoder).
 bool PeerTakesLike() noexcept;
 bool SendLike(const scenerules::LikeMsg& m) noexcept;
+// Friendly visits (the host): the visitor takes the host's thank-you LIKE (her CAPS3 say kCap3VisitLike); the send (type 12, host -> guest).
+bool PeerTakesVisitLike() noexcept;
+bool SendVisitLike(const scenerules::LikeMsg& m) noexcept;
 // Round 48 (M14 G120 / G128, partner_look.hpp; game thread): the partner takes LOOK (its scene CAPS say kCap2Look). SendLook sends
 // our look (false: not taken, the link, the encoder).
 bool PeerTakesLook() noexcept;

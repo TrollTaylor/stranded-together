@@ -13,6 +13,8 @@
 #include "log.hpp"
 #include "native_ui.hpp"
 #include "net_stats_rules.hpp"
+#include "players_rules.hpp"
+#include "visit_rules.hpp"   // friendly visits (review): VisitPeerOk
 #include "redact_rules.hpp"
 #include "steam_owner.hpp"
 #include "stcoop/link_crypto.hpp"
@@ -39,8 +41,34 @@ constexpr std::uint32_t kIdleMs = 20;
 
 SRWLOCK g_tx = SRWLOCK_INIT;  // session
 SRWLOCK g_rx = SRWLOCK_INIT;  // received pose queue
-lk::Session g_session;
+// More than two players, stage 0 (max_players=3 on a host; docs/coop-session.md "More than two players"): the star. The
+// host's SessionSet holds one session per guest slot; slot 0 IS g_session (guest 1, the partner of every other module, all
+// of whose state below is unchanged), slots 1.. are the further guests (g_star_peers). A two-player game (every guest, a host
+// with max_players 2) only ever uses slot 0, exactly as the lone session it was.
+lk::SessionSet g_set;
+lk::Session& g_session = g_set.slot(0);
 std::uint8_t g_body[lk::kLinkMaxBody];
+bool g_star = false;          // a host with max_players > 2 (Start; never changes after)
+unsigned g_players = 2;       // the host's max_players (Info::players)
+struct StarPeer {
+    lk::ReliableSender rel_tx[lk::kReliableChannels];
+    lk::ReliableReceiver rel_rx[lk::kReliableChannels];
+    std::uint32_t generation = 0;
+    wire::NameFrame name;     // under g_tx
+    bool have_name = false;
+};
+StarPeer g_star_peers[lk::kMaxGuests];  // [0] unused: slot 0's state is the globals below
+volatile LONG64 g_star_rx[lk::kMaxGuests] = {};           // host: presence frames received per slot
+volatile LONG64 g_star_relayed_from[lk::kMaxGuests] = {}; // host: RELAYED messages sent with frames of this slot
+volatile LONG64 g_star_relayed_to[lk::kMaxGuests] = {};   // host: RELAYED messages sent to this slot
+volatile LONG64 g_star_dropped_rel = 0;                   // host: a further guest's reliable messages (stage 0: dropped)
+// A guest: RELAYED frames received per origin player (0..kMaxGuests) and each origin's newest name.
+volatile LONG64 g_relayed_rx[lk::kMaxGuests + 1] = {};
+SRWLOCK g_relay_lock = SRWLOCK_INIT;
+wire::NameFrame g_relay_name[lk::kMaxGuests + 1];
+bool g_have_relay_name[lk::kMaxGuests + 1] = {};
+std::uint32_t g_relay_name_generation[lk::kMaxGuests + 1] = {};
+static_assert(lab::SteamAcceptPolicy::kMaxPeers == lk::kMaxGuests, "the Steam accept policy's peer set is the host's guest slots");
 
 lab::UdpTransport g_udp;
 bool g_test_impair_allowed = false;  // hidden runs only (dllmain: automation::Enabled()): the test_net_* impairment
@@ -106,6 +134,30 @@ RxJ g_jqueue[kJQueue];
 unsigned g_jq_head = 0, g_jq_count = 0;
 std::uint32_t g_last_rx_jseq = 0;
 bool g_have_rx_jseq = false;
+
+// More than two players, stage 1: the second partner's presence (partner index 1; extra_partner.cpp draws it). A host: its guest
+// slot 2's own frames (StarDatagram). A guest: the other guest's frames the host relays (RELAYED, any origin 1..2). Poses and joint
+// frames with their own newer-seq filters, kept per source: a new source (another session of that slot, another origin) starts
+// them over and bumps `epoch` (the caller's generation). Under g_relay_lock (taken inside g_tx or alone, never the other way).
+struct ExtraRx {
+    Rx q[32];
+    unsigned head = 0, count = 0;
+    std::uint32_t last_seq = 0;
+    bool have_seq = false;
+    RxJ jq[4];
+    unsigned jhead = 0, jcount = 0;
+    std::uint32_t last_jseq = 0;
+    bool have_jseq = false;
+    std::uint32_t src_gen = 0;   // the source's session generation
+    int origin = -1;             // the source (a host: 1 = its guest slot 2; a guest: the RELAYED origin)
+    std::uint32_t epoch = 0;     // bumped by every new source
+    std::uint64_t last_ms = 0;   // NowMs() of the newest frame taken
+    std::uint64_t poses = 0, joints = 0;
+    unsigned restarts = 0;       // the same source started over (players_rules.hpp TakeSeq)
+    bool restart_note = false;   // one log line owed (the game thread's GetExtraInfo)
+    std::uint32_t restart_seq = 0, restart_last = 0;
+};
+ExtraRx g_extra;
 
 // Name tags (STN1). Our own name: written by the game thread (SetLocalName), read under g_tx
 // by the senders. The schedule counter is per session (reset on a new session).
@@ -219,6 +271,26 @@ std::uint32_t g_seal_session = 0;           // the link session the seal belongs
 bool g_seal_tx_logged = false, g_seal_rx_logged = false;
 std::uint8_t g_seal_buf[lk::kMaxReliableMessage];  // under g_tx: a sealed message on its way in or out
 volatile LONG64 g_seal_failed = 0, g_seal_refused = 0;
+// More than two players, stage 1: a host's further guest slots get the host's save too (coop_session.cpp, one STX1 sender per
+// guest): each slot's channel 4 has its own seal (its own session's keys) and a receive queue of its own (her WANT / RESULT /
+// GSTATE / STATE). Under g_tx. [0] unused: slot 0 is the globals above.
+struct StarSave {
+    lk::ChannelSeal seal;
+    std::uint32_t seal_session = 0;
+    bool tx_logged = false, rx_logged = false;
+    RxSave q[16];
+    unsigned head = 0, count = 0;
+    std::uint64_t sent = 0, received = 0;
+};
+StarSave g_star_save[lk::kMaxGuests];
+// More than two players, stage 1: the host's newest HELLO / CAPS / CAPS3 (players_rules.hpp KeptForLateGuest), queued again
+// for a further guest whose link session starts after the host sent them. Under g_tx.
+struct KeptScene {
+    std::uint8_t bytes[64];
+    std::uint16_t size = 0;
+};
+KeptScene g_kept_scene[players::kKeptTypes];
+volatile LONG64 g_star_scene_sent = 0;
 // Received vehicle events (SVM1, channel 3; vehicle_wire.hpp; under g_veh_lock, taken inside g_tx or alone, never the other
 // way round), in delivery order, for PopVehicleEvent (game thread).
 constexpr unsigned kVehQueue = 64;
@@ -340,6 +412,29 @@ SRWLOCK g_hey_lock = SRWLOCK_INIT;
 RxHey g_hey_q[kHeyQueue];
 unsigned g_hey_head = 0, g_hey_count = 0;
 volatile LONG64 g_rx_hey = 0, g_rx_hey_dropped = 0;
+// Friendly visits (visit.cpp): VIS1 messages on channel 6 (the host's visit INFO / END, visit_rules.hpp), split out the same
+// way, 4 deep (the oldest dropped), at most kVisitMax bytes. Under g_vis_lock.
+constexpr unsigned kVisQueue = 4;
+struct RxVis {
+    std::uint8_t bytes[kVisitMax];
+    std::uint16_t size;
+    std::uint32_t generation;
+};
+SRWLOCK g_vis_lock = SRWLOCK_INIT;
+RxVis g_vis_q[kVisQueue];
+unsigned g_vis_head = 0, g_vis_count = 0;
+volatile LONG64 g_rx_vis = 0, g_rx_vis_dropped = 0;
+// Friendly visits: a visitor's link held back at boot (visit=1: no host yet; Retarget starts it), a host's visit in progress
+// (VisitBegin: the per-visit key and pin; VisitEnd: the friend key back). Game thread (visit.cpp) under g_tx for the session.
+volatile long g_link_held = 0;
+Config g_held_cfg;
+bool g_visit_host = false;
+std::uint64_t g_visit_expect = 0;  // (review) the joiner the host checked (VisitBegin; 0 = the test broker): under g_tx
+bool g_pin_default = false;  // the hosting session's own pin_first_peer (Start)
+// Friendly visits (review): the name every PeerName caller shows while a visit runs (SetShownName)
+SRWLOCK g_shown_lock = SRWLOCK_INIT;
+bool g_shown_on = false;
+char g_shown_name[64] = {};
 // Received THR1 (round 46 M12 G101, throw_sync.cpp: the partner's throw samples): split out the same way, 64 deep (the oldest
 // dropped), at most kThrowMax bytes. Under g_thr_lock.
 constexpr unsigned kThrQueue = 64;
@@ -710,6 +805,26 @@ void DrainCombatLocked(std::uint64_t now, std::uint32_t generation) noexcept {
             InterlockedIncrement64(&g_rx_hey);
             continue;
         }
+        if (got >= 4 && std::memcmp(slot.bytes, "VIS1", 4) == 0) {  // friendly visits: the host's visit INFO / END (visit.cpp)
+            if (got > kVisitMax) {
+                InterlockedIncrement64(&g_rx_vis_dropped);
+                continue;
+            }
+            AcquireSRWLockExclusive(&g_vis_lock);
+            if (g_vis_count == kVisQueue) {
+                g_vis_head = (g_vis_head + 1) % kVisQueue;
+                --g_vis_count;
+                InterlockedIncrement64(&g_rx_vis_dropped);
+            }
+            RxVis& s = g_vis_q[(g_vis_head + g_vis_count) % kVisQueue];
+            std::memcpy(s.bytes, slot.bytes, got);
+            s.size = static_cast<std::uint16_t>(got);
+            s.generation = generation;
+            ++g_vis_count;
+            ReleaseSRWLockExclusive(&g_vis_lock);
+            InterlockedIncrement64(&g_rx_vis);
+            continue;
+        }
         if (got >= 4 && std::memcmp(slot.bytes, "THR1", 4) == 0) {  // round 46 (M12 G101): the partner's throws (throw_sync.cpp)
             if (got > kThrowMax) {
                 InterlockedIncrement64(&g_rx_thr_dropped);
@@ -932,6 +1047,369 @@ void LogEvents(const lk::Event* events, unsigned count) noexcept {
     }
 }
 
+// g_relay_lock held: the second partner's queues and filters start over (a new source).
+void ExtraRestartLocked(ExtraRx& x) noexcept {
+    ++x.epoch;
+    x.head = x.count = 0;
+    x.have_seq = false;
+    x.jhead = x.jcount = 0;
+    x.have_jseq = false;
+}
+
+// ---- More than two players, stage 1: one presence frame of the second partner (a host's guest slot 2, a guest's RELAYED
+// frame) into its queues (g_extra). `src_gen` / `origin` name the source: a new one starts the queues and filters over. A
+// guest's `src_gen` is her own link session (RELAYED names no session of the player behind the origin): a seq far behind, or
+// an old one after a quiet spell, is that player's new game or another player in the slot (players_rules.hpp TakeSeq): the
+// source starts over too, and that origin's relayed name is dropped until its new STN1.
+void ExtraTake(const std::uint8_t* d, std::size_t n, std::uint64_t now, std::uint32_t src_gen, int origin) noexcept {
+    if (!d || n < 4 || d[0] != 'S' || d[1] != 'T') return;
+    const bool pose = d[2] == 'P', joints = d[2] == 'J';
+    if (!pose && !joints) return;
+    AcquireSRWLockExclusive(&g_relay_lock);
+    ExtraRx& x = g_extra;
+    if (x.origin != origin || x.src_gen != src_gen) {
+        x.origin = origin;
+        x.src_gen = src_gen;
+        ExtraRestartLocked(x);
+    }
+    const auto restart = [&](std::uint32_t seq, std::uint32_t last) {
+        ExtraRestartLocked(x);
+        if (!g_host && origin >= 0 && origin <= static_cast<int>(lk::kMaxGuests)) g_have_relay_name[origin] = false;
+        ++x.restarts;
+        x.restart_note = true;
+        x.restart_seq = seq;
+        x.restart_last = last;
+    };
+    if (pose) {
+        wire::Pose p;
+        const bool ok = wire::DecodePose(d, n, p);
+        if (ok) {
+            const players::SeqTake t = players::TakeSeq(x.have_seq, x.last_seq, p.seq, static_cast<double>(now - x.last_ms));
+            if (t == players::SeqTake::restart) restart(p.seq, x.last_seq);
+        }
+        if (ok && !(x.have_seq && static_cast<std::int32_t>(p.seq - x.last_seq) <= 0)) {
+            x.last_seq = p.seq;
+            x.have_seq = true;
+            Rx& slot = x.q[(x.head + x.count) % 32];
+            slot.pose = p;
+            slot.ms = now;
+            slot.generation = x.epoch;
+            if (x.count < 32) ++x.count;
+            else x.head = (x.head + 1) % 32;
+            x.last_ms = now;
+            ++x.poses;
+        }
+    } else {
+        static thread_local wire::JointFrame f;  // transport thread
+        const bool ok = wire::DecodeJoints(d, n, f);
+        if (ok) {
+            const players::SeqTake t = players::TakeSeq(x.have_jseq, x.last_jseq, f.seq, static_cast<double>(now - x.last_ms));
+            if (t == players::SeqTake::restart) restart(f.seq, x.last_jseq);
+        }
+        if (ok && !(x.have_jseq && static_cast<std::int32_t>(f.seq - x.last_jseq) <= 0)) {
+            x.last_jseq = f.seq;
+            x.have_jseq = true;
+            RxJ& slot = x.jq[(x.jhead + x.jcount) % 4];
+            slot.f = f;
+            slot.ms = now;
+            slot.generation = x.epoch;
+            if (x.jcount < 4) ++x.jcount;
+            else x.jhead = (x.jhead + 1) % 4;
+            x.last_ms = now;
+            ++x.joints;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_relay_lock);
+}
+
+// g_tx held: a further guest slot's link session started: the host's kept HELLO / CAPS go to it at once (stage 1).
+void StarKeptSceneLocked(unsigned k) noexcept {
+    for (const KeptScene& m : g_kept_scene)
+        if (m.size && g_star_peers[k].rel_tx[lk::kCombatChannel].Queue(m.bytes, m.size, lk::ReliableMode::append) == lk::ReliableResult::queued)
+            InterlockedIncrement64(&g_star_scene_sent);
+}
+
+// ---- More than two players, stage 0 (g_star: a host with max_players 3): the further guest slots.
+// The presence frames of one datagram (pointers into it), collected for the relay. Transport thread only.
+struct RelayFrames {
+    static constexpr unsigned kMax = 24;
+    const std::uint8_t* data[kMax];
+    std::size_t size[kMax];
+    unsigned count = 0;
+    void Add(const std::uint8_t* d, std::size_t n) noexcept {
+        if (count < kMax && wire::IsPresenceFrame(d, n)) {
+            data[count] = d;
+            size[count] = n;
+            ++count;
+        }
+    }
+};
+
+// g_tx held: guest slot `from_slot`'s presence frames to every other connected guest slot, in RELAYED messages with the
+// origin player from_slot + 1, in as many datagrams as they need (a datagram's frames grow by 1 byte each).
+void StarRelayLocked(unsigned from_slot, const RelayFrames& f, std::uint64_t now) noexcept {
+    if (!g_star || !f.count) return;
+    const std::uint8_t origin = static_cast<std::uint8_t>(from_slot + 1);
+    for (unsigned to = 0; to < g_set.guests(); ++to) {
+        lk::Session& s = g_set.slot(to);
+        if (to == from_slot || !s.CanSendData()) continue;
+        unsigned i = 0;
+        while (i < f.count) {
+            lk::BodyWriter w(g_body, sizeof(g_body));
+            unsigned in_body = 0;
+            while (i < f.count && w.AddRelayed(origin, f.data[i], f.size[i])) ++i, ++in_body;
+            if (!in_body) {  // a frame that cannot go relayed (a full-size one): skipped
+                ++i;
+                continue;
+            }
+            if (!s.SendData(g_body, w.size(), now)) break;
+            InterlockedAdd64(&g_star_relayed_from[from_slot], in_body);
+            InterlockedAdd64(&g_star_relayed_to[to], in_body);
+        }
+    }
+}
+
+// g_tx held: some guest slot past slot 0 can take data (always false in a two-player game).
+bool StarAnyLocked() noexcept {
+    if (!g_star) return false;
+    for (unsigned k = 1; k < g_set.guests(); ++k)
+        if (g_set.slot(k).CanSendData()) return true;
+    return false;
+}
+
+// g_tx held: the host's own presence datagram to every further guest slot too (stage 0). True when one took it.
+bool StarSendLocked(const std::uint8_t* body, std::size_t n, std::uint64_t now) noexcept {
+    if (!g_star) return false;
+    bool any = false;
+    for (unsigned k = 1; k < g_set.guests(); ++k)
+        if (g_set.slot(k).CanSendData() && g_set.slot(k).SendData(body, n, now)) any = true;
+    return any;
+}
+
+void LogStarEvents(unsigned slot, const lk::Event* events, unsigned count) noexcept {
+    for (unsigned i = 0; i < count; ++i) {
+        const lk::Event& e = events[i];
+        char peer[48];
+        FormatEndpoint(e.peer, peer, sizeof(peer));
+        const unsigned g = slot + 1;
+        switch (e.kind) {
+            case lk::EventKind::connected:
+            case lk::EventKind::reconnected:
+            case lk::EventKind::rebound:
+                Log("[link] guest %u CONNECTED session=%u peer=%s rtt=%ums remote_build=%s (the star: guest slot %u of %u)", g, e.session, peer,
+                    e.rtt_ms, e.remote_build, g, g_set.guests());
+                break;
+            case lk::EventKind::lost:
+                Log("[link] guest %u lost peer=%s after %ums of silence", g, peer, e.after_ms);
+                break;
+            case lk::EventKind::handshake:
+                Log("[link] guest %u handshake %s peer=%s", g, lk::HandshakeStepName(e.step), peer);
+                break;
+            case lk::EventKind::pinned:
+                Log("[link] guest %u pinned: %s (pin_guest=1: the first %u accounts are the only ones this hosting session takes)", g, peer,
+                    g_set.guests());
+                break;
+            case lk::EventKind::warn_build:
+                Log("[link] guest %u warning: peer build '%s' differs from ours '%s'", g, e.remote_build, ST_BUILD_ID);
+                break;
+            default:
+                Log("[link] guest %u event %d", g, static_cast<int>(e.kind));
+                break;
+        }
+    }
+}
+
+// Transport thread: a datagram of further guest slot `k` (stage 0). Its handshake, keepalives and acknowledgements run on
+// its own session and reliable channels; its presence frames are relayed to the other guest slots; its reliable messages
+// (her scene HELLO, speech, ...) are acknowledged and dropped: nothing but the link and the presence is hers yet.
+void StarDatagram(unsigned k, const std::uint8_t* data, std::size_t size, const lab::Endpoint& from, std::uint64_t now) noexcept {
+    constexpr unsigned kMaxEvents = 16;
+    lk::Event events[kMaxEvents];
+    unsigned event_count = 0;
+    RelayFrames frames;
+    lab::Endpoint committed{};
+    AcquireSRWLockExclusive(&g_tx);
+    lk::Session& s = g_set.slot(k);
+    StarPeer& p = g_star_peers[k];
+    const lk::Delivery d = s.OnDatagram(data, size, from, now);
+    if (d.new_session) {
+        for (auto& t : p.rel_tx) t.Reset();
+        for (auto& r : p.rel_rx) r.Reset();
+        ++p.generation;
+        p.have_name = false;
+        // stage 1: her channel 4 (the host's save) with this session's own keys, and the host's kept HELLO / CAPS
+        StarSave& ss = g_star_save[k];
+        ss.head = ss.count = 0;
+        ss.tx_logged = ss.rx_logged = false;
+        ss.seal.Stop();
+        if (g_seal_wanted) {
+            std::uint8_t tx[lk::kSealKeyBytes], rx[lk::kSealKeyBytes];
+            const bool keys = s.SealKeys(tx, rx);
+            const bool ok = keys && ss.seal.Start(tx, rx, true, static_cast<std::uint8_t>(lk::kSaveChannel));
+            lk::SecureZero(tx, sizeof(tx));
+            lk::SecureZero(rx, sizeof(rx));
+            if (!ok) ss.seal.Stop();
+            ss.seal_session = s.session_number();
+            LogLater(ok ? "[link] guest %u: channel 4 (the save transfer) sealed with AES-256-GCM for session %u"
+                        : "[link] guest %u: channel 4: the seal did not start for session %u: nothing is sent on it this session",
+                     k + 1, ss.seal_session);
+        }
+        StarKeptSceneLocked(k);
+    }
+    unsigned messages = 0;
+    if (d.data && lk::ValidateBody(d.body, d.size, messages)) {
+        lk::MessageReader reader(d.body, d.size);
+        lk::Message m{};
+        while (reader.Next(m)) {
+            if (m.type == static_cast<std::uint8_t>(lk::MsgType::frame)) {
+                if (wire::IsPresenceFrame(m.data, m.size)) {
+                    frames.Add(m.data, m.size);
+                    InterlockedIncrement64(&g_star_rx[k]);
+                    if (k == 1) ExtraTake(m.data, m.size, now, p.generation, 1);  // stage 1: the host's second partner
+                    wire::NameFrame name;
+                    if (m.data[2] == 'N' && wire::DecodeName(m.data, m.size, name)) {
+                        p.name = name;
+                        p.have_name = true;
+                    }
+                }
+            } else if (m.type == static_cast<std::uint8_t>(lk::MsgType::reliable)) {
+                lk::ReliableMsg r{};
+                if (lk::DecodeReliable(m, r) && r.channel >= 1 && r.channel < lk::kReliableChannels) p.rel_rx[r.channel].Accept(r.id, r.payload, r.size, now);
+            } else if (m.type == static_cast<std::uint8_t>(lk::MsgType::relack)) {
+                lk::RelAckMsg a{};
+                if (lk::DecodeRelAck(m, a) && a.channel >= 1 && a.channel < lk::kReliableChannels)
+                    p.rel_tx[a.channel].OnRelAck(a.next_expected, a.bits, a.free_slots, now);
+            } else if (m.type == static_cast<std::uint8_t>(lk::MsgType::close)) {
+                s.OnPeerClose(now);
+            }
+        }
+    }
+    {
+        std::uint8_t buf[lk::kMaxReliableMessage];
+        std::size_t got = 0;
+        for (unsigned ch = 1; ch < lk::kReliableChannels; ++ch) {
+            if (ch == lk::kSaveChannel) {
+                // stage 1: her channel 4 into the slot's save queue while it has room (the rest waits in the receiver: the
+                // channel's window slows her sender instead of losing data); sealed in UDP mode
+                StarSave& ss = g_star_save[k];
+                while (ss.count < 16 && p.rel_rx[ch].Drain(buf, sizeof(buf), got, now)) {
+                    RxSave& slot = ss.q[(ss.head + ss.count) % 16];
+                    if (g_seal_wanted) {
+                        std::size_t plain = 0;
+                        const lk::OpenResult r = ss.seal.Open(buf, got, slot.bytes, sizeof(slot.bytes), plain);
+                        if (r != lk::OpenResult::ok) {
+                            InterlockedIncrement64(&g_seal_failed);
+                            continue;
+                        }
+                        if (!ss.rx_logged) {
+                            ss.rx_logged = true;
+                            LogLater("[link] guest %u: channel 4: first sealed message opened in session %u", k + 1, ss.seal_session);
+                        }
+                        got = plain;
+                    } else {
+                        std::memcpy(slot.bytes, buf, got);
+                    }
+                    slot.size = static_cast<std::uint16_t>(got);
+                    slot.generation = p.generation;
+                    ++ss.count;
+                    ++ss.received;
+                }
+                continue;
+            }
+            while (p.rel_rx[ch].Drain(buf, sizeof(buf), got, now)) InterlockedIncrement64(&g_star_dropped_rel);
+        }
+    }
+    StarRelayLocked(k, frames, now);
+    lk::Event e{};
+    while (event_count < kMaxEvents && s.PopEvent(e)) events[event_count++] = e;
+    committed = s.peer();
+    ReleaseSRWLockExclusive(&g_tx);
+    if (g_use_steam && d.new_session && committed.address) g_steam.set_peer_slot(k, lab::SteamIdOf(committed));
+    LogStarEvents(k, events, event_count);
+}
+
+// Transport thread, every idle tick: the further guest slots' acknowledgements, keepalives and timers.
+void StarIdle(std::uint64_t now) noexcept {
+    if (!g_star) return;
+    constexpr unsigned kMaxEvents = 8;
+    lk::Event events[lk::kMaxGuests][kMaxEvents];
+    unsigned counts[lk::kMaxGuests] = {};
+    AcquireSRWLockExclusive(&g_tx);
+    for (unsigned k = 1; k < g_set.guests(); ++k) {
+        lk::Session& s = g_set.slot(k);
+        StarPeer& p = g_star_peers[k];
+        if (s.CanSendData()) {
+            std::size_t budget = lk::kRetransmitBudgetBytes;
+            const std::uint32_t rto = s.rtt().rto_ms();
+            for (unsigned packets = 0; packets < lk::kReliablePacketsPerTick; ++packets) {
+                const bool due = lk::ReliableDue(p.rel_tx, now, rto, budget);
+                lk::RelAckState acks[lk::kReliableChannels];
+                bool any_ack = false;
+                for (unsigned ch = 0; ch < lk::kReliableChannels; ++ch) {
+                    acks[ch] = lk::RelAckState{};
+                    lk::ReliableReceiver& rx = p.rel_rx[ch];
+                    if (ch == 0 || !rx.dirty() || (!due && now - rx.dirty_since() < lk::kAckDelayMs)) continue;
+                    acks[ch].due = true;
+                    rx.AckState(acks[ch].next_expected, acks[ch].bits, acks[ch].free_slots);
+                    rx.ClearDirty();
+                    any_ack = true;
+                }
+                if (!due && !any_ack) break;
+                lk::BodyWriter w(g_body, sizeof(g_body));
+                lk::PackBody(w, nullptr, 0, acks, p.rel_tx, now, rto, budget);
+                if (!w.size() || !s.SendData(g_body, w.size(), now)) break;
+            }
+        }
+        s.OnTimer(now);
+        lk::Event e{};
+        while (counts[k] < kMaxEvents && s.PopEvent(e)) events[k][counts[k]++] = e;
+    }
+    ReleaseSRWLockExclusive(&g_tx);
+    for (unsigned k = 1; k < lk::kMaxGuests; ++k) LogStarEvents(k, events[k], counts[k]);
+}
+
+// Every stats line (10 s): the star's slots (a host) or the relayed players (a guest that got any).
+void StarStatsLine() noexcept {
+    if (g_star) {
+        char names[lk::kMaxGuests][wire::kMaxNameBytes + 1] = {};
+        AcquireSRWLockShared(&g_rx);
+        if (g_have_peer_name) std::snprintf(names[0], sizeof(names[0]), "%s", g_peer_name.name);
+        ReleaseSRWLockShared(&g_rx);
+        const char* state[lk::kMaxGuests] = {};
+        unsigned connected = 0;
+        AcquireSRWLockShared(&g_tx);
+        for (unsigned k = 0; k < g_set.guests(); ++k) {
+            state[k] = lk::LinkStateName(g_set.slot(k).state());
+            connected += g_set.slot(k).state() == lk::LinkState::connected ? 1u : 0u;
+            if (k > 0 && g_star_peers[k].have_name) std::snprintf(names[k], sizeof(names[k]), "%s", g_star_peers[k].name.name);
+        }
+        ReleaseSRWLockShared(&g_tx);
+        char text[768];
+        int at = std::snprintf(text, sizeof(text), "[link] star 10s: players=%u guests %u/%u connected", g_players, connected, g_set.guests());
+        for (unsigned k = 0; k < g_set.guests() && at > 0 && static_cast<std::size_t>(at) < sizeof(text); ++k)
+            at += std::snprintf(text + at, sizeof(text) - static_cast<std::size_t>(at), " | g%u %s rx=%lld relayed_from=%lld relayed_to=%lld name='%s'",
+                                k + 1, state[k], static_cast<long long>(g_star_rx[k]), static_cast<long long>(g_star_relayed_from[k]),
+                                static_cast<long long>(g_star_relayed_to[k]), names[k]);
+        if (at > 0 && static_cast<std::size_t>(at) < sizeof(text))
+            std::snprintf(text + at, sizeof(text) - static_cast<std::size_t>(at),
+                          " | further guests' reliable messages dropped=%lld | g2 save sent=%llu received=%llu | scene to further guests=%lld",
+                          static_cast<long long>(g_star_dropped_rel), static_cast<unsigned long long>(g_star_save[1].sent),
+                          static_cast<unsigned long long>(g_star_save[1].received), static_cast<long long>(g_star_scene_sent));
+        Log("%s", text);
+        return;
+    }
+    long long any = 0;
+    for (unsigned o = 0; o <= lk::kMaxGuests; ++o) any += g_relayed_rx[o];
+    if (g_host || !any) return;
+    char names[lk::kMaxGuests + 1][wire::kMaxNameBytes + 1] = {};
+    AcquireSRWLockShared(&g_relay_lock);
+    for (unsigned o = 0; o <= lk::kMaxGuests; ++o)
+        if (g_have_relay_name[o]) std::snprintf(names[o], sizeof(names[o]), "%s", g_relay_name[o].name);
+    ReleaseSRWLockShared(&g_relay_lock);
+    Log("[link] relayed 10s: frames from g1=%lld g2=%lld names g1='%s' g2='%s'", static_cast<long long>(g_relayed_rx[1]),
+        static_cast<long long>(g_relayed_rx[2]), names[1], names[2]);
+}
+
 void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::Endpoint& from) noexcept {
     constexpr unsigned kMaxFrames = 32, kMaxEvents = 16, kMaxJoints = 2;
     wire::Pose poses[kMaxFrames];
@@ -945,6 +1423,18 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
         InterlockedIncrement64(&g_blackout_dropped);  // hidden tests: a link outage on this side
         return;
     }
+    if (g_star) {  // more than two players: a datagram of a further guest slot goes there; slot 0 goes on below as always
+        AcquireSRWLockShared(&g_tx);
+        const unsigned slot = g_set.Route(data, size, from, now);
+        ReleaseSRWLockShared(&g_tx);
+        if (slot != 0) {
+            StarDatagram(slot, data, size, from, now);
+            return;
+        }
+    }
+    RelayFrames star_frames;  // g_star: slot 0's presence frames for the other guest slots
+    wire::NameFrame relay_name;  // a guest: a RELAYED name (the newest in the datagram) and its origin
+    int relay_name_origin = -1;
     bool new_session = false;
     lab::Endpoint committed{};
     wire::NameFrame name;
@@ -978,6 +1468,21 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
     AcquireSRWLockExclusive(&g_tx);
     const lk::Delivery d = g_session.OnDatagram(data, size, from, now);
     new_session = d.new_session;
+    // Friendly visits (review): over Steam the per-visit code admits only the joiner the host checked; another account that
+    // completed the handshake with it is cut before anything of its datagram is taken, and the pin stays open.
+    if (new_session && g_visit_host && g_use_steam && !g_star) {
+        const lab::Endpoint p = g_session.peer();
+        const std::uint64_t got = p.address ? lab::SteamIdOf(p) : 0;
+        if (!visit::VisitPeerOk(g_visit_expect, got)) {
+            g_session.EndCurrent(now);
+            g_session.Unpin(true);
+            InterlockedExchange(&g_state, static_cast<long>(g_session.state()));
+            ReleaseSRWLockExclusive(&g_tx);
+            Log("[link] visit: an account other than the joiner the host took completed the handshake with the per-visit code: cut, "
+                "the pin stays open for the visitor");
+            return;
+        }
+    }
     if (new_session) {
         g_name_sends = 0;  // the new partner gets our name with the next sends
         for (auto& t : g_rel_tx) t.Reset();
@@ -1002,6 +1507,10 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
         bool any_pose = false;
         while (reader.Next(m)) {
             if (m.type == static_cast<std::uint8_t>(lk::MsgType::frame)) {
+                if (g_star && wire::IsPresenceFrame(m.data, m.size)) {
+                    star_frames.Add(m.data, m.size);
+                    InterlockedIncrement64(&g_star_rx[0]);
+                }
                 wire::Pose p;
                 if (pose_count < kMaxFrames && wire::DecodePose(m.data, m.size, p)) {
                     poses[pose_count++] = p;
@@ -1050,6 +1559,15 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
                     g_rel_tx[a.channel].OnRelAck(a.next_expected, a.bits, a.free_slots, now);
             } else if (m.type == static_cast<std::uint8_t>(lk::MsgType::close)) {
                 g_session.OnPeerClose(now);
+            } else if (m.type == static_cast<std::uint8_t>(lk::MsgType::relayed) && !g_host) {
+                // More than two players (stage 0): another guest's presence frame the host forwarded. Counted per origin and
+                // its name kept; stage 1 draws it.
+                lk::RelayedMsg rm{};
+                if (lk::DecodeRelayed(m, rm)) {
+                    InterlockedIncrement64(&g_relayed_rx[rm.origin]);
+                    ExtraTake(rm.frame, rm.size, now, g_generation, rm.origin);  // stage 1: this guest's second partner
+                    if (rm.size >= 4 && rm.frame[2] == 'N' && wire::DecodeName(rm.frame, rm.size, relay_name)) relay_name_origin = rm.origin;
+                }
             }
         }
         if (any_pose) g_session.jitter().OnPacket(static_cast<std::uint32_t>(now), d.send_ms, now);
@@ -1128,6 +1646,10 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
             g_hey_count = 0;
             g_hey_head = 0;
             ReleaseSRWLockExclusive(&g_hey_lock);
+            AcquireSRWLockExclusive(&g_vis_lock);  // friendly visits: VIS1
+            g_vis_count = 0;
+            g_vis_head = 0;
+            ReleaseSRWLockExclusive(&g_vis_lock);
             AcquireSRWLockExclusive(&g_thr_lock);  // round 46 (M12 G101): THR1
             g_thr_count = 0;
             g_thr_head = 0;
@@ -1158,11 +1680,19 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
                 while (g_rel_rx[ch].Drain(buf, sizeof(buf), got, now)) {
                 }
     }
+    if (g_star) StarRelayLocked(0, star_frames, now);
     lk::Event e{};
     while (event_count < kMaxEvents && g_session.PopEvent(e)) events[event_count++] = e;
     InterlockedExchange(&g_state, static_cast<long>(g_session.state()));
     committed = g_session.peer();
     ReleaseSRWLockExclusive(&g_tx);
+    if (relay_name_origin >= 0) {
+        AcquireSRWLockExclusive(&g_relay_lock);
+        g_relay_name[relay_name_origin] = relay_name;
+        g_have_relay_name[relay_name_origin] = true;
+        g_relay_name_generation[relay_name_origin] = g_generation;
+        ReleaseSRWLockExclusive(&g_relay_lock);
+    }
 
     if (g_use_steam && new_session && g_host && committed.address) g_steam.set_peer(lab::SteamIdOf(committed));
 
@@ -1370,6 +1900,7 @@ void OnIdle(void*) noexcept {
     ReleaseSRWLockExclusive(&g_tx);
     DeliverSaves();
     LogEvents(events, event_count);
+    StarIdle(now);
     StatsTick(now);
 }
 
@@ -1390,6 +1921,13 @@ void SteamReady(void*) noexcept {
         const lab::Endpoint peer = g_session.peer();
         ReleaseSRWLockShared(&g_tx);
         if (has && peer.address) g_steam.set_peer(lab::SteamIdOf(peer));
+        for (unsigned k = 1; g_star && k < g_set.guests(); ++k) {  // more than two players
+            AcquireSRWLockShared(&g_tx);
+            const bool live = g_set.slot(k).live();
+            const lab::Endpoint p = g_set.slot(k).peer();
+            ReleaseSRWLockShared(&g_tx);
+            if (live && p.address) g_steam.set_peer_slot(k, lab::SteamIdOf(p));
+        }
     }
 }
 void SteamFailed(void*, const char* reason) noexcept {
@@ -1500,6 +2038,7 @@ void StatsTick(std::uint64_t now) noexcept {
         l.restarts = static_cast<std::uint32_t>(g_restarts);
     }
     Log("[link] %s", netstats::StatsLine(l).c_str());
+    StarStatsLine();
 }
 void SteamShutdown(void*) noexcept {
     // Best-effort goodbye so the peer frees its slot at once.
@@ -1507,6 +2046,10 @@ void SteamShutdown(void*) noexcept {
     if (g_session.CanSendData()) {
         lk::BodyWriter w(g_body, sizeof(g_body));
         if (w.Add(lk::MsgType::close, nullptr, 0)) g_session.SendData(g_body, w.size(), NowMs());
+    }
+    for (unsigned k = 1; g_star && k < g_set.guests(); ++k) {  // more than two players: each further guest too
+        lk::BodyWriter w(g_body, sizeof(g_body));
+        if (g_set.slot(k).CanSendData() && w.Add(lk::MsgType::close, nullptr, 0)) g_set.slot(k).SendData(g_body, w.size(), NowMs());
     }
     ReleaseSRWLockExclusive(&g_tx);
 }
@@ -1535,11 +2078,24 @@ std::uint64_t NowMs() noexcept { return static_cast<std::uint64_t>(NowMsPrecise(
 
 void AllowTestImpairment(bool on) noexcept { g_test_impair_allowed = on; }
 
+static bool StartLink(const Config& c) noexcept;
+
 bool Start(const Config& c) noexcept {
     if (InterlockedCompareExchange(&g_running, 1, 0) != 0) return true;
     g_host = c.role == Role::host;
     g_use_steam = c.transport == Transport::steam;
+    if (!g_host && c.visit) {
+        // Friendly visits (visit.cpp): a visitor's game boots with no host; the code a visit hands over (the lobby chat, or the
+        // hidden runs' test broker) starts the link through Retarget. session.ini's secret and peer are never used for it.
+        g_held_cfg = c;
+        InterlockedExchange(&g_link_held, 1);
+        Log("[link] visit=1: the link is held back until a host is found (session.ini's code is not used; the visit hands one over)");
+        return true;
+    }
+    return StartLink(c);
+}
 
+static bool StartLink(const Config& c) noexcept {
     // Secret: from the join code; the UDP dev path may fall back to the lab secret.
     lk::SecretStatus ss = lk::ParseSecretText(c.secret.data(), c.secret.size(), g_secret);
     if (ss != lk::SecretStatus::ok) {
@@ -1561,11 +2117,19 @@ bool Start(const Config& c) noexcept {
     sc.play = true;
     // Round 48 (M14 G24): a Steam host takes only its first guest SteamID (pin_guest, default 1); UDP seals channel 4.
     sc.pin_first_peer = g_host && g_use_steam && c.pin_guest;
+    g_pin_default = sc.pin_first_peer;  // friendly visits: what VisitEnd puts back
     g_seal_wanted = !g_use_steam;
     if (g_host && g_use_steam) Log("[link] pin_guest=%d: %s", c.pin_guest ? 1 : 0,
                                    c.pin_guest ? "the first guest SteamID that connects is the only one this hosting session takes"
                                                : "any guest with the code may take a free slot");
     if (g_seal_wanted) Log("[link] UDP: the save transfer (channel 4) is sealed with AES-256-GCM, keys fresh for every link session");
+    // More than two players, stage 0: a host with max_players 3 runs one session per guest slot (the star).
+    g_star = g_host && c.max_players > 2;
+    g_players = g_star ? static_cast<unsigned>(c.max_players) : 2u;
+    if (g_star)
+        Log("[link] max_players=%u: this host takes up to %u guests (the star: one link session per guest; the second guest gets the "
+            "presence relay, the host's save and his story / cutscene follow; enemies, BTs, vehicles and cargo stay with the first guest)%s", g_players, g_players - 1,
+            sc.pin_first_peer ? "; pin_guest: the first accounts that connect are the only ones" : "");
     std::strncpy(sc.build, ST_BUILD_ID, lk::kBuildSize);
     lk::DerivePsk(g_secret, sc.psk);
 
@@ -1579,7 +2143,8 @@ bool Start(const Config& c) noexcept {
         sc.exact_filter = true;
         sc.peer = g_host ? lab::Endpoint{} : lab::SteamEndpoint(c.peer_steam_id);
         AcquireSRWLockExclusive(&g_tx);
-        g_session.Start(sc, lk::SessionIo{nullptr, &Transmit, &Random}, NowMs());
+        if (g_star) g_set.Start(sc, lk::SessionIo{nullptr, &Transmit, &Random}, g_players - 1, NowMs());
+        else g_session.Start(sc, lk::SessionIo{nullptr, &Transmit, &Random}, NowMs());
         ReleaseSRWLockExclusive(&g_tx);
 
         lab::SteamTransportConfig t{};
@@ -1631,7 +2196,8 @@ bool Start(const Config& c) noexcept {
         sc.exact_filter = false;
         sc.peer = lab::Endpoint{peer_addr, c.udp_port_peer};
         AcquireSRWLockExclusive(&g_tx);
-        g_session.Start(sc, lk::SessionIo{nullptr, &Transmit, &Random}, NowMs());
+        if (g_star) g_set.Start(sc, lk::SessionIo{nullptr, &Transmit, &Random}, g_players - 1, NowMs());
+        else g_session.Start(sc, lk::SessionIo{nullptr, &Transmit, &Random}, NowMs());
         ReleaseSRWLockExclusive(&g_tx);
 
         lab::TransportConfig t{};
@@ -1679,6 +2245,114 @@ bool Start(const Config& c) noexcept {
 
 bool Running() noexcept { return g_running != 0 && g_failed == 0; }
 
+// ---------------------------------------------------------------- friendly visits (visit.cpp; docs/coop-session.md "Friendly visits")
+bool Held() noexcept { return g_link_held != 0; }
+
+bool Retarget(std::uint64_t host_id, const char (&secret)[stcoop::link::kSecretChars]) noexcept {
+    if (g_host || InterlockedCompareExchange(&g_link_held, 0, 1) != 1) return false;
+    Config c = g_held_cfg;
+    c.secret.assign(secret, stcoop::link::kSecretChars);
+    if (g_use_steam) c.peer_steam_id = host_id;
+    char peer[24];
+    redact::FormatSteam(host_id, peer, sizeof(peer));
+    Log("[link] visit: the held link starts now: host %s, the per-visit code", g_use_steam ? peer : "(the UDP peer of session.ini)");
+    const bool ok = StartLink(c);
+    stcoop::link::SecureZero(c.secret.data(), c.secret.size());
+    if (!ok) Log("[link] visit: the held link did not start (see above)");
+    return ok;
+}
+
+void Park() noexcept {
+    if (g_host || !g_running || g_link_held) return;
+    AcquireSRWLockExclusive(&g_tx);
+    const bool said = g_session.CanSendData();
+    if (said) {
+        stcoop::link::BodyWriter w(g_body, sizeof(g_body));
+        if (w.Add(stcoop::link::MsgType::close, nullptr, 0)) g_session.SendData(g_body, w.size(), NowMs());
+    }
+    g_session.Stop();
+    InterlockedExchange(&g_state, static_cast<long>(g_session.state()));
+    ReleaseSRWLockExclusive(&g_tx);
+    Log("[link] visit over: the link parks (%s): no HELLO or keepalive from this game any more", said ? "CLOSE sent" : "no session to close");
+}
+
+bool VisitBegin(const char (&secret)[stcoop::link::kSecretChars], std::uint64_t visitor) noexcept {
+    if (!g_host || !g_running || g_failed || g_star) return false;
+    stcoop::link::HmacKey psk{};
+    stcoop::link::DerivePsk(secret, psk);
+    const std::uint64_t now = NowMs();
+    AcquireSRWLockExclusive(&g_tx);
+    const bool friend_here = g_session.state() == stcoop::link::LinkState::connected || g_session.pinned();
+    bool stale = false;
+    if (!friend_here) {
+        stale = g_session.EndCurrent(now);  // a lost friend session of earlier: gone (its reconnect is refused during the visit anyway)
+        g_session.Rekey(psk);
+        g_session.Unpin(true);
+        g_visit_host = true;
+        g_visit_expect = visitor;
+    }
+    InterlockedExchange(&g_state, static_cast<long>(g_session.state()));
+    ReleaseSRWLockExclusive(&g_tx);
+    stcoop::link::SecureZero(&psk, sizeof(psk));
+    if (friend_here) {
+        Log("[link] visit: refused: a friend is linked or pinned (a visit never replaces a friend)");
+        return false;
+    }
+    Log("[link] visit: the per-visit code is in: the friends' code is refused until the visit ends; the visitor is pinned when it connects%s",
+        stale ? " (an old lost session was dropped)" : "");
+    return true;
+}
+
+bool VisitEnd() noexcept {
+    if (!g_host || !g_running || !g_visit_host) return false;
+    stcoop::link::HmacKey psk{};
+    if (g_secret_valid) stcoop::link::DerivePsk(g_secret, psk);
+    AcquireSRWLockExclusive(&g_tx);
+    const bool cut = g_session.EndCurrent(NowMs());
+    g_session.Unpin(g_pin_default);
+    g_session.Rekey(psk);
+    g_visit_host = false;
+    g_visit_expect = 0;
+    InterlockedExchange(&g_state, static_cast<long>(g_session.state()));
+    ReleaseSRWLockExclusive(&g_tx);
+    stcoop::link::SecureZero(&psk, sizeof(psk));
+    Log("[link] visit over: the visitor's session %s; unpinned; the friends' code works again (pin_guest as before: %s)", cut ? "cut" : "was gone already",
+        g_pin_default ? "on" : "off");
+    return true;
+}
+
+bool VisitActive() noexcept { return g_visit_host; }
+
+bool SendVisit(const void* bytes, std::size_t size) noexcept {
+    if (!bytes || size < 4 || size > kVisitMax || std::memcmp(bytes, "VIS1", 4) != 0) return false;
+    return SendCombat(bytes, size);
+}
+
+bool PopVisit(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_vis_lock);
+    while (g_vis_count && out && g_vis_q[g_vis_head].size > cap) {  // never left to block the queue
+        g_vis_head = (g_vis_head + 1) % kVisQueue;
+        --g_vis_count;
+    }
+    if (g_vis_count && out) {
+        const RxVis& s = g_vis_q[g_vis_head];
+        std::memcpy(out, s.bytes, s.size);
+        size = s.size;
+        generation = s.generation;
+        g_vis_head = (g_vis_head + 1) % kVisQueue;
+        --g_vis_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_vis_lock);
+    return ok;
+}
+
+void VisitCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
+    if (received) *received = static_cast<std::uint64_t>(g_rx_vis);
+    if (dropped) *dropped = static_cast<std::uint64_t>(g_rx_vis_dropped);
+}
+
 namespace {
 // g_tx held. Adds our STN1 frame to a pose datagram when the schedule says so: the first 10
 // datagrams of a session, every 30th after that (~1 s at send_hz=30), and the next one after
@@ -1702,7 +2376,7 @@ bool AddNameFrame(lk::BodyWriter& w) noexcept {
 bool SendNameAlone() noexcept {
     bool sent = false;
     AcquireSRWLockExclusive(&g_tx);
-    if (g_name_send && g_local_name_len && g_session.CanSendData()) {
+    if (g_name_send && g_local_name_len && (g_session.CanSendData() || StarAnyLocked())) {
         wire::NameFrame f;
         f.flags = g_host ? wire::kNameFromHost : 0;
         f.len = g_local_name_len;
@@ -1712,6 +2386,7 @@ bool SendNameAlone() noexcept {
         lk::BodyWriter w(g_body, sizeof(g_body));
         if (size && w.Add(lk::MsgType::frame, buf, size)) {
             sent = g_session.SendData(g_body, w.size(), NowMs());
+            if (g_star) sent = StarSendLocked(g_body, w.size(), NowMs()) || sent;
             if (sent) InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(w.size()));
         }
     }
@@ -1744,14 +2419,70 @@ bool PeerName(char* out, std::size_t cap, std::uint32_t* generation, bool* from_
         ok = true;
     }
     ReleaseSRWLockShared(&g_rx);
+    if (ok) {  // friendly visits (review): the filtered name, or the plain word, in place of the raw one
+        AcquireSRWLockShared(&g_shown_lock);
+        if (g_shown_on) std::snprintf(out, cap, "%s", g_shown_name);
+        ReleaseSRWLockShared(&g_shown_lock);
+    }
     return ok;
 }
+
+bool PeerNameRaw(char* out, std::size_t cap, std::uint32_t* generation) noexcept {
+    if (!out || !cap) return false;
+    out[0] = 0;
+    bool ok = false;
+    AcquireSRWLockShared(&g_rx);
+    if (g_have_peer_name) {
+        std::snprintf(out, cap, "%s", g_peer_name.name);
+        if (generation) *generation = g_peer_name_generation;
+        ok = true;
+    }
+    ReleaseSRWLockShared(&g_rx);
+    return ok;
+}
+
+void SetShownName(bool on, const char* shown) noexcept {
+    AcquireSRWLockExclusive(&g_shown_lock);
+    g_shown_on = on;
+    std::snprintf(g_shown_name, sizeof(g_shown_name), "%s", on && shown ? shown : "");
+    ReleaseSRWLockExclusive(&g_shown_lock);
+}
+
+bool PeerName(unsigned slot, char* out, std::size_t cap, std::uint32_t* generation) noexcept {
+    if (!out || !cap) return false;
+    if (slot == 0) return PeerName(out, cap, generation, nullptr);
+    out[0] = 0;
+    bool ok = false;
+    if (g_host) {
+        if (!g_star || slot >= g_set.guests()) return false;
+        AcquireSRWLockShared(&g_tx);
+        if (g_star_peers[slot].have_name) {
+            std::snprintf(out, cap, "%s", g_star_peers[slot].name.name);
+            if (generation) *generation = g_star_peers[slot].generation;
+            ok = true;
+        }
+        ReleaseSRWLockShared(&g_tx);
+        return ok;
+    }
+    if (slot > lk::kMaxGuests) return false;
+    AcquireSRWLockShared(&g_relay_lock);
+    if (g_have_relay_name[slot]) {
+        std::snprintf(out, cap, "%s", g_relay_name[slot].name);
+        if (generation) *generation = g_relay_name_generation[slot];
+        ok = true;
+    }
+    ReleaseSRWLockShared(&g_relay_lock);
+    return ok;
+}
+
+unsigned Players() noexcept { return g_players; }
 
 namespace {
 // g_tx held, a datagram sent: the STA1 frame that did not fit into it goes in one of its own.
 void SendSoundAlone(const std::uint8_t* abuf, std::size_t an) noexcept {
     lk::BodyWriter w(g_body, sizeof(g_body));
-    if (an && w.Add(lk::MsgType::frame, abuf, an) && g_session.SendData(g_body, w.size(), NowMs())) {
+    if (an && w.Add(lk::MsgType::frame, abuf, an) &&
+        (g_session.SendData(g_body, w.size(), NowMs()) | (g_star && StarSendLocked(g_body, w.size(), NowMs())))) {
         InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(w.size()));
         InterlockedIncrement64(&g_tx_sound);
         InterlockedIncrement64(&g_tx_sound_alone);
@@ -1766,12 +2497,13 @@ bool SendPose(const wire::Pose& pose, const wire::SoundFrame* sound) noexcept {
     const std::size_t an = sound ? wire::EncodeSound(*sound, abuf, sizeof(abuf)) : 0;
     bool sent = false, with_name = false, with_sound = false;
     AcquireSRWLockExclusive(&g_tx);
-    if (g_session.CanSendData()) {
+    if (g_session.CanSendData() || StarAnyLocked()) {  // StarAnyLocked: more than two players only
         lk::BodyWriter w(g_body, sizeof(g_body));
         if (w.Add(lk::MsgType::frame, frame, n)) {
             with_sound = an && w.Add(lk::MsgType::frame, abuf, an);
             with_name = AddNameFrame(w);
             sent = g_session.SendData(g_body, w.size(), NowMs());
+            if (g_star) sent = StarSendLocked(g_body, w.size(), NowMs()) || sent;
         }
         if (sent) {
             InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(w.size()));
@@ -1795,13 +2527,14 @@ bool SendPoseAndJoints(const wire::Pose& pose, const wire::JointFrame& joints, c
     const std::size_t an = sound ? wire::EncodeSound(*sound, abuf, sizeof(abuf)) : 0;
     bool sent = false, with_joints = false, with_name = false, with_sound = false;
     AcquireSRWLockExclusive(&g_tx);
-    if (g_session.CanSendData()) {
+    if (g_session.CanSendData() || StarAnyLocked()) {  // StarAnyLocked: more than two players only
         lk::BodyWriter w(g_body, sizeof(g_body));
         if (w.Add(lk::MsgType::frame, frame, n)) {
             with_joints = jn && w.Add(lk::MsgType::frame, jbuf, jn);  // no room: the pose alone still goes
             with_sound = an && w.Add(lk::MsgType::frame, abuf, an);   // no room: a datagram of its own below
             with_name = AddNameFrame(w);
             sent = g_session.SendData(g_body, w.size(), NowMs());
+            if (g_star) sent = StarSendLocked(g_body, w.size(), NowMs()) || sent;
             if (sent) {
                 InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(w.size()));
                 ++g_name_sends;
@@ -1837,10 +2570,11 @@ bool SendGear(const wire::GearFrame& gear) noexcept {
     if (!n) return false;
     bool sent = false;
     AcquireSRWLockExclusive(&g_tx);
-    if (g_session.CanSendData()) {
+    if (g_session.CanSendData() || StarAnyLocked()) {  // StarAnyLocked: more than two players only
         lk::BodyWriter w(g_body, sizeof(g_body));
         if (w.Add(lk::MsgType::frame, buf, n)) {
             sent = g_session.SendData(g_body, w.size(), NowMs());
+            if (g_star) sent = StarSendLocked(g_body, w.size(), NowMs()) || sent;
             if (sent) InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(w.size()));
         }
     }
@@ -1855,10 +2589,11 @@ bool SendGearRes(const wire::GearRes& res) noexcept {
     if (!n) return false;
     bool sent = false;
     AcquireSRWLockExclusive(&g_tx);
-    if (g_session.CanSendData()) {
+    if (g_session.CanSendData() || StarAnyLocked()) {  // StarAnyLocked: more than two players only
         lk::BodyWriter w(g_body, sizeof(g_body));
         if (w.Add(lk::MsgType::frame, buf, n)) {
             sent = g_session.SendData(g_body, w.size(), NowMs());
+            if (g_star) sent = StarSendLocked(g_body, w.size(), NowMs()) || sent;
             if (sent) InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(w.size()));
         }
     }
@@ -1870,11 +2605,15 @@ namespace {
 bool SendFrameBytes(const std::uint8_t* buf, std::size_t n) noexcept {
     if (!n) return false;
     bool sent = false;
+    // More than two players: only a presence frame (look, gear pose, ride) also goes to the further guests; the drive and
+    // combat frames stay between the host and his first guest.
+    const bool star = g_star && wire::IsPresenceFrame(buf, n);
     AcquireSRWLockExclusive(&g_tx);
-    if (g_session.CanSendData()) {
+    if (g_session.CanSendData() || (star && StarAnyLocked())) {
         lk::BodyWriter w(g_body, sizeof(g_body));
         if (w.Add(lk::MsgType::frame, buf, n)) {
             sent = g_session.SendData(g_body, w.size(), NowMs());
+            if (star) sent = StarSendLocked(g_body, w.size(), NowMs()) || sent;
             if (sent) InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(w.size()));
         }
     }
@@ -2022,6 +2761,140 @@ bool SendSave(const void* bytes, std::size_t size) noexcept {
     return queued;
 }
 
+bool SendSaveTo(unsigned slot, const void* bytes, std::size_t size) noexcept {
+    if (slot == 0) return SendSave(bytes, size);
+    if (!g_star || slot >= lk::kMaxGuests || !bytes || size == 0 || size > lk::kMaxReliableMessage) return false;
+    bool queued = false;
+    AcquireSRWLockExclusive(&g_tx);
+    if (slot < g_set.guests() && g_set.slot(slot).CanSendData()) {
+        lk::ReliableSender& tx = g_star_peers[slot].rel_tx[lk::kSaveChannel];
+        StarSave& ss = g_star_save[slot];
+        if (g_seal_wanted) {
+            if (tx.queued() < lk::kReliableWindow) {
+                const std::size_t n = ss.seal.Seal(static_cast<const std::uint8_t*>(bytes), size, g_seal_buf, sizeof(g_seal_buf));
+                if (n) {
+                    queued = tx.Queue(g_seal_buf, n, lk::ReliableMode::append) == lk::ReliableResult::queued;
+                    if (queued && !ss.tx_logged) {
+                        ss.tx_logged = true;
+                        LogLater("[link] guest %u: channel 4: first sealed message sent in session %u", slot + 1, ss.seal_session);
+                    }
+                }
+            }
+        } else {
+            queued = tx.Queue(bytes, size, lk::ReliableMode::append) == lk::ReliableResult::queued;
+        }
+        if (queued) ++ss.sent;
+    }
+    ReleaseSRWLockExclusive(&g_tx);
+    return queued;
+}
+
+unsigned SaveQueuedTo(unsigned slot) noexcept {
+    if (slot == 0) return SaveQueued();
+    if (!g_star || slot >= lk::kMaxGuests) return lk::kReliableWindow;
+    AcquireSRWLockExclusive(&g_tx);
+    const unsigned n = g_star_peers[slot].rel_tx[lk::kSaveChannel].queued();
+    ReleaseSRWLockExclusive(&g_tx);
+    return n;
+}
+
+bool PopSaveFrom(unsigned slot, std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    if (slot == 0) return PopSave(out, cap, size, generation);
+    if (!g_star || slot >= lk::kMaxGuests || !out) return false;
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_tx);
+    StarSave& ss = g_star_save[slot];
+    if (ss.count && ss.q[ss.head].size <= cap) {
+        const RxSave& m = ss.q[ss.head];
+        std::memcpy(out, m.bytes, m.size);
+        size = m.size;
+        generation = m.generation;
+        ss.head = (ss.head + 1) % 16;
+        --ss.count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_tx);
+    return ok;
+}
+
+bool GuestSlotConnected(unsigned slot, std::uint32_t* generation) noexcept {
+    if (slot == 0) {
+        if (generation) *generation = Generation();
+        return InterlockedCompareExchange(&g_state, 0, 0) == static_cast<long>(lk::LinkState::connected);
+    }
+    if (!g_star || slot >= lk::kMaxGuests) return false;
+    AcquireSRWLockShared(&g_tx);
+    const bool ok = slot < g_set.guests() && g_set.slot(slot).state() == lk::LinkState::connected;
+    if (generation) *generation = g_star_peers[slot].generation;
+    ReleaseSRWLockShared(&g_tx);
+    return ok;
+}
+
+bool PopExtraPose(wire::Pose& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_relay_lock);
+    ExtraRx& x = g_extra;
+    if (x.count) {
+        out = x.q[x.head].pose;
+        receive_ms = x.q[x.head].ms;
+        generation = x.q[x.head].generation;
+        x.head = (x.head + 1) % 32;
+        --x.count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_relay_lock);
+    return ok;
+}
+
+bool PopExtraJoints(wire::JointFrame& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_relay_lock);
+    ExtraRx& x = g_extra;
+    if (x.jcount) {
+        out = x.jq[x.jhead].f;
+        receive_ms = x.jq[x.jhead].ms;
+        generation = x.jq[x.jhead].generation;
+        x.jhead = (x.jhead + 1) % 4;
+        --x.jcount;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_relay_lock);
+    return ok;
+}
+
+ExtraInfo GetExtraInfo() noexcept {
+    ExtraInfo e;
+    bool restarted = false;
+    unsigned restarts = 0;
+    std::uint32_t r_seq = 0, r_last = 0;
+    AcquireSRWLockExclusive(&g_relay_lock);
+    e.origin = g_extra.origin;
+    e.epoch = g_extra.epoch;
+    e.last_ms = g_extra.last_ms;
+    e.poses = g_extra.poses;
+    e.joints = g_extra.joints;
+    if (g_extra.restart_note) {
+        restarted = true;
+        restarts = g_extra.restarts;
+        r_seq = g_extra.restart_seq;
+        r_last = g_extra.restart_last;
+        g_extra.restart_note = false;
+    }
+    ReleaseSRWLockExclusive(&g_relay_lock);
+    if (restarted)
+        Log("[players] second partner (origin %d): seq %u after %u: the player behind it started over (a new game, or another player "
+            "in the slot): its frames and name start over (restart #%u)", e.origin, r_seq, r_last, restarts);
+    if (e.origin >= 0) e.have_name = PeerName(g_host ? 1u : static_cast<unsigned>(e.origin), e.name, sizeof(e.name));
+    e.scene_sent = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_star_scene_sent, 0, 0));
+    if (g_star) {
+        AcquireSRWLockShared(&g_tx);
+        e.save_sent = g_star_save[1].sent;
+        e.save_received = g_star_save[1].received;
+        ReleaseSRWLockShared(&g_tx);
+    }
+    return e;
+}
+
 unsigned SaveQueued() noexcept {
     AcquireSRWLockExclusive(&g_tx);
     const unsigned n = g_rel_tx[lk::kSaveChannel].queued();
@@ -2142,6 +3015,22 @@ bool SendCombat(const void* bytes, std::size_t size) noexcept {
     AcquireSRWLockExclusive(&g_tx);
     if (g_session.CanSendData())
         queued = g_rel_tx[lk::kCombatChannel].Queue(bytes, size, lk::ReliableMode::append) == lk::ReliableResult::queued;
+    if (g_star) {
+        // More than two players, stage 1: the host's story, section and cutscene follow goes to every guest (players_rules.hpp
+        // ToEveryGuest; everything else on channel 6 stays with the first guest). HELLO / CAPS are kept for a later guest.
+        const int type = players::SceneType(static_cast<const std::uint8_t*>(bytes), size);
+        if (players::ToEveryGuest(type)) {
+            const int kept = players::KeptIndex(type);
+            if (kept >= 0 && size <= sizeof(g_kept_scene[kept].bytes)) {
+                std::memcpy(g_kept_scene[kept].bytes, bytes, size);
+                g_kept_scene[kept].size = static_cast<std::uint16_t>(size);
+            }
+            for (unsigned k = 1; k < g_set.guests(); ++k)
+                if (g_set.slot(k).CanSendData() &&
+                    g_star_peers[k].rel_tx[lk::kCombatChannel].Queue(bytes, size, lk::ReliableMode::append) == lk::ReliableResult::queued)
+                    InterlockedIncrement64(&g_star_scene_sent);
+        }
+    }
     ReleaseSRWLockExclusive(&g_tx);
     if (queued) {
         InterlockedIncrement64(&g_tx_combat);
@@ -2726,6 +3615,10 @@ Info GetInfo() noexcept {
         i.state = "off";
         return i;
     }
+    if (g_link_held) {  // friendly visits: a visitor's link before a host is found
+        i.state = lk::LinkStateName(lk::LinkState::waiting);
+        return i;
+    }
     AcquireSRWLockShared(&g_tx);
     const lk::LinkState s = g_session.state();
     i.connected = s == lk::LinkState::connected;
@@ -2764,8 +3657,33 @@ Info GetInfo() noexcept {
     i.save_sealed = g_seal_wanted && g_seal.active();  // round 48 (M14 G24)
     i.seal_sent = g_seal.sealed();
     i.seal_opened = g_seal.opened();
-    i.pinned = g_session.pinned();
+    i.pinned = g_star ? g_set.AllPinned() : g_session.pinned();
+    // More than two players (stage 0): the guest slots of a star host.
+    i.players = g_players;
+    for (unsigned k = 0; g_star && k < g_set.guests() && k < 2; ++k) {
+        Info::PeerInfo& pi = i.peers[k];
+        const lk::Session& ss = g_set.slot(k);
+        pi.state = lk::LinkStateName(ss.state());
+        pi.connected = ss.state() == lk::LinkState::connected;
+        pi.rtt_ms = ss.rtt().have() ? ss.rtt().srtt_ms() : 0;
+        pi.session = ss.session_number();
+        if (ss.live()) FormatEndpoint(ss.peer(), pi.peer, sizeof(pi.peer));
+        if (k > 0 && g_star_peers[k].have_name) std::snprintf(pi.name, sizeof(pi.name), "%s", g_star_peers[k].name.name);
+        pi.rx_frames = static_cast<std::uint64_t>(g_star_rx[k]);
+        pi.relayed_from = static_cast<std::uint64_t>(g_star_relayed_from[k]);
+        pi.relayed_to = static_cast<std::uint64_t>(g_star_relayed_to[k]);
+    }
     ReleaseSRWLockShared(&g_tx);
+    if (g_star) {
+        AcquireSRWLockShared(&g_rx);
+        if (g_have_peer_name) std::snprintf(i.peers[0].name, sizeof(i.peers[0].name), "%s", g_peer_name.name);
+        ReleaseSRWLockShared(&g_rx);
+    }
+    for (unsigned o = 0; o <= lk::kMaxGuests && o < 3; ++o) i.relayed_rx[o] = static_cast<std::uint64_t>(g_relayed_rx[o]);
+    AcquireSRWLockShared(&g_relay_lock);
+    for (unsigned o = 0; o <= lk::kMaxGuests && o < 3; ++o)
+        if (g_have_relay_name[o]) std::snprintf(i.relayed_name[o], sizeof(i.relayed_name[o]), "%s", g_relay_name[o].name);
+    ReleaseSRWLockShared(&g_relay_lock);
     i.seal_failed = static_cast<std::uint64_t>(g_seal_failed);
     // Round 49 (M15 G131; M2 G07 / G10 / G11 / G15)
     AcquireSRWLockShared(&g_stats_lock);
@@ -2799,7 +3717,7 @@ Info GetInfo() noexcept {
 bool GuestPinned() noexcept {  // round 48 (M14 G25)
     if (!g_running) return false;
     AcquireSRWLockShared(&g_tx);
-    const bool pinned = g_session.pinned();
+    const bool pinned = g_star ? g_set.AllPinned() : g_session.pinned();  // more than two players: every slot pinned
     ReleaseSRWLockShared(&g_tx);
     return pinned;
 }

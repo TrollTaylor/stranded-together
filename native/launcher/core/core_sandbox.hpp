@@ -37,6 +37,7 @@ namespace st::core {
 inline constexpr char kTestSaveSandbox[] = "test";          // Play with test save
 inline constexpr char kLocalHostSandbox[] = "local-host";   // local two-instance test, first game
 inline constexpr char kLocalGuestSandbox[] = "local-guest"; // local two-instance test, second game
+inline constexpr char kLocalGuest2Sandbox[] = "local-guest2"; // the local test's third game (a second guest, stage 0)
 inline constexpr wchar_t kProbeName[] = L".st-redirect-probe";
 
 struct SandboxPaths {

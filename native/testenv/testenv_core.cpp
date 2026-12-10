@@ -378,17 +378,18 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "enemy_take_role", "enemy_take_face", "enemy_partner_stim",
                                            "enemy_partner_vis", "enemy_partner_stim_radius", "enemy_target_pick",
                                            "enemy_target_redirect", "enemy_target_fresh_ms", "enemy_phit_probe",
-                                           "enemy_partner_melee", "enemy_melee_face", "odradek_probe", "odradek_gear", "head_cover", "odradek_pose",
+                                           "enemy_partner_melee", "enemy_melee_face", "odradek_probe", "odradek_gear", "head_cover", "hood_suit_only", "odradek_pose",
                                            "odradek_scan_sync", "bt_sync", "bt_trouble", "bt_markers", "bt_kill",
                                            "bt_weather", "bt_rain", "bt_tar", "bt_gazer_mirror", "bt_void", "bt_void_flash_m",
                                            "bt_catcher", "bt_crystals", "bt_respawn", "bt_sky", "bt_kill_look", "bt_test_real_save", "bt_sense", "bt_sense_marker", "bt_sense_hunt", "bt_sense_hunt_hold", "time_sync", "like_relay", "look_sync", "settings_match", "difficulty_follow", "catcher_link", "catcher_link_types", "catcher_puppet", "boss_link_census", "vehicle_mule_v3", "vehicle_mule_seat",
-                                           "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link", "section_rescue", "down_rejoin", "faint_regroup", "order_relay", "order_track_mirror", "strip_order_cargo", "guest_kit", "guest_cosmetics", "resource_ledger", "bb_state", "hey_relay", "throw_sync", "war_gimmicks", "section_content", "postgame_follow", "section_follow", "sub_relay", "mission_watch", "mission_hold", "timer_hold", "timer_sync", "mule_theft", "mule_guard", "cargo_follow",
+                                           "boss_probe", "enemy_hits_lethal_section", "boss_watch", "boss_fallback", "section_intro_link", "section_rescue", "down_rejoin", "faint_regroup", "order_relay", "order_track_mirror", "strip_order_cargo", "guest_kit", "guest_cosmetics", "resource_ledger", "bb_state", "hey_relay", "throw_sync", "war_gimmicks", "section_content", "postgame_follow", "section_follow", "sub_relay", "mission_watch", "mission_hold", "timer_hold", "timer_sync", "mule_theft", "mule_guard", "cargo_follow", "cargo_spawn",
                                            "boss_shared_classes", "boss_share", "boss_hits_lethal",
                                            "boss_probe_zero_amount", "boss_puppet_classes", "boss_puppet_hits", "boss_puppet_life_line",
                                            "gate_test_late", "gate_host_vanilla", "net_probe", "partner_room_hide", "partner_activity_notice", "npc_double_guard", "notice_language", "native_notices", "overlay_banners", "overlay_layers", "startup_hint",
-                                           "self_keep_load", "body_load_tries", "body_stall_ms",
+                                           "self_keep_load", "body_load_tries", "body_stall_ms", "body_load_fast",  // GitHub issues #1, #33
                                            "newgame_together", "newgame_together_wait_s", "newgame_together_adopt",  // GitHub issue #3
                                            "newgame_together_auto",  // GitHub issue #5
+                                           "guest_title_early",  // GitHub issue #35
                                            "partner_sam_variant", "fragile_start_colour",  // GitHub issue #6
                                            "cut_pull", "cut_pull_fire_s", "cut_pull_lead_m", "cut_pull_max_m", "cut_follow_stream_s",  // GitHub issue #2: the pull
                                            "cut_rows",  // GitHub issue #2 stage 2: the demo rows the cut follow binds
@@ -413,6 +414,8 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            // guest_character), which a hidden run only reads, so a scenario names the picks here (either game; the
                                            // launcher writes self_character=1 for any pick that is not Sam)
                                            "my_character", "self_character",
+                                           // friendly visits (visit.cpp): the host's visits=1, the visitor's visit=1, a short test length, the test broker
+                                           "visits", "visit", "visit_len_s", "visit_cooldown_s", "visit_ep_max", "visit_test_broker", "visit_blocked",
                                            "test_net_latency_ms", "test_net_jitter_ms", "test_net_loss_permille", "test_net_burst"};  // round 49 (M15 G131/G08): the UDP lab impairment on the launcher's files (-net scenarios); round 48 (M14): the presence keys; round 35 S1: the shared Cliff's switches; round 35 puppet probe 1 / phase 2 / phase 3
     for (const char* k : kAllowed)
         if (key == k) return true;
@@ -428,7 +431,7 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "sound_sync", "sound_steps", "partner_volume", "self_headgear", "self_feet_hide",
                                            "boots_sync", "vehicle_sync", "vehicle_overlap_hide", "vehicle_look",
                                            "vehicle_packs", "vehicle_sound", "vehicle_real_native", "host_save", "guest_save_refuse", "coop_test_build", "coop_test_title_off",
-                                           "guest_skip_logos", "ride_together", "ride_pose", "ride_camera", "ride_hide_pack", "fragile_suit_colour", "partner_sam_variant", "fragile_start_colour",
+                                           "guest_skip_logos", "guest_title_early", "ride_together", "ride_pose", "ride_camera", "ride_hide_pack", "fragile_suit_colour", "partner_sam_variant", "fragile_start_colour",
                                            "world_sync", "world_anim", "world_mirror_loaded", "world_contrib", "world_ladders", "world_ziplines", "world_test_fail", "gate_test_late", "gate_host_vanilla", "net_probe",
                                            "partner_vehicle_damage", "dev_tools", "dev_give", "dev_give_max_kg", "dev_give_per_frame",
                                            "dev_give_slot", "test_net_latency_ms", "test_net_jitter_ms",
@@ -436,7 +439,8 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "textures_receive", "textures_hot_reload", "textures_free", "textures_defaults", "boots_look",
                                            "boots_own_porter", "held_items", "room_outfit", "fragile_hood", "hood_hair", "exo_carrier",
                                            "hood_colour", "hood_fold_hide", "shots_sync", "shots_muzzle", "shots_sound", "shots_friendly_fire",
-                                           "friendly_fire", "ff_melee", "cargo_follow", "carrier_ride", "shots_npc_drop", "shots_hit_drop", "shots_bt_drop", "enemy_sync", "enemy_freeze", "enemy_mirror_radius", "enemy_pose_count", "enemy_place_far", "enemy_shots", "enemy_shots_hurt", "enemy_shots_sound", "enemy_mirror_guard", "enemy_hits",
+                                           "visits", "visit", "visit_len_s", "visit_cooldown_s", "visit_ep_max", "visit_test_broker", "visit_blocked",  // friendly visits
+                                           "friendly_fire", "ff_melee", "cargo_follow", "cargo_spawn", "carrier_ride", "shots_npc_drop", "shots_hit_drop", "shots_bt_drop", "enemy_sync", "enemy_freeze", "enemy_mirror_radius", "enemy_pose_count", "enemy_place_far", "enemy_shots", "enemy_shots_hurt", "enemy_shots_sound", "enemy_mirror_guard", "enemy_hits",
                                            "enemy_hit_owner", "enemy_hit_path", "enemy_hits_lethal", "enemy_hit_rate", "enemy_owner",
                                            "enemy_restrain_relay", "enemy_replay_flush", "enemy_mirror_hold_check", "enemy_mirror_vehicle",
                                            "enemy_down_hold", "enemy_down_hold_radius", "vehicle_mule_log", "vehicle_mule_hold",
@@ -463,7 +467,7 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "cut_short_s", "move_room_guard", "story_follow_near_m", "move_fade", "cut_follow_max_m",  // GitHub issue #27: fewer teleports
                                            "story_guest_order_mirror",  // GitHub issue #2 extra D2: the host's main order start mirrored
                                            "cut_movie_follow",  // GitHub issue #2 extra D3: the host's private-room flashbacks in her own room
-                                           "enemy_partner_melee", "enemy_melee_face", "odradek_gear", "head_cover", "odradek_pose", "odradek_scan_sync",
+                                           "enemy_partner_melee", "enemy_melee_face", "odradek_gear", "head_cover", "hood_suit_only", "odradek_pose", "odradek_scan_sync",
                                            "bt_sync", "bt_trouble", "bt_markers", "bt_kill",
                                            "bt_weather", "bt_rain", "bt_tar", "bt_gazer_mirror", "bt_void", "bt_void_flash_m",
                                            "bt_catcher", "bt_crystals", "bt_respawn", "bt_sky", "bt_kill_look", "bt_test_real_save", "bt_sense", "bt_sense_marker", "bt_sense_hunt", "bt_sense_hunt_hold", "time_sync", "like_relay", "look_sync", "settings_match", "difficulty_follow", "catcher_link", "catcher_link_types", "catcher_puppet", "boss_link_census", "vehicle_mule_v3", "vehicle_mule_seat",
@@ -473,7 +477,7 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "boss_probe_zero_amount", "boss_puppet_classes", "boss_puppet_hits", "boss_puppet_life_line",
                                            "partner_room_hide", "partner_activity_notice", "npc_double_guard", "notice_language", 
                                            "native_notices", "overlay_banners", "overlay_layers", "startup_hint",
-                                           "self_keep_load", "body_load_tries", "body_stall_ms",  // GitHub issue #1
+                                           "self_keep_load", "body_load_tries", "body_stall_ms", "body_load_fast",  // GitHub issues #1, #33
                                            "newgame_together", "newgame_together_wait_s", "newgame_together_adopt",  // GitHub issue #3
                                            "newgame_together_auto"};  // GitHub issue #5
 
@@ -578,6 +582,13 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
             if (words.size() != 2 || words[1] != "local-test" || st.optional) return fail("launcherini local-test");
             out->launcher_ini = words[1];
             out->launcher_ini_line = lineno;
+            continue;
+        }
+        if (verb == "players") {
+            std::uint32_t n = 0;
+            if (words.size() != 2 || !ParseU(words[1], 2, 3, &n) || st.optional) return fail("players 2|3 (3: a third game, guest2)");
+            out->players = n;
+            out->players_line = lineno;
             continue;
         }
         if (verb == "start") {
@@ -711,10 +722,11 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
             out->low_graphics = true;
             continue;
         }
-        // "@guest <step>" / "@both <mod command>": a step for the second game (role host only).
-        if (verb == "@guest" || verb == "@both" || verb == "@host") {
+        // "@guest <step>" / "@both <mod command>": a step for the second game (role host only); "@guest2 <step>" for the
+        // third (players 3).
+        if (verb == "@guest" || verb == "@both" || verb == "@host" || verb == "@guest2") {
             if (words.size() < 2) return fail(verb + " <step>");
-            st.target = verb == "@guest" ? 1 : verb == "@both" ? 2 : 0;
+            st.target = verb == "@guest" ? 1 : verb == "@both" ? 2 : verb == "@guest2" ? 3 : 0;
             line = automation::detail::Rest(line, 1);
         }
         const auto words2 = automation::detail::Split(line);
@@ -856,6 +868,17 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
         *error = "line " + std::to_string(out->guest_ini_line) + ": @guest ini needs 'role host' (two games)";
         return false;
     }
+    for (const Step& s : out->steps)
+        if (s.target == 3 && out->players != 3) {
+            *error = "line " + std::to_string(s.line) + ": @guest2 steps need 'players 3' (a third game)";
+            return false;
+        }
+    if (out->players == 3) {
+        const std::string at = "line " + std::to_string(out->players_line) + ": players 3 ";
+        if (out->role != "host") return *error = at + "needs 'role host'", false;
+        if (out->launcher_ini.empty()) return *error = at + "needs 'launcherini local-test' (the third game plays the launcher's guest2.ini)", false;
+        if (out->guest_unredirected) return *error = at + "and guest unredirected do not go together", false;
+    }
     if (!out->launcher_ini.empty()) {
         const std::string at = "line " + std::to_string(out->launcher_ini_line) + ": launcherini ";
         if (out->role != "host") return *error = at + "needs 'role host' (the local test's two games)", false;
@@ -863,7 +886,7 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
             for (const std::string& kv : *list)
                 if (!LauncherIniOverrideAllowed(kv.substr(0, kv.find('='))))
                     return *error = at + "plays the launcher's file: only test switches may be added (" + kv.substr(0, kv.find('=')) +
-                                    " is not one: fragile_suit_colour, fragile_textures, textures_send, textures_receive, textures_hot_reload, textures_free, textures_defaults, boots_look, boots_own_porter, held_items, room_outfit, fragile_hood, hood_hair, hood_colour, hood_fold_hide, shots_sync, shots_friendly_fire, enemy_*, odradek_probe, odradek_gear, head_cover, odradek_pose, odradek_scan_sync, bt_sync, bt_trouble, bt_markers, bt_kill, bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m, bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save, vehicle_mule_v3, vehicle_mule_seat, boss_probe, boss_watch, boss_fallback, boss_shared_classes, boss_share, boss_hits_lethal, boss_probe_zero_amount, boss_puppet_classes, boss_puppet_hits, boss_puppet_life_line, gate_test_late, my_character, self_character)",
+                                    " is not one: fragile_suit_colour, fragile_textures, textures_send, textures_receive, textures_hot_reload, textures_free, textures_defaults, boots_look, boots_own_porter, held_items, room_outfit, fragile_hood, hood_hair, hood_colour, hood_fold_hide, shots_sync, shots_friendly_fire, enemy_*, odradek_probe, odradek_gear, head_cover, hood_suit_only, odradek_pose, odradek_scan_sync, bt_sync, bt_trouble, bt_markers, bt_kill, bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m, bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save, vehicle_mule_v3, vehicle_mule_seat, boss_probe, boss_watch, boss_fallback, boss_shared_classes, boss_share, boss_hits_lethal, boss_probe_zero_amount, boss_puppet_classes, boss_puppet_hits, boss_puppet_life_line, gate_test_late, my_character, self_character)",
                            false;
         if (out->guest_unredirected) return *error = at + "and guest unredirected do not go together", false;
         if (!out->low_graphics) return *error = at + "needs 'graphics low' (the launcher's file has appdir_settings=1)", false;

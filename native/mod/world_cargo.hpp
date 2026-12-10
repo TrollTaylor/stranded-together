@@ -33,6 +33,8 @@ void Tick(double now_ms) noexcept;
 // Debug action "World cargo" (debug_actions.cpp; game thread): 0 status; 1 the census in the log; 2 [sid] the guest's request
 // for a host piece (the nearest prop, or sid); 3 <0|1> the host's table-only test grant (dev tools and redirected saves only);
 // 4 the guest's follows (GitHub issue #31, cargo_follow: her own copy of a piece follows the host's; world_cargo_rules.hpp Follows).
+// 5 [NameCode] [m] the guest (dev goto: dev tools, sandboxed saves): her Sam put m (default 0.9) from her copy of the host's piece
+// lying on the ground (a made copy first, cargo_spawn; else a moved one), facing it: the run's pad pick-up of it.
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 // ---- the request / grant API (G69's hand-over builds on it; game thread)

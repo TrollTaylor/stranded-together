@@ -221,6 +221,7 @@ struct Cfg {
     bool orders = false;        // round 39 (G40): order_relay=1 for a host or guest with cutscene_sync=1 (kCapOrders in the HELLO)
     bool mission = false;       // round 39 (G45): mission_watch=1 for a host or guest of a host_save=1 session with cutscene_sync=1 (NODE)
     bool sub = false;           // round 39 (G48): sub_relay=1 for a host or guest with cutscene_sync=1 (kCapSub in the HELLO: SUB1)
+    bool ft_room_offer = false; // GitHub issue #27 follow-up: ft_room_offer=1 (the follow held by his room becomes the offer)
     bool ft_follow = false;     // round 41 (G57): ft_follow=1 for a host or guest with cutscene_sync=1 (FAST; the follow: host_save=1)
     bool frange_follow = false; // round 41 (G58): frange_follow=1 (the guest: Frange followed; 0, the default: not followed, a banner only)
     int hold_max_s = R::kHoldMaxDefaultS;  // round 38 (G33): session.ini cutscene_hold_max_s (0: only the 10 min cap)
@@ -241,6 +242,8 @@ struct MoveGuardState {
     bool passage = false;
     double passage_end_ms = -1;
     const char* last = nullptr;    // the last refusal logged
+    bool partner_room = false;     // the refusal is for the partner's private room (R::MoveGuardPartnerRoom; ft_room_offer)
+    bool partner_in = false;       // the partner is in its private room now (ft_room_offer: R::FastRoomSat)
 } g_mg;
 std::atomic<const char*> g_mg_why{nullptr};
 // Round 38 (G33): the guest's 'Keep playing' (the F9 menu's button through coop_session, or scene 9): taken by Presence.
@@ -613,6 +616,7 @@ struct FastState {
     bool follow = false;          // the guest: the host's FAST end (moved) waits to be followed
     double follow_since = 0;
     unsigned follow_room_edges = 0;  // GitHub issue #27: her room edges (g_mg.local_edges) at his FAST end
+    bool follow_host_room = false;   // ft_room_offer=1: the guard held this follow for the host's private room since his FAST end
     R::FastMsg peer;              // ... that FAST end
     double follow_from[3] = {};   // where she was (the check line)
     const char* wait_why = nullptr;  // the last wait reason logged
@@ -743,6 +747,7 @@ void SendHello(double now) {
                                 (g_cfg.force ? R::kCap3Force : 0) |                                                        // r5 stage 5
                                 (moviefollow::Takes() ? R::kCap3MovieFollow : 0) |                                         // extra D3
                                 (carshare::TakesRide() ? R::kCap3CarrierRide : 0) |                                        // carrier ride
+                                (likes::TakesVisitThanks() ? R::kCap3VisitLike : 0) |                                      // friendly visits
                                 ff::Caps3();  // friendly fire: the Rule bit (both), the On bit (the host's friendly_fire=1)
     std::uint8_t c3[R::kScnCaps3Size];
     if (!Send(c3, R::EncodeCaps3(g_ln.seq, caps3, c3, sizeof(c3)))) return;
@@ -1082,6 +1087,7 @@ void Drain(double now) {
                 continue;
             }
             if (g_ln.peer_hello && g_cfg.role == 1) likes::OnPartnerLike(m, gen, now);
+            else if (g_ln.peer_hello && g_cfg.role == 2) likes::OnHostThanks(m, gen, now);  // friendly visits: the host's thank-you (kCap3VisitLike)
         } else if (h.type == R::kScnLook) {  // round 48 (M14 G120 / G128): the partner's look (its skeleton light, battery, wear, paint)
             R::LookMsg m;
             if (!R::DecodeLook(b, n, m)) {
@@ -3075,6 +3081,8 @@ void MoveGuardTick(double now, const Local& l) {
     gi.passage = passage;
     gi.passage_ago_ms = g_mg.passage_end_ms >= 0 ? now - g_mg.passage_end_ms : -1;
     const char* why = R::MoveGuardWhy(gi);
+    g_mg.partner_room = R::MoveGuardPartnerRoom(gi);
+    g_mg.partner_in = gi.on && gi.partner_room;
     if (why != g_mg.last) {
         if (why) Log("[scene] move guard: automatic moves refused: %s", why);
         else if (g_mg.last) Log("[scene] move guard: automatic moves allowed again");
@@ -3317,6 +3325,7 @@ void OnPartnerFast(const R::FastMsg& m, double now) {
         g_fast.follow = true;
         g_fast.follow_since = now;
         g_fast.follow_room_edges = g_mg.local_edges;
+        g_fast.follow_host_room = false;
         g_fast.peer = m;
         g_fast.wait_why = nullptr;
         g_fast.next_try = 0;
@@ -3415,9 +3424,20 @@ void FastTick(double now, const Local& l, game::Entity* local) {
         fi.can = pos_ok && !travel && !LocalLoading(l) && !ride::Carried() && coop::WorldReady(nullptr) && g_ft.back_at <= 0;
         // GitHub issue #27: the move guard (the host in his room after his trip, or out of it under 10 s): she waits (90 s, then the
         // hold-F offer as before)
-        if (const char* gw = g_mg_why.load(); fi.can && gw) {
+        const char* gw = g_mg_why.load();
+        if (fi.can && gw) {
             fi.can = false;
             std::snprintf(gm, sizeof(gm), "%s", gw);
+        }
+        // GitHub issue #27 follow-up (ft_room_offer=1): a follow the guard held for the host's room becomes the offer once he is out
+        if (g_cfg.ft_room_offer) {
+            if (!g_fast.follow_host_room && R::FastRoomSat(g_mg.partner_in, fi.since_ms)) {
+                g_fast.follow_host_room = true;
+                Log("[scene] fast travel follow: the host sits in his private room %.0f s after his FAST: no automatic teleport later; the "
+                    "hold-F / pad X offer once he is out (%.0f s at most; ft_room_offer=1)", fi.since_ms / 1000.0, R::kFastRoomHoldMaxMs / 1000.0);
+            }
+            fi.host_room = g_fast.follow_host_room && gw && g_mg.partner_room;
+            fi.host_room_held = g_fast.follow_host_room && !gw;
         }
         if (fi.can && now >= g_fast.next_try) fi.can = game::PlacementGate(gm, sizeof(gm)) == 0;
         else if (fi.can) fi.can = false;  // the 1 s retry pace
@@ -3447,6 +3467,24 @@ void FastTick(double now, const Local& l, game::Entity* local) {
         } else if (a == R::FastAct::off) {
             Log("[scene] fast travel follow: dropped (%s)", !g_ln.up ? "no link" : "the session is off");
             g_fast.follow = false;
+        } else if (a == R::FastAct::room_drop) {
+            Log("[scene] fast travel follow: dropped (the host stayed in his private room %.0f s after his FAST: ft_room_offer=1)", after);
+            g_fast.follow = false;
+        } else if (a == R::FastAct::offer && fi.host_room_held) {
+            // ft_room_offer=1: he is out of his room: the offer, never the automatic teleport
+            g_fast.follow = false;
+            if (!g_cfg.faint_regroup || g_ft.offer.open || g_ft.back_at > 0) {
+                Log("[scene] fast travel follow: the host is out of his private room (%.1f s after his FAST): no offer (%s)", after,
+                    !g_cfg.faint_regroup ? "faint_regroup=0" : "another regroup runs");
+            } else {
+                R::OfferOpen(g_ft.offer, now, g_fast.peer.jump_m, false, true);
+                g_faint_accept.store(false);
+                char name[64], t[200];
+                PeerName(name, sizeof(name));
+                R::RegroupText(name, g_fast.peer.jump_m, -1, t, sizeof(t), false, true);
+                Log("[scene] fast travel follow: the host is out of his private room (%.1f s after his FAST; ft_room_offer=1): regroup offer #%u: "
+                    "'%s' (%.0f s; F / the pad's X held %.1f s; scene 10)", after, g_ft.offer.no, t, R::kRegroupOfferMs / 1000.0, R::kRegroupHoldMs / 1000.0);
+            }
         } else if (a == R::FastAct::offer) {
             g_fast.follow = false;
             if (!g_cfg.faint_regroup || g_ft.offer.open || g_ft.back_at > 0) {
@@ -3628,6 +3666,7 @@ void Install(const Config& cfg) noexcept {
     g_cfg.mission = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.host_save && g_cfg.sync && cfg.mission_watch;
     g_cfg.sub = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.sync && cfg.sub_relay;
     g_cfg.ft_follow = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.sync && cfg.ft_follow;
+    g_cfg.ft_room_offer = cfg.ft_room_offer;
     g_cfg.frange_follow = cfg.frange_follow;
     g_cfg.move_room_guard = cfg.move_room_guard;
     Log("[scene] move guard %s", g_cfg.move_room_guard ? "on (move_room_guard=1: no automatic move while either player is in a private room, under 10 s after one was left, or in a room passage cutscene)" : "off (move_room_guard=0)");
@@ -4142,6 +4181,15 @@ bool PeerTakesTime() noexcept { return g_time_peer.load(); }
 bool PeerTakesLike() noexcept { return g_like_peer.load(); }
 bool SendLike(const scenerules::LikeMsg& m) noexcept {
     if (!g_like_peer.load() || g_cfg.role != 2) return false;
+    std::uint8_t b[R::kScnLikeSize];
+    return Send(b, R::EncodeLike(g_ln.seq, m, b, sizeof(b)));
+}
+// Friendly visits: the host's thank-you LIKE, only to a visitor whose CAPS3 say kCap3VisitLike (like_relay.cpp SendVisitThanks).
+bool PeerTakesVisitLike() noexcept {
+    return g_cfg.role == 1 && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3VisitLike) != 0;
+}
+bool SendVisitLike(const scenerules::LikeMsg& m) noexcept {
+    if (!PeerTakesVisitLike()) return false;
     std::uint8_t b[R::kScnLikeSize];
     return Send(b, R::EncodeLike(g_ln.seq, m, b, sizeof(b)));
 }

@@ -779,6 +779,132 @@ void TestFollowNotHers() {
     CHECK(PickHerCopy(c, 2, 300, origin, fs) == -1);
 }
 
+// The user's Local test report after v1.0.6 (cargo_spawn): his piece with no copy in her world is made in her world. Session 1's
+// path: she took her copy (granted: her proxy), his pick-up revoked it (her proxy deleted), his drop elsewhere: a prop before.
+void TestFollowSpawn() {
+    static Follows fs;
+    fs = Follows{};
+    // spawn off: exactly as before (kFromSam: no follow; a lost follow stays lost; her taken copy gone: still hers)
+    Piece carried_in = P(20, 400, 10, 0, 0, kFromSam);
+    CHECK(fs.Learn(&carried_in, 1, 1000) == 0 && !fs.Find(20, 400));
+    Follow off;
+    off.used = true, off.code = 400, off.st = FollowSt::lost;
+    CHECK(FollowStep(off, &carried_in, HerView{}) == FollowDo::none);
+    off.st = FollowSt::hers, off.her_idx = 5;
+    CHECK(FollowStep(off, &carried_in, HerView{}) == FollowDo::none);
+    // spawn on: his piece carried in and dropped (from his back or inventory) gets a follow with no origin, lost from the start
+    CHECK(fs.Learn(&carried_in, 1, 1000, true) == 1);
+    Follow* f = fs.Find(20, 400);
+    CHECK(f && f->no_origin && f->st == FollowSt::lost && f->her_idx < 0);
+    CHECK(fs.Learn(&carried_in, 1, 1100, true) == 0);  // seen again: nothing new
+    Piece held = carried_in;
+    held.flags = kHeld;
+    CHECK(fs.Learn(&held, 1, 1200, true) == 0);  // first seen on his Sam: still no follow
+    HerView none;
+    CHECK(FollowStep(*f, &carried_in, none, true) == FollowDo::spawn);
+    CHECK(FollowStep(*f, &held, none, true) == FollowDo::none);  // carried by him: nothing to make
+    CHECK(FollowStep(*f, nullptr, none, true) == FollowDo::none);
+    // the spawn's own checks
+    CHECK(SpawnWanted(*f, carried_in, 3.0, false));
+    CHECK(!SpawnWanted(*f, carried_in, 3.0, true));                // a piece of hers of that NameCode lies there
+    CHECK(!SpawnWanted(*f, carried_in, kSpawnM + 1, false));       // too far from her Sam
+    CHECK(!SpawnWanted(*f, carried_in, -1, false));                // her Sam not read
+    Piece granted = carried_in;
+    granted.flags |= kOwnGuest;
+    CHECK(!SpawnWanted(*f, granted, 3.0, false));  // granted to her: she carries its proxy
+    // asked: making (no prop while it is made), then the new slot
+    f->make_ms = 5000;
+    FollowDone(*f, FollowDo::spawn, true, &carried_in);
+    CHECK(f->st == FollowSt::making && f->target[0] == 10 && FollowCovers(*f, carried_in));
+    CHECK(FollowStep(*f, &carried_in, none, true) == FollowDo::none);
+    CHECK(!FollowMakeLate(*f, 5000 + kSpawnWaitMs - 1) && FollowMakeLate(*f, 5000 + kSpawnWaitMs + 1));
+    FollowMade(*f, 61);
+    CHECK(f->st == FollowSt::placed && f->her_idx == 61 && f->made && f->makes == 1 && fs.Bound(61) && FollowCovers(*f, carried_in));
+    HerView her;
+    her.known = true, her.pos[0] = 10;
+    CHECK(FollowStep(*f, &carried_in, her, true) == FollowDo::none);
+    // his piece rolls on: hers is moved (as a copy from the save)
+    Piece rolled = carried_in;
+    rolled.pos[0] = 11;
+    CHECK(FollowStep(*f, &rolled, her, true) == FollowDo::place);
+    FollowDone(*f, FollowDo::place, true, &rolled);
+    CHECK(f->st == FollowSt::placed && f->made);
+    // he picks it up: her made copy is deleted (never a hidden piece by her), lost again
+    CHECK(FollowStep(*f, &held, her, true) == FollowDo::unmake);
+    FollowDone(*f, FollowDo::unmake, true, &held);
+    CHECK(f->st == FollowSt::lost && f->her_idx < 0 && !f->made && !fs.Bound(61));
+    CHECK(FollowStep(*f, &held, none, true) == FollowDo::none);
+    // he drops it again elsewhere: made again
+    Piece again = carried_in;
+    again.pos[0] = 30;
+    CHECK(FollowStep(*f, &again, none, true) == FollowDo::spawn);
+    FollowDone(*f, FollowDo::spawn, true, &again);
+    FollowMade(*f, 62);
+    CHECK(f->st == FollowSt::placed && f->target[0] == 30 && f->makes == 2);
+    // she picks it up: hers (the table's her-copy request goes to the host; the hand-over makes it her proxy)
+    her.taken = true;
+    CHECK(FollowStep(*f, &again, her, true) == FollowDo::release);
+    FollowDone(*f, FollowDo::release, true, &again);
+    CHECK(f->st == FollowSt::hers && f->taken[0] == 30 && FollowCovers(*f, again));
+    CHECK(FollowStep(*f, &again, her, true) == FollowDo::none);  // she still has it
+    // his pick-up revokes her grant: her proxy (that piece) is deleted: gone -> lost; his next drop makes a new one
+    HerView deleted;
+    CHECK(FollowStep(*f, &held, deleted, true) == FollowDo::gone);
+    FollowDone(*f, FollowDo::gone, true, &held);
+    CHECK(f->st == FollowSt::lost && f->her_idx < 0 && !f->made);
+    Piece third = carried_in;
+    third.pos[0] = 50;
+    CHECK(FollowStep(*f, &third, none, true) == FollowDo::spawn);
+    // a made copy whose piece left his world (his complete census no longer has it there): deleted
+    FollowDone(*f, FollowDo::spawn, true, &third);
+    FollowMade(*f, 63);
+    her.taken = false;
+    CHECK(FollowStep(*f, nullptr, her, true, false) == FollowDo::none);
+    CHECK(FollowStep(*f, nullptr, her, true, true) == FollowDo::unmake);
+    // a make that never arrives: lost, counted; kSpawnFailMax of them: his piece stays a prop
+    Follow m;
+    m.used = true, m.code = 401, m.st = FollowSt::lost;
+    Piece mp = P(21, 401, 5, 0, 0);
+    for (unsigned i = 0; i < kSpawnFailMax; ++i) {
+        CHECK(SpawnWanted(m, mp, 2.0, false));
+        FollowDone(m, FollowDo::spawn, true, &mp);
+        FollowMakeFailed(m);
+        CHECK(m.st == FollowSt::lost);
+    }
+    CHECK(m.spawn_fails == kSpawnFailMax && !SpawnWanted(m, mp, 2.0, false) && !FollowCovers(m, mp));
+    Follow r;
+    r.used = true, r.code = 402, r.st = FollowSt::lost;
+    FollowDone(r, FollowDo::spawn, false, &mp);  // the call refused or faulted
+    CHECK(r.st == FollowSt::lost && r.spawn_fails == 1);
+    // a piece of hers already lies at his place (the search's find): adopted, moved and hidden like a save copy, never deleted
+    Follow a;
+    a.used = true, a.code = 401, a.st = FollowSt::lost;
+    FollowAdopt(a, 70, mp);
+    CHECK(a.st == FollowSt::placed && a.her_idx == 70 && !a.made);
+    HerView ah;
+    ah.known = true;
+    Piece mh = mp;
+    mh.flags = kHeld;
+    CHECK(FollowStep(a, &mh, ah, true) == FollowDo::park);
+    // a lost follow with an origin (session 1: the search at the origin found nothing) is made too
+    Follow s1;
+    s1.used = true, s1.code = 403;
+    Piece s1held = P(22, 403, 0, 0, 0, kHeld);
+    CHECK(FollowStep(s1, &s1held, none, true) == FollowDo::search);
+    FollowSearched(s1, -1);
+    Piece s1down = P(22, 403, 40, 0, 0);
+    CHECK(s1.st == FollowSt::lost && FollowStep(s1, &s1down, none, true) == FollowDo::spawn && FollowStep(s1, &s1down, none) == FollowDo::none);
+    // her world loaded again: a no-origin follow starts from lost (a new copy is made), one with an origin from watch
+    f->spawn_fails = 2;
+    Piece save = P(23, 404, 0, 0, 0);
+    CHECK(fs.Learn(&save, 1, 9000, true) == 1);
+    fs.HerWorldReset();
+    CHECK(f->st == FollowSt::lost && !f->made && f->spawn_fails == 0 && f->her_idx < 0);
+    CHECK(fs.Find(23, 404) && fs.Find(23, 404)->st == FollowSt::watch);
+    CHECK(std::strcmp(FollowText(FollowSt::making), "her copy being made at his piece's place") == 0 && std::strcmp(FollowDoText(FollowDo::spawn), "spawn") == 0 &&
+          std::strcmp(FollowDoText(FollowDo::unmake), "unmake") == 0);
+}
+
 int main() {
     TestGate();
     TestQuat();
@@ -797,6 +923,7 @@ int main() {
     TestWhere();
     TestFollow();
     TestFollowNotHers();
+    TestFollowSpawn();
     std::printf("world_cargo_rules: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

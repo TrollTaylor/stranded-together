@@ -1,0 +1,109 @@
+# Friendly visits, the second half (docs/coop-session.md "Friendly visits"; visit_rules.hpp Rule, visit.cpp RulesOn / Refused):
+# the visit ruleset, forced on both games and ENFORCED ON THE HOST. A modified visitor gets nothing more: the visitor's rule
+# probe (Visit selftest op 2, hidden runs only) sends what her own game never sends in a visit (her config forces those features
+# off), straight to the host, and the host must refuse each. One PC, the test broker (as two-games-visit-lifecycle). Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-visit-rules -SeedSaves story-pack -GuestSeed profile-only -Id b-v2
+# R0 the visitor's config forces the ruleset (friendly fire, vehicle hits, lethal hits, the ledger, cutscene pulls and relays off,
+#    store_guard on); the host's info-log line "<visitor> has come to help you" (the name through FilterText, or "A porter"),
+#    the visitor's "You are helping <host>: <n> minutes"; the host's rules are on (Visit selftest op 3).
+# R1 the probe: a forged LDG1 spend (refused: not debited), a forged lethal HIT (refused, not applied), a forged VOWN CLAIM of a
+#    vehicle (DENIED: passenger only), a forged CUTASK (answered refused: no cutscene pulls).
+# R2 REMREQ: the host builds a postbox (his); the visitor dismantles it: the host refuses (ADD again); the visitor builds a
+#    generator (hers, this visit); she dismantles it: the host removes it.
+# R3 the timer ends the visit: the host's refusal totals; "Visit over" on both; (review) the host's rules hold after the cut
+#    until the link's next session (what the visitor sent before the cut is still refused: Visit selftest op 3 "rules on").
+# (review) Both games show the other player's name as "A porter" (name tag and every info-log line) until FilterText answers.
+# Pass: every step; saves unchanged except the host's own autosave; 0 game-server writes (the run's own checks).
+# covers: visits host-save link world-sync enemy-hits vehicle-share host-pays cut-follow friendly-fire vehicle-hit
+role host
+graphics low
+timeout 900
+launcherini local-test
+@host ini visits=1
+@host ini visit_len_s=300
+@host ini visit_cooldown_s=600
+@host ini visit_test_broker=1
+@guest ini visit=1
+@guest ini visit_ep_max=15
+@guest ini visit_test_broker=1
+waitready 90
+@guest waitready 120
+waitlog 10 \[config\] visits=1 visit=0 visit_len_s=300 visit_cooldown_s=600 visit_ep_max=0 visit_lobby=0 visit_test_broker=1 visit_blocked=-
+@guest waitlog 10 \[config\] visit=1 \(a visitor\): the visit ruleset forced here: friendly_fire=0 ff_melee=0 shots_friendly_fire=0 partner_vehicle_damage=0 enemy_hits_lethal=0 resource_ledger=0 cut_pull=0 cut_relay=0 store_guard=1 story_guest_order_mirror=0 newgame_together=0
+@guest waitlog 10 \[config\] visits=0 visit=1 visit_len_s=1200 visit_cooldown_s=600 visit_ep_max=15 visit_lobby=0 visit_test_broker=1 visit_blocked=-
+@guest waitlog 60 \[visit\] visitor: searching \(test broker; your episode limit 15\)
+# the host into the world (the visitor stays at its title until it is taken)
+waitlog 120 \[overlay\] input attached
+wait 15000
+until 120 5000 \[coop\] host: title Continue => pad A 150
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+waitlog 60 \[coop\] host: in the world \(load #1\)
+# ---- the visit starts (the lifecycle run proves each step; here only the milestones)
+waitlog 120 \[visit\] host: open for a visitor \(test broker: open.txt written; episode [0-9]+\)
+waitlog 60 \[visit\] host: a visitor joined \(\(broker\)\): taken \(no prompt\)
+waitlog 120 \[visit\] host: the visitor's link is up \(visit 1 of this run\)
+waitlog 10 \[visit\] host: SetPlayedWith skipped \(the test broker: no SteamID\)
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitlog 60 \[visit\] visitor: in the host's world: visiting
+waitlog 30 \[visit\] host: the visitor is in the world: the timer runs \(300 s\)
+@guest waitlog 20 \[visit\] visitor: the info-log line "You are helping <host>: <n> minutes" posted
+waitlog 20 \[visit\] host: the info-log line "<visitor> has come to help you" posted
+waitlog 5 \[visit\] host: the other player's name is shown as "A porter" \(name tag and info log\) until FilterText answers
+@guest waitlog 5 \[visit\] visitor: the other player's name is shown as "A porter" \(name tag and info log\) until FilterText answers
+wait 6000
+screenshot R0-host-visitor-arrived
+@guest screenshot R0-visitor-helping
+action visit_selftest 3
+waitnew 10 \[visit\] visit refusals: remreq 0, ledger 0, lethal 0, claim 0, cutask 0, pull 0, vehicle_hit 0, blocked 0 \(rules on\)
+# ---- R1 the visitor's rule probe (forged messages straight to the host)
+@guest action visit_selftest 2
+@guest waitnew 10 \[visit\] visitor: the rule probe: visit probe: ledger probe sent
+waitlog 15 \[visit\] host: refused \(ledger\): the host does not pay for a visitor .*: not debited
+waitlog 15 \[visit\] host: refused \(lethal\): a visitor's hits are never lethal: HIT #[0-9]+ .*refused, not applied
+waitlog 15 \[visit\] host: refused \(claim\): a visitor rides as a passenger only: CLAIM of .*DENIED
+waitlog 15 \[visit\] host: refused \(cutask\): no cutscene pulls during a visit: CUTASK #[0-9]+: answered refused
+# ---- R2 REMREQ: his postbox refused, her generator taken
+action dev_build 6 1 10
+waitnew 5 \[world\] dev build: id [0-9]+ type 6 \(postbox\) anim 1 .* offline 1
+@guest waitlog 15 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ .*type 6 \(postbox\)
+wait 12000
+@guest action dev_build_remove 0 1 6
+@guest waitnew 3 \[world\] dev remove: id [0-9]+ \(postbox\) dismantled
+@guest waitlog 5 \[world\] guest: we dismantled hid [0-9]+ \(postbox\) -> REMREQ
+waitlog 10 \[visit\] host: refused \(remreq\): a visitor dismantles only what she built during this visit: REMREQ hid [0-9]+ \(postbox
+nolog \[world\] host: the guest dismantled hid [0-9]+ \(postbox\)
+wait 3000
+screenshot R2-host-postbox-kept
+@guest screenshot R2-visitor-postbox-back
+@guest pad none 1400 lx=32767
+@guest wait 1500
+@guest action dev_build 15 1 14
+@guest waitlog 10 \[world\] guest: local build type 15 \(generator\) held, request #1 sent
+waitlog 10 \[world\] host: the guest's build #1: created hid [0-9]+ type 15 \(generator\)
+waitlog 5 \[visit\] host: the visitor built hid [0-9]+ during this visit \(1 so far\)
+@guest waitlog 10 \[world\] guest: build #1 confirmed as hid [0-9]+
+wait 15000
+@guest action dev_build_remove 0 1 15
+@guest waitnew 3 \[world\] dev remove: id [0-9]+ \(generator\) dismantled
+@guest waitlog 5 \[world\] guest: we dismantled hid [0-9]+ \(generator\) -> REMREQ
+waitlog 10 \[world\] host: the guest dismantled hid [0-9]+ \(generator\): removed here too
+action visit_selftest 3
+waitnew 10 \[visit\] visit refusals: remreq 1, ledger 1, lethal 1, claim 1, cutask 1, pull 0, vehicle_hit 0, blocked 0 \(rules on\)
+# ---- R3 the timer ends the visit
+waitlog 360 \[visit\] host: the visit ends \(the visit's time is up, from visiting\)
+waitlog 30 \[visit\] host: visit over \(the visit's time is up\)
+waitlog 5 \[visit\] host: the visit's refusals: remreq 1, ledger 1, lethal 1, claim 1, cutask 1, pull 0, vehicle_hit 0, blocked 0
+waitlog 5 \[visit\] host: the visit's rules hold until the link's next session
+action visit_selftest 3
+waitnew 10 \[visit\] visit refusals: remreq 1, ledger 1, lethal 1, claim 1, cutask 1, pull 0, vehicle_hit 0, blocked 0 \(rules on\)
+nolog \[visit\] host: the visit's rules are lifted
+@guest waitlog 40 \[visit\] visitor: the visit is over \(the visit's time is up; was visiting\)
+@guest waitlog 60 \[coop\] guest: back at the title .* after QuitGame \(the visit is over\)
+wait 3000
+@guest screenshot R3-visitor-visit-over
+@both action log_status
+wait 2000
+@guest quit
+wait 3000
+quit

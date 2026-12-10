@@ -87,6 +87,10 @@ std::string FileStamp(const std::wstring& path) {
 
 DebugOptions ClampDebugOptions(DebugOptions o) {
     const DebugOptions d;
+    if (o.host_players != 2 && o.host_players != 3) o.host_players = d.host_players;
+    if (o.visit_minutes != 10 && o.visit_minutes != 20 && o.visit_minutes != 30 && o.visit_minutes != 60) o.visit_minutes = d.visit_minutes;
+    if (o.visit_ep_max < 0 || o.visit_ep_max > 15) o.visit_ep_max = d.visit_ep_max;
+    if (!VisitBlockListValid(o.visit_blocked)) o.visit_blocked = d.visit_blocked;
     if (!(o.echo_delay_s >= 0.0 && o.echo_delay_s <= kMaxEchoDelayS)) o.echo_delay_s = d.echo_delay_s;
     if (!(o.echo_offset_m >= 0.0 && o.echo_offset_m <= kMaxEchoOffsetM)) o.echo_offset_m = d.echo_offset_m;
     // Two decimals at most: what session.ini carries.
@@ -138,6 +142,11 @@ DebugOptions DebugOptionsFromSettings(const json::Value& settings) {
     o.partner_vehicle_damage = d->Bool("partner_vehicle_damage", o.partner_vehicle_damage);
     o.partner_gunfire = d->Bool("partner_gunfire", o.partner_gunfire);
     o.friendly_fire = d->Bool("friendly_fire", o.friendly_fire);
+    o.host_players = static_cast<int>(d->Int("host_players", o.host_players));
+    o.allow_visitors = d->Bool("allow_visitors", o.allow_visitors);
+    o.visit_minutes = whole("visit_minutes", o.visit_minutes, 10, 60);
+    o.visit_ep_max = whole("visit_ep_max", o.visit_ep_max, 0, 15);
+    o.visit_blocked = d->Str("visit_blocked");
     o.allow_other_characters = d->Bool("allow_other_characters", o.allow_other_characters);
     o.host_save = d->Bool("host_save", o.host_save);
     o.backup_host_saves = d->Bool("backup_host_saves", o.backup_host_saves);
@@ -174,6 +183,12 @@ void DebugOptionsToSettings(const DebugOptions& o, json::Value& settings) {
     d["partner_vehicle_damage"] = o.partner_vehicle_damage;
     d["partner_gunfire"] = o.partner_gunfire;
     d["friendly_fire"] = o.friendly_fire;
+    if (o.host_players != 2) d["host_players"] = o.host_players;   // (only when not 2: the file stays as before otherwise)
+    // Friendly visits: only when set (the file stays as before otherwise).
+    if (o.allow_visitors) d["allow_visitors"] = true;
+    if (o.visit_minutes != 20) d["visit_minutes"] = o.visit_minutes;
+    if (o.visit_ep_max) d["visit_ep_max"] = o.visit_ep_max;
+    if (!o.visit_blocked.empty()) d["visit_blocked"] = o.visit_blocked;
     d["allow_other_characters"] = o.allow_other_characters;
     d["host_save"] = o.host_save;
     d["backup_host_saves"] = o.backup_host_saves;
@@ -202,6 +217,11 @@ unsigned LocalTestGameFps(int choice) {
 int LocalTestFrameCap(int choice) { return LocalTestFps(choice); }
 
 void MakeLocalTestInis(const DebugOptions& options, const LocalTestChoices& choices, SessionIni& host, SessionIni& guest) {
+    SessionIni unused;
+    MakeLocalTestInis(options, choices, host, guest, unused);
+}
+
+void MakeLocalTestInis(const DebugOptions& options, const LocalTestChoices& choices, SessionIni& host, SessionIni& guest, SessionIni& guest2) {
     host = SessionIni{};
     host.role = "host";
     host.name = choices.name;
@@ -245,6 +265,16 @@ void MakeLocalTestInis(const DebugOptions& options, const LocalTestChoices& choi
     guest.strip_order_cargo = options.strip_order_cargo ? 1 : 0;  // round 40 G50 (written with host_save)
     guest.guest_kit = options.guest_kit ? 1 : 0;                  // round 42 G62 (written with host_save)
     guest.friendly_fire = false;   // the host's rule: her game follows his over the link (the writer never gives a guest the key)
+    guest2 = guest;
+    if (!choices.second_guest) return;
+    // More than two players, stage 0: the third game (the host's second guest slot). Its own port and folder, the third
+    // mutex name; the same pad split as the guest (both guest windows follow a pad) and the same character pick (two
+    // players may play the same character). The host takes two guests.
+    host.max_players = 3;
+    guest2.udp_port_local = kDefaultUdpPort + 2;
+    guest2.udp_port_peer = kDefaultUdpPort;
+    guest2.sandbox_saves = kLocalGuest2Sandbox;
+    guest2.instance_number = 3;
 }
 
 void ApplyDebugOptions(const DebugOptions& o, SessionIni& ini) {
@@ -392,6 +422,14 @@ public:
         ini.host_save = debug_.host_save;   // the host plays on its own saves either way; the mod then offers them to the guest
         ini.world_sync = debug_.share_world;   // shared structures, ladders and ropes (written with host_save)
         if (!ApplyTransport(ini, error_out)) return false;
+        // Friendly visits (Play > Host, "Allow friendly visitors"; off by default): Steam lobbies, with host_save only.
+        if (debug_.allow_visitors && debug_.host_save && ini.transport == "steam") {
+            ini.visits = true;
+            ini.visit_len_s = debug_.visit_minutes * 60;
+            ini.visit_lobby = true;
+            ini.visit_blocked = debug_.visit_blocked;
+        }
+        session_visit_ = false;
         if (!StartSession(ini, Role::host, error_out)) return false;
         code_ = code;
         code_out = code;
@@ -445,7 +483,57 @@ public:
         ini.story_guest_lock = debug_.guest_orders_lock ? 3 : 0;   // round 39 G41: her copy never completes orders alone
         ini.strip_order_cargo = debug_.strip_order_cargo ? 1 : 0;  // round 40 G50: her copy of his order cargo goes after each load
         ini.guest_kit = debug_.guest_kit ? 1 : 0;                  // round 42 G62: her own kit across loads of his save
+        session_visit_ = false;
         return StartSession(ini, Role::join, error_out);
+    }
+
+    // Friendly visits (Play > Join, "Visit someone"): a guest with no code (visit=1), on the coop-guest sandbox like Join.
+    bool visit(std::string& error_out) override {
+        if (!ReadyFor(error_out)) return false;
+        error_out = VisitEpisodeProblem(debug_.visit_ep_max);   // the spoiler filter: never "any episode" by default
+        if (!error_out.empty()) return false;
+        if (transport_ != Transport::steam) {
+            error_out = "Visits go through Steam: switch Connection to Steam (Advanced).";
+            return false;
+        }
+        if (!SteamClientRunning(*env_)) {
+            error_out = "Start Steam and log in first: visits find a host through Steam.";
+            return false;
+        }
+        SessionIni ini = BaseIni("guest");
+        ini.transport = "steam";
+        ini.visit = true;
+        ini.visit_lobby = true;
+        ini.visit_ep_max = debug_.visit_ep_max;   // 1..15 (VisitEpisodeProblem above refuses 0: the mod's 0 matches no host)
+        ini.visit_blocked = debug_.visit_blocked;
+        // The visitor never runs on her own saves: the same private folder as Join (the mod refuses visit=1 without it).
+        if (!PrepareCoopGuest(ini, error_out)) return false;
+        ini.world_sync = debug_.share_world;
+        ini.story_guest_lock = debug_.guest_orders_lock ? 3 : 0;
+        ini.strip_order_cargo = debug_.strip_order_cargo ? 1 : 0;
+        ini.guest_kit = debug_.guest_kit ? 1 : 0;
+        session_visit_ = true;
+        if (StartSession(ini, Role::join, error_out)) return true;
+        session_visit_ = false;
+        return false;
+    }
+    bool session_visit() const override { return session_visit_; }
+
+    VisitTally visit_tally() const override {
+        VisitTally t;
+        const std::wstring path = JoinPath2(paths_.mod, L"visit-tally.txt");
+        if (!IsFile(path)) return t;
+        const std::string text = ReadTail(path, 256 * 1024);
+        std::size_t at = 0;
+        while (at < text.size()) {
+            std::size_t end = text.find('\n', at);
+            if (end == std::string::npos) end = text.size();
+            const std::string line = text.substr(at, end - at);
+            if (line.rfind("helped ", 0) == 0) ++t.helped;
+            else if (line.rfind("helper ", 0) == 0) ++t.helpers;
+            at = end + 1;
+        }
+        return t;
     }
 
     bool solo_test(std::string& error_out) override {
@@ -749,7 +837,7 @@ public:
         if (changed) {
             // A new test save: the old copies were seeded from the previous folder.
             std::string ignored;
-            for (const char* name : {kTestSaveSandbox, kLocalHostSandbox, kLocalGuestSandbox})
+            for (const char* name : {kTestSaveSandbox, kLocalHostSandbox, kLocalGuestSandbox, kLocalGuest2Sandbox})
                 ResetSandbox(paths_, GetSandboxPaths(paths_, name), ignored);
         }
         RefreshTestSave();
@@ -776,7 +864,7 @@ public:
             error_out = "Quit DEATH STRANDING first: the test save copies are in use.";
             return false;
         }
-        for (const char* name : {kTestSaveSandbox, kLocalHostSandbox, kLocalGuestSandbox})
+        for (const char* name : {kTestSaveSandbox, kLocalHostSandbox, kLocalGuestSandbox, kLocalGuest2Sandbox})
             if (!ResetSandbox(paths_, GetSandboxPaths(paths_, name), error_out)) return false;
         RefreshTestSave();
         test_result_.clear();
@@ -799,11 +887,19 @@ public:
         v.fps = local_fps_;
         v.host_character = PickCharacter(local_host_character_, kHostCharacter);
         v.guest_character = PickCharacter(local_guest_character_, kGuestCharacter);
+        v.second_guest = local_second_guest_;
+        v.guest2_pid = local_.guest2_pid;
+        v.guest2_state = local_.guest2_state;
         return v;
     }
 
     void set_local_test_host_pad(bool on) override {
         local_host_pad_ = on;
+        SaveTestChoices();
+    }
+    void set_local_test_second_guest(bool on) override {
+        if (local_.running) return;
+        local_second_guest_ = on;
         SaveTestChoices();
     }
     void set_local_test_fps(int fps) override {
@@ -837,13 +933,17 @@ public:
         const std::wstring real = RealSaveRoot();
         const bool host_save = debug_.host_save;
         SessionGuestReport guest_report;
-        for (const char* name : {kLocalHostSandbox, kLocalGuestSandbox}) {
+        const bool second_guest = local_second_guest_;
+        for (const char* name : {kLocalHostSandbox, kLocalGuestSandbox, kLocalGuest2Sandbox}) {
+            if (!second_guest && std::string(name) == kLocalGuest2Sandbox) continue;
             const SandboxPaths sp = GetSandboxPaths(paths_, name);
-            const bool guest_folder = std::string(name) == kLocalGuestSandbox;
+            const bool guest_folder = std::string(name) == kLocalGuestSandbox || std::string(name) == kLocalGuest2Sandbox;
             if (guest_folder && host_save) {
                 // The host-held save: the guest game gets the host's save over the link, as an online guest does. Its
                 // folder is prepared like coop-guest every time (slots and incoming\ wiped, your profile kept).
-                if (!SeedSessionGuest(paths_, real, Account(), guest_report, error_out, kLocalGuestSandbox)) return false;
+                SessionGuestReport guest2_report;
+                if (!SeedSessionGuest(paths_, real, Account(), std::string(name) == kLocalGuestSandbox ? guest_report : guest2_report, error_out, name))
+                    return false;
             } else if (!SandboxSeeded(sp) || (guest_folder && SandboxIsSessionGuest(sp))) {
                 // (a guest folder left without slots by a host-save local test gets its test-save copy back)
                 if (!SeedSandbox(paths_, sp, seed, real, Account(), seed ? test_folder_ : std::string("your own saves"), error_out))
@@ -868,9 +968,13 @@ public:
         choices.boots_look = BootsLookFromSettings(settings_);
         choices.room_outfit = RoomOutfitFromSettings(settings_);
         choices.textures_defaults = ReadyMadeFromSettings(settings_);
-        SessionIni host, guest;
-        MakeLocalTestInis(debug_, choices, host, guest);
-        for (const auto& [ini, dir] : {std::pair<const SessionIni*, std::wstring>{&host, LocalDir(L"host")}, {&guest, LocalDir(L"guest")}}) {
+        choices.second_guest = second_guest;
+        SessionIni host, guest, guest2;
+        MakeLocalTestInis(debug_, choices, host, guest, guest2);
+        DeleteFileChecked(JoinPath2(LocalDir(L"guest2"), L"session.ini"));
+        for (const auto& [ini, dir] : {std::pair<const SessionIni*, std::wstring>{&host, LocalDir(L"host")}, {&guest, LocalDir(L"guest")},
+                                       {&guest2, LocalDir(L"guest2")}}) {
+            if (ini == &guest2 && !second_guest) continue;
             std::string text, werr;
             if (!MakeSessionIniText(*ini, text, error_out)) return false;
             CreateDirectories(dir);
@@ -893,13 +997,16 @@ public:
         local_.host_pid = pid;
         local_.started_ms = env_->NowMs();
         local_.guest_due_ms = local_.started_ms + kLocalGuestDelayMs;
+        local_.second_guest = second_guest;
+        local_.guest2_started = !second_guest;
         local_.headline = "Starting the first game (host)...";
-        local_.detail = "The second game (guest) starts a few seconds later. Each window shows the other player.";
+        local_.detail = second_guest ? "The second game (guest) starts a few seconds later, then the third (second guest)."
+                                     : "The second game (guest) starts a few seconds later. Each window shows the other player.";
         local_.tone = LinkView::Tone::neutral;
         test_result_.clear();
         LauncherLog(*env_, paths_, "local_test=start host_pid=" + std::to_string(pid) + (local_host_pad_ ? " host_pad=1" : "") +
                                        " fps=" + std::to_string(LocalTestGameFps(local_fps_)) + " guest_character=" + guest.my_character + " partner_body=" + host.partner_body +
-                                       " host_save=" + (host.host_save ? "1" : "0") +
+                                       " host_save=" + (host.host_save ? "1" : "0") + (second_guest ? " second_guest=1 max_players=3" : "") +
                                        (host.host_save ? " guest_wiped_slots=" + std::to_string(guest_report.wiped_slots) : std::string()));
         return true;
     }
@@ -1616,6 +1723,7 @@ private:
             test_folder_ = t->Str("folder");
             test_use_ = t->Bool("use", false);
             local_host_pad_ = t->Bool("host_pad", false);
+            local_second_guest_ = t->Bool("second_guest", false);
             local_fps_ = LocalTestFps(static_cast<int>(t->Int("fps", kLocalTestFpsDefault)));
             local_guest_character_ = GuestPickFromSettings(settings_, t->Str("guest_character"));
             local_host_character_ = CharacterPickOrDefault(t->Str("host_character"), kHostCharacter);
@@ -1635,6 +1743,7 @@ private:
         t["folder"] = test_folder_;
         t["use"] = test_use_;
         t["host_pad"] = local_host_pad_;
+        if (local_second_guest_) t["second_guest"] = true;   // (only when on: the file stays as before otherwise)
         t["fps"] = local_fps_;
         t["host_character"] = local_host_character_;
         t["guest_character"] = local_guest_character_;
@@ -1795,7 +1904,7 @@ private:
     }
 
     bool ReadLocalRefusal(std::string& text) {
-        for (const wchar_t* who : {L"host", L"guest"})
+        for (const wchar_t* who : {L"host", L"guest", L"guest2"})
             if (ReadTextShared(JoinPath2(LocalDir(who), L"sandbox-refused.txt"), text, 1u << 16)) return true;
         return false;
     }
@@ -1814,9 +1923,10 @@ private:
     struct LocalTest {
         bool running = false;
         bool guest_started = false;
-        std::uint32_t host_pid = 0, guest_pid = 0;
-        std::int64_t started_ms = 0, guest_due_ms = 0, gone_since = 0, next_status_ms = 0;
-        std::string host_state, guest_state, headline, detail, features_off;
+        bool second_guest = false, guest2_started = true;   // more than two players, stage 0: the third game
+        std::uint32_t host_pid = 0, guest_pid = 0, guest2_pid = 0;
+        std::int64_t started_ms = 0, guest_due_ms = 0, guest2_due_ms = 0, gone_since = 0, next_status_ms = 0;
+        std::string host_state, guest_state, guest2_state, headline, detail, features_off;
         bool host_save = false;   // the two games run the host-held save session
         LinkView::Tone tone = LinkView::Tone::neutral;
     };
@@ -1828,7 +1938,7 @@ private:
         return {L"SteamAppId=1850570", L"SteamGameId=1850570", std::wstring(L"ST_INSTANCE_DIR=instances\\") + who};
     }
     void CleanupLocalIni() {
-        for (const wchar_t* who : {L"host", L"guest"}) DeleteFileChecked(JoinPath2(LocalDir(who), L"session.ini"));
+        for (const wchar_t* who : {L"host", L"guest", L"guest2"}) DeleteFileChecked(JoinPath2(LocalDir(who), L"session.ini"));
     }
     std::string LocalState(const wchar_t* who, std::uint32_t pid, std::string* features_off = nullptr) {
         std::string text;
@@ -1847,6 +1957,7 @@ private:
                 local_.guest_started = true;
                 if (env_->StartProcess(paths_.exe, paths_.game, LocalEnv(L"guest"), pid) && pid) {
                     local_.guest_pid = pid;
+                    local_.guest2_due_ms = now + kLocalGuestDelayMs;
                     LauncherLog(*env_, paths_, "local_test=guest_started pid=" + std::to_string(pid));
                 } else {
                     local_.detail = "The second game could not be started.";
@@ -1856,17 +1967,33 @@ private:
                 local_.guest_started = true;   // nothing to start next to
             }
         }
+        if (local_.guest_started && !local_.guest2_started && local_.guest2_due_ms && now >= local_.guest2_due_ms) {
+            // The third game (the host's second guest), once the guest runs: the guest takes the host's first guest slot.
+            std::uint32_t pid = 0;
+            local_.guest2_started = true;
+            if (host_alive && env_->StartProcess(paths_.exe, paths_.game, LocalEnv(L"guest2"), pid) && pid) {
+                local_.guest2_pid = pid;
+                LauncherLog(*env_, paths_, "local_test=guest2_started pid=" + std::to_string(pid));
+            } else if (host_alive) {
+                local_.detail = "The third game (second guest) could not be started.";
+                LauncherLog(*env_, paths_, "local_test=guest2_start_failed");
+            }
+        } else if (local_.guest_started && !local_.guest2_started && !local_.guest_pid) {
+            local_.guest2_started = true;   // no guest: no second guest either
+        }
         const bool guest_alive = local_.guest_pid && env_->ProcessAlive(local_.guest_pid);
+        const bool guest2_alive = local_.guest2_pid && env_->ProcessAlive(local_.guest2_pid);
         if (now >= local_.next_status_ms) {
             local_.next_status_ms = now + 1000;
             std::string host_off, guest_off;
             local_.host_state = host_alive ? LocalState(L"host", local_.host_pid, &host_off) : std::string();
             local_.guest_state = guest_alive ? LocalState(L"guest", local_.guest_pid, &guest_off) : std::string();
+            local_.guest2_state = guest2_alive ? LocalState(L"guest2", local_.guest2_pid) : std::string();
             local_.features_off = (host_off.empty() ? std::string() : "Host game: " + host_off) +
                                   (!host_off.empty() && !guest_off.empty() ? "\n" : "") +
                                   (guest_off.empty() ? std::string() : "Guest game: " + guest_off);
         }
-        if (host_alive || guest_alive || !local_.guest_started) {
+        if (host_alive || guest_alive || guest2_alive || !local_.guest_started || !local_.guest2_started) {
             local_.gone_since = 0;
             const bool both = host_alive && guest_alive;
             const bool linked = local_.host_state == "connected" && local_.guest_state == "connected";
@@ -1877,6 +2004,9 @@ private:
                                   "The second game may first say it cannot reach the game server: press OK."
                                 : "Load a save in each window (Continue). The second game may first say it cannot reach the game server: press OK.";
             local_.tone = linked ? LinkView::Tone::good : LinkView::Tone::neutral;
+            if (local_.second_guest)
+                local_.detail += " The second guest's window: link and presence only for now (she sees and follows the others; "
+                                 "enemies, BTs, vehicles and pickups stay host + first guest).";
             return;
         }
         if (!local_.gone_since) local_.gone_since = now;
@@ -2038,6 +2168,7 @@ private:
         // The host carries the Host tab's pick; every other role the Join tab's.
         ini.my_character = std::string(role) == "host" ? host_character() : my_character();
         ApplyDebugOptions(debug_, ini);
+        if (std::string(role) == "host") ini.max_players = debug_.host_players;   // more than two players, stage 1 (a host only)
         ini.textures_dir = TexturesDirForSession(settings_, paths_.game);   // Fragile's textures (read by the mod of the player who is Fragile; "" when not usable)
         ini.boots_look = BootsLookFromSettings(settings_);             // her boots (the Fragile player's choice is sent to the partner)
         ini.room_outfit = RoomOutfitFromSettings(settings_);           // Fragile in the private room (read by the Fragile player's mod)
@@ -2187,10 +2318,12 @@ private:
 
     std::string session_id_, code_;
     Role role_ = Role::host;
+    bool session_visit_ = false;   // friendly visits: the session started from here is a visit (Play > Join, "Visit someone")
     // Test saves and the local test.
     std::string test_folder_;
     SeedCheck test_check_;
     bool test_use_ = false, test_seeded_ = false, local_host_pad_ = false;
+    bool local_second_guest_ = false;   // local test: "test_save" / "second_guest" (a third game; stage 0)
     int local_fps_ = kLocalTestFpsDefault;                   // local test: "test_save" / "fps" (LocalTestFps)
     std::string my_character_ = kGuestCharacter;            // Join tab: "my_character" (the stored pick)
     std::string host_character_ = kHostCharacter;           // Host tab: "host_character" (the stored pick)
@@ -2286,6 +2419,7 @@ int RunWriteSession(const std::wstring& game_dir, const WriteSessionRequest& req
     if (request.role == "host") {
         ini.role = "host";
         ini.my_character = PickCharacter(settings.Str("host_character"), kHostCharacter);
+        ini.max_players = DebugOptionsFromSettings(settings).host_players;   // more than two players, stage 1
         ini.secret = NewSecret();
         if (!self_id) return fail("Steam is not logged in (no ActiveUser): a host code needs your SteamID64");
         code = FormatJoinCode(ini.secret, self_id, JoinCodeVersion(ST_LAUNCHER_VERSION));
@@ -2330,7 +2464,7 @@ int RunWriteSession(const std::wstring& game_dir, const WriteSessionRequest& req
     return 0;
 }
 
-int RunWriteLocalTestIni(const std::wstring& game_dir, const std::wstring& out_dir, std::string& report) {
+int RunWriteLocalTestIni(const std::wstring& game_dir, const std::wstring& out_dir, std::string& report, bool second_guest) {
     auto fail = [&](const std::string& why) {
         report += "result=failed\nerror=" + why + "\n";
         return 1;
@@ -2358,16 +2492,20 @@ int RunWriteLocalTestIni(const std::wstring& game_dir, const std::wstring& out_d
     choices.boots_look = BootsLookFromSettings(settings);
     choices.room_outfit = RoomOutfitFromSettings(settings);
     choices.textures_defaults = ReadyMadeFromSettings(settings);
-    SessionIni host, guest;
-    MakeLocalTestInis(options, choices, host, guest);
+    choices.second_guest = second_guest;
+    SessionIni host, guest, guest2;
+    MakeLocalTestInis(options, choices, host, guest, guest2);
     if (!CreateDirectories(out_dir)) return fail("could not create " + Utf8(out_dir));
-    for (const auto& [ini, file] : {std::pair<const SessionIni*, const wchar_t*>{&host, L"host.ini"}, {&guest, L"guest.ini"}}) {
+    DeleteFileChecked(JoinPath2(out_dir, L"guest2.ini"));
+    for (const auto& [ini, file] : {std::pair<const SessionIni*, const wchar_t*>{&host, L"host.ini"}, {&guest, L"guest.ini"}, {&guest2, L"guest2.ini"}}) {
+        if (ini == &guest2 && !second_guest) continue;
         std::string text, error, werr;
-        if (!MakeSessionIniText(*ini, text, error)) return fail(std::string(file == std::wstring(L"host.ini") ? "host" : "guest") + ": " + error);
+        if (!MakeSessionIniText(*ini, text, error)) return fail(Utf8(file) + ": " + error);
         if (!WriteAtomic(JoinPath2(out_dir, file), text, true, werr)) return fail("could not write " + Utf8(JoinPath2(out_dir, file)) + ": " + werr);
     }
     report += "result=ok\nhost_save=" + std::string(host.host_save ? "1" : "0") + "\ngame_fps=" + std::to_string(LocalTestGameFps(choices.fps)) + "\nhost_ini=" + Utf8(JoinPath2(out_dir, L"host.ini")) +
               "\nguest_ini=" + Utf8(JoinPath2(out_dir, L"guest.ini")) + "\n";
+    if (second_guest) report += "guest2_ini=" + Utf8(JoinPath2(out_dir, L"guest2.ini")) + "\nmax_players=3\n";
     return 0;
 }
 

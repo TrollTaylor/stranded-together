@@ -220,6 +220,27 @@ bool BodyWriter::Add(MsgType type, const void* data, std::size_t size) noexcept 
     return true;
 }
 
+bool BodyWriter::AddRelayed(std::uint8_t origin, const void* frame, std::size_t size) noexcept {
+    if (origin > kMaxGuests || !size || !frame || size + 1 > 0xFFFF || kMsgHeaderSize + 1 + size > remaining()) return false;
+    std::uint8_t* p = body_ + used_;
+    p[0] = static_cast<std::uint8_t>(MsgType::relayed);
+    p[1] = 0;
+    PutU16(p + 2, static_cast<std::uint16_t>(size + 1));
+    p[4] = origin;
+    std::memcpy(p + 5, frame, size);
+    used_ += kMsgHeaderSize + 1 + size;
+    return true;
+}
+
+bool DecodeRelayed(const Message& m, RelayedMsg& out) noexcept {
+    out = RelayedMsg{};
+    if (m.type != static_cast<std::uint8_t>(MsgType::relayed) || m.size < 2 || !m.data || m.data[0] > kMaxGuests) return false;
+    out.origin = m.data[0];
+    out.frame = m.data + 1;
+    out.size = m.size - 1u;
+    return true;
+}
+
 bool BodyWriter::AddReliable(std::uint8_t channel, std::uint16_t id, const void* payload, std::size_t size) noexcept {
     const std::size_t total = kReliableHeaderSize + size;
     if (size > kMaxReliableMessage || kMsgHeaderSize + total > remaining() || (size && !payload)) return false;

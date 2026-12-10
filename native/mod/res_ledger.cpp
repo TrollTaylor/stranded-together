@@ -20,6 +20,7 @@
 #include "partner_source.hpp"
 #include "road_rules.hpp"
 #include "save_guard.hpp"
+#include "visit.hpp"
 #include "scene_sync.hpp"
 #include "world_share.hpp"
 
@@ -640,6 +641,21 @@ void HostTick(double now) {
 void OnSpend(const L::Spend& s) {
     char who[64];
     PeerLabel(who, sizeof(who));
+    // Friendly visits (visit_rules.hpp Rule::ledger): the host never pays for a visitor, whatever her game sent; her spending
+    // stays in her sandbox. Answered refused (nothing applied, nothing debited).
+    if (visit::RulesOn()) {
+        L::Ack a;
+        a.nonce = s.nonce, a.seq = s.seq;
+        a.result = L::Result::refused;
+        if (s.kind == L::Kind::road) a.flags |= L::kAckRoad, a.paver = s.road.paver;
+        a.crystals_after = Crystals();
+        ++g_refused;
+        char d[96];
+        std::snprintf(d, sizeof(d), "spend #%u, %s, %d chiral crystal(s): not debited", s.seq, L::KindName(s.kind), s.a[0]);
+        visit::Refused(visit::Rule::ledger, d);
+        Answer(a);
+        return;
+    }
     if (const L::Ack* seen = g_applied.Find(s.nonce, s.seq)) {
         L::Ack a = *seen;
         if (a.result == L::Result::applied) a.result = L::Result::seen;
@@ -795,6 +811,18 @@ void Tick(double now_ms) noexcept {
     Drain();
     if (g_role == 2) GuestTick(now_ms);
     else HostTick(now_ms);
+}
+
+bool VisitProbe(char* msg, std::size_t cap) noexcept {
+    // a modified visitor's spend: 1 chiral crystal, no pieces, sent straight to the link (her own ledger is off in a visit)
+    L::Spend s;
+    s.nonce = g_nonce ? g_nonce : 1u;
+    s.seq = 0xF00000u | (++g_seq & 0xFFFFu);
+    s.kind = L::Kind::contribution;
+    s.a[0] = 1;
+    const bool sent = SendSpend(s, false);
+    Log("[visit] probe: a forged LDG1 spend #%u (1 chiral crystal) %s", s.seq, sent ? "sent to the host" : "NOT sent (no link)");
+    return std::snprintf(msg, cap, "ledger probe %s", sent ? "sent" : "not sent"), sent;
 }
 
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {

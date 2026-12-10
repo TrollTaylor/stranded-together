@@ -38,6 +38,7 @@
 #include "shot_wire.hpp"
 #include "throw_rules.hpp"
 #include "throw_sync.hpp"
+#include "visit.hpp"
 
 namespace st::ecombat {
 static_assert(ewire::kHitResultMax + 1u == erules::kHitResults, "the HITRES result range (enemy_wire) is erules::HitResult's");
@@ -1299,6 +1300,26 @@ ewire::Outcome OutcomeMsg(std::uint32_t id, const HostRec& r, std::uint8_t cause
 // g_rx / g_applied / g_refused_by count her HITs on the host's enemies only); no HITRES.
 erules::HitResult HostHit(const ewire::Hit& h, std::uint32_t msg_guids, const esync::GateView& gv, bool relay = false) {
     if (!relay) ++g_rx;
+    // Friendly visits (visit_rules.hpp Rule::lethal): while a visit is set up or runs, a lethal round of the visitor's (its flag,
+    // or the host's own registry entry for the attack) is refused here, before anything else is read: whatever her game sent.
+    if (!relay && visit::RulesOn()) {
+        bool lethal = (h.flags & ewire::kHitLethal) != 0;
+        if (!lethal && erules::AttackOk(h.attack)) {
+            const std::uintptr_t res = AttackEntry(h.attack);
+            lethal = res && F32(res + 0x24) > 0.0f;
+        }
+        if (lethal) {
+            ++g_refused_by[static_cast<unsigned>(erules::HitResult::lethal)];
+            char d[96];
+            std::snprintf(d, sizeof(d), "HIT #%u id=%05X attack 0x%X kind %u: refused, not applied", h.hit_seq, h.key, h.attack, h.kind);
+            visit::Refused(visit::Rule::lethal, d);
+            ewire::HitRes hr;
+            hr.key = h.key, hr.hit_seq = h.hit_seq, hr.result = static_cast<std::uint8_t>(erules::HitResult::lethal);
+            hr.owner = static_cast<std::uint8_t>(g_cfg.enemy_hit_owner);
+            g_res_out.push_back(hr);
+            return erules::HitResult::lethal;
+        }
+    }
     const std::uintptr_t actor = ActorOf(h.key);
     MuleNow m;
     const bool found = actor && ReadMule(actor, h.key, m);
@@ -1338,6 +1359,7 @@ erules::HitResult HostHit(const ewire::Hit& h, std::uint32_t msg_guids, const es
     if (relay) return r;
     if (r == erules::HitResult::applied) {
         ++g_applied;
+        if (visit::RulesOn()) visit::NoteHitApplied();  // friendly visits: the thank-you counts her applied hits
         if (LogNth(g_applied))
             Log("[enemy] HIT applied #%u id=%05X attack 0x%X kind %u part %d owner %s%s (ctx %p, serial 0x%08X, attacker id 0x%X -> 0x%X%s), local (%.2f, %.2f, %.2f) "
                 "world (%.2f, %.2f, %.2f), %s delivered%s",
@@ -5235,5 +5257,24 @@ int TestHitEntity(std::uintptr_t entity, std::uint16_t attack, float amount, con
         return 0;
     }
     return 1;
+}
+
+bool VisitProbeLethal(char* msg, std::size_t cap) noexcept {
+    // a modified visitor's lethal round on a human-enemy key the host has none of (0x3FFE: IsHumanEnemyId), sent like hers
+    if (g_role != 2) return std::snprintf(msg, cap, "lethal probe: the guest only"), false;
+    ewire::Hit h;
+    h.key = 0x3FFE, h.hit_seq = ++g_hit_seq, h.attack = 0x47, h.kind = ewire::kKindTest, h.v184 = 0x3F800000u;
+    h.flags = ewire::kHitLethal;
+    h.amount = 100.0f;
+    h.t_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(g_now) & 0xFFFFFFFFull);
+    // straight to the link (her FlushHits runs only while enemies are mirrored; a modified game sends whenever it likes)
+    std::uint8_t buf[ewire::kScbMaxSize];
+    ewire::ScbHeader sh;
+    sh.guids_fp = 0, sh.seq = g_scb_seq + 1;
+    const std::size_t size = ewire::EncodeHits(sh, &h, 1, buf, sizeof(buf));
+    const bool sent = size && link::SendCombat(buf, size);
+    if (sent) ++g_scb_seq;
+    Log("[visit] probe: a forged lethal HIT #%u (id=%05X attack 0x%X) %s", h.hit_seq, h.key, h.attack, sent ? "sent to the host" : "NOT sent (the encoder or the link)");
+    return std::snprintf(msg, cap, "lethal probe %s", sent ? "sent" : "not sent"), sent;
 }
 }  // namespace st::ecombat

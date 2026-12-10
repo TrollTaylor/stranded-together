@@ -255,7 +255,35 @@ bool SteamAcceptPolicy::Denied(std::uint64_t id, std::uint64_t now_ms) const noe
     return false;
 }
 
-bool SteamAcceptPolicy::Accepted(std::uint64_t id) const noexcept { return Find(id) != nullptr || (id && (id == peer_ || id == last_peer_)); }
+bool SteamAcceptPolicy::Accepted(std::uint64_t id) const noexcept { return Find(id) != nullptr || IsPeer(id); }
+
+bool SteamAcceptPolicy::IsPeer(std::uint64_t id) const noexcept {
+    if (!id) return false;
+    if (id == peer_ || id == last_peer_) return true;
+    for (const std::uint64_t x : extra_)
+        if (x == id) return true;
+    return false;
+}
+
+std::uint64_t SteamAcceptPolicy::peer_at(unsigned slot) const noexcept {
+    if (slot == 0) return peer_;
+    return slot < kMaxPeers ? extra_[slot - 1] : 0;
+}
+
+void SteamAcceptPolicy::SetPeerSlot(unsigned slot, std::uint64_t id, std::uint64_t now_ms) noexcept {
+    if (!id || id == self_ || slot >= kMaxPeers) return;
+    for (unsigned i = 0; i + 1 < kMaxPeers; ++i)  // an id is in one slot only
+        if (extra_[i] == id && i + 1 != slot) extra_[i] = 0;
+    if (slot == 0) {
+        SetPeer(id, now_ms);
+        return;
+    }
+    if (peer_ == id) peer_ = 0;
+    if (last_peer_ == id) last_peer_ = 0;
+    extra_[slot - 1] = id;
+    extra_rx_ms_[slot - 1] = now_ms;
+    if (Entry* e = Find(id)) *e = Entry{};
+}
 
 void SteamAcceptPolicy::DenyFor(std::uint64_t id, std::uint64_t now_ms) noexcept {
     for (auto& d : deny_)
@@ -266,7 +294,7 @@ void SteamAcceptPolicy::DenyFor(std::uint64_t id, std::uint64_t now_ms) noexcept
 
 SteamAcceptPolicy::Decision SteamAcceptPolicy::OnRequest(std::uint64_t id, bool accepting, std::uint64_t now_ms) noexcept {
     if (!id || id == self_) return Decision::self;
-    if (id == peer_ || id == last_peer_) return Decision::known_peer;
+    if (IsPeer(id)) return Decision::known_peer;
     if (Denied(id, now_ms)) return Decision::denied;
     if (!accepting) return Decision::not_accepting;
     if (Find(id)) return Decision::accept;  // a repeated request of an accepted identity
@@ -282,7 +310,7 @@ SteamAcceptPolicy::Decision SteamAcceptPolicy::OnRequest(std::uint64_t id, bool 
 
 SteamAcceptPolicy::Decision SteamAcceptPolicy::CheckKnown(std::uint64_t id, bool accepting, std::uint64_t now_ms) const noexcept {
     if (!id || id == self_) return Decision::self;
-    if (id == peer_ || id == last_peer_) return Decision::known_peer;
+    if (IsPeer(id)) return Decision::known_peer;
     if (Denied(id, now_ms)) return Decision::denied;
     if (!accepting) return Decision::not_accepting;
     if (Find(id)) return Decision::accept;
@@ -291,7 +319,7 @@ SteamAcceptPolicy::Decision SteamAcceptPolicy::CheckKnown(std::uint64_t id, bool
 }
 
 void SteamAcceptPolicy::OnAccepted(std::uint64_t id, std::uint64_t now_ms) noexcept {
-    if (!id || id == self_ || id == peer_ || id == last_peer_ || Find(id)) return;
+    if (!id || id == self_ || IsPeer(id) || Find(id)) return;
     for (auto& e : entries_)
         if (!e.used) {
             e = Entry{true, id, now_ms, now_ms, false};
@@ -302,6 +330,8 @@ void SteamAcceptPolicy::OnAccepted(std::uint64_t id, std::uint64_t now_ms) noexc
 void SteamAcceptPolicy::OnMessage(std::uint64_t id, bool link, std::uint64_t now_ms) noexcept {
     if (id && id == peer_) peer_rx_ms_ = now_ms;
     if (id && id == last_peer_) last_peer_rx_ms_ = now_ms;
+    for (unsigned i = 0; i + 1 < kMaxPeers; ++i)
+        if (id && extra_[i] == id) extra_rx_ms_[i] = now_ms;
     if (Entry* e = Find(id)) {
         e->last_rx_ms = now_ms;
         e->link = e->link || link;
@@ -315,6 +345,8 @@ void SteamAcceptPolicy::SetPeer(std::uint64_t id, std::uint64_t now_ms) noexcept
         last_peer_rx_ms_ = peer_rx_ms_;
     }
     if (last_peer_ == id) last_peer_ = 0;
+    for (auto& x : extra_)  // more than two players: the id moved to slot 0
+        if (x == id) x = 0;
     peer_ = id;
     peer_rx_ms_ = now_ms;
     if (Entry* e = Find(id)) *e = Entry{};
@@ -365,6 +397,7 @@ unsigned SteamAcceptPolicy::DuePolls(std::uint64_t now_ms, bool accepting, std::
     };
     add(peer_, KnownKind::guest);
     add(last_peer_, KnownKind::guest);
+    for (const std::uint64_t x : extra_) add(x, KnownKind::guest);  // more than two players (empty otherwise)
     for (auto& k : known_) {
         if (!k.id) continue;
         if (now_ms >= k.expires_ms) { k = Known{}; continue; }
@@ -580,6 +613,17 @@ void SteamTransport::set_peer(std::uint64_t id) noexcept {
     InterlockedExchange64(&peer_id_, static_cast<long long>(id));
 }
 
+void SteamTransport::set_peer_slot(unsigned slot, std::uint64_t id) noexcept {
+    if (slot == 0) {
+        set_peer(id);
+        return;
+    }
+    if (config_.role == SteamRole::guest || !steam::is_individual_steamid(id) || slot >= SteamAcceptPolicy::kMaxPeers) return;
+    AcquireSRWLockExclusive(AsLock(known_lock_));
+    pending_extra_[slot - 1] = id;
+    ReleaseSRWLockExclusive(AsLock(known_lock_));
+}
+
 void SteamTransport::add_known(std::uint64_t id, KnownKind kind) noexcept {
     if (!steam::is_individual_steamid(id)) return;
     AcquireSRWLockExclusive(AsLock(known_lock_));
@@ -789,7 +833,14 @@ void SteamTransport::accept_work(std::uint64_t now) noexcept {
     known_count_ = 0;
     const std::uint64_t new_peer = pending_peer_;
     pending_peer_ = 0;
+    std::uint64_t new_extra[SteamAcceptPolicy::kMaxPeers - 1]{};
+    for (unsigned i = 0; i + 1 < SteamAcceptPolicy::kMaxPeers; ++i) {
+        new_extra[i] = pending_extra_[i];
+        pending_extra_[i] = 0;
+    }
     ReleaseSRWLockExclusive(AsLock(known_lock_));
+    for (unsigned i = 0; i + 1 < SteamAcceptPolicy::kMaxPeers; ++i)
+        if (new_extra[i]) policy_.SetPeerSlot(i + 1, new_extra[i], now);
     if (new_peer) {
         policy_.SetPeer(new_peer, now);
         logged_state_ = -1;  // log the new peer's route/state

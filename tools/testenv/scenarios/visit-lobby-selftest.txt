@@ -1,0 +1,37 @@
+# Friendly visits, step 2 (docs/coop-session.md "Friendly visits"; steam_lobby.cpp): the one-PC proof of the Steam lobby path.
+# Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios visit-lobby-selftest -SeedSaves story-pack -GuestSeed profile-only -Id b-v1
+# The launcher's Local test files as they are (both games start; only the host acts, at its title; UDP link). The host's
+# "Visit selftest" 1 on its own thread: SteamMatchMaking009 and SteamUtils009 through SteamInternal_FindOrCreateUserInterface
+# (the version strings and pointers logged; the 20 flat exports byte-checked), CreateLobby (public, 2) polled through
+# IsAPICallCompleted / GetAPICallResult, SetLobbyData st=1 st_build st_selftest=1 st_open=0 (no visitor ever matches it) and
+# read back, our own membership and ownership, a chat line to ourselves read back with GetLobbyChatEntry, RequestLobbyList with
+# the selftest filter (whether Steam lists the account's own lobby is logged as it is: either answer passes), LeaveLobby.
+# Pass: every step and "verdict pass"; the run's own checks (saves unchanged, 0 game-server writes). Matchmaking between two
+# accounts (a real search and join) cannot be proven on one PC.
+# covers: visits
+role host
+graphics low
+timeout 240
+launcherini local-test
+waitready 90
+@guest waitready 120
+waitlog 30 \[config\] visits=0 visit=0 visit_len_s=1200 visit_cooldown_s=600 visit_ep_max=0 visit_lobby=0 visit_test_broker=0 visit_blocked=-
+log HOST: VISIT LOBBY SELFTEST
+action visit_selftest 1
+waitnew 60 \[lobby\] interfaces: SteamMatchMaking009 = [0-9A-Fa-f]+ \(user [0-9]+\), SteamUtils009 = [0-9A-Fa-f]+; 20 flat exports byte-checked
+waitlog 30 \[lobby\] S1: CreateLobby \(public, 2\): lobby \.\.\.[0-9]+ created \(EResult 1\)
+waitlog 10 \[lobby\] S2: SetLobbyData st=1 st_build st_selftest=1 st_open=0 \+ joinable: ok; read back: build equal, selftest 1
+waitlog 10 \[lobby\] S3: members 1, member 0 is us 1, the owner is us 1
+waitlog 20 \[lobby\] S4: SendLobbyChatMsg to our own lobby ok; read back with GetLobbyChatEntry: yes, the same bytes from us
+waitlog 30 \[lobby\] S5: RequestLobbyList \(st=1, st_build ours, st_selftest=1, worldwide\): completed, [0-9]+ lobby\(ies\); our own lobby listed: (yes|no)
+waitlog 10 \[lobby\] S6: LeaveLobby lobby \.\.\.[0-9]+$
+waitlog 10 \[lobby\] verdict pass:
+nolog \[lobby\] fault inside steamclient
+action visit_selftest 0
+waitnew 10 \[visit\] visit: off, off, matchmaking none, link as configured; visit selftest: verdict pass
+@both action log_status
+wait 2000
+@guest quit
+wait 3000
+quit

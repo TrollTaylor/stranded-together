@@ -12,6 +12,9 @@ timeout 480
 launcherini local-test
 # GitHub issue #27: cut_pull_max_m defaults to 120 now; this far pull's mechanics are tested with no limit (as before)
 ini cut_pull_max_m=0
+# 2026-12-10: row 59 (cs02_s01910) is 14 s, under the default cut_short_s 15 ("a short cutscene: nobody is moved"; runs
+# 20261209-235606 / -235726): the pull's mechanics are tested with the short gate off
+ini cut_short_s=0
 ini cut_arm_script=1
 start story 13 control 200
 waitlog 60 \[coop\] host: the title load returned 1

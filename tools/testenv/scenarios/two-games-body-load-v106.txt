@@ -1,0 +1,49 @@
+# GitHub issue #33, the v1.0.6 path pinned (body_load_fast=0), the "before" of two-games-body-load-time, hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-body-load-v106 -SeedSaves story-pack -GuestSeed profile-only -Id b-i33
+# The same flow as two-games-body-load-time (the host Higgs, the guest the Prepper, both with the self view, the launcher's
+# Local test files) with the self view's v1.0.6 loads: the first self spawn may start inside the world's load. Measurement
+# only: the "[self] load timing" line on each game is the number; the run passes when both bodies show at all (within 60 s).
+# covers: self-view partner-body
+role host
+graphics low
+timeout 420
+launcherini local-test
+@host ini my_character=higgs
+@host ini self_character=1
+@guest ini my_character=prepper
+@guest ini self_character=1
+ini body_load_fast=0
+waitready 90
+@guest waitready 120
+waitlog 120 \[overlay\] input attached
+@guest waitlog 120 \[overlay\] input attached
+waitlog 10 \[config\] host_save=1
+@guest waitlog 10 \[config\] host_save=1
+waitlog 10 \[config\] .*my_character=higgs self_character=1 .*body_load_fast=0
+@guest waitlog 10 \[config\] .*my_character=prepper self_character=1 .*body_load_fast=0
+waitlog 40 \[self\] body_load_fast=0 \(GitHub #33\)
+@guest waitlog 40 \[self\] body_load_fast=0 \(GitHub #33\)
+# ---- the host Continues from his title; the guest gets his save and loads it (the user's Local test path)
+wait 22000
+waitlog 30 \[link\] CONNECTED
+pad A 150
+waitlog 30 \[coop\] host: title Continue
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[self\] load timing: 'higgs' shown
+@guest waitlog 60 \[self\] load timing: 'prepper' shown
+waitlog 60 \[sync\] partner body: real 'prepper'
+@guest waitlog 60 \[sync\] partner body: real 'higgs'
+wait 5000
+screenshot 01-host-self-higgs
+@guest screenshot 01-guest-self-prepper
+@both action log_status
+nolog \[self\] self view off: body
+@guest nolog \[self\] self view off: body
+nolog \[real\] .*did not load within
+@guest nolog \[real\] .*did not load within
+@guest quit
+wait 3000
+quit

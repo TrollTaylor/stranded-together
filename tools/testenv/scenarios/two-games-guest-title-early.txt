@@ -1,0 +1,81 @@
+# GitHub issue #35 (docs/coop-session.md "The guest's title screen"): the guest's title is the waiting title from the title
+# page's first update, before the host's title and before the guest's own coop tick, hidden, on the launcher's own Local test
+# files:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-title-early -SeedSaves story-pack -GuestSeed profile-only
+# The bug (the user's v1.0.6 Local tests, 2026-12-10, and every launcherini run since): the guest's boot logos are skipped and
+# her title page is up ~6-7 s after ds.exe starts, but the coop tick's first update (the only caller of title_wait::Set) comes
+# when the mod's other installs are done (~12-14 s): until then her title was the game's own menu (CONTINUE, NEW GAME, LOAD
+# GAME, OPTIONS, ...). The host has no quickstart here: his boot logos play (his title at ~20 s), so the guest, started a few
+# seconds after him, reaches her title well BEFORE his (checked: no "host: New Game step" line on the host yet).
+# guest_title_early=1 (the default since run 20261209-223100, which pinned it with "@guest ini guest_title_early=1"; the
+# launcher's file does not write it, so the default is what is tested): coop::Install wants the waiting title ("Connecting to the host...") at once, so title page #1's first
+# update already hides every item but the label and EXIT GAME and the data source's first update writes the label.
+# Pass: the guest's "title page #1, its first update: the waiting title" and "data source, its first update: the waiting label
+# in" before her first tick and before the host's title; never "its first update: the game's own menu"; the labels then
+# follow the link and the host's Continue; she reaches his world; no FAULT, no gate block, no waiting panel.
+# Check enlarged: E0-guest-title-first (the label and EXIT GAME only), E1-guest-film-00..03 (the same until the tick),
+# E2-guest-after-tick, E3-host-title / E3-guest-waiting, E4-guest-loading, E5-host-world / E5-guest-world.
+# covers: host-save launcher
+role host
+graphics low
+timeout 330
+launcherini local-test
+waitready 90
+@guest waitready 120
+@guest waitlog 120 \[overlay\] input attached
+@guest waitlog 30 \[config\] guest_skip_logos=1 guest_title_early=1
+@guest waitlog 30 \[coop\] host-held save session ON \(guest
+@guest waitlog 10 \[title\] early waiting title \(guest_title_early=1\): wanted from the install on
+@guest waitlog 60 \[title\] boot logos skipped
+@guest waitlog 60 \[title\] title page #1, its first update: the waiting title
+@guest screenshot E0-guest-title-first
+@guest waitlog 10 \[title\] a title page's data source, its first update: the waiting label in
+# the guest's title came first: the host's own title page is not up yet (his logos still play)
+nolog \[title\] host: New Game step
+# the bug's condition: her title page came before her coop tick's first update (which used to be the first Set)
+@guest nolog \[sync\] first tick
+@guest log film 00
+@guest screenshot E1-guest-film-00
+@guest pad A 100
+@guest log film 01
+@guest screenshot E1-guest-film-01
+@guest pad START 100
+@guest log film 02
+@guest screenshot E1-guest-film-02
+@guest pad A 100
+@guest log film 03
+@guest screenshot E1-guest-film-03
+@guest waitlog 60 \[sync\] first tick
+wait 1500
+@guest screenshot E2-guest-after-tick
+waitlog 90 \[title\] host: New Game step none
+wait 2000
+screenshot E3-host-title
+@guest screenshot E3-guest-waiting
+@guest action coop_session 0
+@guest waitlog 10 \[coop\] status: native title installed; wanted 1, label in the menu 1
+@guest nolog its first update: the game's own menu
+@guest nolog \[title\] the session wants the game's own title menu back
+@guest nolog \[overlay\] co-op waiting screen shown
+@guest nolog \[coop\] gate: BLOCKED
+@guest nolog \[coop\] guest: in the world
+# the host Continues (CONTINUE is selected on his title): her label follows the transfer and the load
+waitlog 30 \[link\] CONNECTED
+pad A 150
+waitlog 30 \[coop\] host: title Continue
+@guest waitlog 60 \[title\] label: Loading
+@guest screenshot E4-guest-loading
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+@guest waitlog 30 \[title\] the session wants the game's own title menu back
+wait 10000
+screenshot E5-host-world
+@guest screenshot E5-guest-world
+@guest nolog \[title\] FAULT
+@guest nolog \[overlay\] co-op waiting screen shown
+@guest nolog \[coop\] gate: BLOCKED
+@guest quit
+wait 3000
+quit

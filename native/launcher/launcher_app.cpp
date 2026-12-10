@@ -27,6 +27,26 @@ constexpr const char* kFriendlyFireOnNote = "You and your partner can hurt each 
                                             "partner's game follows your choice. Vehicles keep their own option (Debug page).";
 constexpr const char* kFriendlyFireOffNote = "Your partner's attacks never hurt you, and yours never hurt them. Your partner's game "
                                              "follows your choice.";
+// Play > Host, "Players" (session.ini max_players; docs/coop-session.md "More than two players", stage 1).
+constexpr const char* kPlayersThreeNote =
+    "Two guests can join with the same code. Everyone sees the other two players, their names and their moves, and both guests "
+    "get your save and follow your story and cutscenes. Only the first guest who joins shares enemies, BTs, vehicles, cargo, "
+    "deliveries and handing things over with you; the second guest's enemies, BTs and vehicles are her own, and her deliveries "
+    "count only in her copy of your world. Voices, sounds and gear of the second guest are not shown yet. Three players "
+    "over Steam (three PCs) is new and has not been tested yet.";
+// Friendly visits (docs/coop-session.md "Friendly visits"): Play > Host "Allow friendly visitors", Play > Join "Visit someone".
+constexpr const char* kVisitorsOnNote =
+    "While no friend is linked, one Stranded Together player at a time may join your world for the visit length, with no "
+    "prompt. A visitor can't hurt you, can't take apart what you built, can't spend your materials, rides your vehicles as a "
+    "passenger only and never pulls you into a cutscene. Your save stays yours: a visitor never writes it. While a visitor "
+    "is in your world, your friend's code does not work until the visit ends, so untick this when a friend is about to join. "
+    "Matchmaking between two PCs is new and has not been tested yet.";
+constexpr const char* kVisitorsThreeNote = "With 3 players, visitors are not taken (a visit needs the second seat free).";
+constexpr const char* kVisitNote =
+    "Your game finds a host who allows visitors (at the episode you choose under Hosts up to, or earlier) and joins their "
+    "world for one visit. You play "
+    "on a copy of their save and your own saves are never opened. You can't hurt them or take apart their structures. "
+    "When the visit ends, your game goes back to the title. Matchmaking between two PCs is new and has not been tested yet.";
 // Debug > "Host holds the save" off (session.ini host_save=0): the features that need the shared save are off in the game.
 constexpr const char* kHostSaveOffNote =
     "Host holds the save is off (Debug page): no waiting screen, no shared vehicles, no riding together, no vehicle hits. "
@@ -805,6 +825,51 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
         if (Checkbox("Friendly fire##hostff", &o.friendly_fire, !session)) model_.set_debug_options(o);
         Text(o.friendly_fire ? kFriendlyFireOnNote : kFriendlyFireOffNote, col::kTextFaint, kSmall, nullptr, 0.0f);
     }
+    Gap(2.0f);
+    // Players: 2 (you and one guest) or 3 (two guests, presence first). session.ini max_players, written for the host only.
+    SectionLabel("PLAYERS");
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(4.0f));
+    {
+        DebugOptions o = model_.debug_options();
+        int pick = o.host_players == 3 ? 1 : 0;
+        const char* items[] = {"2 players (you and one guest)", "3 players (you and two guests)"};
+        ImGui::SetNextItemWidth(Px(300.0f));
+        ImGui::BeginDisabled(session);
+        if (ImGui::Combo("##hostplayers", &pick, items, 2)) {
+            o.host_players = pick == 1 ? 3 : 2;
+            model_.set_debug_options(o);
+        }
+        ImGui::EndDisabled();
+        if (o.host_players == 3) Text(kPlayersThreeNote, col::kTextFaint, kSmall, nullptr, 0.0f);
+    }
+    Gap(2.0f);
+    // Friendly visits: "Allow friendly visitors" (off by default) and the visit length. session.ini visits=1, visit_len_s.
+    SectionLabel("FRIENDLY VISITS");
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(4.0f));
+    {
+        DebugOptions o = model_.debug_options();
+        if (Checkbox("Allow friendly visitors##hostvisits", &o.allow_visitors, !session && o.host_save)) model_.set_debug_options(o);
+        if (o.allow_visitors) {
+            int pick = o.visit_minutes == 10 ? 0 : o.visit_minutes == 30 ? 2 : o.visit_minutes == 60 ? 3 : 1;
+            const char* items[] = {"10 minutes", "20 minutes", "30 minutes", "60 minutes"};
+            ImGui::SetNextItemWidth(Px(200.0f));
+            ImGui::BeginDisabled(session);
+            if (ImGui::Combo("Visit length##visitlen", &pick, items, 4)) {
+                static const int kMinutes[] = {10, 20, 30, 60};
+                o.visit_minutes = kMinutes[pick];
+                model_.set_debug_options(o);
+            }
+            ImGui::EndDisabled();
+            Text(kVisitorsOnNote, col::kTextFaint, kSmall, nullptr, 0.0f);
+            if (o.host_players == 3) Text(kVisitorsThreeNote, col::kWarn, kSmall, nullptr, 0.0f);
+            if (model_.transport() == Transport::udp) Text("Visitors come through Steam only: none in LAN mode.", col::kWarn, kSmall, nullptr, 0.0f);
+        } else if (!o.host_save) {
+            Text("Visits need Host holds the save (Debug page).", col::kTextFaint, kSmall, nullptr, 0.0f);
+        }
+        VisitBlockList(session);
+        const LauncherModel::VisitTally tally = model_.visit_tally();
+        Text(("Visitors who helped you: " + std::to_string(tally.helpers)).c_str(), col::kTextDim, kSmall, nullptr, 0.0f);
+    }
     Gap(4.0f);
     const bool can = ui::CanHost(phase, checks);
     if (Button("Host game", ButtonKind::primary, ImVec2(190.0f, 46.0f), can, Icon::play, true)) {
@@ -855,7 +920,7 @@ void LauncherUi::JoinTab(Phase phase) {
         IconBadge(Icon::cable, col::kCool, col::kCoolSoft, 36.0f);
         ImGui::SameLine(0.0f, Px(12.0f));
         ImGui::BeginGroup();
-        Text("Joining your partner", col::kText, kBody, GetFonts().semibold, -1.0f);
+        Text(model_.session_visit() ? "Visiting another porter" : "Joining your partner", col::kText, kBody, GetFonts().semibold, -1.0f);
         ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(6.0f));
         Text(model_.session_transport() == Transport::udp ? "Over your LAN / VPN." : "Through Steam.", col::kTextDim, kSmall, nullptr, 0.0f);
         ImGui::EndGroup();
@@ -953,8 +1018,65 @@ void LauncherUi::JoinTab(Phase phase) {
             model_.transport() == Transport::udp ? "Connects over your LAN / VPN (Advanced)." : "Connects through Steam.", kSmall, 0.0f,
             col::kTextDim);
     Message(Icon::warning, col::kBad, play_error_);
+    Gap(6.0f);
+    // Friendly visits: "Visit someone" (session.ini role=guest visit=1 on the coop-guest sandbox, no code) and the episode limit.
+    SectionLabel("VISIT SOMEONE");
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(4.0f));
+    {
+        DebugOptions o = model_.debug_options();
+        Text(kVisitNote, col::kTextFaint, kSmall, nullptr, 0.0f);
+        int pick = o.visit_ep_max;
+        const char* items[] = {"Choose your episode", "Episode 1 or earlier", "Episode 2 or earlier", "Episode 3 or earlier", "Episode 4 or earlier",
+                               "Episode 5 or earlier", "Episode 6 or earlier", "Episode 7 or earlier", "Episode 8 or earlier",
+                               "Episode 9 or earlier", "Episode 10 or earlier", "Episode 11 or earlier", "Episode 12 or earlier",
+                               "Episode 13 or earlier", "Episode 14 or earlier", "Episode 15 or earlier"};
+        ImGui::SetNextItemWidth(Px(240.0f));
+        ImGui::BeginDisabled(session);
+        if (ImGui::Combo("Hosts up to##visitep", &pick, items, 16)) {
+            o.visit_ep_max = pick;
+            model_.set_debug_options(o);
+        }
+        ImGui::EndDisabled();
+        if (Button("Visit someone", ButtonKind::secondary, ImVec2(190.0f, 40.0f), ui::CanStartSession(phase), Icon::play, true)) {
+            CommitFields();
+            std::string error;
+            if (!model_.visit(error)) play_error_ = error;
+            else play_error_.clear();
+        }
+        VisitBlockList(session);
+        const LauncherModel::VisitTally tally = model_.visit_tally();
+        Text(("Porters helped: " + std::to_string(tally.helped)).c_str(), col::kTextDim, kSmall, nullptr, 0.0f);
+    }
     Gap(4.0f);
     AdvancedSection(session);
+}
+
+// Friendly visits' block list (both ways: the host never takes these players, the visitor never joins them). SteamID64s,
+// separated by commas or blanks; saved when the field is left with a valid list.
+void LauncherUi::VisitBlockList(bool session) {
+    DebugOptions o = model_.debug_options();
+    if (!block_buf_init_) {
+        strncpy_s(block_buf_, sizeof(block_buf_), o.visit_blocked.c_str(), _TRUNCATE);
+        block_buf_init_ = true;
+    }
+    ImGui::SetNextItemWidth(Px(470.0f));
+    ImGui::BeginDisabled(session);
+    ImGui::InputTextWithHint("##visitblocked", "Blocked players: SteamID64s, separated by commas", block_buf_, sizeof(block_buf_));
+    const bool done = ImGui::IsItemDeactivatedAfterEdit();
+    ImGui::EndDisabled();
+    if (done) {
+        std::string canon;
+        if (core::NormalizeVisitBlockList(block_buf_, canon)) {
+            o.visit_blocked = canon;
+            model_.set_debug_options(o);
+            strncpy_s(block_buf_, sizeof(block_buf_), canon.c_str(), _TRUNCATE);
+            block_note_.clear();
+        } else {
+            block_note_ = "Each entry must be a 17-digit SteamID64 (32 at most). Players blocked on Steam are refused too.";
+        }
+    }
+    Text(block_note_.empty() ? "Players you block on Steam are never taken or joined either." : block_note_.c_str(),
+         block_note_.empty() ? col::kTextFaint : col::kWarn, kSmall, nullptr, 0.0f);
 }
 
 void LauncherUi::SoloTab(Phase phase) {
@@ -1607,6 +1729,12 @@ void LauncherUi::DebugSavesTab(Phase phase) {
     if (Checkbox("Pads on the host too", &pad, !lt.running)) model_.set_local_test_host_pad(pad);
     ImGui::SameLine(0.0f, Px(14.0f));
     {
+        // More than two players, stage 0: a third game, the host's second guest (link and presence only, said below).
+        bool g2 = lt.second_guest;
+        if (Checkbox("A second guest##localg2", &g2, !lt.running)) model_.set_local_test_second_guest(g2);
+    }
+    ImGui::SameLine(0.0f, Px(14.0f));
+    {
         // Friendly fire: the host game's rule (its host.ini friendly_fire=1); the guest game follows it over the link.
         DebugOptions ff = model_.debug_options();
         if (Checkbox("Friendly fire##localff", &ff.friendly_fire, !lt.running)) model_.set_debug_options(ff);
@@ -1663,6 +1791,12 @@ void LauncherUi::DebugSavesTab(Phase phase) {
         if (!real) Message(Icon::warning, col::kWarn, kHologramNote, kSmall, 0.0f, col::kTextDim);
         // The local test plays the online session (host_save=1): the waiting screen, shared vehicles, riding, hits.
         if (!model_.debug_options().host_save) Message(Icon::warning, col::kWarn, kHostSaveOffNote, kSmall, 0.0f, col::kTextDim);
+        if (lt.second_guest)
+            Text("A second guest: a third game (three players) on its own copy. For now it is linked and present only: the "
+                 "second guest sees and follows the others and they see her, but her voice and sounds are not relayed yet, "
+                 "and enemies, BTs, vehicles, cargo and other interactions stay between the host and the first guest. Both "
+                 "guest windows follow the pad.",
+                 col::kTextFaint, kSmall, nullptr, 0.0f);
     }
     if (lt.running || !lt.headline.empty()) {
         const ImU32 c = lt.tone == LinkView::Tone::good ? col::kGood : lt.tone == LinkView::Tone::bad ? col::kBad
@@ -1674,6 +1808,11 @@ void LauncherUi::DebugSavesTab(Phase phase) {
                                       (lt.guest_pid ? "pid " + std::to_string(lt.guest_pid) : std::string("starts soon")) + " (" +
                                       (lt.guest_state.empty() ? std::string("no status yet") : lt.guest_state) + ")";
             Text(games.c_str(), col::kTextDim, kSmall, GetFonts().mono, 0.0f);
+            if (lt.second_guest) {
+                const std::string g2 = "Second guest " + (lt.guest2_pid ? "pid " + std::to_string(lt.guest2_pid) : std::string("starts after the guest")) +
+                                       " (" + (lt.guest2_state.empty() ? std::string("no status yet") : lt.guest2_state) + ")";
+                Text(g2.c_str(), col::kTextDim, kSmall, GetFonts().mono, 0.0f);
+            }
         }
         Text(lt.detail.c_str(), col::kTextDim, kSmall, nullptr, 0.0f);
         if (!lt.features_off.empty()) Message(Icon::warning, col::kWarn, "Off: " + lt.features_off, kSmall, 0.0f, col::kText);

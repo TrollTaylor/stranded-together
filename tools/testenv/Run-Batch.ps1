@@ -185,6 +185,7 @@ try {
         if ($runDir -and (Test-Path (Join-Path $runDir 'summary.json'))) {
             $s = Get-Content (Join-Path $runDir 'summary.json') -Raw | ConvertFrom-Json
             $verdict = @{ result = $s.result; game_exit_code = $s.game_exit_code; guest_exit_code = $s.guest_exit_code
+                guest2_exit_code = $s.guest2_exit_code   # 'players 3' runs (the third game); $null otherwise
                 saves_unchanged = $s.saves_unchanged; restored = (Test-RunRestored $runDir); violation = $s.violation
                 cloud_uploads = @($s.cloud_uploads).Count; game_server_writes = @($s.game_server_writes).Count
                 online_blocked = $s.online_blocked; failures = $s.failures }

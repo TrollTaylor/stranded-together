@@ -214,6 +214,7 @@ struct DsState {
     std::uintptr_t ds = 0;  // the data source these belong to
     Saved has_save, ps4, label;
     bool applied = false;
+    bool first_told = false;  // GitHub issue #35: this data source's first update logged (what the page showed from its start)
 };
 DsState g_ds;
 constexpr int kMaxItems = 16;
@@ -381,11 +382,20 @@ void H_ds(std::uintptr_t ds) {
         g_label_on.store(false);
     }
     const bool want = Want();
-    if (!want && !g_ds.applied) return;
+    // GitHub issue #35: one line per title page's data source, from its first update: the waiting label or the game's own menu.
+    const bool first = !g_ds.first_told;
+    g_ds.first_told = true;
+    if (!want && !g_ds.applied) {
+        if (first) Log("[title] a title page's data source, its first update: the game's own menu (no waiting title wanted)");
+        return;
+    }
     char label[kLabelCap];
     SnapshotLabel(label);
     if (want && !label[0]) return;
     const int r = DsPostSeh(ds, want, label);
+    if (first && want)
+        Log("[title] a title page's data source, its first update: %s (\"%s\")",
+            r == 1 ? "the waiting label in, CONTINUE / LOAD GAME / PS4->PS5 off" : "the waiting label NOT in", label);
     if (r == 1) g_label_on.store(true);
     else if (r == 2) {
         g_label_on.store(false);
@@ -502,7 +512,9 @@ void H_tmf(std::uintptr_t self, float dt) {
     const double now = link::NowMsPrecise();
     const double gap = now - g_tmf_seen_ms.exchange(now);
     TmfState& s = g_tmf;
+    bool first_update = false;                 // GitHub issue #35: this page's first update (logged below: what it showed)
     if (s.self != self || s.list != list) {   // a new title page: its tags are new (and visible)
+        first_update = true;
         s = TmfState{};
         s.self = self;
         s.list = list;
@@ -546,8 +558,13 @@ void H_tmf(std::uintptr_t self, float dt) {
                 "the data source; hidden: %s; EXIT GAME stays",
                 s.page, names);
         }
+        if (first_update)
+            Log("[title] title page #%u, its first update: the waiting title (%d of %d items hidden by SetVisible%s; label in the data "
+                "source: %s)",
+                s.page, now_hidden, s.n_hide, s.resolve_failed ? ", the items could not be resolved" : "", g_label_on.load() ? "yes" : "not yet");
         return;
     }
+    if (first_update) Log("[title] title page #%u, its first update: the game's own menu (no waiting title wanted)", s.page);
     // The game's menu back: the items this page hid, still children of its list.
     bool any = false;
     for (int i = 0; i < s.n_hide; ++i) {

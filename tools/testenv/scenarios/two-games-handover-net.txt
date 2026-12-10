@@ -9,6 +9,8 @@ role host
 graphics low
 timeout 360
 launcherini local-test
+# his dropped piece stays a prop here (her request path, world_cargo 2); cargo_spawn (default 1) has its own run
+@guest ini cargo_spawn=0
 ini test_net_latency_ms=100
 ini test_net_jitter_ms=60
 ini test_net_loss_permille=30

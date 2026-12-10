@@ -335,6 +335,9 @@ enum class Action : std::uint8_t {
     // GitHub issue #27 (move_fade.hpp; docs/debug-actions.md "Move fade"): v[0] = op: 0 the status line (move_fade, the byte checks,
     // the game's fade state); 1 a test cover now (hidden runs or dev tools): the game's own fade to black, faded in 0.7 s later
     move_fade,
+    // Friendly visits (visit.cpp, steam_lobby.cpp; docs/debug-actions.md "Visit selftest"): v[0] = op: 0 the visit status and the
+    // selftest's last verdict; 1 the one-PC Steam lobby proof on its own thread (hidden runs, or dev tools on a sandboxed save)
+    visit_selftest,
     count
 
 };

@@ -177,6 +177,27 @@ public:
     // Round 48 (M14 G24). Host: true once a guest is pinned (pin_first_peer), and its endpoint.
     bool pinned() const noexcept { return pinned_; }
     Endpoint pinned_peer() const noexcept { return pinned_peer_; }
+    // More than two players (stage 0, SessionSet's routing). Host: this endpoint is ours (the current session's or the
+    // pinned one); a pending handshake is from it; a session id is the current one or a pending one; this slot can take a
+    // new guest (not pinned, no live session, no pending handshake of another endpoint younger than kSlotHoldMs).
+    bool OwnsEndpoint(const Endpoint& from) const noexcept;
+    bool PendingFrom(const Endpoint& from) const noexcept;
+    bool HasSession(std::uint64_t sid) const noexcept;
+    bool FreeFor(const Endpoint& from, std::uint64_t now_ms) const noexcept;
+    bool live() const noexcept { return current_.valid; }
+    // Friendly visits (docs/coop-session.md "Friendly visits"; the host's per-visit key and pin, the visitor's end).
+    // Host: new handshakes need this PSK from now on (a HELLO under the old one gets the unauthenticated bad_code REJECT);
+    // pending handshakes (made under the old key) are dropped; a current session keeps its own session keys until it ends.
+    void Rekey(const HmacKey& psk) noexcept;
+    // Host: the pin is cleared, and `pin_first` says whether the next guest to commit is pinned (a visit pins its visitor;
+    // its end unpins, and the hosting session's own pin_first_peer comes back).
+    void Unpin(bool pin_first) noexcept;
+    bool pin_first() const noexcept { return config_.pin_first_peer; }
+    // Host: the current session ends at once (a visit is over): its keys are wiped, the state goes back to listening (a lost
+    // event when it was connected), a late DATA of it is wrong_session. False when there was none.
+    bool EndCurrent(std::uint64_t now_ms) noexcept;
+    // Guest: the session stops for good (a visit is over and the link parks): no HELLO, no keepalive, every datagram dropped.
+    void Stop() noexcept;
     // The current session's save-channel seal keys (SessionKeys::seal_*, ours to send with and the peer's): false (both
     // zeroed) without a current session.
     bool SealKeys(std::uint8_t (&tx)[kSealKeyBytes], std::uint8_t (&rx)[kSealKeyBytes]) const noexcept;
@@ -302,6 +323,35 @@ private:
     static constexpr unsigned kEvents = 32;
     Event events_[kEvents]{};
     unsigned event_head_ = 0, event_count_ = 0;
+};
+
+// More than two players (docs/coop-session.md "More than two players", stage 0): the host's star. One Session per guest
+// slot, each with its own handshake, keys, replay window, RTT, stats and events; a datagram goes to the slot that owns
+// its endpoint (HELLO) or its session id (CONFIRM / DATA), a HELLO from a new endpoint to a free slot. Input no slot owns
+// goes to slot 0, which answers it as a lone Session would (REJECT busy / pinned, wrong_session). With pin_first_peer
+// every slot pins its own first guest: the pinned set is "the first `guests` accounts". A guest keeps one Session.
+// Pure and not thread safe, as Session.
+inline constexpr std::uint64_t kSlotHoldMs = 5000;  // a pending HELLO of another endpoint keeps a free slot this long
+class SessionSet {
+public:
+    // Starts `guests` slots (clamped to 1..kMaxGuests) as hosts with the same config.
+    void Start(const SessionConfig& config, const SessionIo& io, unsigned guests, std::uint64_t now_ms) noexcept;
+    // The slot this datagram is for (0..guests()-1); the caller hands it to slot(i).OnDatagram.
+    unsigned Route(const std::uint8_t* data, std::size_t size, const Endpoint& from, std::uint64_t now_ms) const noexcept;
+    // Route + OnDatagram (tests, and callers that need nothing between them).
+    Delivery OnDatagram(const std::uint8_t* data, std::size_t size, const Endpoint& from, std::uint64_t now_ms,
+                        unsigned* slot = nullptr) noexcept;
+    void OnTimer(std::uint64_t now_ms) noexcept;
+    constexpr Session& slot(unsigned i) noexcept { return slots_[i]; }
+    constexpr const Session& slot(unsigned i) const noexcept { return slots_[i]; }
+    unsigned guests() const noexcept { return guests_; }
+    unsigned connected() const noexcept;
+    // Every slot pinned (pin_first_peer): the session is full for good.
+    bool AllPinned() const noexcept;
+
+private:
+    Session slots_[kMaxGuests]{};
+    unsigned guests_ = 1;
 };
 
 } // namespace stcoop::link

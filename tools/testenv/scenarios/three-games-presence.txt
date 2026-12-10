@@ -1,0 +1,113 @@
+# More than two players, stage 1 (docs/coop-session.md "More than two players"): presence for three players. Three games on one
+# PC on the launcher's own Local test files with "A second guest" (StrandedTogether.exe --write-session local-test --second-guest:
+# host.ini with max_players=3, guest.ini, guest2.ini), hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios three-games-presence -SeedSaves story-pack -GuestSeed profile-only
+# Pass:
+#   P1 every guest gets the host's save: the host's title Continue is offered to both guests (the second over her own STX1 sender
+#      and channel 4), both write it into their sandboxes and load into the host's world;
+#   P2 each screen shows the other two players: the first partner's real body as before, the second partner's real body (slot
+#      real2: a host's guest 2, a guest's other guest through the host's relay) with its name tag; each player walks, and every
+#      screen's second-partner line shows poses and joint frames arriving, pose writes on the body, the body within 3 m of the
+#      newest pose received, and no torn / rejected / ABA / failed write or fault;
+#   P3 the host's story follow reaches both guests: a test story change and the sandbox save, offered to both (STORY before
+#      each OFFER), both guests load it and verify the host's story.
+# Saves unchanged and no game server write (every run checks).
+# covers: players3 host-save story-follow partner-body name-tags launcher
+role host
+graphics low
+timeout 900
+launcherini local-test
+players 3
+waitready 90
+@guest waitready 120
+@guest2 waitready 150
+waitlog 10 \[config\] max_players=3
+waitlog 10 \[link\] max_players=3: this host takes up to 2 guests
+@guest2 waitlog 10 \[coop\] host-held save session ON \(guest
+waitlog 120 \[link\] CONNECTED
+@guest waitlog 120 \[link\] CONNECTED
+waitlog 120 \[link\] guest 2 CONNECTED .*\(the star: guest slot 2 of 2\)
+@guest2 waitlog 60 \[link\] CONNECTED
+waitlog 60 \[coop\] host: guest 2 connected \(link session #[0-9]+\): her own save session
+# ---- P1: the host's Continue goes to both guests
+pad A 150
+waitlog 30 \[coop\] host: title Continue
+waitlog 30 \[coop\] host: guest 2: offer #[0-9]+ \(xfer [0-9]+\): .* for title Continue
+@guest waitlog 120 \[coop\] guest: wrote the host's save #1 as manualsave5
+@guest2 waitlog 180 \[coop\] guest: wrote the host's save #1 as manualsave5
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+@guest2 waitlog 240 \[coop\] guest: in the world after
+@guest2 waitplayer 60
+waitlog 60 \[coop\] host: guest 2's RESULT for load #1: ok
+# ---- P2: two partner bodies on every screen, named, moving
+waitlog 120 \[sync\] partner body: real '
+@guest waitlog 120 \[sync\] partner body: real '
+@guest2 waitlog 120 \[sync\] partner body: real '
+waitlog 120 \[players\] second partner body: real '[^']+' is live for '[^']+'
+@guest waitlog 120 \[players\] second partner body: real '[^']+' is live for '[^']+'
+@guest2 waitlog 120 \[players\] second partner body: real '[^']+' is live for '[^']+'
+waitlog 30 \[tags\] second partner label
+@guest waitlog 30 \[tags\] second partner label
+@guest2 waitlog 30 \[tags\] second partner label
+screenshot P2-host-still
+@guest screenshot P2-guest-still
+@guest2 screenshot P2-guest2-still
+pad none 2500 ly=32767
+@guest pad none 2500 ly=32767
+@guest2 pad none 2500 ly=32767
+pad none 2000 lx=32767
+@guest pad none 2000 lx=-32767
+@guest2 pad none 2000 ly=-32767
+screenshot P2-host-walked
+@guest screenshot P2-guest-walked
+@guest2 screenshot P2-guest2-walked
+waitnew 30 \[players\] second partner 10s: '[^']+' body '[^']+' live at \([-0-9., ]+\), [0-2]\.[0-9]{2} m from its newest pose, [0-9.]+ m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| applies \+[1-9][0-9]* .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+@guest waitnew 30 \[players\] second partner 10s: '[^']+' body '[^']+' live at \([-0-9., ]+\), [0-2]\.[0-9]{2} m from its newest pose, [0-9.]+ m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| applies \+[1-9][0-9]* .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+@guest2 waitnew 30 \[players\] second partner 10s: '[^']+' body '[^']+' live at \([-0-9., ]+\), [0-2]\.[0-9]{2} m from its newest pose, [0-9.]+ m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| applies \+[1-9][0-9]* .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+# ---- P3: the host's story follow to both guests
+waitlog 30 \[coop\] host: story follow on: after a story change the game's own next save is offered to the partner \(none is forced\)
+wait 6000
+@both action story 0
+@guest2 action story 0
+log HOST: A FAKE STORY CHANGE, THEN A SAVE
+action story_follow 9
+waitlog 5 \[coop\] test: a fake story change \(#1\)
+waitlog 10 \[coop\] host: story changed \(episode -?[0-9]+, [0-9]+ completed, done crc 0x[0-9A-F]{8}, TEST: faked\): the game's next save is offered
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #2, world #1, episode
+waitlog 10 \[coop\] host: STORY for guest 2's offer #2 \(xfer [0-9]+\)
+waitlog 10 \[coop\] host: guest 2: offer #2 \(xfer [0-9]+\): manualsave[0-9]+ for story follow
+waitlog 10 \[coop\] host: offer #2 \(xfer [0-9]+\): manualsave[0-9]+ for story follow, [0-9]+ bytes
+@guest waitlog 60 \[coop\] guest: offer #2 \(xfer [0-9]+\) from the host: manualsave[0-9]+ for story follow
+@guest2 waitlog 60 \[coop\] guest: offer #2 \(xfer [0-9]+\) from the host: manualsave[0-9]+ for story follow
+@guest waitlog 120 \[coop\] guest: story follow: loading the host's save #2 after [0-9.]+ s \(clear for 3 s\)
+@guest2 waitlog 120 \[coop\] guest: story follow: loading the host's save #2 after [0-9.]+ s \(clear for 3 s\)
+@guest waitlog 180 \[coop\] guest: story follow: in the host's world #1 again \(save #2\)
+@guest2 waitlog 240 \[coop\] guest: story follow: in the host's world #1 again \(save #2\)
+@guest waitplayer 60
+@guest2 waitplayer 60
+@guest waitlog 25 \[coop\] guest: story follow verified \(episode
+@guest2 waitlog 25 \[coop\] guest: story follow verified \(episode
+wait 5000
+@both action story_follow 0
+@guest2 action story_follow 0
+screenshot P3-host-after
+@guest screenshot P3-guest-after
+@guest2 screenshot P3-guest2-after
+nolog \[players\] second partner body (failed|lost|not started)
+@guest nolog \[players\] second partner body (failed|lost|not started)
+@guest2 nolog \[players\] second partner body (failed|lost|not started)
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest2 nolog \[coop\] guest: story follow MISMATCH
+nolog \[link\] (guest [12] (lost|pinned)|lost peer)
+@guest nolog \[link\] (lost|rejected)
+@guest2 nolog \[link\] (lost|rejected)
+@guest2 quit
+wait 2000
+@guest quit
+wait 3000
+quit

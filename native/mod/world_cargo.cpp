@@ -12,9 +12,12 @@
 #include "automation.hpp"
 #include "bag_model.hpp"
 #include "cargo_rules.hpp"
+#include "cargo_strip.hpp"
 #include "coop_session.hpp"
 #include "dev_tools.hpp"
 #include "game_api.hpp"
+#include "handover.hpp"
+#include "handover_rules.hpp"
 #include "link.hpp"
 #include "log.hpp"
 #include "native_ui.hpp"
@@ -86,6 +89,27 @@ constexpr const char* kBagEntityTableSig = "48 63 86 D8 00 00 00 48 8B 74 24 38 
 constexpr std::uintptr_t kBagXfFlags = 0x208;
 constexpr std::uint32_t kBagXfLocked = 0x100;
 constexpr double kFollowHideEveryMs = 2000;  // a parked copy's entity hidden again (the game may stream a new one in)
+// The user's Local test report after v1.0.6 (cargo_spawn, the guest): a piece of his with no copy in her world is MADE in her
+// sandbox at his piece's place. The DSBaggage2Manager script export CreateBaggage(u32 nameCode, const WorldTransform*) is the
+// thunk 0x142CD1450 (jmp 0x142CD6B20; registered as "CreateBaggage" by the export table 0x142C06C30). Its body builds a 0x90-byte
+// request on the stack (+0 u8 type 4, +4 the code, the place's 3 doubles at +0x28, the rotation rows' 0x24 bytes at +0x40) and
+// pushes it with 0x142C2A9C0 onto the manager's request array ([0x147BF4968] +0x46D9F0; no lock: the game thread only, as
+// CreateAndAddBaggageToPlayer's type 3); the manager's update reads that array (0x142C955F0: type 4) and creates the piece at
+// that transform with no holder through the same creator as the give (0x142C470E0). Everything byte-checked at Install (a
+// mismatch turns off only the spawn); the call under __try, inside ScopeMirroring. The new piece's slot is found by the array scan
+// (that NameCode, lying within kTwinM of the place, not in use with it before the request).
+// clang-format off
+constexpr std::uintptr_t kCreateThunk = 0x2CD1450, kCreateBody = 0x2CD6B20, kReqPush = 0x2C2A9C0, kReqType4 = 0x2C955F0;
+constexpr const char* kCreateThunkSig = "E9 CB 56 00 00";
+constexpr const char* kCreateBodySig = "4C 8B DC 48 81 EC C8 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 B0 00 00 00 C5 F8 10 05 ?? ?? ?? ?? "
+                                       "C5 FC 10 0D ?? ?? ?? ?? 8B 05 ?? ?? ?? ?? C5 F8 11 44 24 31 C5 FC 11 4C 24 60 C5 FB 10 4A 10 C7 44 24 28 FF FF 1F 00 "
+                                       "C7 44 24 2C FF FF 1F 00 C6 44 24 30 4F 41 89 43 B8 49 8D 43 98 41 C7 43 D8 00 00 00 00 C5 F8 57 C0 C4 C1 78 11 43 C8 "
+                                       "C5 F8 10 02 48 83 C2 18 C6 44 24 20 04 89 4C 24 24 C5 F8 11 44 24 48 C5 FB 11 4C 24 58 48 3B C2 74 11 C5 FC 10 02 "
+                                       "8B 42 20 C5 FC 11 44 24 60 41 89 43 B8 48 8B 0D ?? ?? ?? ?? 48 8D 54 24 20 48 81 C1 F0 D9 46 00 C5 F8 77 E8";
+constexpr const char* kReqPushSig = "48 89 5C 24 20 56 48 83 EC 20 4C 8B 41 08 48 8B F2";
+constexpr const char* kReqType4Sig = "45 0F B6 0F 41 80 F9 04 0F 85";
+// clang-format on
+constexpr unsigned kSpawnBeforeMax = 64;  // her pieces of that NameCode in use when the make was asked (the new one is not one of them)
 
 constexpr double kTickMs = 250;           // props and the receive queue
 constexpr double kStaleMs = 15000;        // a partner census older than this: its props go
@@ -159,6 +183,12 @@ bool g_follow_rx_seen = false;
 unsigned g_follow_parks = 0, g_follow_places = 0, g_follow_releases = 0, g_follow_lost = 0, g_follow_fail = 0, g_follow_lines = 0;
 double g_follow_err_max = 0;
 std::uint32_t g_synth_req = 0x80000000u;
+// cargo_spawn (the guest; needs the follow): her copies made in her sandbox (world_cargo_rules.hpp FollowStep's spawn / unmake)
+bool g_spawn_want = false, g_spawn_on = false;
+const char* g_spawn_off_why = "";
+std::uint16_t g_spawn_before[R::kFollowMax][kSpawnBeforeMax] = {};
+unsigned g_spawn_nbefore[R::kFollowMax] = {};
+unsigned g_spawn_asked = 0, g_spawn_made = 0, g_spawn_late = 0, g_spawn_refused = 0, g_spawn_unmade = 0, g_spawn_kept = 0, g_spawn_adopted = 0;
 
 struct Pending {
     std::uint32_t id = 0;
@@ -224,6 +254,22 @@ bool CheckFollowSites() {
         mem::RipTarget(b + kBagEntity + 0xB, 3, 7) != b + kMgrGlobal) {
         Log("[wcargo] byte check FAILED: the piece's entity 0x142C55090 ([mgr +0x46D198][+0xD8]): the follow is off");
         return g_follow_off_why = "a byte check failed (the piece's entity)", false;
+    }
+    return true;
+}
+
+// cargo_spawn: the game's CreateBaggage export (the guest with cargo_spawn=1 and the follow on). A mismatch: the spawn off, logged.
+bool CheckSpawnSites() {
+    const std::uintptr_t b = mem::Base();
+    if (!b) return g_spawn_off_why = "no ds.exe image", false;
+    const bool thunk = mem::CodeMatches(b + kCreateThunk, kCreateThunkSig) && mem::RipTarget(b + kCreateThunk, 1, 5) == b + kCreateBody;
+    const bool body = mem::CodeMatches(b + kCreateBody, kCreateBodySig) && mem::RipTarget(b + kCreateBody + 0xA5, 3, 7) == b + kMgrGlobal &&
+                      mem::RipTarget(b + kCreateBody + 0xBB, 1, 5) == b + kReqPush;
+    const bool push = mem::CodeMatches(b + kReqPush, kReqPushSig) && mem::CodeMatches(b + kReqType4, kReqType4Sig);
+    if (!thunk || !body || !push) {
+        Log("[wcargo] byte check FAILED: the game's CreateBaggage (%s): the made copies (cargo_spawn) are off",
+            !thunk ? "its export thunk 0x142CD1450 -> 0x142CD6B20" : !body ? "its body 0x142CD6B20 (type 4, the manager global, the push)" : "the request push 0x142C2A9C0 / the type-4 read 0x142C955F0");
+        return g_spawn_off_why = "a byte check failed (the game's CreateBaggage)", false;
     }
     return true;
 }
@@ -697,13 +743,116 @@ bool FollowPlace(int idx, std::uint32_t code, const R::Piece& p, const char** wh
     return true;
 }
 
+// cargo_spawn: the game's CreateBaggage (the request is consumed by the manager's next update). __try: a fault is reported.
+bool CallCreate(std::uint32_t code, const WorldTransform* t) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uint32_t, const WorldTransform*)>(B(kCreateThunk))(code, t);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Her pieces of that NameCode in use now (any place), before a make: the new piece is none of them.
+void SpawnBefore(unsigned k, std::uint32_t code) {
+    g_spawn_nbefore[k] = 0;
+    const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+    if (!mgr) return;
+    constexpr unsigned kChunk = 256;
+    static std::uint8_t buf[kChunk * kStride];
+    for (unsigned base = 0; base < kBagMax; base += kChunk) {
+        const unsigned cnt = kBagMax - base < kChunk ? kBagMax - base : kChunk;
+        if (!mem::Read(mgr + kArray + kStride * base, buf, kStride * cnt)) continue;
+        for (unsigned j = 0; j < cnt && g_spawn_nbefore[k] < kSpawnBeforeMax; ++j) {
+            const std::uint8_t* b = buf + kStride * j;
+            if (!b[kUse]) continue;
+            std::uintptr_t li = 0;
+            std::memcpy(&li, b + kItem, 8);
+            std::uint32_t c = 0;
+            if (!li || !mem::Rd(li + kLiCode, c) || c != code) continue;
+            g_spawn_before[k][g_spawn_nbefore[k]++] = static_cast<std::uint16_t>(base + j);
+        }
+    }
+}
+// The made piece: that NameCode, lying (a valid state, no holder, not held, not delivered) within kTwinM of the place asked, not
+// in use with it before the make, no other follow's. -1: not there yet. Fault-free reads only.
+int SpawnFind(unsigned k, std::uint32_t code, const float at[3]) {
+    const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+    if (!mgr) return -1;
+    constexpr unsigned kChunk = 256;
+    static std::uint8_t buf[kChunk * kStride];
+    int best = -1;
+    double bd = R::kTwinM;
+    for (unsigned base = 0; base < kBagMax; base += kChunk) {
+        const unsigned cnt = kBagMax - base < kChunk ? kBagMax - base : kChunk;
+        if (!mem::Read(mgr + kArray + kStride * base, buf, kStride * cnt)) continue;
+        for (unsigned j = 0; j < cnt; ++j) {
+            const std::uint8_t* b = buf + kStride * j;
+            const std::uint8_t t = b[kUse];
+            if (!t || !(static_cast<std::uint8_t>(t - 1) < 8 || t > 10) || b[kHeld] == 1) continue;
+            std::uint64_t holder = 0;
+            std::uint32_t bflags = 0;
+            std::memcpy(&holder, b + kHolder, 8);
+            std::memcpy(&bflags, b + kBagFlags, 4);
+            if (holder || (bflags & kBagDelivered)) continue;
+            double p[3];
+            std::memcpy(p, b + kPos, sizeof(p));
+            const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
+            if (!R::Finite3(pf) || R::Dist(pf, at) > bd) continue;
+            const int idx = static_cast<int>(base + j);
+            bool before = false;
+            for (unsigned i = 0; i < g_spawn_nbefore[k] && !before; ++i) before = g_spawn_before[k][i] == idx;
+            if (before || g_follows.Bound(idx)) continue;
+            std::uintptr_t li = 0;
+            std::memcpy(&li, b + kItem, 8);
+            std::uint32_t c = 0;
+            if (!ListItemOk(li) || !mem::Rd(li + kLiCode, c) || c != code) continue;
+            bd = R::Dist(pf, at), best = idx;
+        }
+    }
+    return best;
+}
+// cargo_spawn: a piece of that NameCode asked at his piece's place in her world (the game's CreateBaggage; her sandbox only, inside
+// ScopeMirroring: no online call). False: refused (why).
+bool SpawnAsk(unsigned k, const R::Piece& p, const char** why) {
+    if (!automation::SavesRedirected()) return *why = "her saves are not redirected (never on a real save)", false;
+    if (!mem::Q(B(kMgrGlobal))) return *why = "no baggage manager", false;
+    SpawnBefore(k, p.code);
+    WorldTransform t{};
+    t.pos.x = p.pos[0], t.pos.y = p.pos[1], t.pos.z = p.pos[2];
+    R::RowsFromQuat(p.q, t.rot.m);
+    bool ok = false;
+    {
+        gate::ScopeMirroring m;
+        ok = CallCreate(p.code, &t);
+    }
+    if (!ok) return *why = "the CreateBaggage call faulted", false;
+    return true;
+}
+// cargo_spawn: her made copy deleted (the game's DeleteBaggage through cargo_strip's verified path). False: not deleted (why).
+// cargo_spawn: the hand-over gave her his piece `sid` as a proxy of its own (a request granted, not her copy at `not_slot`): no
+// made copy of it beside the proxy in her world (it would be two of his piece there)
+bool ProxyOfSid(std::uint16_t sid, int not_slot) {
+    if (!sid) return false;
+    handover::ProxyView v[handrules::kMaxProxies];
+    const unsigned n = handover::ProxiesNow(v, handrules::kMaxProxies);
+    for (unsigned i = 0; i < n && i < handrules::kMaxProxies; ++i)
+        if (v[i].sid == sid && v[i].slot != not_slot) return true;
+    return false;
+}
+
+bool SpawnDelete(int idx, std::uint32_t code, const char** why) {
+    if (idx < 0) return *why = "no slot", false;
+    gate::ScopeMirroring m;
+    return cargostrip::ProxyDelete(static_cast<std::uint32_t>(idx), code, why);
+}
+
 // One pass over the follows (the 250 ms tick): the host's census learnt, each follow stepped and its action carried out.
 void FollowTick(double now) {
     if (!g_follow_on) return;
     const bool fresh = g_have_rx && now - g_rx_ms < kStaleMs;
     if (fresh && (!g_follow_rx_seen || g_rx.seq != g_follow_rx_seq)) {
         g_follow_rx_seen = true, g_follow_rx_seq = g_rx.seq;
-        const unsigned added = g_follows.Learn(g_rx.p, g_rx.n, now);
+        const unsigned added = g_follows.Learn(g_rx.p, g_rx.n, now, g_spawn_on);
         if (added && g_follow_lines < 60)
             FollowLog("%u piece(s) of the host's on the ground seen for the first time: the places they lie remembered", added);
     }
@@ -714,10 +863,99 @@ void FollowTick(double now) {
         if (fresh)
             for (unsigned i = 0; i < g_rx.n; ++i)
                 if (g_rx.p[i].idx == f.host_idx && g_rx.p[i].code == f.code) p = &g_rx.p[i];
+        // cargo_spawn: a made piece is looked for until it is in her world (or too late: lost again, counted)
+        if (f.st == R::FollowSt::making) {
+            const int idx = SpawnFind(k, f.code, f.target);
+            if (idx >= 0) {
+                R::FollowMade(f, idx);
+                ++g_spawn_made;
+                const R::HerView her = HerRead(idx, f.code);
+                g_follow_check_ms[k] = now + 1000;
+                FollowLog("her copy of the host's piece #%u NameCode 0x%08X sid %u made in her world at his piece's place (%.2f, %.2f, %.2f): slot #%d at (%.2f, %.2f, "
+                          "%.2f), %.0f ms after the ask: a real piece of her world she can pick up (cargo_spawn); no prop of his there",
+                          f.host_idx, f.code, f.sid, static_cast<double>(f.target[0]), static_cast<double>(f.target[1]), static_cast<double>(f.target[2]), idx,
+                          static_cast<double>(her.pos[0]), static_cast<double>(her.pos[1]), static_cast<double>(her.pos[2]), now - f.make_ms);
+            } else if (R::FollowMakeLate(f, now)) {
+                R::FollowMakeFailed(f);
+                ++g_spawn_late;
+                FollowLog("her copy of the host's piece #%u NameCode 0x%08X sid %u was NOT in her world %.0f ms after the ask (%u failed of %u): his piece a prop as before",
+                          f.host_idx, f.code, f.sid, now - f.make_ms, f.spawn_fails, R::kSpawnFailMax);
+            }
+            continue;
+        }
+        // cargo_spawn: her proxy of his piece (the hand-over, not her copy) is in her world: nothing made for it; a made copy deleted
+        if (g_spawn_on && (f.made || f.st == R::FollowSt::lost) && ProxyOfSid(f.sid, f.her_idx)) {
+            if (f.made && f.her_idx >= 0 && f.st == R::FollowSt::placed) {
+                const char* why = nullptr;
+                const int idx = f.her_idx;
+                if (SpawnDelete(idx, f.code, &why)) {
+                    ++g_spawn_unmade;
+                    g_follow_hidden[k] = nullptr, g_follow_check_ms[k] = 0;
+                    FollowLog("the host's piece #%u NameCode 0x%08X sid %u is her proxy now (the hand-over): her made copy (slot #%d) deleted from her world with the "
+                              "game's DeleteBaggage (one of his piece in her world)",
+                              f.host_idx, f.code, f.sid, idx);
+                    R::FollowDone(f, R::FollowDo::unmake, true, p);
+                } else {
+                    FollowLog("the host's piece #%u sid %u is her proxy now: her made copy (slot #%d) could not be deleted yet (%s)", f.host_idx, f.sid, idx,
+                              why ? why : "?");
+                }
+            }
+            continue;
+        }
+        // cargo_spawn: his complete census no longer has his piece although her made copy's place lies well inside it
+        const bool his_gone = g_spawn_on && fresh && !p && (g_rx.flags & R::kComplete) && f.made && R::Dist(f.target, g_rx.sam) <= g_rx.radius - R::kGoneMarginM;
         for (int round = 0; round < 2; ++round) {  // a search, then the step it was for
             const R::HerView her = f.her_idx >= 0 ? HerRead(f.her_idx, f.code) : R::HerView{};
-            const R::FollowDo d = R::FollowStep(f, p, her);
+            const R::FollowDo d = R::FollowStep(f, p, her, g_spawn_on, his_gone);
             if (d == R::FollowDo::none) break;
+            if (d == R::FollowDo::spawn) {  // cargo_spawn: his piece with no copy of hers
+                const bool twin = R::LocalTwin(*p, g_local, g_n_local);
+                const double dist = g_have_sam ? R::Dist(p->pos, g_sam) : -1.0;
+                if (!R::SpawnWanted(f, *p, dist, twin)) break;
+                const int there = SearchHer(f.code, p->pos);  // a piece of hers lies there already (no entity now): it is her copy
+                if (there >= 0) {
+                    R::FollowAdopt(f, there, *p);
+                    ++g_spawn_adopted;
+                    FollowLog("the host's piece #%u NameCode 0x%08X sid %u lies at (%.2f, %.2f, %.2f) where a piece of hers lies too (slot #%d): it is her copy there", f.host_idx,
+                              f.code, f.sid, static_cast<double>(p->pos[0]), static_cast<double>(p->pos[1]), static_cast<double>(p->pos[2]), there);
+                    break;
+                }
+                const char* why = "";
+                const bool ok = SpawnAsk(k, *p, &why);
+                f.make_ms = now;
+                R::FollowDone(f, d, ok, p);
+                if (ok) {
+                    ++g_spawn_asked;
+                    FollowLog("the host's piece #%u NameCode 0x%08X sid %u lies at (%.2f, %.2f, %.2f), %.1f m from her Sam, with no copy in her world (%s): a piece of that "
+                              "NameCode asked there in her world (the game's CreateBaggage; her sandbox only)",
+                              f.host_idx, f.code, f.sid, static_cast<double>(p->pos[0]), static_cast<double>(p->pos[1]), static_cast<double>(p->pos[2]), dist,
+                              f.no_origin ? "he carried it in" : "her copy went or was never there");
+                } else {
+                    ++g_spawn_refused;
+                    FollowLog("the host's piece #%u NameCode 0x%08X sid %u: her copy could NOT be asked: %s (%u failed of %u; his piece a prop as before)", f.host_idx, f.code,
+                              f.sid, why, f.spawn_fails, R::kSpawnFailMax);
+                }
+                break;
+            }
+            if (d == R::FollowDo::unmake) {  // cargo_spawn: he picked his piece up (or it left his world): her made copy deleted
+                const char* why = nullptr;
+                const int idx = f.her_idx;
+                if (SpawnDelete(idx, f.code, &why)) {
+                    ++g_spawn_unmade;
+                    g_follow_hidden[k] = nullptr, g_follow_check_ms[k] = 0;
+                    FollowLog("%s his piece #%u NameCode 0x%08X sid %u: her made copy (slot #%d) deleted from her world with the game's DeleteBaggage (no hidden piece "
+                              "left by her; his next drop makes a new one)",
+                              p ? "the host picked up" : "his census no longer has", f.host_idx, f.code, f.sid, idx);
+                    R::FollowDone(f, d, true, p);
+                } else {  // not deleted: hidden where it lies, as a copy from the save (moved to his next drop)
+                    ++g_spawn_kept;
+                    FollowHide(k, idx, now);
+                    FollowLog("her made copy (slot #%d) of the host's piece #%u sid %u could NOT be deleted (%s): hidden where it lies instead, followed as a copy from the save",
+                              idx, f.host_idx, f.sid, why ? why : "?");
+                    R::FollowDone(f, R::FollowDo::park, true, p);
+                }
+                break;
+            }
             if (d == R::FollowDo::search) {
                 const int idx = SearchHer(f.code, f.origin);
                 R::FollowSearched(f, idx);
@@ -768,8 +1006,12 @@ void FollowTick(double now) {
                 case R::FollowDo::gone:
                     g_follow_hidden[k] = nullptr;
                     ++g_follow_lost;
-                    FollowLog("her copy (slot #%d) of the host's piece #%u sid %u is not in her world any more: nothing follows (his piece a prop as before)", idx, f.host_idx,
-                              f.sid);
+                    if (f.st == R::FollowSt::hers)  // cargo_spawn: her taken copy left her world (a revoke deleted her proxy, she delivered it)
+                        FollowLog("her taken copy (slot #%d) of the host's piece #%u sid %u is not in her world any more: no copy of hers (cargo_spawn: his next drop makes one)",
+                                  idx, f.host_idx, f.sid);
+                    else
+                        FollowLog("her copy (slot #%d) of the host's piece #%u sid %u is not in her world any more: nothing follows (his piece a prop as before)", idx, f.host_idx,
+                                  f.sid);
                     break;
                 default: break;
             }
@@ -804,12 +1046,17 @@ void FollowTick(double now) {
 // His pieces' copies of hers shown again and the follows forgotten (his world was loaded again, the link went, the follow off).
 void FollowReset(const char* why) {
     if (!g_follow_on) return;
-    unsigned shown = 0;
+    unsigned shown = 0, unmade = 0;
     for (unsigned k = 0; k < R::kFollowMax; ++k) {
         const R::Follow& f = g_follows.f[k];
-        if (f.used && f.st == R::FollowSt::parked && f.her_idx >= 0) FollowShow(k, f.her_idx), ++shown;
+        // cargo_spawn: a made copy still lying in her world (not hers) goes with the follow (never an untracked second piece)
+        const char* w = nullptr;
+        if (f.used && f.made && f.st == R::FollowSt::placed && f.her_idx >= 0 && !HerRead(f.her_idx, f.code).taken && SpawnDelete(f.her_idx, f.code, &w))
+            ++unmade, ++g_spawn_unmade;
+        else if (f.used && f.st == R::FollowSt::parked && f.her_idx >= 0) FollowShow(k, f.her_idx), ++shown;
         g_follow_hidden[k] = nullptr, g_follow_check_ms[k] = 0;
     }
+    if (unmade) FollowLog("%s: %u made copy/copies deleted from her world (cargo_spawn)", why, unmade);
     if (g_follows.Count(R::FollowSt::parked) || g_follows.Count(R::FollowSt::placed)) FollowLog("%s: the follows end (%u hidden copy/copies shown again)", why, shown);
     g_follows.Clear();
     g_follow_rx_seen = false;
@@ -1139,13 +1386,15 @@ const char* StatusLine(char* out, std::size_t cap) {
         "%s: %s; partner takes BAG1: %s; census: %u read(s), %u sent (last %u piece(s)); partner's census: %u received (%u piece(s), %s), %u bad; props: %u live, %u made, "
         "%u failed, %u removed, read-back error max %.3f m%s%s; table: %u entr(y/ies), owners %u the host / %u the guest / %u on the ground, %u full; requests: %u (%u granted, %u "
         "refused), %u revoke(s), %u host pick-up(s); test grant %s; link: %llu BAG1 received, %llu dropped; follow (issue #31): %s, %u parked / %u placed / %u hers / %u "
-        "lost now, %u park(s), %u place(s), %u release(s), %u failed, read-back error max %.3f m",
+        "lost now, %u park(s), %u place(s), %u release(s), %u failed, read-back error max %.3f m; made copies (cargo_spawn): %s, %u making, %u asked, %u made, %u late, "
+        "%u refused, %u deleted, %u kept, %u adopted",
         RoleName(), g_on ? "on" : g_off_why, g_peer ? "yes" : "no", g_reads, g_sent, g_local_census.n, g_rx_census, g_have_rx ? g_rx.n : 0,
         g_have_rx ? "current" : "none", g_rx_bad, live, g_props_made, g_props_failed, g_props_removed, g_place_err_max, g_props_off ? "; OFF: " : "",
         g_props_off ? g_props_off_why : "", g_table.Count(), ho, go, gr, g_table.full, g_requests, g_granted, g_refused, g_revokes, g_host_pickups,
         g_test_grant ? "on" : "off", static_cast<unsigned long long>(rx), static_cast<unsigned long long>(dropped),
         g_follow_on ? "on" : g_follow_off_why, g_follows.Count(R::FollowSt::parked), g_follows.Count(R::FollowSt::placed), g_follows.Count(R::FollowSt::hers),
-        g_follows.Count(R::FollowSt::lost), g_follow_parks, g_follow_places, g_follow_releases, g_follow_fail, g_follow_err_max);
+        g_follows.Count(R::FollowSt::lost), g_follow_parks, g_follow_places, g_follow_releases, g_follow_fail, g_follow_err_max, g_spawn_on ? "on" : g_spawn_off_why,
+        g_follows.Count(R::FollowSt::making), g_spawn_asked, g_spawn_made, g_spawn_late, g_spawn_refused, g_spawn_unmade, g_spawn_kept, g_spawn_adopted);
     return out;
 }
 
@@ -1171,6 +1420,13 @@ void Install(const Config& cfg) noexcept {
     if (g_follow_want && g_on) g_follow_on = CheckFollowSites();
     if (g_role == 2)
         Log("[wcargo] guest: her copy follows the host's piece (issue #31, cargo_follow): %s", g_follow_on ? "on (her own copy is hidden while he carries his, moved to where he puts it down)" : g_follow_off_why);
+    // the v1.0.6 Local test report: a piece of his with no copy of hers made in her sandbox (cargo_spawn; the guest, with the follow)
+    g_spawn_want = g_role == 2 && cfg.cargo_spawn;
+    g_spawn_off_why = !cfg.cargo_spawn ? "off (cargo_spawn=0)" : !g_follow_on ? "off (the follow is off)" : "";
+    if (g_spawn_want && g_follow_on) g_spawn_on = CheckSpawnSites();
+    if (g_role == 2)
+        Log("[wcargo] guest: a piece of the host's with no copy in her world (cargo_spawn): %s",
+            g_spawn_on ? "on (made as a real piece of her world at his piece's place with the game's CreateBaggage, deleted when he picks his up; her sandbox only)" : g_spawn_off_why);
     Log("[wcargo] %s: world cargo %s%s", RoleName(), g_on ? "on" : "off: ", g_on ? (g_role == 1 ? " (cargo on the ground near each Sam drawn in the other world; the host keeps the cargo table)"
                                                                                         : " (cargo on the ground near each Sam drawn in the other world; pick-ups of the host's pieces are requests to him)")
                                                                      : g_off_why);
@@ -1419,7 +1675,51 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
                    g_follows.Count(R::FollowSt::hers)),
                true;
     }
-    return Put(msg, cap, "world cargo: 0 status, 1 census, 2 [sid] request (guest), 3 <0|1> test grant (host), 4 the follows (guest)"), false;
+    if (op == 5) {  // cargo_spawn's run: the guest is put next to her copy of his piece lying on the ground, facing it (a dev goto)
+        if (g_role != 2) return Put(msg, cap, "world cargo 5: the guest's copies (this is the host)"), false;
+        if (!g_follow_on) return Put(msg, cap, "world cargo 5: the follow is %s", g_follow_off_why), false;
+        const std::uint32_t want = v[1] > 0 && v[1] <= 4294967295.0 ? static_cast<std::uint32_t>(v[1]) : 0;
+        const double away = v[2] > 0.3 && v[2] <= 5 ? v[2] : 0.9;
+        float sam[3] = {};
+        if (!LocalSam(sam)) return Put(msg, cap, "world cargo 5: no local Sam"), false;
+        int best = -1;
+        R::HerView bh;
+        for (unsigned k = 0; k < R::kFollowMax; ++k) {  // a made copy first, then the nearest
+            const R::Follow& f = g_follows.f[k];
+            if (!f.used || f.st != R::FollowSt::placed || f.her_idx < 0 || (want && f.code != want)) continue;
+            const R::HerView h = HerRead(f.her_idx, f.code);
+            if (!h.known || h.taken) continue;
+            if (best >= 0) {
+                const R::Follow& b = g_follows.f[best];
+                if (b.made && !f.made) continue;
+                if (b.made == f.made && R::Dist(h.pos, sam) >= R::Dist(bh.pos, sam)) continue;
+            }
+            best = static_cast<int>(k), bh = h;
+        }
+        if (best < 0) return Put(msg, cap, "world cargo 5: no copy of hers of the host's pieces lies on the ground"), false;
+        const R::Follow& f = g_follows.f[best];
+        // her spot: on the far side of the piece from his Sam (his census' Sam: never between them, never at his body), else toward hers
+        double dx = sam[0] - bh.pos[0], dy = sam[1] - bh.pos[1];
+        if (g_have_rx) {
+            const double hx = bh.pos[0] - g_rx.sam[0], hy = bh.pos[1] - g_rx.sam[1];
+            if (hx * hx + hy * hy > 0.09) dx = hx, dy = hy;
+        }
+        double len = std::sqrt(dx * dx + dy * dy);
+        if (len < 0.05) dx = 1, dy = 0, len = 1;
+        const double x = bh.pos[0] + dx / len * away, y = bh.pos[1] + dy / len * away;
+        double gz = 0;
+        int gr = dev::GroundUnder(x, y, bh.pos[2] + 2.0, bh.pos[2] - 5.0, &gz);
+        const double tz = gr > 0 && std::isfinite(gz) ? (gz == 0 ? 0.001 : gz) : static_cast<double>(bh.pos[2]);
+        char why[200] = {};
+        const bool ok = dev::GotoFacing(x, y, tz, bh.pos[0] - x, bh.pos[1] - y, "next to her copy", why, sizeof(why));
+        Log("[wcargo] guest: to her %s copy (slot #%d) of the host's piece #%u NameCode 0x%08X sid %u at (%.2f, %.2f, %.2f): her Sam to (%.2f, %.2f, %.2f), %.1f m from it, "
+            "facing it (%s): %s",
+            f.made ? "made" : "moved", f.her_idx, f.host_idx, f.code, f.sid, static_cast<double>(bh.pos[0]), static_cast<double>(bh.pos[1]), static_cast<double>(bh.pos[2]), x, y,
+            tz, away, gr > 0 ? "the ground there" : "the piece's height", why);
+        return Put(msg, cap, "world cargo 5: %s", why), ok;
+    }
+    return Put(msg, cap, "world cargo: 0 status, 1 census, 2 [sid] request (guest), 3 <0|1> test grant (host), 4 the follows (guest), 5 [NameCode] [m] next to her copy (guest)"),
+           false;
 }
 
 }  // namespace st::wcargo

@@ -12,6 +12,8 @@
 # B. dev_faint on the guest (back to the highway, about 1.7 km): the host shows "<guest> fainted" (her DOWN, kDownFaint); her
 #    own faint moved her over 200 m from him: she is taken back to him at once. Pass: the teleport and the distance check.
 # Pass: every step; no FAULT lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
+# 2026-12-10 (GitHub issue #27 follow-up): the move fade over the regroup's teleport (A) is checked too; the own-Sam lines take
+# any character (the launcher's Local test files carry the launcher's character choice: runs 20261210-001146 / -001323 had 'Mama (variant)').
 # covers: section-follow
 role host
 graphics low
@@ -33,7 +35,7 @@ wait 3000
 log HOST: DEV FAINT (A)
 action dev_faint -1741.90 2037.95 226.17
 waitlog 5 \[dev\] faint #1: the game's Faint request \(0x14341F3D0\) posted at
-waitlog 10 \[scene\] faint #1: this game's Sam \(his Sam\) fainted \(gs bit 14\)
+waitlog 10 \[scene\] faint #1: this game's Sam \(his .+\) fainted \(gs bit 14\)
 @guest waitlog 10 \[scene\] faint: the host fainted \(his AREA, gs bit 14\)
 @guest waitlog 5 \[scene\] host faint: banner only
 @guest screenshot 01-guest-host-fainted
@@ -45,6 +47,9 @@ waitlog 60 \[scene\] faint #1 over: this game's Sam woke [0-9]+ m from where he 
 @guest waitlog 10 \[scene\] regroup offer #1 accepted \(the pad's X
 @guest waitlog 20 \[scene\] regroup #1 \(the regroup offer\): placed at the host's position
 @guest waitlog 10 \[scene\] regroup #1 check: she is [0-9.]+ m from the host
+# GitHub issue #27 (move_fade=1, the default): the game's own fade over the regroup's teleport, faded in 0.7 s after it
+@guest waitlog 5 \[move\] fade: cover #[0-9]+ \(the regroup\): FadeOutScreen\(Black, Immediately\): the state [12]
+@guest waitlog 10 \[move\] fade: cover #[0-9]+ \(the regroup\): FadeInScreen\(Black, Middle\) [0-9.]+ s after the move
 wait 2000
 @both action log_positions
 @guest screenshot 03-guest-with-host
@@ -53,12 +58,14 @@ wait 3000
 log GUEST: DEV FAINT (B)
 @guest action dev_faint -1448.20 403.10 334.70
 @guest waitlog 5 \[dev\] faint #1: the game's Faint request \(0x14341F3D0\) posted at
-@guest waitlog 10 \[scene\] faint #1: this game's Sam \(her Fragile\) fainted \(gs bit 14\)
+@guest waitlog 10 \[scene\] faint #1: this game's Sam \(her .+\) fainted \(gs bit 14\)
 waitlog 15 \[scene\] the guest fainted \(
 screenshot 04-host-guest-fainted
 @guest waitlog 60 \[scene\] faint #1 over: this game's Sam woke [0-9]+ m from where he fainted \(moved.*she is taken back to him
 @guest waitlog 20 \[scene\] regroup #2 \(her faint\): placed at the host's position
 @guest waitlog 10 \[scene\] regroup #2 check: she is [0-9.]+ m from the host
+# her own faint's regroup right after the game's own wake fade: a cover, or 'no cover: the game's own fade runs' (either)
+?@guest waitlog 10 \[move\] fade: (no cover: the game's own fade runs|cover #[2-9] \(the regroup\))
 wait 2000
 @both action log_positions
 @guest screenshot 05-guest-back

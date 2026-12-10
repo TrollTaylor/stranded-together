@@ -484,3 +484,54 @@
 20261209-194156-two-games-cutscene-mirror
 20261209-194346-two-games-cutscene-pull-far
 20261209-194454-two-games-cutscene-short
+# b-cargo (2026-12-09): cargo_spawn default 1: his dropped piece with no copy of hers made in her world; her pad Y pick-up twice, granted; his pick-up deletes it
+20261209-220552-two-games-cargo-spawn
+20261209-221243-two-games-cargo-spawn     # PASS: the same on the final build (cargo_spawn default 1)
+20261209-221411-two-games-handover        # PASS: her prop request path with cargo_spawn=0 pinned (b-cargo regression)
+# b-i35 (2026-12-09): GitHub issue #35, the guest's waiting title from the title page's first update (docs/coop-session.md)
+20261209-223100-two-games-guest-title-early   # PASS: guest_title_early=1 pinned; page #1 at 7.5 s already the waiting title, her first tick 12.5 s, the host's title 22.1 s
+20261209-223524-two-games-guest-title-early   # PASS: the same on the default (guest_title_early default 1, the launcher's file)
+# b-i34 (2026-12-09): GitHub issue #34, Sam's raised hood only on porter-suit bodies (hood_suit_only; docs/real-partner-body.md section 50)
+20261209-225204-two-games-hood-suit       # PASS: hood_suit_only=1 by ini; host Fragile (suit) hood on both screens, guest Mama none on both, her cap in the rain; gear 42 0/1 control
+20261209-230442-two-games-hood-suit       # PASS: the same on the default (hood_suit_only default 1, the launcher's file); host stills R1c/K0c/K1c show Mama: cap, hood (key off), cap
+# b-i33 (2026-12-09): GitHub issue #33, the self body slow after a world load (body_load_fast; docs/real-partner-body.md section 8.9)
+20261209-232441-two-games-body-load-v106     # BASELINE: body_load_fast=0 pinned (v1.0.6 loads); guest Prepper self 7.89 s after the load's end (entity gone + 10 s), host Higgs 0.47 s
+20261209-232611-two-games-body-load-time     # PASS: body_load_fast=1 pinned; both spawns wait for the load's end; Prepper 0.48 s, Higgs 0.47 s; partner bodies real
+20261209-232923-two-games-body-load-time     # PASS: the same on the default (body_load_fast default 1, the launcher's file); Prepper 0.47 s, Higgs 0.47 s
+# b-open (2026-12-10): GitHub issue #27 follow-ups: the reruns the v1.0.6 note listed, the move fade over the faint regroup
+20261209-234502-two-games-guest-gameover          # PASS: her Retry redirect, the teleport 372 m to the host under the fade (cover #1 Game Over, faded in 0.70 s); her real Game Over redirect
+20261209-235221-two-games-cutscene-pull-kind1     # PASS rerun after #27 (cut_pull_max_m=0 by ini)
+20261209-235329-two-games-cutscene-pull-beat      # PASS rerun after #27 (cut_pull_max_m=0 by ini)
+20261209-235455-two-games-cutscene-relay-kind1    # PASS rerun after #27 (cut_pull_max_m=0 by ini)
+20261209-235606-two-games-cutscene-relay-script   # FAIL: row 59 cs02_s01910 is 14 s, under cut_short_s 15: nobody moved (scenario now sets cut_short_s=0)
+20261209-235726-two-games-cutscene-relay-script-alone  # FAIL: the same (scenario now sets cut_short_s=0)
+20261210-000820-two-games-cutscene-relay-script   # PASS with cut_short_s=0 and cut_pull_max_m=0 by ini
+20261210-000954-two-games-cutscene-relay-script-alone  # PASS with cut_short_s=0 and cut_pull_max_m=0 by ini
+20261209-235844-two-games-cutscene-pull-guest-first    # PASS rerun after #27 (the 105 m prologue pull under the 120 m default)
+20261210-000006-two-games-cutscene-follow-prologue     # PASS rerun after #27 (defaults)
+20261210-000126-two-games-cutscene-fragile        # PASS rerun after #27 (defaults)
+20261210-000241-two-games-cutscene-fragile-host   # PASS rerun after #27 (defaults)
+20261210-000349-two-games-cutscene-follow-rows3   # PASS rerun after #27 (defaults)
+20261210-000556-two-games-section-follow          # PASS regression (no arrival snap happened: she landed at his position, so no arrival fade)
+20261210-001451-two-games-host-faint              # PASS: the move fade over both regroups (cover #1 the offer's, #2 her faint's; faded in 0.71 s), 0.1 / 0.3 m from him
+20261210-004913-three-games-link              # PASS: more than two players stage 0 (three games, both guests linked, presence relayed g1->g2 2004 / g2->g1 40, saves unchanged)
+20261210-012331-three-games-presence          # PASS: more than two players stage 1 (both guests load the host save + story follow #2; every screen 2 named live bodies, 10s counters torn/rejects/aba/wpm/faults 0; saves unchanged, 0 uploads)
+20261210-012539-two-games-story-follow        # PASS: stage 1 regression at max_players=2 (story follow unchanged)
+20261210-012705-two-games-cutscene-mirror     # PASS: stage 1 regression at max_players=2 (cutscene mirror unchanged)
+20261210-012849-two-games-body-load-time      # PASS: stage 1 regression at max_players=2 (partner body unchanged)
+20261210-020900-visit-lobby-selftest          # PASS: friendly visits step 2 (SteamMatchMaking009 / SteamUtils009, 20 exports byte-checked; create, data, membership, self chat read back, list: the own lobby NOT listed, leave)
+20261210-022316-two-games-visit-lifecycle     # PASS: friendly visits step 4 (test broker: open, join, per-visit code + pin, fresh autosave, late join, automatic move, 60 s timer, END, visitor QuitGame 'Visit over', host unpinned + partner torn down, open again; saves unchanged, 0 server writes)
+20261210-031102-two-games-visit-rules         # PASS: friendly visits step 5 (the ruleset enforced on the host: forged LDG1 spend, lethal HIT, VOWN CLAIM, CUTASK refused; REMREQ of the host's postbox refused + ADD again, her own generator removed; visitor config forced; info-log lines; thank-you 10 likes shown; saves unchanged, 0 server writes)
+20261210-031752-two-games-visit-like          # PASS: friendly visits step 7 (host -> visitor thank-you LIKE via kCap3VisitLike: 5 likes rx, the HUD pop queued (+5 on screen), 6 s linger, Quit Game, tally lines helper / helped; saves unchanged, 0 server writes)
+# b-fix (2026-12-10): the review fixes of round 11 and the final regressions under the final defaults (one each)
+20261210-035013-three-games-presence     # PASS: review fixes (offers to the right guest, the relay seq restart, real2 removal triggers); guest tags now 'Taylor (guest)' (14 B), not 'Taylor (host)'
+20261210-035214-two-games-visit-lifecycle  # PASS: both names 'A porter' until FilterText, then filtered; the rules hold after the cut
+20261210-035521-two-games-visit-rules    # PASS: + the name lines and, after the finish, selftest op 3 still 'rules on' (held until the next session)
+20261210-040159-visit-lobby-selftest     # PASS: lobby data only through IsLobbyKey / LobbyValueSafe (TSetData)
+20261210-040240-two-games-story-follow   # PASS: final regression
+20261210-040420-two-games-cutscene-mirror  # PASS: final regression
+20261210-040605-two-games-cargo-spawn    # PASS: final regression (cargo pick-up, cargo_spawn default 1)
+20261210-040739-two-games-handover       # PASS: final regression (her prop request path, cargo_spawn=0 pinned)
+20261210-040914-two-games-body-load-time # PASS: final regression GitHub #33 (Prepper 0.48 s, Higgs 0.48 s after the load's end)
+20261210-041030-two-games-hood-suit      # PASS: final regression GitHub #34 (complete-100 seed; Mama no hood, Fragile hooded)
+20261210-041256-two-games-guest-title-early  # PASS: final regression GitHub #35 (page #1's first update already the waiting title)

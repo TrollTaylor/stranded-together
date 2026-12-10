@@ -111,6 +111,13 @@ struct After {
 unsigned g_after_same = 0, g_after_changed = 0;
 bool g_was_up = false;
 
+// ---------------------------------------------------------------- friendly visits: the host's thank-you, shown on the visitor
+// (visit_rules.hpp ThanksLikes; the reverse of the relay above: host -> guest, only to a visitor game whose CAPS3 say
+// kCap3VisitLike). The visitor shows it like the host shows hers: the game's own like-counter pop, presentation only.
+std::atomic<bool> g_visit_show{false};  // a visitor game (visit=1) whose show path's byte checks passed
+R::Rx g_vrx;
+unsigned g_v_rx = 0, g_v_shown = 0, g_v_dropped = 0, g_thanks_sent = 0;
+
 bool ShowChecks(const char** why) {
     for (const Site& s : kShowSites)
         if (!mem::CodeMatches(A(s.va), s.sig)) return *why = s.name, false;
@@ -161,7 +168,7 @@ bool WorldPlayed(bool local_ok) {
     return (flags & game::kStoppingGameEventMask) == 0 && mask == 0;
 }
 
-void Show(const R::Pop& p, game::Entity* local, double now) {
+void Show(const R::Pop& p, game::Entity* local, double now, const char* side = "host") {
     char name[64];
     PartnerName(name);
     const bool test = (p.flags & S::kLikeFlagTest) != 0;
@@ -169,7 +176,9 @@ void Show(const R::Pop& p, game::Entity* local, double now) {
     std::uint32_t shown = 0;
     const std::uintptr_t hud = Hud();
     std::uint32_t q0 = 0, q1 = 0;
-    const char* no = !g_show_ok.load() ? "the show path is off"
+    const bool host_side = std::strcmp(side, "host") == 0;
+    std::atomic<bool>& path_ok = host_side ? g_show_ok : g_visit_show;
+    const char* no = !path_ok.load() ? "the show path is off"
                      : !ReadMgr(&counter, &shown) ? "the likes manager is not readable"
                      : !hud ? "the HUD is not there"
                      : !mem::Rd(hud + kHudCount, q0) ? "the HUD queue is not readable"
@@ -179,8 +188,8 @@ void Show(const R::Pop& p, game::Entity* local, double now) {
     if (!no) {
         R::PopRecord rec = R::MakePop(counter, p.likes, shown);
         if (!CallPop(hud, &rec)) {
-            g_show_ok.store(false);
-            g_show_off = "the pop call FAULTED";
+            path_ok.store(false);
+            if (host_side) g_show_off = "the pop call FAULTED";
             no = "the pop call FAULTED (the show path is off for this session)";
         } else {
             popped = true;
@@ -200,7 +209,7 @@ void Show(const R::Pop& p, game::Entity* local, double now) {
     }
     // once a session: one line in the game's info log
     const char* info = "not posted (once a session: already)";
-    if (p.explain) {
+    if (p.explain && host_side) {
         char text[192];
         std::snprintf(text, sizeof(text), "Likes from %s are shown on your counter; your own like count does not change.", name);
         info = nativeui::Post(text) ? "queued for the info log" : nativeui::Enabled() ? "not queued (the queue is full)" : "log only (the native notices are off)";
@@ -208,10 +217,10 @@ void Show(const R::Pop& p, game::Entity* local, double now) {
     }
     ++g_shown;
     g_shown_likes += p.likes;
-    Log("[like] host: shown #%u: %u like(s) from %s%s: the like counter pop %s; Sam's ReceivedLike: %s; the info-log line %s", g_shown, p.likes, name,
+    Log("[like] %s: shown #%u: %u like(s) from %s%s: the like counter pop %s; Sam's ReceivedLike: %s; the info-log line %s", side, g_shown, p.likes, name,
         test ? " (test)" : "", popped ? "queued" : "NOT queued", line, info);
     if (popped) {
-        Log("[like] host: pop #%u: the counter %lld + %u (HUD queue %u -> %u, settings value %u); nothing added to the likes manager", g_shown,
+        Log("[like] %s: pop #%u: the counter %lld + %u (HUD queue %u -> %u, settings value %u); nothing added to the likes manager", side, g_shown,
             static_cast<long long>(counter), p.likes, q0, q1, shown);
         g_after.on = true;
         g_after.at = now + 3000.0;
@@ -219,7 +228,7 @@ void Show(const R::Pop& p, game::Entity* local, double now) {
         g_after.hud_before = q1;
         g_after.no = g_shown;
     } else {
-        Log("[like] host: the pop NOT queued: %s", no);
+        Log("[like] %s: the pop NOT queued: %s", side, no);
     }
 }
 
@@ -233,7 +242,7 @@ void AfterCheck(double now) {
     if (hud) mem::Rd(hud + kHudCount, q);
     const bool same = ok && counter == g_after.counter;
     (same ? g_after_same : g_after_changed) += 1;
-    Log("[like] host: 3 s after pop #%u: the likes manager's counter %s%lld (%s), the HUD queue %u -> %u", g_after.no, ok ? "" : "unreadable, ", static_cast<long long>(counter),
+    Log("[like] %s: 3 s after pop #%u: the likes manager's counter %s%lld (%s), the HUD queue %u -> %u", g_role == 1 ? "host" : "visitor", g_after.no, ok ? "" : "unreadable, ", static_cast<long long>(counter),
         !ok ? "not compared" : same ? "unchanged: presentation only" : "CHANGED (a like of the game's own in between?)", g_after.hud_before, q);
 }
 
@@ -250,6 +259,19 @@ void HostTick(game::Entity* local, bool local_ok, double now) {
     else if (p.act == R::PopAct::drop) {
         g_dropped_likes += p.likes;
         Log("[like] host: %u like(s) from the guest dropped: this world was not played for %.0f s (a menu, cutscene or load)", p.likes, R::kWaitMaxMs / 1000.0);
+    }
+    AfterCheck(now);
+}
+
+// The visitor: the host's thank-you, shown while her world is played (else dropped after R::kWaitMaxMs).
+void VisitShowTick(game::Entity* local, bool local_ok, double now) {
+    const R::Pop p = R::PopStep(g_vrx, now, WorldPlayed(local_ok));
+    if (p.act == R::PopAct::show) {
+        ++g_v_shown;
+        Show(p, local, now, "visitor");
+    } else if (p.act == R::PopAct::drop) {
+        g_v_dropped += p.likes;
+        Log("[like] visitor: %u thank-you like(s) from the host dropped: this world was not played for %.0f s", p.likes, R::kWaitMaxMs / 1000.0);
     }
     AfterCheck(now);
 }
@@ -308,6 +330,13 @@ void Install(const Config& cfg) noexcept {
     g_gate = R::GateOf(g_role, cfg.like_relay);
     if (g_role == 0) return;
     const char* why = nullptr;
+    if (g_gate == R::Gate::sender && cfg.visit) {  // friendly visits: the visitor shows the host's thank-you (kCap3VisitLike)
+        const char* vwhy = nullptr;
+        const bool ok = ShowChecks(&vwhy);
+        g_visit_show.store(ok);
+        Log("[like] visitor: the host's thank-you likes %s", ok ? "are shown here (the like counter pop; byte checks ok; CAPS3 kCap3VisitLike)" : "are NOT shown: ");
+        if (!ok) Log("[like] visitor: byte check FAILED: %s", vwhy);
+    }
     if (g_gate == R::Gate::receiver) {
         const bool ok = ShowChecks(&why);
         g_show_ok.store(ok);
@@ -382,7 +411,40 @@ void OnPartnerLike(const S::LikeMsg& m, std::uint32_t gen, double now_ms) noexce
 
 void Tick(game::Entity* local, bool local_ok, double now_ms) noexcept {
     if (g_gate == R::Gate::receiver) HostTick(local, local_ok, now_ms);
-    else if (g_gate == R::Gate::sender) GuestTick(now_ms);
+    else if (g_gate == R::Gate::sender) {
+        GuestTick(now_ms);
+        if (g_visit_show.load(std::memory_order_relaxed)) VisitShowTick(local, local_ok, now_ms);
+    }
+}
+
+bool TakesVisitThanks() noexcept { return g_visit_show.load(std::memory_order_relaxed); }
+bool VisitShows() noexcept { return g_visit_show.load(std::memory_order_relaxed); }
+
+void OnHostThanks(const S::LikeMsg& m, std::uint32_t gen, double now_ms) noexcept {
+    if (!g_visit_show.load()) return;
+    const R::Verdict v = R::Accept(g_vrx, m, gen, now_ms);
+    if (v == R::Verdict::dup) return;
+    ++g_v_rx;
+    Log("[like] visitor: rx %u thank-you like(s) from the host (id 0x%08X): %s; shown while this world is played", static_cast<unsigned>(m.likes), m.id,
+        R::VerdictText(v));
+}
+
+bool SendVisitThanks(unsigned likes, const char** why) noexcept {
+    const char* no = g_role != 1                        ? "not the host"
+                     : likes == 0                       ? "no likes"
+                     : !scene::PeerTakesVisitLike()     ? "the visitor does not take it (no kCap3VisitLike: an older build or its show path is off)"
+                                                        : nullptr;
+    S::LikeMsg m;
+    if (!no) {
+        m.id = 0xFFE00000u | (++g_thanks_sent & 0xFFFFFu);
+        m.likes = static_cast<std::uint16_t>(likes > R::kLikeMax ? R::kLikeMax : likes);
+        m.flags = S::kLikeFlagGame;
+        m.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(link::NowMsPrecise()));
+        if (!scene::SendVisitLike(m)) no = "the link refused it";
+    }
+    if (why) *why = no;
+    if (!no) Log("[like] host: the thank-you to the visitor: %u like(s) (id 0x%08X) sent", static_cast<unsigned>(m.likes), m.id);
+    return no == nullptr;
 }
 
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {

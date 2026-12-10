@@ -1,0 +1,61 @@
+# More than two players, stage 0 (docs/coop-session.md "More than two players"): three games on one PC, the launcher's own
+# Local test files with "A second guest" (StrandedTogether.exe --write-session local-test --second-guest: host.ini with
+# max_players=3, guest.ini, guest2.ini on local-guest2, UDP port 27557, instance_number=3), hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios three-games-link -SeedSaves story-pack -GuestSeed profile-only
+# The host runs one link session per guest (the star). Pass: the third game starts beside the other two (its own mutex
+# name), both guests are linked to the host at once, the host relays the presence frames between the guests (its star
+# line counts them both ways for guest 2; each guest's "relayed" line counts the other guest's frames), first on the
+# title / waiting screens (the names) and then with the host and the first guest in the world (poses). Since stage 1 the
+# second guest gets the host's save too (three-games-presence proves that); this run only checks the link. The two-player session of the host and the first guest is the
+# usual one: the save transfer, the world. Saves unchanged, no game server write (every run checks).
+# covers: players3 link launcher testenv host-save
+role host
+graphics low
+timeout 480
+launcherini local-test
+players 3
+waitready 90
+@guest waitready 120
+@guest2 waitready 150
+waitlog 10 \[config\] max_players=3
+@guest waitlog 10 \[config\] max_players=2
+@guest2 waitlog 10 \[config\] max_players=2
+waitlog 10 \[link\] max_players=3: this host takes up to 2 guests
+@guest waitlog 10 \[mod\] second instance: mutex=renamed .*-StrandedTogether-2\)
+@guest2 waitlog 10 \[mod\] second instance: mutex=renamed .*-StrandedTogether-3\)
+@guest2 waitlog 10 \[coop\] host-held save session ON \(guest
+# ---- L1: both guests linked to the host at once (guest 1 = the first to connect, guest 2 the third game)
+waitlog 120 \[link\] CONNECTED
+@guest waitlog 120 \[link\] CONNECTED
+waitlog 120 \[link\] guest 2 CONNECTED .*\(the star: guest slot 2 of 2\)
+@guest2 waitlog 60 \[link\] CONNECTED
+# ---- L2: presence relayed between the guests on the title / waiting screens (the names alone)
+waitlog 60 \[link\] star 10s: players=3 guests 2/2 connected .*\| g2 connected rx=[1-9][0-9]* relayed_from=[1-9][0-9]* relayed_to=[1-9]
+@guest waitlog 60 \[link\] relayed 10s: frames from g1=[0-9]+ g2=[1-9]
+@guest2 waitlog 60 \[link\] relayed 10s: frames from g1=[1-9]
+screenshot L2-host-title
+@guest screenshot L2-guest-waiting
+@guest2 screenshot L2-guest2-waiting
+# ---- L3: the host and the first guest into the world (the usual two-player session); the second guest keeps waiting
+pad A 150
+waitlog 30 \[coop\] host: title Continue
+@guest waitlog 120 \[coop\] guest: wrote the host's save #1 as manualsave5
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+wait 15000
+# the first guest's poses reach the second guest through the host (a pose frame a tick: hundreds in 10 s)
+@guest2 waitnew 40 \[link\] relayed 10s: frames from g1=[1-9][0-9]{2,}
+waitnew 40 \[link\] star 10s: players=3 guests 2/2 connected .*\| g2 connected rx=[1-9][0-9]* relayed_from=[1-9][0-9]* relayed_to=[1-9][0-9]{2,}
+screenshot L3-host-world
+@guest screenshot L3-guest-world
+@guest2 screenshot L3-guest2-waiting
+nolog \[link\] (guest [12] (lost|pinned)|lost peer|refused a second guest)
+@guest nolog \[link\] (lost|rejected)
+@guest2 nolog \[link\] (lost|rejected)
+@guest2 quit
+wait 2000
+@guest quit
+wait 3000
+quit

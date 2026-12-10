@@ -86,4 +86,8 @@ bool ArmBeats() noexcept;
 // here now (the host's plan for it pending or her copy running) or its follow ended less than 5 s ago. The guest only.
 bool RowFollowBusy(int row, double now_ms) noexcept;
 
+// Friendly visits (hidden runs, the visitor: visit.cpp Command op 2): a forged CUTASK to the host, as a modified visitor would
+// send it; the host must answer it refused (visit_rules.hpp Rule::cutask).
+bool VisitProbeAsk(char* msg, std::size_t cap) noexcept;
+
 }  // namespace st::cutfollow

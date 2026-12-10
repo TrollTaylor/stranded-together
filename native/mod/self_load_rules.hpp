@@ -19,6 +19,11 @@ inline constexpr bool kDefaultKeepLoad = true;      // self_keep_load
 inline constexpr unsigned kDefaultLoadTries = 3;    // body_load_tries (1..10)
 inline constexpr int kDefaultStallMs = 4000;        // body_stall_ms (0 = off; at most kMaxStallMs)
 inline constexpr int kMaxStallMs = 20000;           // the plain load timeout: a stall check past it never fires
+// GitHub issue #33 ("Player model taking a while to load in"): body_load_fast. Off (0): the v1.0.6 loads above. On (1): the
+// self view does not start a spawn while the game loads a world (it waits for the load / post-load setup to end, at most
+// kMaxLoadWaitMs), a load whose resource became resident while it ran is stuck when it has not finished body_stall_ms after
+// that (not only a load that was resident at its start), and a body the game removed is spawned again after 0.5 s, not 10 s.
+inline constexpr bool kDefaultLoadFast = true;      // body_load_fast (1 since hidden run 20261209-232611; 0 = v1.0.6)
 inline unsigned ClampTries(long v) noexcept { return v < 1 ? 1u : v > 10 ? 10u : static_cast<unsigned>(v); }
 inline int ClampStallMs(long v) noexcept { return v <= 0 ? 0 : v > kMaxStallMs ? kMaxStallMs : static_cast<int>(v); }
 
@@ -47,6 +52,30 @@ inline bool StallDue(bool resident_at_start, int stall_ms, double elapsed_ms) no
 inline constexpr double kRetryAfterStallMs = 250;
 inline constexpr double kRetryAfterFailMs = 10000;
 inline double RetryDelayMs(bool stalled) noexcept { return stalled ? kRetryAfterStallMs : kRetryAfterFailMs; }
+
+// ---------------------------------------------------------------- issue #33: body_load_fast
+// The user's v1.0.6 Local tests (2026-12-10, six worlds, docs/real-partner-body.md section 8.9): every first self spawn was
+// started while the game loaded the world. Three of the six (prepper, sam_child, higgs) were not loaded when the load's
+// player swap came; their resource was resident 2 s later (box prio -7, object set) but the spawner never finished: the 20 s
+// timeout, then the 10 s wait, then a spawn that loaded in 0.04 s (25.7 to 26.7 s from the load's end to the body). The other
+// three loaded, went live and were removed by the game with the old world ("entity gone"), then the 10 s wait (8.2 to 8.6 s).
+// A spawn started once the load is over loaded in 0.03 to 0.35 s every time (the partner bodies of the same sessions).
+inline constexpr double kMaxLoadWaitMs = 60000;  // a load state that lasts longer than this no longer holds the spawn
+inline bool SpawnWaitsForLoad(bool fast, bool loading, double loading_since_ms, double now_ms) noexcept {
+    return fast && loading && now_ms - loading_since_ms < kMaxLoadWaitMs;
+}
+// The resident stall: the resource is in memory (box prio negative, object set) but the spawner has not finished stall_ms
+// after it was first seen so. resident_since_ms 0 = not seen resident yet.
+inline bool ResidentStallDue(bool fast, double resident_since_ms, int stall_ms, double now_ms) noexcept {
+    return fast && resident_since_ms > 0 && stall_ms > 0 && now_ms - resident_since_ms > static_cast<double>(stall_ms);
+}
+// The wait before the next spawn after a failed poll: a stall 0.25 s (as before); with body_load_fast a body the game removed
+// ("entity gone": not a load failure) 0.5 s; everything else 10 s.
+inline constexpr double kRetryAfterGoneMs = 500;
+inline double RetryDelayMs(bool stalled, bool gone, bool fast) noexcept {
+    if (stalled) return kRetryAfterStallMs;
+    return fast && gone ? kRetryAfterGoneMs : kRetryAfterFailMs;
+}
 
 // ---------------------------------------------------------------- load failures (timeout, game cancel, stall)
 // Counted per body: a failure of another body starts the count anew. True when the body is refused now (the count reached

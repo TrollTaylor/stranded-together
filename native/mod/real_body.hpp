@@ -62,6 +62,27 @@ Phase GetPhase() noexcept;
 Owner GetOwner() noexcept;
 const char* PhaseName() noexcept;
 game::Entity* LiveEntity() noexcept;
+// ---- More than two players, stage 1 (docs/coop-session.md "More than two players"): the second partner's body (slot "real2",
+// extra_partner.cpp: a host's second guest, a guest's other guest). The same spawn, validation, joint map and pose write as the
+// partner's; its frames go through a ring of its own (64) and SampleExtra publishes the one at the play time (blended, no
+// per-update interpolation). No gear props, outfit, suit colour, textures, collision capsule or enemy stimulus on it yet.
+BeginResult BeginExtra(const bodies::Body& body, const game::WorldTransform& at, double now_ms, char* why, std::size_t cap) noexcept;
+PollResult PollExtra(double now_ms, char* why, std::size_t cap) noexcept;
+bool MoveExtra(const game::WorldTransform& at) noexcept;
+bool RemoveExtra(const char* why) noexcept;
+Phase ExtraPhase() noexcept;
+const bodies::Body* ExtraBody() noexcept;
+bool ExtraRefused(std::uint8_t body_id) noexcept;
+game::Entity* ExtraEntity() noexcept;  // the live second partner body (nullptr: none)
+bool PushExtraFrame(const wire::JointFrame& f, double key_ms) noexcept;  // false: not playable (layout, joints) or not newer
+void ResetExtraFrames() noexcept;
+bool ExtraFrameSpan(double* oldest_ms, double* newest_ms) noexcept;  // the ring's key times (false: empty)
+bool SampleExtra(double play_ms) noexcept;
+struct ExtraStats {
+    std::uint32_t applies = 0, updates = 0, torn = 0, rejects = 0, aba = 0, wpm_fail = 0, faults = 0, forced = 0;
+    bool latched = false;
+};
+void ExtraCounters(ExtraStats* out) noexcept;
 const bodies::Body* CurrentBody() noexcept;
 // A body that failed to load or validate is not tried again this session.
 bool Refused(std::uint8_t body_id) noexcept;
@@ -112,8 +133,10 @@ void ConfigureSelfFit(bool on) noexcept;
 // (session.ini self_keep_load, default 1): a load in flight is kept when the local player entity changes. tries
 // (body_load_tries, default 3, 1..10): load failures (timeout, game cancel, stall) before the body is refused, until a new
 // world loads. stall_ms (body_stall_ms, default 4000, 0 off): a load on a resident resource still unfinished after this is
-// cancelled and spawned again. The partner slot is not affected.
-void ConfigureSelfLoad(bool keep_load, int tries, int stall_ms) noexcept;
+// cancelled and spawned again. fast (body_load_fast, GitHub issue #33, self_load_rules.hpp): no self spawn while the game
+// loads a world, the resident stall also for a load that became resident while it ran, 0.5 s after a body the game removed.
+// The partner slot is not affected.
+void ConfigureSelfLoad(bool keep_load, int tries, int stall_ms, bool fast) noexcept;
 // The fit's head lift (section 16.1): Sam's head joint sits this share (percent) of the way from the
 // character's head back to where his own head would be (his cap and glasses on HLP_Head were sinking
 // over her eyes). `self_view 7 <percent>`.
@@ -359,6 +382,8 @@ bool PartnerOutfit(wire::Outfit* out) noexcept;
 // Round 12 (docs/real-partner-body.md section 37.5): the slot's live body is Fragile's porter suit (fragile_suit: the body
 // with the folded hood on her collar).
 bool SlotIsFragileSuit(GearSlot slot) noexcept;
+// GitHub #34: the body the slot shows now (live, its spawn alive), else nullptr.
+const bodies::Body* SlotLiveBody(GearSlot slot) noexcept;
 // The colour row her raised hood is drawn in for the slot's fragile_suit body (0..14 palette, 15 silver, 16 gold): what her
 // suit wears now (DressFragile: her ready-made / painted look, the tint, or her own navy = 0). False: unknown, or not her.
 // *from_look: the row is a bound look's (edited / ready-made textures; on the partner body the guest's look over the link).

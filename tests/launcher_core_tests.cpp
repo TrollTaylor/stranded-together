@@ -1279,6 +1279,14 @@ void UiLogic() {
     CHECK(!ui::ParseCommandLine({L"--write-session", L"local-test"}).error.empty());
     CHECK(!ui::ParseCommandLine({L"--write-session", L"host", L"--out", L"C:\\x"}).error.empty());
     CHECK(!ui::ParseCommandLine({L"--out", L"C:\\x"}).error.empty());
+    // --second-guest: the third game's guest2.ini too (local-test only)
+    {
+        const ui::Options l3 = ui::ParseCommandLine({L"--write-session", L"local-test", L"--out", L"C:\\x", L"--second-guest"});
+        CHECK(l3.error.empty() && l3.write_second_guest);
+        CHECK(!lo.write_second_guest);
+        CHECK(!ui::ParseCommandLine({L"--write-session", L"host", L"--second-guest"}).error.empty());
+        CHECK(!ui::ParseCommandLine({L"--second-guest"}).error.empty());
+    }
     CHECK(ui::SceneCount() == static_cast<int>(ui::Scene::count) && ui::SceneCount() == 47);
     CHECK(std::string(ui::SceneName(ui::Scene::play_host_fragile)) == "47-play-host-fragile");
     CHECK(std::string(ui::SceneName(ui::Scene::debug_options_coop)) == "41-debug-options-coop" &&
@@ -2063,6 +2071,163 @@ void LocalTestSettings() {
     CHECK(h.frame_cap == 0 && g.frame_cap == 0);
 }
 
+// More than two players, stage 1 (docs/coop-session.md "More than two players"): Play > Host's "Players" (2 or 3), saved in
+// launcher-settings.json "debug"."host_players" only when 3; anything else reads as 2; a host ini with 3 says max_players=3, with
+// 2 nothing (the two-player file stays as it was); ApplyDebugOptions never gives it to any role (BaseIni sets it for a host).
+void HostPlayersSettings() {
+    CHECK(DebugOptions{}.host_players == 2 && DebugOptionsFromSettings(json::Value::Object()).host_players == 2);
+    json::Value s = json::Value::Object(), sb;
+    DebugOptions three;
+    three.host_players = 3;
+    DebugOptionsToSettings(three, s);
+    CHECK(json::Parse(json::Dump(s), sb) && DebugOptionsFromSettings(sb).host_players == 3);
+    DebugOptionsToSettings(DebugOptions{}, s);
+    CHECK(json::Dump(s).find("host_players") == std::string::npos);
+    CHECK(json::Parse(json::Dump(s), sb) && DebugOptionsFromSettings(sb).host_players == 2);
+    DebugOptions bad;
+    bad.host_players = 7;
+    CHECK(ClampDebugOptions(bad).host_players == 2);
+    SessionIni plain;
+    ApplyDebugOptions(three, plain);
+    CHECK(plain.max_players == 2);
+    LocalTestChoices choices;
+    choices.secret = "K7RD3WQ9MP2XVB6TZHN4";
+    SessionIni ini, guest;
+    MakeLocalTestInis(DebugOptions{}, choices, ini, guest);
+    ini.max_players = 3;
+    std::string text, error;
+    SessionIni back;
+    CHECK(MakeSessionIniText(ini, text, error) && text.find("max_players=3\n") != std::string::npos);
+    CHECK(ParseSessionIniText(text, back, error) && back.max_players == 3);
+    ini.max_players = 2;
+    CHECK(MakeSessionIniText(ini, text, error) && text.find("max_players") == std::string::npos);
+}
+
+// Friendly visits (docs/coop-session.md "Friendly visits"): nothing written while off (the two-player files stay byte for
+// byte the same); a host with "Allow friendly visitors" says visits=1 and visit_len_s; a visitor (Play > Join, "Visit someone")
+// says visit=1 with no code on the coop-guest redirect, and visit=1 without that redirect is refused; the block list is canonical.
+// (review) Play > Join "Visit someone" needs the "Hosts up to" pick first: never "any episode" by default (the spoiler filter).
+void VisitEpisodePick() {
+    CHECK(!VisitEpisodeProblem(0).empty());   // the default: nothing chosen yet
+    CHECK(VisitEpisodeProblem(DebugOptions{}.visit_ep_max) != "");
+    CHECK(VisitEpisodeProblem(1).empty() && VisitEpisodeProblem(7).empty() && VisitEpisodeProblem(15).empty());
+    CHECK(!VisitEpisodeProblem(-1).empty() && !VisitEpisodeProblem(16).empty());
+}
+
+void VisitSettings() {
+    CHECK(!DebugOptions{}.allow_visitors && DebugOptions{}.visit_minutes == 20 && DebugOptions{}.visit_ep_max == 0);
+    {
+        json::Value s = json::Value::Object(), sb;
+        DebugOptionsToSettings(DebugOptions{}, s);
+        const std::string dump = json::Dump(s);
+        CHECK(dump.find("visit") == std::string::npos);  // off: the settings file as before
+        DebugOptions on;
+        on.allow_visitors = true;
+        on.visit_minutes = 30;
+        on.visit_ep_max = 4;
+        on.visit_blocked = "76561198000000002,76561198000000003";
+        DebugOptionsToSettings(on, s);
+        CHECK(json::Parse(json::Dump(s), sb));
+        const DebugOptions r = DebugOptionsFromSettings(sb);
+        CHECK(r.allow_visitors && r.visit_minutes == 30 && r.visit_ep_max == 4 && r.visit_blocked == on.visit_blocked);
+        DebugOptions bad;
+        bad.visit_minutes = 7;
+        bad.visit_ep_max = 99;
+        bad.visit_blocked = "123";
+        bad = ClampDebugOptions(bad);
+        CHECK(bad.visit_minutes == 20 && bad.visit_ep_max == 0 && bad.visit_blocked.empty());
+    }
+    // the block list as typed
+    std::string canon = "x";
+    CHECK(NormalizeVisitBlockList(" 76561198000000002 ;76561198000000003,\r\n", canon) && canon == "76561198000000002,76561198000000003");
+    CHECK(NormalizeVisitBlockList("", canon) && canon.empty());
+    CHECK(!NormalizeVisitBlockList("76561198000000002, 1234", canon) && canon.empty());
+    CHECK(VisitBlockListValid("") && VisitBlockListValid("76561198000000002") && !VisitBlockListValid("76561198000000002 ") &&
+          !VisitBlockListValid("76561198000000002,,76561198000000003"));
+    LocalTestChoices choices;
+    choices.secret = "K7RD3WQ9MP2XVB6TZHN4";
+    SessionIni host, guest, back;
+    std::string text, error;
+    MakeLocalTestInis(DebugOptions{}, choices, host, guest);
+    // off: no visit key in either Local test file (whatever the Debug options say: the Local test never writes them)
+    {
+        DebugOptions on;
+        on.allow_visitors = true;
+        SessionIni h2, g2;
+        MakeLocalTestInis(on, choices, h2, g2);
+        CHECK(MakeSessionIniText(h2, text, error) && text.find("visit") == std::string::npos);
+        CHECK(MakeSessionIniText(g2, text, error) && text.find("visit") == std::string::npos);
+    }
+    // the host
+    host.visits = true;
+    host.visit_len_s = 600;
+    host.visit_lobby = true;
+    host.visit_blocked = "76561198000000002";
+    CHECK(MakeSessionIniText(host, text, error));
+    CHECK(text.find("visits=1\nvisit_len_s=600\n") != std::string::npos && text.find("visit_lobby=1\n") != std::string::npos &&
+          text.find("visit_blocked=76561198000000002\n") != std::string::npos && text.find("visit=1") == std::string::npos);
+    CHECK(ParseSessionIniText(text, back, error) && back.visits && back.visit_len_s == 600 && back.visit_lobby && back.visit_blocked == host.visit_blocked);
+    {
+        SessionIni h = host;
+        h.host_save = false;  // visits need the host-held save
+        CHECK(!MakeSessionIniText(h, text, error));
+        h = host;
+        h.visit_len_s = 10;
+        CHECK(!MakeSessionIniText(h, text, error));
+        h = host;
+        h.visit = true;  // visit=1 is the visitor's
+        CHECK(!MakeSessionIniText(h, text, error));
+    }
+    // the visitor: Steam, no code, the coop-guest redirect
+    SessionIni v = guest;
+    v.transport = "steam";
+    v.udp_peer.clear();
+    v.udp_port_local = v.udp_port_peer = 0;
+    v.secret.clear();
+    v.peer_steamid.clear();
+    v.sandbox_saves = kCoopGuestSandbox;
+    v.sandbox_foreign_saves = true;
+    v.host_save = true;
+    v.visit = true;
+    v.visit_ep_max = 3;
+    v.visit_lobby = true;
+    CHECK(MakeSessionIniText(v, text, error));
+    CHECK(text.find("visit=1\n") != std::string::npos && text.find("visit_ep_max=3\n") != std::string::npos &&
+          text.find("secret=") == std::string::npos && text.find("peer_steamid") == std::string::npos &&
+          text.find("sandbox_saves=coop-guest\n") != std::string::npos);
+    CHECK(ParseSessionIniText(text, back, error) && back.visit && back.visit_ep_max == 3 && back.secret.empty());
+    {
+        SessionIni w = v;
+        w.visit = false;  // a Steam guest without visit=1 still needs the code
+        w.visit_ep_max = 0;
+        CHECK(!MakeSessionIniText(w, text, error));
+        w = v;
+        w.sandbox_saves.clear();  // no coop-guest redirect: refused
+        w.sandbox_foreign_saves = false;
+        w.appdir_settings = false;
+        w.second_instance = false;
+        w.instance_number = 0;
+        CHECK(!MakeSessionIniText(w, text, error));
+        w = v;
+        w.sandbox_saves = "my-saves";  // another folder: refused (only coop-guest / local-guest)
+        CHECK(!MakeSessionIniText(w, text, error));
+        w = v;
+        w.host_save = false;
+        CHECK(!MakeSessionIniText(w, text, error));
+        w = v;
+        w.secret = "not-a-secret";
+        CHECK(!MakeSessionIniText(w, text, error));
+        w = v;
+        w.visit_ep_max = 16;
+        CHECK(!MakeSessionIniText(w, text, error));
+        w = v;
+        w.visit_blocked = "1,2";
+        CHECK(!MakeSessionIniText(w, text, error));
+        SessionIni bad_parse;
+        CHECK(!ParseSessionIniText("role=guest\nvisit=2\n", bad_parse, error));
+    }
+}
+
 // Friendly fire (docs/coop-session.md "Friendly fire"): the host's session rule, default off. Saved in launcher-settings.json
 // "debug"."friendly_fire"; friendly_fire=1 is written only for a host (Host, --write-session host, the Local test's host) and
 // only when on; a guest (Join, the Local test's guest) never gets the key (her game follows the host's over the link); parsed
@@ -2694,6 +2859,36 @@ void HostSaveSession() {
         CHECK(ReadTextShared(JoinPath2(out, L"launcher-ini\\guest.ini"), text) && ParseSessionIniText(text, gi, error) && gi.role == "guest" &&
               gi.host_save && gi.sandbox_saves == "local-guest" && gi.secret == hi.secret);
         CHECK(SaveTreeManifest(paths.mod) == mod_before);   // nothing written in the game folder
+        // Two players: no guest2.ini, no max_players in the host's file (byte for byte the two-player file)
+        CHECK(!IsFile(JoinPath2(out, L"launcher-ini\\guest2.ini")) && text.find("max_players") == std::string::npos &&
+              text.find("instance_number") == std::string::npos);
+        CHECK(ReadTextShared(JoinPath2(out, L"launcher-ini\\host.ini"), text) && text.find("max_players") == std::string::npos);
+        // More than two players, stage 0 (--second-guest): guest2.ini, a host_save guest on local-guest2, port 27557,
+        // instance_number=3; the host takes two guests (max_players=3); the guest's file unchanged.
+        {
+            std::string two_guest_ini, r2;
+            ReadTextShared(JoinPath2(out, L"launcher-ini\\guest.ini"), two_guest_ini);
+            CHECK(RunWriteLocalTestIni(dir, JoinPath2(out, L"launcher-ini3"), r2, true) == 0 && r2.find("guest2_ini=") != std::string::npos);
+            SessionIni h3, g3, g23;
+            CHECK(ReadTextShared(JoinPath2(out, L"launcher-ini3\\host.ini"), text) && ParseSessionIniText(text, h3, error) && h3.max_players == 3 &&
+                  text.find("max_players=3\n") != std::string::npos);
+            CHECK(ReadTextShared(JoinPath2(out, L"launcher-ini3\\guest2.ini"), text) && ParseSessionIniText(text, g23, error) && g23.role == "guest" &&
+                  g23.host_save && g23.sandbox_saves == "local-guest2" && g23.sandbox_foreign_saves && g23.second_instance && g23.instance_number == 3 &&
+                  g23.udp_port_local == 27557 && g23.udp_port_peer == 27555 && g23.secret == h3.secret && g23.max_players == 2);
+            std::string three_guest_ini;
+            CHECK(ReadTextShared(JoinPath2(out, L"launcher-ini3\\guest.ini"), three_guest_ini) && ParseSessionIniText(three_guest_ini, g3, error) &&
+                  g3.udp_port_local == 27556 && g3.instance_number == 0 && three_guest_ini.find("max_players") == std::string::npos);
+            // Then two players again into the same folder: guest2.ini goes
+            CHECK(RunWriteLocalTestIni(dir, JoinPath2(out, L"launcher-ini3"), r2) == 0 && !IsFile(JoinPath2(out, L"launcher-ini3\\guest2.ini")));
+            CHECK(SaveTreeManifest(paths.mod) == mod_before);
+            // The writer's rules: max_players above 2 only for a host; instance_number 3 only with second_instance
+            SessionIni bad = g23;
+            bad.max_players = 3;
+            CHECK(!MakeSessionIniText(bad, text, error));
+            bad = g23;
+            bad.second_instance = false;
+            CHECK(!MakeSessionIniText(bad, text, error));
+        }
         CHECK(RunWriteLocalTestIni(dir, L"", report) != 0);
         // A folder without launcher settings: the launcher's defaults
         CHECK(RunWriteLocalTestIni(out, JoinPath2(out, L"defaults"), report) == 0 &&
@@ -3674,6 +3869,9 @@ int main() {
     LocalTestSettings();
     MouseLockSettings();
     FriendlyFireSettings();
+    HostPlayersSettings();
+    VisitSettings();
+    VisitEpisodePick();
     TexturesSettings();
     AutoExtractRules();
     WithFakeSaveRoot(&AutoExtractModel);

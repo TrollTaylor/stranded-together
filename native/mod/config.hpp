@@ -71,6 +71,13 @@ struct Config {
     bool self_keep_load = true;
     int body_load_tries = 3;
     int body_stall_ms = 4000;
+    // GitHub issue #33 ("Player model taking a while to load in"; self_load_rules.hpp, docs/real-partner-body.md section 8.9):
+    // body_load_fast=1: the self view does not spawn while the game loads a world (it waits for the load's end), a load whose
+    // resource became resident but did not finish within body_stall_ms is a stall, and a body the game removed is spawned
+    // again after 0.5 s. 0: the v1.0.6 loads (25.7-26.7 s or 8.2-8.6 s from the load's end to the body in the user's tests).
+    // Default 1 since hidden run 20261209-232611-two-games-body-load-time (pinned 1: the guest's Prepper 0.48 s and the host's
+    // Higgs 0.47 s from the load's end to the body; the v1.0.6 baseline 20261209-232441: 7.89 s and 0.47 s).
+    bool body_load_fast = true;
     // Self view headgear (docs/real-partner-body.md section 20): with the fit on, Sam's cap and glasses get an offset of
     // their own in his head helper's frame (the accessory's own mover), made for the character's head, instead of the
     // head lift. Default on; self_headgear=0 keeps the v0.11 head lift.
@@ -520,6 +527,13 @@ struct Config {
     // host's takes the guest (host_save=1, the same open region) to him once his pose is fresh and he is on foot (a hold-F /
     // pad X offer after 90 s); hers is never refused, only announced on the host's info log. 0: none.
     bool ft_follow = true;
+    // GitHub issue #27 follow-up (the guest of a host_save=1 session; scene_sync.cpp, R::FastFollow): ft_room_offer=1: when the
+    // host, after his fast travel, SITS in the destination's private room (still in it 30 s after his FAST end; a quick walk out
+    // keeps the automatic follow), her follow is never made as an automatic teleport later: she waits (no 90 s offer while he is
+    // in there, at most 5 min) and gets the hold-F / pad X regroup offer once the move guard clears. 0 (default; no hidden run
+    // gets a fast travel to its end, so this never ran in game; unit-tested only): as before (she is placed once he has been out
+    // for 10 s within the 90 s window, then the offer).
+    bool ft_room_offer = false;
     // Round 41 (M7 G58, docs/coop-session.md "Arrival points"; the guest of a host_save=1 session with section follow on):
     // frange_follow=0 (default, the safe one): the host in Frange (area 700, the firing range) is not followed: the guest stays
     // where she is, with one native info-log line ("... is in Frange: you stay here"), no hold. 1: followed as a section, landing
@@ -572,6 +586,67 @@ struct Config {
     // with the code; a guest's running game hands a Join request for another host to the launcher. 0: no rich presence at all.
     // The launcher writes none of the three.
     bool pin_guest = true;
+    // More than two players, stage 0 (docs/coop-session.md "More than two players"; link.cpp): max_players=2 (default) is the
+    // two-player session, byte for byte as before. 3: a host takes up to 2 guests (the star: one link session per guest, each
+    // with its own handshake, keys, reliable channels and stats; with pin_guest a Steam host pins its first 2 accounts and
+    // refuses a third). The host forwards each guest's presence frames (pose, joints, name, gear, look, sound, ride) to the
+    // other guest in RELAYED messages with the origin player; a guest counts them and keeps each origin's name. Everything else
+    // (the save, the story, enemies, BTs, vehicles, deliveries) is still between the host and his FIRST guest only; the second
+    // guest's other messages are acknowledged and dropped. A guest's value does not matter (it keeps one session to the host).
+    // Kept at 2 by default: stage 0 is the link only (the second guest's game gets no save and no body yet). Its hidden run
+    // three-games-link passed (20261210-004913-three-games-link: three games, both guests linked, presence relayed both
+    // ways, saves unchanged); that proves the link, not a playable third player, so the default is not flipped.
+    // Stage 1 (presence, 2026-12-10): with 3 the second guest also gets the host's save (an STX1 sender of her own,
+    // coop_session.cpp Guest2), the host's story / section / cutscene follow (his SCN1 follow messages to every guest,
+    // players_rules.hpp ToEveryGuest) and every screen draws the second partner (real_body slot real2, player_sync ExtraTick,
+    // a second name tag). Its hidden run passed: 20261210-012331-three-games-presence (both guests load the host's save and
+    // his story follow, every screen draws the other two players named and moving, saves unchanged, 0 uploads); the two-player
+    // runs story-follow / cutscene-mirror / body-load-time passed at 2 after it. So the launcher offers 3 (Play > Host,
+    // "Players"); the ini default stays 2 and the launcher's choice defaults to 2.
+    int max_players = 2;
+    // Friendly visits (docs/coop-session.md "Friendly visits"; visit.cpp, visit_rules.hpp, steam_lobby.cpp). Opt-in keys the
+    // launcher writes (they stay 0 by default by design: a player ticks them):
+    //   visits=1 (a host): "Allow friendly visitors": while in the open world, safe (the follow save's safety test) and with no
+    //     friend linked, the host takes one random Stranded Together visitor at a time with NO prompt (auto-accept), for
+    //     visit_len_s (default 1200 = 20 min, 30..7200), then visit_cooldown_s (default 600, 0..86400) before it is open again.
+    //     Never with max_players 3.
+    //   visit=1 (a guest, the "Visit someone" launch on the coop-guest sandbox): the link is held back at boot (no code); the
+    //     game searches, joins, takes the per-visit code and plays ONE visit (then Quit Game to the title, "Visit over").
+    //   visit_ep_max (a visitor): its own furthest episode (1..15; the spoiler filter: only hosts at that episode or earlier).
+    //     0 (default) = not given: no host ever matches.
+    //   visit_blocked: SteamID64s (commas / blanks) the host never takes and the visitor never joins.
+    //   visit_lobby=1: matchmaking through Steam lobbies (SteamMatchMaking009, steam_lobby.cpp). Default 0: the lobby path is
+    //     built and its one-PC selftest passed (run cited in docs/coop-session.md), but a real lobby search and join between two
+    //     accounts cannot be proven on one PC and has not been run, so no real visit is made yet.
+    //   visit_test_broker=1 (hidden runs only): the lobby's stand-in on one PC: the host writes its open line and the per-visit
+    //     code into <mod>\automation\visit-broker\, the visitor reads them; the link is the UDP loopback one.
+    // The second half (visit_rules.hpp Rule; no key of its own: it follows visits / visit): the visit ruleset. A visitor game
+    // forces friendly_fire / ff_melee / shots_friendly_fire / partner_vehicle_damage / enemy_hits_lethal / resource_ledger /
+    // cut_pull / cut_relay / story_guest_order_mirror / newgame_together off and store_guard on (config.cpp), and the HOST
+    // enforces the same from the accept to the link's next session after the visit's finish (visit::RulesOn; review, round 11:
+    // what she sent before the cut is refused too): her LDG1 spends not debited, her lethal HITs
+    // refused, every VOWN CLAIM denied (passenger only), CUTASK answered refused and no pulls of his, no vehicle hits on him,
+    // REMREQ only for what she built during this visit; Steam-blocked / ignored players refused like the block list; the
+    // other player's name, wherever it shows (the name tag and every info-log line; review, round 11: link::SetShownName),
+    // through ISteamUtils::FilterText (else "A porter"), SetPlayedWith on both sides; the host's thank-you LIKE at the end
+    // (kCap3VisitLike) shown on her HUD. Proven in 20261210-031102-two-games-visit-rules (forged spend, lethal HIT, CLAIM,
+    // CUTASK and a REMREQ of his postbox all refused on the host, her own generator removed) and
+    // 20261210-031752-two-games-visit-like (the thank-you shown, the launcher's tally lines).
+    // With visits=0 and visit=0 nothing of it runs (the two-player path is unchanged). visits / visit stay 0 by default on
+    // purpose (the player's own opt-in: the launcher's Play > Host "Allow friendly visitors" and Play > Join "Visit someone"
+    // write them, with visit_lobby=1). Proven in the hidden runs
+    // 20261210-022316-two-games-visit-lifecycle (the whole visit through the test broker: open, join, the per-visit code and
+    // pin, the fresh autosave, the late join, the automatic move next to the host, the 60 s timer, VIS1 END, the visitor's
+    // QuitGame to "Visit over", the host unpinned with the friends' code back and the partner torn down, open again; saves
+    // unchanged, 0 game-server writes) and 20261210-020900-visit-lobby-selftest (the lobby calls on one account).
+    bool visits = false;
+    bool visit = false;
+    int visit_len_s = 1200;
+    int visit_cooldown_s = 600;
+    int visit_ep_max = 0;
+    bool visit_lobby = false;
+    bool visit_test_broker = false;
+    std::string visit_blocked;
     bool log_redact = true;
     bool steam_invite = true;
     // Round 49 (M15 G131, M2 G07, docs/coop-session.md "Steam networking"): the Steam send clamps and buffer, set once (Global
@@ -623,6 +698,21 @@ struct Config {
     // a prop as before. Review fix (2026-12-09): never a piece he carried in and dropped (kFromSam: no origin), never a piece she
     // had on her Sam this session (wcargorules::PickHerCopy); run 20261209-191322-two-games-cargo-follow PASS with it.
     bool cargo_follow = true;
+    // The user's Local test report after v1.0.6 (docs/coop-session.md "Her copy follows his piece", "A piece with no copy of hers"; the
+    // guest of a host_save=1 session with cargo_follow=1): cargo_spawn=1: a piece the host put down that has NO copy in her world
+    // (carried in from his back or inventory and dropped, or her copy went: his pick-up revoked her grant) is made as a REAL piece
+    // of that NameCode at his piece's place in her sandbox (the game's own CreateBaggage export 0x142CD1450 -> 0x142CD6B20,
+    // byte-checked; inside ScopeMirroring), instead of a collision-off prop she cannot pick up. It follows like a copy from the
+    // save: his pick-up deletes it (the game's DeleteBaggage), his next drop makes a new one, her pick-up makes it hers (the host's
+    // table sees her copy picked up: his order cargo is granted, she carries it as the proxy; exactly one owner). Never the host's
+    // world, never a save. The launcher writes none. 0: such a piece is a prop as before (every other step unchanged).
+    // Default 1 since run 20261209-220552-two-games-cargo-spawn (PASS, story point 11: his morphine dropped from his back, made in
+    // her world 0.000 m from his piece in ~260 ms, the game's own Carry on Back prompt on it, her pad Y pick-up twice, granted as the
+    // proxy with his order's cargo slot; his pick-up revoked it / deleted her made copy; 3 asked, 3 made, 0 late; host saves
+    // unchanged, 0 game-server writes); on the final build (default 1, a made copy deleted when the hand-over gives her his piece
+    // as a proxy) 20261209-221243-two-games-cargo-spawn PASS and 20261209-221411-two-games-handover PASS (cargo_spawn=0 pinned there:
+    // her request path for a prop).
+    bool cargo_spawn = true;
     // Round 43 (M9 G69, docs/coop-session.md "Hand-over"; a host or guest with host_save=1 and world_cargo=1, set on both games):
     // handover=1 (default): a piece of the host's order cargo lying on the ground can be granted to the guest (her pick-up request,
     // world_cargo's table): his piece stays where it lies in his world (never deleted, moved or made by the mod), her sandbox gets a
@@ -1239,6 +1329,13 @@ struct Config {
     // are hidden on both screens: the sender never sends a covered head item, the self view hides Sam's real accessory entities
     // with the boots' byte-checked entity hide (partner_gear.cpp HeadCoverTick). `gear 41 <0/1/2>`.
     bool head_cover = true;
+    // hood_suit_only=0|1 (GitHub #34, docs/real-partner-body.md section 50; default 1 since its hidden run passed: two-games-hood-suit
+    // runs 20261209-225204 (by ini) and 20261209-230442 (on the default), the launcher's Local test files, host Fragile in her
+    // porter suit, guest Mama): 1: Sam's raised rain hood (the exo carrier's hood, section 37) is drawn only on a body that wears
+    // a porter suit (body_fit.hpp kPorterSuitIds: Sam's suits, the porters in the suit, Fragile's porter suit, Higgs' porter
+    // disguise), on both screens; every other body keeps the rest of Sam's gear (glasses, hats, backpack, cargo) and wears his
+    // hat in the rain (body_fit.hpp HatInRain). 0: the hood on every body (v1.0.6). `gear 42 <0/1/2>`.
+    bool hood_suit_only = true;
     // odradek_pose=1 (round 29 O2; default 1; an effect only while odradek_gear=1): the Odradek animates on the other screen
     // (partner_gear.cpp, odra_pose_rules.hpp): our arm and body poses sent as STK1 kGearPoseOdra frames while the partner's
     // frames carry kGearOdraPoseCap, the partner's played on its props (docs/real-partner-body.md section 12.10)
@@ -1469,6 +1566,12 @@ struct Config {
     // guest_skip_logos (default 1): the guest of a host-held save session skips the game's four boot logos by the splash
     // page's own skip-all path (title_wait.cpp), so its waiting title is up ~12 s sooner. 0: the logos play as always.
     bool guest_skip_logos = true;
+    // guest_title_early (GitHub issue #35; default 1 since run 20261209-223100-two-games-guest-title-early PASS): the guest's
+    // title shows the waiting state (NEW GAME's label "Connecting to the host...", every item but EXIT GAME hidden, CONTINUE / NEW GAME / LOAD GAME presses
+    // ignored) from coop::Install on, so the title page's very first update is already the guest's menu. 0: only from the coop
+    // tick's first BuildView, which comes when the mod's other installs are done (~6 s after the guest's title page is up on the
+    // launcher's Local test files): the game's own New Game / Continue / Load / Options items showed meanwhile.
+    bool guest_title_early = true;
     unsigned frame_cap = 0;            // frame_cap=<15..240>: at most this many frames per second (0 = off)
     std::string local_window;          // local_window=left|right: the game window takes that half of the monitor
     // mouse_lock=1 (the launcher's Local test, Debug page "Lock the mouse to the focused game window"): the cursor stays

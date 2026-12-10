@@ -1,6 +1,8 @@
-# Open work after v1.0.6
+# Open work after v1.0.7
 
-What v1.0.6 shipped unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+What v1.0.7 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(v1.0.7: GitHub #33, #34, #35, the cargo pick-up fix, the #27 follow-ups, three players (presence first), friendly visits,
+and the round 11 review fixes; final regressions of 2026-12-10 in docs/hidden-testing.md "Round 11 final regressions".)
 The research notes and run ids behind them are in the session notes; the run directories are under `build-testenv/runs/`.
 
 ## GitHub #32: the host's "connecting" icon stays on (open, diagnosis only)
@@ -17,29 +19,45 @@ The research notes and run ids behind them are in the session notes; the run dir
 - **Not fixed.** The structure-call drops cannot hold the icon on (see docs/world-sync.md), so the cause is one of the two inputs above. Hidden runs cannot reproduce it:
   - they cannot walk out of a real safe house, and
   - the shared test account takes the host offline.
-- **Next step.** Get a host log from the reporter with the `[gate] net:` lines around the moment the icon sticks. Then target the input it names: a facility slot left set after a safe house, or a login retry that never ends.
+- **The user's v1.0.6 Local Tests (2026-12-10 01:55-02:08 UTC, three sessions; read 2026-12-10).** Each host log has the
+  `[gate] net:` lines, and each shows the same normal pattern only: the login attempt at 23-26 s (login state 0 -> 2 -> 5),
+  the icon ON for 0.4 s (`a login attempt is running ... facility slot -1`), OFF at login state 7 (online), then state 3
+  (not online). The icon never stuck in those sessions, so they do not name a cause; nothing was changed.
+- **Next step.** Still a host log from the reporter with the `[gate] net:` lines around the moment the icon sticks (a session where it sticks). Then target the input it names: a facility slot left set after a safe house, or a login retry that never ends.
 - **Also open.**
   - The generic-send backstop still only logs and drops; it does not give the task the game's own failure path.
   - HUD page 0x15 is not identified.
 
 ## GitHub #27 follow-ups (teleports)
 
-- A pending move dropped by the room guard as someone leaves a private room is covered by unit tests only. A hidden run cannot leave a room.
-- The fast-travel follow is dropped on HER room edges only.
-  - If the host fast-travels and then sits in his own private room, her follow waits and fires once he has been out for 10 s, within the 90 s window.
-  - Decide whether that should become the hold-F offer instead.
-- The guest's own death or Game Over teleport is dropped, not held, when the guard refuses it (for example the host is in his room). Consider holding it with a cap.
-- The host's story-cutscene plan (CUTPLAN) still teleports the guest across the map for long story cutscenes.
-  - This is by design for 1:1 story sync.
-  - `cut_follow_max_m` is built, default 0 = no limit. Set it if players find long cutscene pulls unwanted.
-- Not rerun after the change:
-  - the far-pull scenarios (now set `cut_pull_max_m=0`): pull-kind1, pull-beat, relay-kind1, relay-script, relay-script-alone
-  - the prologue pull scenarios, which rely on the 105 m pull being under the 120 m limit: pull-guest-first, follow-prologue, fragile, fragile-host, follow-rows3
-  - two-games-guest-gameover
-- The fade was run over the story follow and the plan teleport only, not over the fast travel follow, faint regroup or section arrival. The game's FadeOutScreen leaves some HUD lines visible over the black (game behaviour).
-- BB flashbacks: with the private-room teleport removed (as asked in #27), the guest sees the host's flashback only if she is already in her own private room.
-  - Bringing her in would need Route L: a follow-load of the host's in-room save, just for a flashback.
-  - The host's real leaving flashback (the room's exit prompt) was never run; only the lab play path was.
+- Done 2026-12-10 (b-open):
+  - Her own Game Over / the host's Retry / New Game together teleport is HELD while the room guard refuses, at most 5 min
+    (`GuardedTpStep`, `kGuardHoldMaxMs`; it was already in v1.0.6, this note was stale). Rerun: `20261209-234502-two-games-guest-gameover` PASS
+    (under the fade). The hold itself is unit-tested only (a hidden run cannot leave a room).
+  - The fast-travel follow when the host SITS in his own private room after his trip (still in it 30 s after his FAST end):
+    `ft_room_offer=1` makes it the hold-F offer once he is out, never a late automatic teleport (it waits at most 5 min; no 90 s
+    offer while he is in there). Built, unit-tested; **default 0**: no hidden run gets a fast travel to its end (the host's game
+    stays black in PrivateRoom|FastTravel|Setup, runs `20261204-155036` / `-160842`). Flip it after a Local Test: the host
+    fast-travels, sits in the room over 30 s, walks out; the guest should get the offer, not a teleport.
+  - The fade over the faint regroup: `20261210-001451-two-games-host-faint` PASS (both regroups covered, faded in 0.71 s).
+  - Reruns after the v1.0.6 change, all PASS: pull-kind1, pull-beat, relay-kind1, relay-script and relay-script-alone (these
+    two now set `cut_short_s=0`: their row 59 is 14 s, under the default 15, runs `-235606` / `-235726` FAIL on that),
+    pull-guest-first, follow-prologue, fragile, fragile-host, follow-rows3, guest-gameover, section-follow (run ids in
+    tools/testenv/protected-runs.txt).
+  - The launcher's Local test files carry the launcher's own character choice (`my_character`; runs of 2026-12-10 had the
+    host as Mama and the guest as the child Sam), so scenario lines must not name the character: `two-games-host-faint` and
+    `two-games-fasttravel-follow` (the only scenarios with such lines) now take any character.
+- Still open:
+  - A pending move dropped by the room guard as someone leaves a private room is covered by unit tests only. A hidden run cannot leave a room.
+  - The fade over the fast travel follow and the section arrival's snap is built but not seen in a run: fast travel never ends
+    in a hidden run, and in `20261210-000556-two-games-section-follow` she landed at his position (no snap, so no cover).
+  - The host's story-cutscene plan (CUTPLAN) still teleports the guest across the map for long story cutscenes.
+    - This is by design for 1:1 story sync.
+    - `cut_follow_max_m` is built, default 0 = no limit. Set it if players find long cutscene pulls unwanted.
+  - The game's FadeOutScreen leaves some HUD lines visible over the black (game behaviour).
+  - BB flashbacks: with the private-room teleport removed (as asked in #27), the guest sees the host's flashback only if she is already in her own private room.
+    - Bringing her in would need Route L: a follow-load of the host's in-room save, just for a flashback.
+    - The host's real leaving flashback (the room's exit prompt) was never run; only the lab play path was.
 
 ## GitHub #28 follow-ups (skeleton and accessories)
 
@@ -73,14 +91,47 @@ The research notes and run ids behind them are in the session notes; the run dir
 ## GitHub #31 follow-ups (thrown cargo)
 
 - Her own copy follows the host's piece (`cargo_follow=1`). Proven with the dev drop and dev pick-up, on the complete-100 seed.
+- A piece he carried in, or whose copy she had taken, is now made in her world as a real piece (`cargo_spawn=1`, the v1.0.6
+  Local test report). Proven with her pad pick-up (Y, twice), his pick-up deleting it, and his second drop.
 - Not tested:
   - a real throw
-  - her pad pick-up
   - his piece rolling on
-  - his second pick-up
-  - a world reload or link drop during a follow
+  - a piece he picked up from the ground where her copy had gone (unit-tested only)
+  - non-order cargo she picks up from a made copy (a free copy in her sandbox; the host does not grant it)
+  - a world reload or link drop during a follow or while a copy is being made
 - Origins are learned only from pieces first seen on the ground, never from a piece he carried in and dropped (review fix, unit-tested).
 - The host still sees the guest's moved pieces as props, by design.
+
+## GitHub #35 follow-ups (the guest's title from its first frame)
+
+- Fixed and proven hidden on the launcher's Local test files (`guest_title_early`, default 1; runs `20261209-223100` / `20261209-223524-two-games-guest-title-early`).
+- Not proven: a real two-PC session, and a guest whose mod stops before its first tick (EmergencyStop puts the game's menu back; unit-level reasoning only, no run).
+- The title page's fade-in frame (E0) shows no items at all; the label and Quit Game appear as the menu fades in. That is the game's own fade.
+
+## GitHub #34 follow-ups (the rain hood only on porter suits)
+
+- Fixed: Sam's raised hood is drawn only on a porter-suit body (`hood_suit_only`, default 1; docs/real-partner-body.md
+  section 50). Proven hidden on the launcher's Local test files with Fragile (porter suit) and Mama on both screens, and on
+  the self view of Deadman and Die-Hardman (runs `20261209-225204`, `20261209-230442`).
+- The porter-suit list (`body_fit.hpp kPorterSuitIds`: 1, 2, 15, 16, 23, 46, 52, 53) comes from the table and the tour
+  frames. Not run under the gate: the porter (2) and its variants (52, 53), Higgs' porter disguise (46), `sam_mule_flutter` (23).
+- Not proven: a real two-PC session; a hat other than cap00 in the rain on a non-suit body.
+- The hat in the rain is decided from `my_character`, not from a body shown through a debug self-view swap: in run
+  `20261209-230442` (`S2`) Mama's cap prop showed on a swapped-in Die-Hardman, whose own mask should hide it. Players
+  cannot swap bodies that way (the room outfit swaps Fragile's bodies only, which keep it), so it is left as is.
+
+## GitHub #33 follow-ups (the character body slow to appear)
+
+- Cause (the user's v1.0.6 Local tests): not the partner body (0.03-0.35 s loads) but each player's OWN character. Its first
+  spawn started inside the world's load and either hung (the 20 s timeout, then 10 s: 25.7-26.7 s) or was removed with the
+  old world (then 10 s: 8.2-8.6 s). docs/real-partner-body.md section 8.9.
+- Fixed (`body_load_fast`, default 1): the self spawn waits for the load's end; a load resident but unfinished for
+  `body_stall_ms` is a stall; 0.5 s after a body the game removed. Proven hidden with the host Higgs and the guest the
+  Prepper: 7.89 s -> 0.47 s (runs `20261209-232441` v1.0.6, `-232611` pinned, `-232923` default).
+- Not proven: the 20 s hang itself never happened in a hidden run, so the new resident-stall check (the safety net for it)
+  has not fired in game; a real two-PC session; the other bodies (only Higgs and the Prepper were run).
+- Not done: preloading the partner's body before the link (the partner body waits only for the first joint frame,
+  0.1-1.9 s after the load; no case for it in the logs).
 
 ## Private room together (GitHub #2, dropped)
 
@@ -108,13 +159,86 @@ The research notes and run ids behind them are in the session notes; the run dir
 ## Carrier riding (partial, off)
 
 - `carrier_ride` stays 0. No hidden run got Sam onto a carrier: the game's ride prompt never appeared beside a dev-placed or mirrored carrier.
-- Next: a Local Test with a carrier deployed from the cargo menu, in both directions. Then check:
+- 2026-12-10 (b-open): not run again in game. A hidden run has no carrier it can deploy: the 100% save's carriers are all
+  stored, Sam carries none, the dev give refuses the floating carrier (a "special" catalogue entry), and the terminal's
+  fabricate / take path is not scriptable. Read in Ghidra only: the ride action's candidate pass (`0x142823210`, which calls
+  the cart targeting `0x142794870`) builds its list from entities within 16 m with a clear ray from Sam; the vehicle list there
+  is the vehicle manager `[0x147BFECC0]` (as ride_together.cpp notes). Inferred, not proven: a stored carrier moved by the dev
+  deploy has no entity in the world, which is why it is never a candidate.
+- Next: a Local Test (a person at the keys) with a carrier deployed from a terminal / the cargo menu, in both directions. Then check:
   - the SEAT message
   - the partner body on the seat
   - the detach after a ride
   - the slide after a let-go on a slope
 - Then flip the default.
 
-## Not started
+## More than two players (stages 0 and 1 done: the link, presence; the rest open)
 
-- Three players (presence first) and friendly visits ("friendly invasions"). The research is done; the build is batch B.
+Stage 0 (2026-12-10, hidden run `20261210-004913-three-games-link` PASS): the host runs one link session per guest (the star,
+`stcoop::link::SessionSet`), `max_players=3` (default 2, unchanged two-player path), the presence frames relayed between
+the guests (link message type 6, RELAYED), the launcher's Local test option "A second guest", the hidden harness's third
+game (`players 3`, `@guest2`). docs/coop-session.md "More than two players".
+
+Stage 1 (2026-12-10, hidden run `20261210-012331-three-games-presence` PASS; two-player regressions story-follow,
+cutscene-mirror, body-load-time PASS at max_players=2): every guest gets the host's save and story follow (one STX1 sender
+per guest), the host's story / section / cutscene follow goes to both guests, every screen draws the second partner (real
+body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2 / 3, default 2). Open:
+
+- The second partner body has no gear props, outfit, suit colour, textures, hood, look, face, collision capsule, NPC-double
+  guard or enemy stimulus; no hologram fallback (a body that cannot load leaves her undrawn). player_sync's first-partner
+  singletons are not yet a per-slot `Partner` (the second partner is a separate, smaller path: `ExtraTick`).
+- Speech (STS1 talk) is not relayed yet; the relayed sound frames (STA1) play for one partner only (no voice or sound
+  emitter for the second partner).
+- A cutscene the second guest starts first does not pull the host (her SCN1 messages are acked and dropped at the host), so
+  the "guest-first pull chain" is open; the host's cutscenes pull both guests.
+- New Game together, the down / revive save, likes, look, settings answers and the friendly-fire hit stay host + first guest.
+- No slot promotion: if guest 1 leaves, guest 2 stays the host's second slot (still presence only) until she reconnects.
+- The third local game shares the pad split with the first guest (`local_input=guest`) and the right window slot.
+- Steam: the accept policy holds a peer set and the unit tests pass (`st_net_tests` star tests), but no Steam run with
+  three accounts has been done. `max_players` stays 2 in the ini; the launcher offers 3 (default 2) and its "3 players"
+  note now says three players over Steam (three PCs) has not been tested.
+- Enemies, BTs, vehicles, cargo and other interactions stay between the host and the first guest (said on the launcher card).
+- Round 11 review fixes (2026-12-10; `three-games-presence` 20261210-035013 PASS on them). Not proven in a run:
+  - The first guest's late join and down ask now go to her only (`HostEvent::to = 1`): no three-player run drops the first
+    guest's link or lets her go down, so the routing is checked by reading only.
+  - The relay's seq restart (`players_rules.hpp TakeSeq`): unit-tested; no run restarts a guest's game or swaps the player
+    in a slot. After a restart the second partner's name is dropped until its next STN1 (a few seconds without a name).
+  - `real2`'s destroy guard (`rmhook::kWatchBody2`) and its echo-removal / DB-change teardown: no run removed it that way.
+    The destroy guard is armed only where `rmhook` is installed (the host's enemy target, the boss puppet), as for slot 0.
+  - The Local test text no longer says the second guest hears the others (her voice and sounds are not relayed).
+
+## Friendly visits (both halves built, 2026-12-10)
+
+Built and proven on one PC (docs/coop-session.md "Friendly visits"): the rules and their unit tests, the link's per-visit
+key / pin / retarget / park, the Steam lobby calls (`visit-lobby-selftest`), the controllers with the test broker
+(`two-games-visit-lifecycle`), the visit ruleset enforced on the host (`two-games-visit-rules`), the thank-you like and the
+tally (`two-games-visit-like`), the launcher's switches (launcher core tests only). Left open:
+
+- Two PCs and two accounts (step 8): a real lobby search and join, the code over the lobby chat, the filters, Steam's own
+  blocking (`GetFriendRelationship`), `FilterText` on a real other name and `SetPlayedWith` (skipped with the broker).
+  Steam does not list an account's own lobby, so one PC can never do it. The mod's `visit_lobby` default stays 0; the
+  launcher writes `visit_lobby=1` when a player opts in and says the matchmaking is untested.
+- The launcher's visit switches are covered by `st_launcher_core_tests` only; no hidden run started a game from its Host
+  with "Allow friendly visitors" or from "Visit someone" (those need Steam lobbies, i.e. two PCs).
+- The episode limit is the player's pick ("Hosts up to"); since round 11 the page starts on "Choose your episode" and
+  "Visit someone" refuses until one is chosen (core tests only). Reading the visitor's furthest episode from her real save
+  (read-only) is not done.
+- Round 11 review fixes, not run in game (they need Steam lobbies, i.e. two PCs, or a race no run can force):
+  - The pin bound to the joiner the host checked (`VisitPeerOk`: another account with the per-visit code is cut): unit-tested;
+    the broker runs have no SteamID.
+  - A lobby member who joins while the host closes is dropped, never taken at a later open: code reading only.
+  - Lobby data through `IsLobbyKey` / `LobbyValueSafe` only: `visit-lobby-selftest` 20261210-040159 PASS.
+  - The rules hold after the finish until the link's next session: proven that they hold (`two-games-visit-rules`
+    20261210-035521: op 3 "rules on" after the finish); the lift at a friend's new session is not run (no friend joins
+    after a visit in any run). `res_ledger`'s queue drain still ignores the message's link generation (changing it would
+    change the two-player path); the hold covers the visit case.
+  - Every shown name filtered during a visit (`link::SetShownName`): proven that both games switch to "A porter" and then the
+    FilterText answer (`two-games-visit-rules` / `-lifecycle`); the name tag itself was not read on screen.
+  - A friend's code does not work while a visitor is in the host's world: now said on the launcher card; no grace period
+    after Host game and no button to end a visit early were added.
+- In game, refusals proven by forged messages and the dev REMREQ path: `vehicle_hit`, `pull` and `blocked` are proven only by
+  their code paths and unit tests (no run crashed a vehicle into the host, played a host cutscene or joined blocked).
+- While the host watches a cutscene the visitor keeps playing (no pull, no wait screen); what she sees of his body then
+  (the friend path's handling) was not checked in a visit run.
+- A second visitor in one host run (the `-two` run) is proven only by the unit tests (TestVisitRekey), not in game.
+- Visits into a 3-player session: v1 never opens with `max_players=3` (`link::VisitBegin` refuses in star mode).

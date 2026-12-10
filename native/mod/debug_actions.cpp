@@ -16,6 +16,7 @@
 #include "bt_sync.hpp"
 #include "crash_dump.hpp"
 #include "steam_selftest.hpp"
+#include "visit.hpp"
 #include "actor_census.hpp"
 #include "enemy_census.hpp"
 #include "enemy_combat.hpp"
@@ -309,6 +310,7 @@ bool DoEnemyHitWatch(const Request& r, char* msg, std::size_t cap) { return ecom
 bool DoEnemyTarget(const Request& r, char* msg, std::size_t cap) { return ecombat::TargetProbe(r.v, msg, cap); }
 bool DoFriendlyFire(const Request& r, char* msg, std::size_t cap) { return ff::Command(r.v, msg, cap); }
 bool DoMoveFade(const Request& r, char* msg, std::size_t cap) { return movefade::DevCommand(r.v, msg, cap); }
+bool DoVisitSelftest(const Request& r, char* msg, std::size_t cap) { return visit::Command(static_cast<int>(r.v[0]), msg, cap); }  // friendly visits
 bool DoEnemyOwn(const Request& r, char* msg, std::size_t cap) { return esync::Own(r.v, msg, cap); }
 bool DoEnemyCamp(const Request& r, char* msg, std::size_t cap) { return esync::Camp(r.v, msg, cap); }
 bool DoEnemyRestrain(const Request& r, char* msg, std::size_t cap) { return ecombat::Restrain(r.v, msg, cap); }
@@ -512,7 +514,7 @@ constexpr Row kRows[] = {
      &DoWorld<1>},
     {{Action::dev_build, Tab::dev, "Dev build", "A structure in front of Sam: <type> <anim 0/1> [m ahead, default 8] (the game's own queue, offline; sandboxed saves only; the guest asks the host).", false},
      &DoWorld<2>},
-    {{Action::dev_build_remove, Tab::dev, "Dev build remove", "Remove a structure: <id | 0 the nearest synced one> [1 dismantle (RemoveManually) | 0 the removal bits] (sandboxed saves only).", false},
+    {{Action::dev_build_remove, Tab::dev, "Dev build remove", "Remove a structure: <id | 0 the nearest synced one> [1 dismantle (RemoveManually) | 0 the removal bits] [type: with 0, the nearest of that type] (sandboxed saves only).", false},
      &DoWorld<3>},
     {{Action::dev_build_decay, Tab::dev, "Dev build decay", "A structure's timefall durability: <id | 0 nearest> <seconds> (host, sandboxed saves only).", false},
      &DoWorld<4>},
@@ -804,7 +806,8 @@ constexpr Row kRows[] = {
       "are drawn as collision-off props): 0 the status line (the census, the props, the host's cargo table and its owners); 1 this "
       "game's census of cargo on the ground near its Sam in the log; 2 [sid] the guest asks the host for one of his pieces (the "
       "nearest drawn prop, or session id sid): the host's table answers (refused until G69's hand-over; one native info-log line); "
-      "3 <0|1> the host, dev tools and redirected saves only: a grant is decided in the table only (tests of the pick-up race).",
+      "3 <0|1> the host, dev tools and redirected saves only: a grant is decided in the table only (tests of the pick-up race); 4 the "
+      "guest's follows (GitHub issue #31); 5 [NameCode] [m] the guest, dev tools: her Sam put next to her copy of his piece, facing it.",
       false},
      &DoWorldCargo},
     {{Action::handover, Tab::dev, "Handover",
@@ -920,6 +923,17 @@ constexpr Row kRows[] = {
       "0.7 s later; the fade's states are logged ('[move] fade: test cover: ...').",
       false},
      &DoMoveFade},
+    {{Action::visit_selftest, Tab::dev, "Visit selftest",
+      "Friendly visits (visit.cpp, steam_lobby.cpp; '[visit] ...' and '[lobby] ...' lines; no UI): 0 the visit status (role, state, matchmaker) "
+      "and the lobby selftest's last verdict; 1 hidden runs or dev tools on a sandboxed save: on its own thread, SteamMatchMaking009 and "
+      "SteamUtils009 acquired (their exports byte-checked), a public lobby of our own created with st_selftest=1 and st_open=0 (no visitor "
+      "ever matches it), its data read back, our membership and ownership, a chat line to ourselves read back, a lobby list with the "
+      "selftest filter (whether Steam lists the account's own lobby is logged as it is), the lobby left. Refused while a visit uses the lobbies. "
+      "2 (hidden runs, the visitor during a visit): the rule probe: as a modified visitor would, a forged LDG1 spend, a lethal HIT, a VOWN "
+      "CLAIM and a CUTASK straight to the host, which must refuse each ('[visit] host: refused (...)' lines). 3 (the host): the counts of "
+      "the visit ruleset's refusals.",
+      false},
+     &DoVisitSelftest},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 static_assert(kRowCount == static_cast<std::size_t>(Action::count), "every Action needs exactly one registry row");

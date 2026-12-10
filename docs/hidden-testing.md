@@ -411,7 +411,8 @@ ini <key>=<value>            an extra session.ini line, for every game of the ru
                              save session, docs/coop-session.md; coop_test_build: a fake game build;
                              coop_test_title_off=1: the guest's native title not installed, the
                              full-screen panel fallback; both honoured in hidden runs only;
-                             guest_skip_logos=0: the guest's boot logos play)
+                             guest_skip_logos=0: the guest's boot logos play; guest_title_early=0:
+                             the guest's waiting title only from the coop tick, GitHub issue #35)
                              and the BT keys bt_probe, bt_sync, bt_trouble, bt_markers, bt_kill,
                              bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m,
                              bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save,
@@ -694,6 +695,26 @@ supervisor then takes `screenshot zz-final` and sends `quit`.
   trike (TA* / TB*) and rides in the host's truck (CA* / CB*). Evidence: the `[headgear] drawn vs her drawn head` lines
   per phase (`self_view 15 1`). Runs `20261121-092819-two-games-headgear` (on foot 1.20 / 15.8 cm -> 0.00 / 0.00),
   `20261121-092558-two-games-headgear-vehicle` (trike 2.07 / 13.3 -> 0.00 / 0.17).
+* `two-games-body-load-time.txt` and `two-games-body-load-v106.txt` (GitHub issue #33; role host, `launcherini local-test`,
+  the host Continues from his title, `-SeedSaves story-pack -GuestSeed profile-only`; docs/real-partner-body.md section
+  8.9): the self body after the world's load. The host plays Higgs, the guest the Prepper, both with the self view.
+  `body-load-time` (the default `body_load_fast=1`): both self spawns wait for the load's end (`[self] '<body>' waits for the
+  load to end before it spawns`), no load timeout, no refusal; `body-load-v106` pins `body_load_fast=0` (the v1.0.6 loads)
+  and only measures. The number is each game's `[self] load timing: '<body>' shown X s after the load ended` line: v1.0.6
+  7.89 s (the guest, `entity gone` + 10 s) and 0.47 s; fast 0.47-0.48 s on both (runs `20261209-232441`, `-232611`,
+  `-232923`). `two-games-self-load-keep` and `two-games-self-stall` pin `@guest ini body_load_fast=0`: their issue #1 path
+  is a self spawn inside the load, which the default no longer starts.
+* `two-games-hood-suit.txt` (GitHub issue #34; role host, `launcherini local-test`, `start`, `-SeedSaves complete-100
+  -GuestSeed profile-only`; docs/real-partner-body.md section 50): Sam's raised hood only on porter-suit bodies
+  (`hood_suit_only`, default 1). The host plays Fragile in her porter suit, the guest Mama (`my_character`,
+  `self_character=1`), both with Sam's cap and glasses; heavy timefall at `mknot-road` raises both Sams' real hoods.
+  Required: the hood up on the host's own Fragile and on the guest's screen of her (`[exo-self]` / `[exo] carrier ... hood:
+  up`), the `[hood] ... body 'mama' wears no porter suit` gate lines on both, no `hood: up` for Mama on either screen
+  (nolog), Mama's cap staying on in the rain (`[headgear] Sam's hood is up ... stays on her`); the guest's self view
+  swapped to Deadman and Die-Hardman; the control `gear 42 0` (the hood back on Mama on both screens) and `gear 42 1`
+  (gone again). Stills R1* (both screens in the rain), S1 / S2 (Deadman, Die-Hardman), K0* (key off) and K1* (key on);
+  the host's `-side` stills turn his camera so Mama shows beside his Fragile. Runs `20261209-225204` (by ini) and
+  `20261209-230442` (the default), both PASS.
 * `fragile-suit-colours.txt` and `fragile-suit-tune.txt` (role solo, `fragile_suit` self view, `start`): Fragile's porter
   suit in Sam's suit colours (docs/real-partner-body.md section 27) from the front: gold by herself (the 100% save), then
   `real_outfit 5 <c>` silver, 9, her own, 1, 4, 13, gold, then following our own Sam's byte (`real_outfit 4`); the tune
@@ -1337,7 +1358,10 @@ hidden: `Start-TestRun.ps1 -Scenario two-games -SeedSaves complete-100`.
   outage on both sides), `5 <type> <index>` / `6` / `7 [1|2]` make the host's in-world Load / QuitGame / checkpoint
   retry (`7 1` asks, `7 2` requests without a checkpoint), `8 3` gives the guest the game's own title menu back (the
   gate alone holds the title; `8 1` / `8 2` only touch the fallback panel, which the native title never shows),
-  `two-games-hostsave-title-fallback` (`@guest ini coop_test_title_off=1`) proves the fallback panel, `9 <type> <index>` lets a slot stand in
+  `two-games-hostsave-title-fallback` (`@guest ini coop_test_title_off=1`) proves the fallback panel,
+  `two-games-guest-title-early` (GitHub issue #35, `launcherini local-test`, no quickstart: the host's logos play, so the
+  guest reaches her title first) proves the waiting title from the title page's first update, before her first tick and
+  before the host's title (pass: `20261209-223524`), `9 <type> <index>` lets a slot stand in
   for a New Game's first save. The title's New Game path for a pad: one DOWN from CONTINUE (on a title with a save), A,
   LEFT + A (the confirmation selects Cancel), A on the difficulty, LEFT + A, A on Change Text Size.
 * **The shared real vehicles scenario** (`ini host_save=1`, docs/real-partner-body.md section 23):
@@ -1607,6 +1631,28 @@ info-log line: the text is in the log and the F9 menu header only; F1 / F2 now s
 `link-status.json` carries
 `"features_off"`. Run `20261120-022427-two-games-features-off`: **pass** (real tree unchanged, 0 uploads). The
 launcher-ini run's `link-status.json` has no `features_off` (everything on).
+
+### Three games (`players 3`, `@guest2`; more than two players, stage 0)
+
+`players 3` (with `role host` and `launcherini local-test` only) adds a third game, guest2: Start-TestRun.ps1 sees the
+line and runs `StrandedTogether.exe --write-session local-test --second-guest`, which writes `guest2.ini` too (role
+guest, `host_save=1`, UDP port 27557 to the host's 27555, `second_instance=1 instance_number=3`: its own mutex name
+`...-StrandedTogether-3`) and gives the host `max_players=3`. The supervisor deploys it in `<mod>\automation\guest2`
+(`ST_INSTANCE_DIR=automation\guest2`, its own scratch saves, always profile-only, `session-guest2-deployed.ini` in the
+run), starts it once the guest's redirect is proven, waits for its own redirect, and collects it into `<run>\guest2\`
+(log, automation, `saves-scratch-after.txt`); its game-server writes, online gate and stats guard are checked like the
+others; `summary.json` gets `three_games`, `guest2_exit_code`, `guest2_saves_redirected`, `guest2_scratch_changes`;
+`resources.csv` a `guest2` row. `@guest2 <step>` sends a step to it (`waitready`, `waitlog`, `waitnew`, `nolog`,
+`until`, mod commands); `@both` stays host + guest. At the end the guests quit first. Scenario: `three-games-link`.
+
+Stage 1 (presence): `three-games-presence` (seed `story-pack`, guest seed `profile-only`). The host's title Continue goes
+to both guests (P1: `[coop] host: guest 2: offer #1`, both guests write the save and load in, the second guest's RESULT
+ok); every screen draws both partners (P2: `[sync] partner body: real` and `[players] second partner body: real ... is
+live`, `[tags] second partner label`; all three walk; every screen's `[players] second partner 10s` line must show poses,
+joint frames and pose writes arriving, the body under 3 m from the newest pose and `torn +0 rejects +0 aba +0 wpm +0
+faults 0`); the host's story follow reaches both guests (P3: `story_follow 9` + `story_save 1`, `STORY for guest 2's
+offer #2`, both guests load save #2 and verify the host's story). Since stage 1 the second guest writes the host's save
+too, so `three-games-link`'s old "guest2 never writes the host's save" line is gone.
 
 ## Fragile's textures: the extraction check (`Test-TextureExtract.ps1`, round 6)
 
@@ -5062,6 +5108,28 @@ Sam by id (`dev_cargo 3 1`), drawn as 31 DeadBodyBag, disposed (D1-D3). The bomb
   saves unchanged, 0 writes, stats guard on. `20261209-174515` / `174658` FAIL at step A's ground adopt (the scenario: `+0x80`
   of a ground piece is not 0; then a wrong decimal NameCode), nothing of the follow.
 
+## The v1.0.6 Local test report: a piece with no copy of hers (`two-games-cargo-spawn`; [coop-session.md](coop-session.md) "A piece with no copy of hers")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-spawn -SeedSaves story-pack -GuestSeed
+  profile-only -Id <id>` (two games, `launcherini local-test`, `@guest ini cargo_spawn=1`, story point 11; `# covers:
+  world-cargo handover`).
+* Steps: A. The host's morphine (Order 2, NameCode 0x2A49BC9E) from his back (`dev_cargo 10 709475486` + `dev_cargo 2`), he
+  steps away: her `a piece of that NameCode asked there`, `made in her world`, read back within 1 m; his table sees it lie in
+  both worlds; her count 1 on the ground. B. `world_cargo 5 709475486` + `waitworld 45 goto`, then `until ... => pad Y 400`
+  (the game's Carry on Back) until `follow: she picked up her copy`; the host grants it, her proxy (`made in her world: no
+  order key of its own`), his order's cargo slot (optional step), counts: hers 1 on Sam, his 1 on the ground. C. His
+  `dev_cargo 3`: revoked, her proxy deleted, her follow `not in her world any more`, her count 0. D. He walks on and drops it
+  again: made again. E. He picks it up: her made copy deleted, her count 0. F. Dropped a third time: `world_cargo 5`,
+  `untilnew ... => pad Y 400`, her proxy, counts; the status lines (`3 asked, 3 made, 0 late, 0 refused, 1 deleted`; his
+  owners 1 the guest). No FAILED / NOT / `MORE than 1 m` lines, no prop of his morphine for her, no OTGC write.
+* `20261209-220552-two-games-cargo-spawn` PASS (127 steps, 87 s) and `20261209-221243-two-games-cargo-spawn` PASS on the final
+  build (default 1): made about 260 ms after each ask, 0.000 m from his piece; each pad pick-up took one press; saves
+  unchanged, 0 game-server writes. `20261209-220104` FAIL: pad X (not the pick-up; the B1 screenshot shows the game's own
+  prompts on her made copy); `20261209-220334` FAIL at F: `until` matched B's line (now `untilnew`).
+* With `cargo_spawn` default 1 the scenarios that test her request for a prop (`two-games-handover`, `-handover-net`,
+  `-delivery`, `-mule-theft`, `-vehicle-cargo`, `-world-cargo`) pin `@guest ini cargo_spawn=0`; `20261209-221411-two-games-handover`
+  PASS with it.
+
 ## Round 43 M9 G68: world cargo (`two-games-world-cargo`; [coop-session.md](coop-session.md) "World cargo")
 
 * Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-world-cargo -SeedSaves complete-100 -GuestSeed
@@ -5780,6 +5848,20 @@ All with `-Id issue-27-teleport`, story pack, `-GuestSeed profile-only`, `launch
 * The scenarios whose config line said `cut_pull_max_m=0` now accept any value; the far pulls
   (`two-games-cutscene-pull-kind1`, `-pull-beat`, `-relay-kind1`, `-relay-script`, `-relay-script-alone`) set
   `ini cut_pull_max_m=0` (not rerun for this issue).
+* **Follow-ups (2026-12-10, `-Id b-open`)**, the reruns the note listed, all on the current build:
+  `20261209-235221-two-games-cutscene-pull-kind1`, `-235329-...-pull-beat`, `-235455-...-relay-kind1`,
+  `-235844-...-pull-guest-first`, `20261210-000006-...-follow-prologue`, `-000126-...-fragile`, `-000241-...-fragile-host`,
+  `-000349-...-follow-rows3`, `-000556-two-games-section-follow` PASS. `-relay-script` and `-relay-script-alone` FAILED
+  (`20261209-235606` / `-235726`): their row 59 (cs02_s01910) is 14 s, under the default `cut_short_s` 15, so `cut pull: not
+  for CUTASK #1 ...: a short cutscene (under cut_short_s): nobody is moved`. Both now set `ini cut_short_s=0` too (the pull's
+  mechanics, as with `cut_pull_max_m=0`): `20261210-000820` / `-000954` PASS. `two-games-guest-gameover` (complete-100):
+  `20261209-234502` PASS, the Game Over teleport under `[move] fade: cover #1 (Game Over)`, faded in 0.70 s after.
+  `two-games-host-faint` (complete-100) now also checks the fade over the regroup's teleport: `20261210-001146` and
+  `-001323` FAIL on a scenario line (`this game's Sam \(his Sam\)`: the launcher's Local test files carry the launcher's
+  character choice, here `Mama (variant)`; the own-Sam lines of it and `two-games-fasttravel-follow` now take any name),
+  `20261210-001451` PASS: `cover #1 (the regroup)` over the offer's teleport and `cover #2 (the regroup)` over her faint's,
+  each faded in 0.71 s after; she ended 0.1 / 0.3 m from him. Not seen: the fade over the fast travel follow (no hidden fast
+  travel ends) and over the section arrival's snap (none happened in the section-follow run: she landed at his position).
 
 ## GitHub issue #2 extra D3: flashback movies together (`flashback-lab`, `two-games-flashback-follow`; [coop-session.md](coop-session.md) "Flashback movies together (D3)")
 
@@ -5960,3 +6042,65 @@ save, which gives her Sam his look; then Teleport to partner.
 
 Both: saves unchanged, 0 game-server writes, the guest's saves redirected; guest_cosmetics=1 is the default from here
 (config.hpp cites both runs).
+
+## Friendly visits, first half (`visit-lobby-selftest`, `two-games-visit-lifecycle`; [coop-session.md](coop-session.md) "Friendly visits")
+
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios visit-lobby-selftest -SeedSaves story-pack -GuestSeed profile-only -Id b-v1`
+  (the launcher's Local test files; the host's "Visit selftest" 1 at its title). **`20261210-020900-visit-lobby-selftest`
+  PASS** (21 steps, 128 s): `SteamMatchMaking009` and `SteamUtils009` acquired, 20 flat exports byte-checked; the lobby
+  created (EResult 1), its data read back, members 1 (us, the owner), our chat line read back; RequestLobbyList with the
+  selftest filter answered **0 lobbies: Steam does not list the account's own lobby**; left. Saves unchanged, 0 game-server
+  writes.
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-visit-lifecycle -SeedSaves story-pack -GuestSeed profile-only -Id b-v1`
+  (the launcher's Local test files plus `@host ini visits=1 visit_len_s=60 visit_cooldown_s=0 visit_test_broker=1`,
+  `@guest ini visit=1 visit_ep_max=15 visit_test_broker=1`; the host Continues by pad A, the visitor waits at its title).
+  **`20261210-022316-two-games-visit-lifecycle` PASS** (65 steps, 151 s): the host open at episode 1 (the story-pack save's
+  episode facts are not set yet: no main order done counts as episode 1), the visitor found it and joined, the code and the
+  per-visit key and pin, the fresh autosave written, the late join (autosave0), the visitor in the world, the move next to
+  the host (the move fade), the 60 s timer, VIS1 END, the visitor's QuitGame to the title "Visit over", the link parked,
+  the host's session cut, unpinned, the friends' code back, the partner body torn down, open again; screenshots
+  V0-visitor-searching ("Looking for someone to visit..." in the title menu), V3-host-with-visitor,
+  V4-visitor-title-visit-over. Saves unchanged, 0 game-server writes, the stats guard on in both games.
+* Earlier runs of the same day: `20261210-020955` and `20261210-021322` (the host never opened: the episode unknown at
+  the story's start, fixed), `20261210-021644` and the next (scenario patterns: the end reason's text, the reopen check).
+* Not provable on one PC: a real lobby search and join between two accounts.
+
+## Friendly visits, second half (`two-games-visit-rules`, `two-games-visit-like`; [coop-session.md](coop-session.md) "Friendly visits")
+
+Both use the launcher's Local test files plus the test broker as `two-games-visit-lifecycle`; the visitor's config line
+`[config] visit=1 (a visitor): the visit ruleset forced here: ...` is checked in both.
+
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-visit-rules -SeedSaves story-pack -GuestSeed profile-only -Id b-v2`
+  (`visit_len_s=300`). **`20261210-031102-two-games-visit-rules` PASS** (70 steps, 386 s): the info-log lines ("<visitor>
+  has come to help you" on the host, "You are helping Taylor: 5 minutes" on the visitor, screenshot R0-visitor-helping);
+  Visit selftest 3: all counts 0, rules on; the visitor's rule probe (Visit selftest 2): the host refused the forged LDG1
+  spend (not debited), the lethal HIT (not applied), the VOWN CLAIM (DENIED) and the CUTASK (answered refused); the host's
+  postbox (dev_build 6) dismantled by her: `refused (remreq) ... REFUSED, ADD again (anim 0)` and no removal on the host
+  (screenshots R2-host-postbox-kept, R2-visitor-postbox-back); her generator (dev_build 15, `the visitor built hid 10002
+  during this visit (1 so far)`) dismantled by her: removed on the host; counts remreq 1, ledger 1, lethal 1, claim 1,
+  cutask 1; the timer's end: the thank-you 10 likes (4 min, 1 build), shown on her HUD, the refusal totals, `helper 4` /
+  `helped 5` in the tally. Saves unchanged, 0 game-server writes.
+* `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-visit-like -SeedSaves story-pack -GuestSeed profile-only -Id b-v2`
+  (`visit_len_s=60`). **`20261210-031752-two-games-visit-like` PASS** (43 steps, 146 s): her show path's byte checks ok
+  (kCap3VisitLike), the 60 s visit, the thank-you 5 likes sent and received, `shown #1: 5 like(s) from Taylor: the like
+  counter pop queued` (screenshot L2-visitor-thank-you-pop: +5 on the counter), the 6 s linger, Quit Game, the tally lines.
+  Saves unchanged, 0 game-server writes; the tally file was collected and removed by the restore.
+* Earlier runs of the same day (`20261210-030301`, `-030651`, `-030905`): the probe's HIT went into her FlushHits (only
+  while enemies are mirrored) and then failed the encoder (not a human-enemy key); the CLAIM's key had the kind in the
+  wrong bits; `goto mknot-road` did not settle from the story-pack save. All fixed in the probe / the scenario.
+* `two-games-visit-lifecycle`'s END wait for the visitor is 20 s now (she lingers 6 s for the thank-you).
+* Review fixes (round 11): `two-games-visit-rules` also checks `the other player's name is shown as "A porter" (name tag
+  and info log) until FilterText answers` on both games, and after the finish `the visit's rules hold until the link's next
+  session` plus Visit selftest 3 still `(rules on)` (and no `rules are lifted`: no new session came).
+  **`20261210-035521-two-games-visit-rules` PASS** (76 steps, 387 s); **`20261210-035214-two-games-visit-lifecycle` PASS**;
+  **`20261210-040159-visit-lobby-selftest` PASS** (lobby data through `TSetData`'s new key / value check).
+
+## Round 11 final regressions (2026-12-10, `-Id b-fix`; the final defaults, one run each, all PASS)
+
+`three-games-presence` 20261210-035013 (guest tags now "Taylor (guest)"), `two-games-story-follow` 20261210-040240,
+`two-games-cutscene-mirror` 20261210-040420, `two-games-cargo-spawn` 20261210-040605, `two-games-handover` 20261210-040739,
+`two-games-body-load-time` 20261210-040914 (#33: 0.48 s both), `two-games-hood-suit` 20261210-041030 (#34; `-SeedSaves
+complete-100`), `two-games-guest-title-early` 20261210-041256 (#35), `two-games-visit-lifecycle` 20261210-035214,
+`two-games-visit-rules` 20261210-035521. All: saves unchanged, 0 game-server writes, 0 Steam Cloud uploads, games exit 0.
+All are in tools/testenv/protected-runs.txt.
+

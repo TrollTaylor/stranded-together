@@ -19,6 +19,7 @@
 #include "stcoop/link_protocol.hpp"
 #include "stcoop/link_session.hpp"
 #include "stcoop/steam_join_code.hpp"
+#include "stcoop/steam_transport.hpp"
 #include "stcoop/udp_transport.hpp"
 
 namespace {
@@ -2490,6 +2491,253 @@ void TestCombatChannel() {
     CHECK(order.size() == 4 && order[0] == 1 && order[1] == 2 && order[2] == 3 && order[3] == 4);
 }
 
+// ---- More than two players, stage 0 (docs/coop-session.md "More than two players"): the host's SessionSet (one session
+// per guest slot, routed by endpoint / session id), the pin of the first two accounts, a third guest refused (busy without
+// the pin, pinned with it), per-slot replay windows, the RELAYED message and the Steam accept policy's peer set.
+namespace star {
+namespace lk = stcoop::link;
+using stcoop::lab::Endpoint;
+const Endpoint kH{0x0A000001, 1000};
+const Endpoint kG[3] = {{0x0A000002, 2000}, {0x0A000003, 3000}, {0x0A000004, 4000}};
+struct Pkt {
+    std::vector<std::uint8_t> bytes;
+    Endpoint from, to;
+};
+std::deque<Pkt> g_q;
+std::vector<Pkt> g_tap;  // every guest datagram to the host (the replay test picks one)
+bool SendH(void*, const Endpoint& to, const std::uint8_t* d, std::size_t n) noexcept {
+    g_q.push_back({std::vector<std::uint8_t>(d, d + n), kH, to});
+    return true;
+}
+template <int I>
+bool SendG(void*, const Endpoint& to, const std::uint8_t* d, std::size_t n) noexcept {
+    g_q.push_back({std::vector<std::uint8_t>(d, d + n), kG[I], to});
+    return true;
+}
+struct Net {
+    lk::SessionSet host;
+    lk::Session g[3];
+    bool on[3] = {false, false, false};
+    std::uint64_t now = 1000;
+    unsigned data_at[2] = {0, 0};  // DATA bodies the host's slots delivered
+    unsigned relayed_at[3] = {0, 0, 0};
+    std::uint8_t last_origin[3] = {0, 0, 0};
+    void Step(unsigned ms) {
+        for (unsigned t = 0; t < ms; t += 10) {
+            now += 10;
+            host.OnTimer(now);
+            for (int i = 0; i < 3; ++i)
+                if (on[i]) g[i].OnTimer(now);
+            while (!g_q.empty()) {
+                Pkt p = g_q.front();
+                g_q.pop_front();
+                if (stcoop::lab::SameEndpoint(p.to, kH)) {
+                    g_tap.push_back(p);
+                    unsigned slot = 9;
+                    const lk::Delivery d = host.OnDatagram(p.bytes.data(), p.bytes.size(), p.from, now, &slot);
+                    if (d.data && d.size && slot < 2) ++data_at[slot];
+                    continue;
+                }
+                for (int i = 0; i < 3; ++i) {
+                    if (!on[i] || !stcoop::lab::SameEndpoint(p.to, kG[i])) continue;
+                    const lk::Delivery d = g[i].OnDatagram(p.bytes.data(), p.bytes.size(), p.from, now);
+                    unsigned n = 0;
+                    if (d.data && lk::ValidateBody(d.body, d.size, n)) {
+                        lk::MessageReader r(d.body, d.size);
+                        lk::Message m{};
+                        while (r.Next(m)) {
+                            lk::RelayedMsg rm{};
+                            if (lk::DecodeRelayed(m, rm)) ++relayed_at[i], last_origin[i] = rm.origin;
+                        }
+                    }
+                }
+            }
+            lk::Event e{};
+            for (unsigned s = 0; s < host.guests(); ++s)
+                while (host.slot(s).PopEvent(e)) {
+                }
+            for (auto& x : g)
+                while (x.PopEvent(e)) {
+                }
+        }
+    }
+};
+
+void Configs(bool pin, lk::SessionConfig& hc, lk::SessionConfig& gc) {
+    char secret[lk::kSecretChars];
+    std::memcpy(secret, lk::kLabSecret, lk::kSecretChars);
+    hc = lk::SessionConfig{};
+    hc.role = lk::Role::host;
+    hc.play = true;
+    hc.exact_filter = false;
+    hc.pin_first_peer = pin;
+    std::strncpy(hc.build, "test", lk::kBuildSize);
+    lk::DerivePsk(secret, hc.psk);
+    gc = hc;
+    gc.role = lk::Role::guest;
+    gc.peer = kH;
+    gc.pin_first_peer = false;
+}
+
+void StartGuest(Net& net, int i, const lk::SessionConfig& gc) {
+    static constexpr bool (*kSend[3])(void*, const Endpoint&, const std::uint8_t*, std::size_t) noexcept = {&SendG<0>, &SendG<1>, &SendG<2>};
+    net.g[i].Start(gc, lk::SessionIo{nullptr, kSend[i], &Rand}, net.now);
+    net.on[i] = true;
+}
+
+void RunStar(bool pin) {
+    g_q.clear();
+    g_tap.clear();
+    Net net;
+    lk::SessionConfig hc{}, gc{};
+    Configs(pin, hc, gc);
+    net.host.Start(hc, lk::SessionIo{nullptr, &SendH, &Rand}, 2, net.now);
+    CHECK(net.host.guests() == 2);
+    // Two guests at once (their HELLOs interleave): each gets its own slot.
+    StartGuest(net, 0, gc);
+    StartGuest(net, 1, gc);
+    net.Step(2000);
+    CHECK(net.g[0].state() == lk::LinkState::connected && net.g[1].state() == lk::LinkState::connected);
+    CHECK(net.host.connected() == 2);
+    const bool a0 = stcoop::lab::SameEndpoint(net.host.slot(0).peer(), kG[0]);
+    CHECK(a0 ? stcoop::lab::SameEndpoint(net.host.slot(1).peer(), kG[1]) : stcoop::lab::SameEndpoint(net.host.slot(1).peer(), kG[0]));
+    const unsigned slot_a = a0 ? 0u : 1u, slot_b = 1u - slot_a;
+    // Each slot has its own keys (no shared session).
+    std::uint8_t t0[lk::kSealKeyBytes], r0[lk::kSealKeyBytes], t1[lk::kSealKeyBytes], r1[lk::kSealKeyBytes];
+    CHECK(net.host.slot(0).SealKeys(t0, r0) && net.host.slot(1).SealKeys(t1, r1));
+    CHECK(std::memcmp(t0, t1, sizeof(t0)) != 0 && std::memcmp(r0, r1, sizeof(r0)) != 0);
+    CHECK(net.host.slot(0).session_number() == 1 && net.host.slot(1).session_number() == 1);
+    CHECK(net.host.AllPinned() == pin);
+    // DATA from each guest reaches its own slot.
+    const std::uint8_t body_a[] = {1, 0, 1, 0, 0xA1};  // one FRAME message (u8 type, u8 0, u16 le length), 1 byte
+    const std::uint8_t body_b[] = {1, 0, 1, 0, 0xB2};
+    net.data_at[0] = net.data_at[1] = 0;
+    CHECK(net.g[0].SendData(body_a, sizeof(body_a), net.now));
+    CHECK(net.g[1].SendData(body_b, sizeof(body_b), net.now));
+    g_tap.clear();
+    net.Step(20);
+    CHECK(net.data_at[slot_a] == 1 && net.data_at[slot_b] == 1);
+    // Per-slot replay windows: A's DATA again (the same bytes) is a replay in A's slot; B's slot is untouched and B's
+    // next DATA with its own (equal) sequence number still arrives.
+    const Pkt* from_a = nullptr;
+    for (const Pkt& p : g_tap)
+        if (stcoop::lab::SameEndpoint(p.from, kG[0]) && p.bytes.size() == lk::kLinkOverhead + sizeof(body_a)) from_a = &p;
+    CHECK(from_a != nullptr);
+    if (from_a) {
+        const std::uint64_t replay_a = net.host.slot(slot_a).stats().drops[static_cast<unsigned>(lk::DropReason::replay)];
+        const std::uint64_t replay_b = net.host.slot(slot_b).stats().drops[static_cast<unsigned>(lk::DropReason::replay)];
+        unsigned routed = 9;
+        const lk::Delivery d = net.host.OnDatagram(from_a->bytes.data(), from_a->bytes.size(), from_a->from, net.now, &routed);
+        CHECK(!d.data && routed == slot_a);
+        CHECK(net.host.slot(slot_a).stats().drops[static_cast<unsigned>(lk::DropReason::replay)] == replay_a + 1);
+        CHECK(net.host.slot(slot_b).stats().drops[static_cast<unsigned>(lk::DropReason::replay)] == replay_b);
+        // The same datagram from B's endpoint (another session id's owner): routed by its session id to A's slot, where the
+        // endpoint does not match. Never delivered.
+        const lk::Delivery d2 = net.host.OnDatagram(from_a->bytes.data(), from_a->bytes.size(), kG[1], net.now, &routed);
+        CHECK(!d2.data && routed == slot_a);
+    }
+    net.data_at[0] = net.data_at[1] = 0;
+    CHECK(net.g[1].SendData(body_b, sizeof(body_b), net.now));
+    net.Step(20);
+    CHECK(net.data_at[slot_b] == 1);
+    // RELAYED: the host forwards A's frame to B with A's origin (its slot + 1).
+    {
+        std::uint8_t body[lk::kLinkMaxBody];
+        lk::BodyWriter w(body, sizeof(body));
+        const std::uint8_t frame[] = {'S', 'T', 'P', '1', 7};
+        CHECK(w.AddRelayed(static_cast<std::uint8_t>(slot_a + 1), frame, sizeof(frame)));
+        CHECK(!w.AddRelayed(static_cast<std::uint8_t>(lk::kMaxGuests + 1), frame, sizeof(frame)));
+        CHECK(!w.AddRelayed(1, frame, 0));
+        CHECK(net.host.slot(slot_b).SendData(body, w.size(), net.now));
+        net.Step(20);
+        CHECK(net.relayed_at[1] == 1 && net.last_origin[1] == slot_a + 1);
+        CHECK(net.relayed_at[0] == 0);
+    }
+    // A third guest with the right code: the set is full. Busy without the pin, pinned with it.
+    StartGuest(net, 2, gc);
+    net.Step(1500);
+    CHECK(net.g[2].state() == lk::LinkState::rejected);
+    CHECK(net.g[2].reject_reason() == (pin ? lk::RejectReason::pinned : lk::RejectReason::busy) && net.g[2].reject_verified());
+    CHECK(net.host.connected() == 2);
+    // A leaves: with the pin her slot stays hers (the third is still refused and A comes back to it); without it the third
+    // takes A's lost slot.
+    net.on[0] = false;
+    net.Step(lk::kHostLostMs + 7000);
+    if (pin) {
+        CHECK(net.g[2].state() == lk::LinkState::rejected && net.g[2].reject_reason() == lk::RejectReason::pinned);
+        CHECK(net.host.slot(slot_b).state() == lk::LinkState::connected);
+        net.on[2] = false;
+        net.on[0] = true;
+        net.Step(5000);
+        CHECK(net.g[0].state() == lk::LinkState::connected && stcoop::lab::SameEndpoint(net.host.slot(slot_a).peer(), kG[0]));
+    } else {
+        CHECK(net.g[2].state() == lk::LinkState::connected);
+        CHECK(stcoop::lab::SameEndpoint(net.host.slot(slot_a).peer(), kG[2]));
+        CHECK(net.host.slot(slot_b).state() == lk::LinkState::connected && stcoop::lab::SameEndpoint(net.host.slot(slot_b).peer(), kG[1]));
+    }
+}
+
+void TestRelayedCodec() {
+    std::uint8_t body[64];
+    lk::BodyWriter w(body, sizeof(body));
+    const std::uint8_t name[] = {'S', 'T', 'N', '1', 0, 3, 'B', 'o', 'b'};
+    CHECK(w.AddRelayed(2, name, sizeof(name)));
+    CHECK(w.Add(lk::MsgType::frame, name, sizeof(name)));
+    unsigned n = 0;
+    CHECK(lk::ValidateBody(body, w.size(), n) && n == 2);
+    lk::MessageReader r(body, w.size());
+    lk::Message m{};
+    CHECK(r.Next(m) && m.type == static_cast<std::uint8_t>(lk::MsgType::relayed) && m.size == sizeof(name) + 1);
+    lk::RelayedMsg rm{};
+    CHECK(lk::DecodeRelayed(m, rm) && rm.origin == 2 && rm.size == sizeof(name) && std::memcmp(rm.frame, name, sizeof(name)) == 0);
+    CHECK(r.Next(m) && m.type == static_cast<std::uint8_t>(lk::MsgType::frame) && !lk::DecodeRelayed(m, rm));
+    // A bad origin or an empty frame does not decode.
+    const std::uint8_t bad[] = {3, 'x'};
+    CHECK(!lk::DecodeRelayed(lk::Message{static_cast<std::uint8_t>(lk::MsgType::relayed), bad, 2}, rm));
+    CHECK(!lk::DecodeRelayed(lk::Message{static_cast<std::uint8_t>(lk::MsgType::relayed), bad, 1}, rm));
+    // The writer refuses what does not fit.
+    std::uint8_t small[8];
+    lk::BodyWriter ws(small, sizeof(small));
+    CHECK(!ws.AddRelayed(1, name, sizeof(name)) && ws.size() == 0);
+}
+
+void TestPolicyPeerSet() {
+    using stcoop::lab::SteamAcceptPolicy;
+    SteamAcceptPolicy p;
+    p.Reset(1);
+    const std::uint64_t a = 76561198000000001ull, b = 76561198000000002ull, c = 76561198000000003ull;
+    std::uint64_t now = 5000;
+    // Two-player use (SetPeer only): the extra slots stay empty.
+    p.SetPeer(a, now);
+    CHECK(p.peer() == a && p.peer_at(1) == 0 && p.IsPeer(a) && !p.IsPeer(b));
+    // A second guest in slot 1: known, never counted in the cap, polled.
+    p.SetPeerSlot(1, b, now);
+    CHECK(p.peer_at(1) == b && p.peer() == a && p.IsPeer(b) && p.Accepted(b));
+    CHECK(p.OnRequest(b, false, now) == SteamAcceptPolicy::Decision::known_peer);
+    CHECK(p.CheckKnown(b, false, now) == SteamAcceptPolicy::Decision::known_peer);
+    std::uint64_t polls[8];
+    const unsigned n = p.DuePolls(now, false, polls, nullptr, 8);
+    bool has_a = false, has_b = false;
+    for (unsigned i = 0; i < n; ++i) has_a |= polls[i] == a, has_b |= polls[i] == b;
+    CHECK(has_a && has_b);
+    // A stranger is not a peer.
+    CHECK(p.OnRequest(c, true, now) == SteamAcceptPolicy::Decision::accept && !p.IsPeer(c));
+    // An id moves between slots instead of being in two.
+    p.SetPeerSlot(0, b, now + 10);
+    CHECK(p.peer() == b && p.peer_at(1) == 0 && p.last_peer() == a);
+    p.SetPeerSlot(1, a, now + 20);
+    CHECK(p.peer_at(1) == a && p.last_peer() == 0 && p.peer() == b);
+    CHECK(p.peer_at(5) == 0);
+}
+}  // namespace star
+
+void TestStar() {
+    star::RunStar(false);
+    star::RunStar(true);
+    star::TestRelayedCodec();
+    star::TestPolicyPeerSet();
+}
+
 int main() {    TestSaveTransferUnderImpairment();
     TestPoseRoundTrip();
     TestJointFrames();
@@ -2512,6 +2760,7 @@ int main() {    TestSaveTransferUnderImpairment();
     TestSoundFrames();
     TestVehicleFrames();
     TestCombatChannel();
+    TestStar();
     if (g_fail) {
         std::printf("%d check(s) failed\n", g_fail);
         return 1;

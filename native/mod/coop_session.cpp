@@ -54,6 +54,7 @@
 #include "suit_colour.hpp"
 #include "title_wait.hpp"
 #include "vehicle_drive.hpp"
+#include "visit.hpp"
 #include "world_share.hpp"
 
 namespace st::coop {
@@ -179,6 +180,7 @@ FnWorldReq o_wreq = nullptr;
 Config g_cfg;
 int g_role = 0;  // 1 host, 2 guest
 std::atomic<bool> g_active{false};
+std::atomic<bool> g_hold_late_join{false};  // friendly visits (HoldLateJoin)
 char g_off[220] = {};          // why the session is off ("" = on)
 // host_save=0 for a host or a guest (the old mode: each player on their own save): nothing of the session is installed,
 // only the notice that its features are off (NoticeTick; docs/coop-session.md "When the features are off").
@@ -228,6 +230,10 @@ struct HostEvent {
     std::uint64_t ft = 0;  // the wall clock (FILETIME) at detection: compared with the slots' write times
     stx::Story story;      // reason story_follow: the host's story at the save's start (sent as STORY before the OFFER)
     bool down = false;     // round 38 (G31): the partner is down and asked for the newest save: offered even when she has it
+    // More than two players, stage 1: who gets the offer (bit 0 the first guest, bit 1 the second). Every load of the host's
+    // (title / in-world loads, New Game's first save, the story follow, the debug "offer now") goes to both; a guest's own late
+    // join and the first guest's down ask go to that guest only (to = 2 / to = 1: the other guest keeps her place).
+    std::uint8_t to = 3;
 };
 // The host's current world: the slot it was loaded from and when (title Continue / Load, in-world Load, New Game). "The
 // newest save" (Retry, late join) is only ever a slot written since that load, else this slot itself
@@ -1079,6 +1085,209 @@ void SetOfferProblem(const char* text) {
     std::snprintf(g_ui.offer_problem, sizeof(g_ui.offer_problem), "%s", text);
 }
 
+// ---- More than two players, stage 1 (docs/coop-session.md "More than two players"): the host's second guest (link slot 1) gets
+// the host's save too, with an STX1 sender of her own on her own channel 4: every load of the host's (title Continue / Load, New
+// Game's first save, in-world Load, Retry, the story follow) is offered to her as to the first guest, and the late-join rule
+// runs for her apart (her own load counter, from the shared g_load_counter; the host's world counter is the first guest's).
+// Her other save-channel messages (GSTATE, STATE, WANT / RESULT) are hers only; the first guest's g_ui stays the first guest's.
+struct Guest2 {
+    stx::Sender sender;
+    std::uint32_t gen = 0;
+    bool was_connected = false;
+    stx::State last_state;
+    double last_state_ms = 0;
+    bool have_gstate = false;
+    stx::GState gstate;
+    double last_gstate_ms = 0;
+    bool have_version = false, version_mismatch = false;
+    double last_late_ms = -1e18;
+    double offer_ms = 0;
+    std::vector<std::uint8_t> story_msg;
+    stx::Sender::Phase last_phase = stx::Sender::Phase::idle;
+    unsigned offers = 0, results_ok = 0;
+};
+Guest2 g_g2;
+
+bool Guest2On() { return link::Players() > 2; }
+
+void Guest2Offer(const HostEvent& ev, const std::string& slot, const std::vector<std::uint8_t>& bytes, double now) {
+    if (!Guest2On() || !link::GuestSlotConnected(1)) return;
+    if (ev.reason == stx::Reason::story_follow && !ev.down && g_g2.have_gstate && g_g2.gstate.phase == stx::GuestPhase::world &&
+        g_g2.gstate.loaded_sha == stx::Sha256Of(bytes.data(), bytes.size())) {
+        Log("[coop] host: load #%u: guest 2 has %s already (same sha256): no story follow offer to her", ev.load_counter, slot.c_str());
+        return;
+    }
+    stx::Offer o;
+    o.load_counter = ev.load_counter;
+    o.slot_type = static_cast<std::uint8_t>(ev.type);
+    o.slot_index = static_cast<std::int8_t>(ev.index);
+    stx::SetSlotName(o, slot.c_str());
+    o.approx = ev.approx;
+    o.reason = ev.reason;
+    {
+        Lock l;
+        o.version = g_version;
+    }
+    if (!g_g2.sender.Offer(o, bytes.data(), bytes.size())) {
+        Log("[coop] host: load #%u: guest 2's transfer refused the offer of %s (an older load counter than #%u?)", ev.load_counter, slot.c_str(),
+            g_g2.sender.load_counter());
+        return;
+    }
+    g_g2.story_msg.clear();
+    if (ev.reason == stx::Reason::story_follow) {
+        stx::Story st = ev.story;
+        st.load_counter = ev.load_counter;
+        std::uint8_t sb[stx::kHeaderSize + stx::kStoryBody];
+        const std::size_t sn = stx::EncodeStory(g_g2.sender.xfer_id(), st, sb, sizeof(sb));
+        if (sn) g_g2.story_msg.assign(sb, sb + sn);
+        const bool sent = sn && link::SendSaveTo(1, sb, sn);
+        Log("[coop] host: STORY for guest 2's offer #%u (xfer %u)%s", ev.load_counter, g_g2.sender.xfer_id(), sent ? "" : " (NOT sent)");
+    }
+    g_g2.offer_ms = now;
+    ++g_g2.offers;
+    Log("[coop] host: guest 2: offer #%u (xfer %u): %s for %s, %u bytes, sha256 %s", ev.load_counter, g_g2.sender.xfer_id(), slot.c_str(),
+        ReasonText(ev.reason), g_g2.sender.offer().size, Hex8(g_g2.sender.offer().sha).c_str());
+}
+
+void Guest2OnMessage(const stx::Message& m, double now) {
+    switch (m.h.kind) {
+        case stx::Kind::want:
+        case stx::Kind::result:
+        case stx::Kind::abort:
+            g_g2.sender.OnMessage(m);
+            if (m.h.kind == stx::Kind::want)
+                Log("[coop] host: guest 2 wants xfer %u from byte %u%s", m.h.xfer_id, m.want.next_offset, m.want.next_offset ? " (resume)" : "");
+            if (m.h.kind == stx::Kind::result && m.h.xfer_id == g_g2.sender.xfer_id()) {
+                if (m.result.ok) ++g_g2.results_ok;
+                Log("[coop] host: guest 2's RESULT for load #%u: %s (%s); %.1f s since the offer", g_g2.sender.load_counter(), m.result.ok ? "ok" : "FAILED",
+                    stx::ResultCodeName(m.result.code), (now - g_g2.offer_ms) / 1000.0);
+            }
+            if (m.h.kind == stx::Kind::abort) Log("[coop] host: guest 2 aborted xfer %u: %s", m.h.xfer_id, stx::AbortCodeName(m.abort.code));
+            return;
+        case stx::Kind::gstate: {
+            const bool changed = !g_g2.have_gstate || g_g2.gstate.phase != m.gstate.phase || g_g2.gstate.loaded_load_counter != m.gstate.loaded_load_counter;
+            g_g2.have_gstate = true;
+            g_g2.gstate = m.gstate;
+            g_g2.last_gstate_ms = now;
+            if (changed)
+                Log("[coop] host: guest 2 is %s (loaded #%u)", m.gstate.phase == stx::GuestPhase::waiting     ? "waiting"
+                                                              : m.gstate.phase == stx::GuestPhase::receiving ? "receiving"
+                                                              : m.gstate.phase == stx::GuestPhase::loading   ? "loading"
+                                                              : m.gstate.phase == stx::GuestPhase::world     ? "in the world"
+                                                                                                             : "REFUSED",
+                    m.gstate.loaded_load_counter);
+            return;
+        }
+        case stx::Kind::state: {
+            stx::GameVersion mine;
+            {
+                Lock l;
+                mine = g_version;
+            }
+            const bool first = !g_g2.have_version;
+            g_g2.have_version = true;
+            g_g2.version_mismatch = !stx::SameVersion(m.state.version, mine);
+            if (first)
+                Log("[coop] host: guest 2's game: build '%s': %s", m.state.version.build,
+                    g_g2.version_mismatch ? "DIFFERS from ours: nothing is offered to her (update both games)" : "same as ours");
+            return;
+        }
+        default: return;   // New Game together and the rest: the first guest's only (stage 1)
+    }
+}
+
+void HostOffer(const HostEvent& ev, double now);
+
+// HostWork's tail (the worker thread): guest 2's link session, messages, late join, STATE and the sender's output.
+void Guest2Work(stx::HostPhase phase, bool new_game, double now) {
+    if (!Guest2On()) return;
+    std::uint32_t gen = 0;
+    const bool connected = link::GuestSlotConnected(1, &gen);
+    if (connected && (gen != g_g2.gen || !g_g2.was_connected)) {
+        const bool new_session = gen != g_g2.gen;
+        g_g2.gen = gen;
+        const stx::Reason r = g_g2.sender.offer().reason;
+        if (rules::StaleOnReconnect(phase, g_g2.sender.phase() == stx::Sender::Phase::offered, r)) {
+            g_g2.sender.Cancel(stx::AbortCode::superseded);
+        } else if (g_g2.sender.busy()) {
+            if (r == stx::Reason::story_follow && !g_g2.story_msg.empty()) link::SendSaveTo(1, g_g2.story_msg.data(), g_g2.story_msg.size());
+            g_g2.sender.Reannounce();
+        }
+        g_g2.last_state_ms = 0;
+        g_g2.last_state = stx::State{};
+        g_g2.last_state.phase = stx::HostPhase::quitting;  // forces a STATE now
+        g_g2.have_gstate = false;
+        g_g2.have_version = false;
+        g_g2.last_late_ms = -1e18;
+        Log("[coop] host: guest 2 %s (link session #%u): her own save session (STX1 sender 2) starts", new_session ? "connected" : "is back", gen);
+    }
+    g_g2.was_connected = connected;
+    std::uint8_t buf[stx::kMaxMessage];
+    std::size_t size = 0;
+    std::uint32_t mgen = 0;
+    while (link::PopSaveFrom(1, buf, sizeof(buf), size, mgen)) {
+        stx::Message m;
+        if (mgen == g_g2.gen && stx::Decode(buf, size, m)) Guest2OnMessage(m, now);
+    }
+    if (!connected) return;
+    rules::LateJoinIn lj;
+    lj.connected = connected;
+    lj.have_gstate = g_g2.have_gstate;
+    lj.gstate_age_ms = now - g_g2.last_gstate_ms;
+    lj.host_phase = phase;
+    lj.new_game_pending = new_game;
+    lj.sender_busy = g_g2.sender.busy();
+    lj.sender_done = g_g2.sender.phase() == stx::Sender::Phase::done;
+    lj.current_counter = g_g2.sender.load_counter();
+    lj.current_sha = g_g2.sender.offer().sha;
+    lj.version_mismatch = g_g2.version_mismatch;
+    lj.gstate = g_g2.gstate;
+    lj.since_last_offer_ms = now - g_g2.last_late_ms;
+    const rules::LateJoin late = rules::WantLateJoin(lj);
+    if (late != rules::LateJoin::none) {
+        g_g2.last_late_ms = now;
+        HostEvent ev;
+        ev.type = 4;
+        ev.index = -1;
+        ev.newest = true;
+        ev.reason = stx::Reason::late_join;
+        ev.to = 2;
+        {
+            Lock l;
+            ev.load_counter = ++g_load_counter;   // her own offer counter; the host's world counter stays the first guest's
+        }
+        Log("[coop] host: guest 2 %s: offering her the newest save (late join, load #%u)",
+            late == rules::LateJoin::older_world ? "is in an older world" : "is waiting while you are in the world", ev.load_counter);
+        HostOffer(ev, now);
+    }
+    stx::State st;
+    st.phase = phase;
+    st.load_counter = g_g2.sender.phase() == stx::Sender::Phase::idle ? 0 : g_g2.sender.load_counter();
+    st.current_save_sha = g_g2.sender.offer().sha;
+    st.offer_xfer_id = g_g2.sender.busy() ? g_g2.sender.xfer_id() : 0;
+    {
+        Lock l;
+        st.version = g_version;
+    }
+    st.new_game_pending = new_game;
+    const bool changed = st.phase != g_g2.last_state.phase || st.load_counter != g_g2.last_state.load_counter ||
+                         st.offer_xfer_id != g_g2.last_state.offer_xfer_id || st.new_game_pending != g_g2.last_state.new_game_pending;
+    if (changed || now - g_g2.last_state_ms >= 1000) {
+        const std::size_t n = stx::EncodeState(st, buf, sizeof(buf));
+        if (n && link::SendSaveTo(1, buf, n)) {
+            g_g2.last_state = st;
+            g_g2.last_state_ms = now;
+        }
+    }
+    std::size_t n = 0;
+    while (link::SaveQueuedTo(1) < 32 && (n = g_g2.sender.Build(buf, sizeof(buf))) != 0 && link::SendSaveTo(1, buf, n)) g_g2.sender.Advance();
+    if (g_g2.sender.phase() != g_g2.last_phase) {
+        if (g_g2.sender.phase() == stx::Sender::Phase::ended)
+            Log("[coop] host: guest 2: xfer %u sent completely in %.1f s; waiting for her RESULT", g_g2.sender.xfer_id(), (now - g_g2.offer_ms) / 1000.0);
+        g_g2.last_phase = g_g2.sender.phase();
+    }
+}
+
 void HostOffer(const HostEvent& ev, double now) {
     std::string account_why;
     const std::wstring account = HostAccountDir(&account_why);
@@ -1137,6 +1346,8 @@ void HostOffer(const HostEvent& ev, double now) {
         return;
     }
     SetOfferProblem("");
+    if (ev.to & 2) Guest2Offer(ev, slot, bytes, now);  // more than two players, stage 1
+    if (!(ev.to & 1)) return;
     if (ev.reason == stx::Reason::story_follow) {
         bool known = false;
         stx::Sha256 have{};
@@ -1364,7 +1575,8 @@ void HostWork(double now) {
     lj.version_mismatch = ui.guest_version_mismatch;
     lj.gstate = ui.gstate;
     lj.since_last_offer_ms = now - g_hw.last_late_ms;
-    const rules::LateJoin late = rules::WantLateJoin(lj);
+    // friendly visits: the late join waits for the visit's fresh autosave (visit.cpp, HoldLateJoin)
+    const rules::LateJoin late = g_hold_late_join.load() ? rules::LateJoin::none : rules::WantLateJoin(lj);
     {
         const bool in_older_world = late == rules::LateJoin::older_world;
         if (late != rules::LateJoin::none) {
@@ -1374,6 +1586,7 @@ void HostWork(double now) {
             ev.index = -1;
             ev.newest = true;
             ev.reason = stx::Reason::late_join;
+            ev.to = 1;   // the first guest's own late join (more than two players: never the second guest's)
             {
                 Lock l;
                 ev.load_counter = ++g_load_counter;
@@ -1423,6 +1636,7 @@ void HostWork(double now) {
         g_ui.sent = g_sender.send_offset();
         g_ui.offer_size = g_sender.offer().size;
     }
+    Guest2Work(phase, new_game, now);  // more than two players, stage 1: the second guest's own sender
     if (ui.connected && !ui.have_gstate && !ui.have_guest_version && now - g_hw.gen_ms > kNoReplyMs && !g_hw.told_no_reply) {
         g_hw.told_no_reply = true;
         Log("[coop] host: connected for %.0f s without a word from the partner's save session: is 'Host holds the save' off on their side?",
@@ -2444,7 +2658,15 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
                         t.job.offer.load_counter, t.job.offer.slot_name, rules::kRepatTpMaxMs / 1000.0);
                 }
                 t.title_accepted = false;
-                if (t.job.offer.reason == stx::Reason::late_join && !t.tp_offered) {
+                if (t.job.offer.reason == stx::Reason::late_join && !t.tp_offered && visit::VisitorActive() && !redirect) {
+                    // Friendly visits: the visitor lands next to the host at once (no hold-F offer), as the Game Over redirect does.
+                    t.tp_offered = true;
+                    g_sg.tp_what = "visit (late join)";
+                    g_sg.tp_at = now + 2000; g_sg.tp_held_since = 0, g_sg.tp_hold_told = false;
+                    g_sg.tp_until = now + 17000;
+                    g_sg.tp_repat = false;
+                    Log("[coop] guest: visit: the host's save is loaded: teleport next to the host (automatic, within 15 s)");
+                } else if (t.job.offer.reason == stx::Reason::late_join && !t.tp_offered) {
                     t.tp_offered = true;
                     t.tp_offer_until = now + kTeleportOfferMs;
                     Log("[coop] guest: you joined while the host was playing: 'Teleport to host' is offered once (F9 menu) for %.0f s",
@@ -2466,7 +2688,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
 }
 
 // The guest's game back to its title (the host is there, or the link stayed lost): QuitGame, watched.
-void GuestQuitToTitle(double now, const char* why) {
+void GuestQuit(double now, const char* why) {
     TickState& t = g_ts;
     if (t.quit_at || t.quit_unusable) return;
     if (!g_quit_ok) {
@@ -3061,6 +3283,7 @@ void HostStoryTick(double now) {
             ev.index = -1;
             ev.newest = true;
             ev.down = true;
+            ev.to = 1;   // the first guest's own down ask (more than two players: never the second guest's)
             ev.reason = stx::Reason::story_follow;
             ev.t = now;
             const sr::Summary& q = h.last;
@@ -3226,7 +3449,8 @@ void BuildView(double now, bool at_title, bool in_world) {
             // Kept through our own title load until the world is there: the title page fades out under it (never a flash
             // of the game's own items).
             // (A version mismatch: the label says "Game versions differ: update both games"; both builds are in the log.)
-            title_wait::Set((at_title || (t.title_accepted && !in_world)) && !t.title_test_off, rules::TitleLabel(tl).c_str());
+            const char* visit_label = visit::TitleLabel();  // friendly visits: "Looking for someone to visit..." and so on
+            title_wait::Set((at_title || (t.title_accepted && !in_world)) && !t.title_test_off, visit_label ? visit_label : rules::TitleLabel(tl).c_str());
         }
         std::snprintf(v.title, sizeof(v.title), "Waiting for %s to start the game", host);
         if (!ui.connected) std::snprintf(v.lines[0], sizeof(v.lines[0]), "Link: %s", ui.ever_connected ? "reconnecting..." : "connecting...");
@@ -3609,6 +3833,19 @@ void Install(const Config& config) noexcept {
         v.active = true;
         std::snprintf(v.status, sizeof(v.status), "guest; starting");
         overlay::SetCoopView(v);
+        // GitHub issue #35: the coop tick's first BuildView comes only when the mod's other installs are done (~6 s after the
+        // title page is up on the launcher's Local test files), and the game's own NEW GAME / CONTINUE / LOAD GAME / OPTIONS
+        // showed until then. Wanted from here on, the title page's first update already carries the waiting title; the tick
+        // takes over with the live label (the same "Connecting to the host..." until the link is up). Only after every
+        // return above: a session that went OFF never asks for it (the game's own menu stays).
+        if (config.guest_title_early && title_wait::Installed()) {
+            const rules::TitleLabelIn tl;   // nothing known yet: no link, the host's name not heard
+            title_wait::Set(true, rules::TitleLabel(tl).c_str());
+            Log("[title] early waiting title (guest_title_early=1): wanted from the install on, before the title page and the coop "
+                "tick: the game's own menu items are never shown");
+        } else if (title_wait::Installed()) {
+            Log("[title] early waiting title off (guest_title_early=0): the waiting title from the coop tick's first update");
+        }
     }
 }
 
@@ -3684,6 +3921,33 @@ bool WorldReady(std::uint32_t* load_counter) noexcept {
     if (!g_guest_world || g_ts.load != TickState::Load::idle || g_ts.loaded_counter == 0) return false;
     if (load_counter) *load_counter = g_ts.loaded_counter;
     return true;
+}
+
+bool PartnerInWorld() noexcept {
+    if (!g_active.load() || g_role != 1) return false;
+    const double now = link::NowMsPrecise();
+    Lock l;
+    return g_ui.connected && g_ui.have_gstate && now - g_ui.last_gstate_ms < 3000 && g_ui.gstate.phase == stx::GuestPhase::world;
+}
+
+const char* HostSafeBlock() noexcept {
+    if (!g_active.load() || g_role != 1) return "no session";
+    std::uint64_t cur = 0, req = 0;
+    const bool gs_ok = game::ReadGameState(&cur, &req);
+    const std::uint64_t gs = (gs_ok ? (cur | req) : 0) | content::TestGs();
+    std::uint64_t ls = 0;
+    std::uint32_t mask = 0;
+    const char* lo = game::LoadOrSetup(&ls, &mask);
+    return rules::FollowSaveBlock(gs, gs_ok, lo != nullptr, ride::Carried(), vdrive::LocalDriving(nullptr));
+}
+
+void HoldLateJoin(bool on) noexcept {
+    if (g_hold_late_join.exchange(on) != on) Log("[coop] host: late join %s (friendly visit: %s)", on ? "held" : "free again", on ? "the fresh autosave first" : "go");
+}
+
+void GuestQuitToTitle(double now, const char* why) noexcept {
+    if (!g_active.load() || g_role != 2) return;
+    GuestQuit(now, why);
 }
 
 std::uint32_t LocalWorldSerial() noexcept {
@@ -3866,7 +4130,7 @@ void Tick(double now) noexcept {
         // The host is at the title: follow it there (D1-4), once the guest's own world is up.
         if (have_hs && connected && hs.phase == stx::HostPhase::title && in_world && t.load == TickState::Load::idle) {
             if (!t.host_title_since) t.host_title_since = now;
-            if (now - t.host_title_since >= kHostTitleMs) GuestQuitToTitle(now, "the host went back to the title");
+            if (now - t.host_title_since >= kHostTitleMs) GuestQuit(now, "the host went back to the title");
         } else {
             t.host_title_since = 0;
         }
@@ -3881,7 +4145,7 @@ void Tick(double now) noexcept {
             t.lost_since = 0;
         }
         if (t.lost_since && now - t.lost_since >= kLinkLossMs && session) {
-            GuestQuitToTitle(now, "the link stayed lost for 60 s");
+            GuestQuit(now, "the link stayed lost for 60 s");
             t.lost_since = 0;
         }
         if (!session) t.lost_since = 0;

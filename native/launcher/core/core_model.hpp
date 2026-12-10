@@ -63,6 +63,9 @@ struct LocalTestChoices {
     std::string boots_look;        // her boots: "own" / "prop" (session.ini boots_look; "" = not written)
     std::string room_outfit;       // Fragile in the private room: "black" / "suit" (session.ini room_outfit; "" = not written)
     bool textures_defaults = true; // ready-made colours (session.ini textures_defaults=0 when off)
+    // More than two players, stage 0: "A second guest" (a third game on sandbox local-guest2, UDP port 27557,
+    // instance_number=3; the host gets max_players=3). Link and presence only (docs/coop-session.md).
+    bool second_guest = false;
 };
 // The Local test's frame rate choice: 30, 60, 120 or 0 (uncapped: the game's own maximum, 240); anything else -> 60.
 constexpr int kLocalTestFpsDefault = 60;
@@ -72,10 +75,13 @@ int LocalTestFps(int stored);
 unsigned LocalTestGameFps(int choice);
 int LocalTestFrameCap(int choice);
 void MakeLocalTestInis(const DebugOptions& options, const LocalTestChoices& choices, SessionIni& host, SessionIni& guest);
+// With choices.second_guest: guest2 is the third game's file (else guest2 is a copy of guest, unused).
+void MakeLocalTestInis(const DebugOptions& options, const LocalTestChoices& choices, SessionIni& host, SessionIni& guest, SessionIni& guest2);
 // Developer / testenv: the two files MakeLocalTestInis + MakeSessionIniText give, written as <out_dir>\host.ini and
 // <out_dir>\guest.ini, with the Debug page's options and test-save picks read (read only) from the game folder's
-// launcher-settings.json (defaults when there is none). Writes nothing in the game folder.
-int RunWriteLocalTestIni(const std::wstring& game_dir, const std::wstring& out_dir, std::string& report);
+// launcher-settings.json (defaults when there is none). Writes nothing in the game folder. second_guest (the command
+// line's --second-guest, never the stored card option, so two-game runs stay two-game): guest2.ini too, host max_players=3.
+int RunWriteLocalTestIni(const std::wstring& game_dir, const std::wstring& out_dir, std::string& report, bool second_guest = false);
 
 // --watch <session_id> from the exe's folder.
 int RunWatch(const std::wstring& game_dir, const std::string& session_id);

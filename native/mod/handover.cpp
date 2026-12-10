@@ -389,7 +389,7 @@ void SetCondition(const H::Proxy& p) {
 // (the game's cargo-id lookups would find two). Nothing in her world completes his order with it: the detour takes the entry out
 // (her main and sub order successes are refused by the G41 lock too); G50 and G62 know the proxy by its slot, not its order.
 void TagOrder(const H::Proxy& p) {
-    if (!g_delivering_fn || p.her_copy || !p.order) return;
+    if (!g_delivering_fn || (p.her_copy && !p.untagged) || !p.order) return;  // her own copy is that cargo already (unless cargo_spawn made it)
     const std::uint64_t cid = H::CargoIdOf(p.order, p.cargo);
     if (!cid) {
         Log("[hand] guest: proxy of piece sid %u: the host sent no cargo slot of his order %u (an older build): her terminal does not list it (no order key)", p.sid, p.order);
@@ -486,7 +486,10 @@ void OnHand(const H::Hand& m, double now) {
         for (unsigned i = 0; i < n; ++i) best = static_cast<int>(slots[i]) > best ? static_cast<int>(slots[i]) : best;
         if (best < 0) return Fail(*p, "her copy is not on her Sam");
         p->slot = best;
-        Log("[hand] guest: the host grants her own copy of his piece sid %u (NameCode 0x%08X, her slot #%d): it is the proxy", p->sid, p->code, best);
+        Slot hs;  // world_cargo's cargo_spawn made it: no order key of its own (a copy from her save has his order's)
+        p->untagged = p->order && ReadSlot(best, hs) && hs.item_ok && hs.code == p->code && hs.mission == 0;
+        Log("[hand] guest: the host grants her own copy of his piece sid %u (NameCode 0x%08X, her slot #%d%s): it is the proxy", p->sid, p->code, best,
+            p->untagged ? "; made in her world: no order key of its own" : "");
         return Made(*p, now);
     }
     std::memcpy(p->before, slots, sizeof(std::uint32_t) * n);

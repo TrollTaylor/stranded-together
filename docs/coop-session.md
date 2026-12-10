@@ -39,6 +39,14 @@ the game's own title; its load of the host's save starts 3 s after that page is 
 tick. The panel is only the fallback when the native title fails its byte checks, or at run time (no input block) while
 the title page is up without the label for 2 s or no title page came 45 s after the start.
 
+**2026-12-09, GitHub issue #35 (the guest's title from its first frame):** on v1.0.6 the guest's title page was up ~6-7 s
+after her start, but the coop tick's first update (until then the only caller of `title_wait::Set`) came only when the
+mod's other installs were done (~12-14 s on the launcher's Local test files): for those ~6 s her title was the game's own
+menu (CONTINUE, NEW GAME, LOAD GAME, OPTIONS, ...), and its handlers passed presses through. With `guest_title_early=1`
+(the default) `coop::Install` wants the waiting title ("Connecting to the host...") at once, so the title page's first
+update already carries the label and hides the items (section 5 "The guest's title screen"; runs
+`20261209-223100` / `20261209-223524-two-games-guest-title-early`, pass).
+
 ## 1. For players
 
 * **Host:** play as in single player. Co-op progress is saved into your own save by the game. The launcher backs up
@@ -402,6 +410,19 @@ the hooks log the same thread id), after the original:
   any button" screen in this game; the logos (SIE 6-9 s, Kojima Productions 10-12 s, 505 Games 14 s, Decima 17-18 s,
   the title at ~19.5 s, run 20261120-084913) cannot be skipped by pad A, B or START (run 20261120-085041). The host's
   logos always play.
+* **From the title page's first update** (GitHub issue #35, `guest_title_early=1`, the default; `0`: from the coop tick's
+  first BuildView, as in v1.0.6): at the end of `coop::Install` (after every return that turns the session OFF, so an OFF
+  session never asks for it), when the native title is installed, `title_wait::Set(true, rules::TitleLabel({}))` = "Connecting
+  to the host..." (`[title] early waiting title (guest_title_early=1): wanted from the install on, ...`). The menu hooks are in
+  from ~1.7-2.0 s, the title page comes at ~7.5-8.6 s and the tick at ~12.5 s; the tick then takes over with the live label.
+  Each title page logs what its first update showed: `[title] a title page's data source, its first update: the waiting
+  label in, CONTINUE / LOAD GAME / PS4->PS5 off ("...")` and `[title] title page #N, its first update: the waiting title
+  (3 of 3 items hidden by SetVisible; label in the data source: yes)`, or `... its first update: the game's own menu (no
+  waiting title wanted)`. Proven in `two-games-guest-title-early` (the launcher's Local test files, the host without a
+  quickstart so his logos play and the guest reaches her title ~14 s before his): page #1's first update at 7.5 s was the
+  waiting title, her first tick at 12.5 s, the host's title at 22.1 s; pad A before the tick ignored (`ignored #1`);
+  screenshot E1-guest-film-03 (9.3 s) shows only "Connecting to the host..." and Quit Game; the transfer, the load and
+  her arrival in his world unchanged (runs `20261209-223100` with the key pinned, `20261209-223524` on the default).
 * Back to the game's menu (the session stops, the guest is in the world, hidden-test op `8 3`): at the menu's next
   update the bools and the label are written back, `ds+0x88 = 1` (the game asks "has a save" again), the title state's
   `+0x81 = 1` (`*(*(u64*)0x147C00128 + 0x2D0)`: the game rewrites all 8 labels from its localized texts), and the items
@@ -2053,13 +2074,24 @@ fired the moment she left it; the pull had no distance limit and retried for 10 
     room, or left it under 10 s ago) and goes once it clears, at most 5 minutes (`scenerules::GuardedTpStep`,
     `kGuardHoldMaxMs`); her info log says once "You join the host when he leaves his private room." Log: `[coop] guest: Game
     Over: the teleport to the host waits: <why>` and later `teleport to the host ... (it waited for the move guard)`. The
-    Retry's teleport now also goes through the guard and the fade (it did not before).
+    Retry's teleport now also goes through the guard and the fade (it did not before). Rerun 2026-12-10:
+    `20261209-234502-two-games-guest-gameover` PASS (her Retry's redirect, then `[move] fade: cover #1 (Game Over)` and the
+    teleport 372 m to the host, faded in 0.70 s after; then her real Game Over's redirect). The hold itself (the guard
+    refusing) is unit-tested only: a hidden run cannot leave a private room.
   * **The fast travel follow waits** (it was never dropped by the guard): every fast travel of the game ends in the
     destination's private room, so his FAST end always arrives while he is in his room. She was told at his FAST end ("you
     are taken to them"); her follow waits for his live pose out of the room, plus the guard's 10 s, at most 90 s from his FAST
     (`kFastAutoMs`), then the hold-F offer as before. It is dropped when her own room state changes since his FAST (`fast
     travel follow: dropped`). So up to 90 s after his trip she can still be placed beside him; that is the follow she was told
     about, not a random move.
+    **`ft_room_offer`** (2026-12-10, default 0, unit-tested only): when he SITS in the destination's room (still in it 30 s
+    after his FAST end, `kFastRoomSitMs`; a quick walk out by the lift keeps the automatic follow), her follow is never made
+    as an automatic teleport later: it waits for him (no 90 s offer while he is in there or out under 10 s; at most 5 minutes,
+    `kFastRoomHoldMaxMs`, then `fast travel follow: dropped (the host stayed in his private room ...)`) and becomes the
+    hold-F / pad X regroup offer once the guard clears (`fast travel follow: the host is out of his private room (...;
+    ft_room_offer=1): regroup offer #n`). Pure parts `FastRoomSat`, `MoveGuardPartnerRoom` and `FastFollow`'s `host_room` /
+    `host_room_held` in `scene_rules.hpp`. The default stays 0 because no hidden run gets a fast travel to its end (run
+    `20261204-160842-two-games-fasttravel-follow`: the host's game stays black in PrivateRoom|FastTravel|Setup).
   * The story follow's teleport and every other guarded move are dropped.
   Log: `[scene] move guard: automatic moves refused: <why> (move_room_guard)` and `... allowed again`.
 * **The host's story cutscene still takes her from anywhere (on purpose).** The host's plan (his CUTPLAN) for a story row of
@@ -3519,8 +3551,8 @@ and `host_save=1`.
   ground | taken | gone) at (...), n place(s); at its first place in her world now: k piece(s) of that NameCode`).
 * **Known transient**: her census that still had her copy at the first place can reach the host just after his pick-up, so
   for about a second he sees a prop of it there (her next census, without it, removes it).
-* **Not proven**: a real throw (the run's drop is the dev drop at his Sam), her pick-up through the pad prompt (the run's is
-  the dev pick-up, which needs the piece within 10 m of her Sam), a copy with no entity when he puts his down (the game makes
+* **Not proven**: a real throw (the run's drop is the dev drop at his Sam), her pad pick-up of a copy from the save (the run's
+  is the dev pick-up; the pad's Y pick-up of a made copy is proven in `two-games-cargo-spawn`, next section), a copy with no entity when he puts his down (the game makes
   it at the new place when she comes near: by its code, not seen in a run), a reload of either world mid-follow.
 * **Proof**: `20261209-191322-two-games-cargo-follow` PASS (the review fixes: the same steps, the save piece still followed).
   `20261209-174850-two-games-cargo-follow` PASS (`two-games-cargo-follow.txt`, complete-100, profile-only guest):
@@ -3531,6 +3563,61 @@ and `host_save=1`.
   NameCode in her world; no info-log line about his cargo; host saves unchanged, 0 game-server writes, stats guard on. Runs
   `20261209-174515` / `174658` failed before the follow (the scenario's own ground adopt: `+0x80` is not 0 on the ground, and a
   wrong decimal NameCode).
+
+### A piece with no copy of hers (cargo_spawn; the v1.0.6 Local test report)
+
+The user's report after v1.0.6: "I grabbed cargo and dropped it as host and it showed up on the guest screen but they
+couldn't pick it up". Their Local test logs showed both ways it happens: (1) a piece he carried in (from his back, hands or
+inventory: no copy of it lies in her world, `kFromSam`) was never followed, so his drop was only a collision-off prop on her
+screen; (2) she had taken her copy, his pick-up revoked her grant and the hand-over deleted her proxy (that copy), so her
+follow searched, found nothing, and his next drop was a prop again (session 1 of the report). The follow itself works: in
+session 3 of the report her real pick-up of a moved copy was granted.
+
+* **What it does** (the guest, session.ini `cargo_spawn=0|1`, default 1; needs `cargo_follow=1` and redirected saves): when
+  his census has a piece of his on the ground (not held, not hers) with no copy in her world (a follow that is lost, or a
+  piece he carried in), within her census radius of her Sam, her game makes a REAL piece of that NameCode at his piece's
+  place with the game's own script export `CreateBaggage(nameCode, transform)` (thunk `0x142CD1450` -> body `0x142CD6B20`:
+  a queued type 4 request on the baggage manager `[0x147BF4968]` +0x46D9F0, push `0x142C2A9C0`; carried out by the
+  manager's update `0x142C95530`, type 4 at `0x142C955F0`, creator `0x142C470E0`), inside `gate::ScopeMirroring`. The new
+  slot (that NameCode within 1.5 m of the place, not there before the ask) is adopted as her copy: placed, `made`. No prop
+  of his is drawn there. A piece of hers already lying there (no entity yet) is adopted instead of making one.
+* **The follow of a made copy** (world_cargo_rules.hpp `FollowStep(..., spawn_on, his_gone)`, `SpawnWanted`, `FollowAdopt`,
+  `FollowMade`, `FollowMakeLate` / `FollowMakeFailed`): he picks his piece up: her made copy is deleted with the game's
+  DeleteBaggage (`cargostrip::ProxyDelete`; never a hidden piece left by her); he drops it again: a new one is made; his
+  census no longer has it while its place lies well inside his census: deleted. She picks it up with the game's own prompt
+  ("Carry on Back", pad Y): the follow says hers, the host's table sees her copy picked up and, for his order cargo, the
+  hand-over grants it as her proxy (`[hand] guest: the host grants her own copy ... made in her world: no order key of its
+  own`); such a proxy gets his order's cargo slot like a made proxy (`TagOrder`, `Proxy::untagged`). His pick-up later
+  revokes the grant (exactly one owner) and the proxy goes; his next drop makes a new copy. A made copy is also deleted when
+  the hand-over gives her that piece as a proxy of its own (her `world_cargo 2` request on a prop: never two of his piece in
+  her world), and nothing is made for it while that proxy is in her world.
+* **Limits**: 3 failed makes per follow (`kSpawnFailMax`; a make not seen within 6 s counts), then his piece is a prop as
+  before; her world reload resets the follows (a piece he carried in starts lost again). Only her sandbox world changes;
+  never the host's world, never a save, no online call.
+* **Byte checks** (Install, the guest with cargo_spawn=1; a miss turns off only the made copies, `[wcargo] byte check FAILED:
+  the game's CreateBaggage (...): the made copies (cargo_spawn) are off`): the thunk's jump to the body, the body's bytes up
+  to the push call with its manager global (`body+0xA5`) and push target (`body+0xBB`), the push's entry and the update's
+  type-4 branch.
+* **Logs** (the guest): `follow: the host's piece #i NameCode 0x... sid s lies at (...), d m from her Sam, with no copy in her
+  world (he carried it in | her copy went or was never there): a piece of that NameCode asked there in her world`, `her copy
+  ... made in her world at his piece's place (...): slot #j at (...), t ms after the ask`, `the host picked up his piece ...:
+  her made copy (slot #j) deleted from her world with the game's DeleteBaggage`; the status line ends `made copies
+  (cargo_spawn): on, n making, n asked, n made, n late, n refused, n deleted, n kept, n adopted`. Debug action `world_cargo 5
+  [NameCode] [m]` (dev tools): her Sam put next to her made (else moved) copy, facing it, for a pad pick-up in a run.
+* **Proof**: `20261209-220552-two-games-cargo-spawn` PASS and, on the final build, `20261209-221243-two-games-cargo-spawn` PASS
+  (story point 11, Local test files): his morphine (Order 2, NameCode 0x2A49BC9E) dropped from his back: made in her world
+  in about 260 ms at his piece's place, read back 0.000 m from it, the game's own "President's Morphine: Grab with Left /
+  Right Hand, Carry on Back" prompt on it; her pad Y picked it up (one press), the host granted it, her proxy got his order
+  20's cargo slot and her info log said "Taylor handed you the cargo"; his pick-up revoked it (her proxy deleted, 0 pieces in
+  her world); dropped again: made again; picked up by him again: her made copy deleted (0 left); dropped a third time: her
+  pad pick-up again, granted, owners 1 the guest. 3 asked, 3 made, 0 late, 0 refused; host saves unchanged, 0 game-server
+  writes. The run before (`20261209-220104`) failed only on the pad button (X is not the pick-up: Y is) and `20261209-220334`
+  on a scenario `until` that matched the first pick-up's line. Regression: `20261209-221411-two-games-handover` PASS with
+  `cargo_spawn=0` pinned (the prop request path; the other prop-path scenarios pin it too).
+* **Not proven**: a real throw (the runs drop with the dev drop), a piece he picked up from the ground somewhere her copy
+  went (session 1's exact path is unit-tested, the run's piece is one he carried in), non-order cargo (her pick-up of a made
+  copy of material or lost cargo is hers; the host's table refuses a grant, so it is a free copy in her sandbox), a world
+  reload or link drop while a copy is being made, two PCs.
 
 ### Hand-over (round 43, M9 G69)
 
@@ -5706,6 +5793,252 @@ enemy_phit's query lane, scene_sync's CAPS3 / FHIT.
 * **Debug action** `friendly_fire` (Tools): `0` status (rule, CAPS3, counts, our Sam's health and stamina, the query lane);
   hidden runs / dev_tools only: `1 <attack> [owner 1 body | 2 none | 3 sam]` an apply test on our own Sam, `2 <0|1>` the 60 s
   probe (every lane query and every hit on the partner body logged), `3 <attack> [dx m]` a test FHIT to the partner.
+
+### More than two players (stage 0: the link, 2026-12-10)
+
+The user's choices: at most three players, presence first, the host as the hub (a star), late join allowed, two
+players may play the same character. Stage 0 is the link only.
+
+* **The star.** A host with `max_players=3` (session.ini, host only, default 2; `config.hpp`) runs
+  `stcoop::link::SessionSet`: one `link::Session` per guest slot (`kMaxGuests = 2`), each with its own handshake, keys,
+  replay windows, reliable channel, RTT and stats. A datagram goes to its slot by endpoint (HELLO: the slot that owns or
+  is pending for that endpoint, else a never-used free slot, else a lost one) or by session id (CONFIRM / DATA). With
+  `pin_guest=1` (default) the host keeps the first two accounts: a third is refused (REJECT pinned), a pinned guest
+  that drops gets her own slot back. The Steam accept policy holds the peer set (`SteamAcceptPolicy::SetPeerSlot`). A
+  guest keeps one session to the host. With `max_players=2` none of this runs: `g_session` is slot 0 of the set and
+  the two-player path is the same code as before.
+* **Slots.** Guest 1 is whoever connects first (slot 0; every existing feature serves only it), guest 2 the next.
+* **Presence relayed.** Frames the host receives from a guest whose magic is a presence frame (`pose_wire.hpp`
+  `IsPresenceFrame`: pose STP1, joints STJ1, name STN1, gear STC1 / STR1 / STV1 / STK1, sound STA1, ride STM1; not the
+  STS1 talk yet) go to every other guest as a RELAYED
+  message (`link_protocol.hpp` `MsgType::relayed = 6`: an origin byte, 0 host / 1..2 guests, then the frame). The host's
+  own presence frames go to every guest; drive and combat frames (STD1 and the rest) only to guest 1. A guest counts
+  what arrives by origin and keeps the name.
+* **Logs.** Host: `[link] max_players=3: this host takes up to 2 guests ...`, `[link] guest 2 CONNECTED ... (the star:
+  guest slot 2 of 2)`, every 10 s `[link] star 10s: players=3 guests 2/2 connected | g1 ... | g2 connected rx=N
+  relayed_from=N relayed_to=N name='...' | further guests' reliable messages dropped=N`. Guest: `[link] relayed 10s:
+  frames from g1=N g2=N names g1='...' g2='...'`. `link::GetInfo()` carries `players`, `peers[]` and the relayed counts;
+  `link::PeerName(slot)`.
+* **What stage 0 does not do.** The second guest gets no save (her native waiting screen says "No reply from
+  <host>'s save session"), no story follow, and the others are not drawn on her screen nor she on theirs (one partner
+  body per game). Her reliable messages are acked and dropped. Enemies, BTs, vehicles, cargo and other interactions
+  stay between the host and the first guest. docs/open-work.md "More than two players" lists the next stages.
+* **Proof.** `st_net_tests` (two guests handshake, a third refused busy / pinned, per-slot replay windows, the
+  RELAYED codec, the policy's peer set); hidden run `three-games-link` (`20261210-004913-three-games-link` PASS: three games, both
+  guests linked, the host relayed 2004 frames from guest 1 to guest 2 and 40 from guest 2 to guest 1 in 90 s; saves
+  unchanged, no game-server write; peak 11.3 GB working set and 9.1 GB dedicated GPU memory for the three games at low
+  settings).
+
+### More than two players (stage 1: presence, 2026-12-10)
+
+The user's choices hold (at most three, presence first, the host as the hub, late join, two players may play the same
+character). Stage 1 makes the second guest a player of the session, not only a linked game. Everything here runs only
+with a host's `max_players=3`; at the default 2 no line of it runs (the two-player path is the same code as before).
+
+* **Every guest gets the host's save.** The host keeps one STX1 sender per guest (`coop_session.cpp` `Guest2`): every
+  load of the host's (title Continue / Load, New Game's first save, in-world Load, Retry, the story follow) is offered
+  to both guests, the second over her own channel 4 (`link::SendSaveTo(1)` / `PopSaveFrom(1)`, sealed with her own
+  session's keys in UDP mode, her own window and receive queue). Her WANT / RESULT / GSTATE / STATE are hers only; the
+  late-join rule runs for her apart (her own offer from the shared load counter; the host's world counter stays the
+  first guest's). A story-follow offer she already has (same sha256) is skipped for her. (Review, round 11:) a guest's
+  own late join and the first guest's down ask (`HostEvent::to` 1 / 2) go to that guest only: the other guest never
+  reloads because of them. Logs: `[coop] host: guest 2
+  connected (link session #N): her own save session (STX1 sender 2) starts`, `[coop] host: guest 2: offer #N (xfer
+  N): <slot> for <reason>`, `STORY for guest 2's offer #N`, `guest 2's RESULT for load #N: ok`, `guest 2 is in the
+  world (loaded #N)`. The guest's own side is unchanged (she has one session, to the host).
+* **The host's story, section and cutscene follow goes to every guest** (`link.cpp` `SendCombat`, `players_rules.hpp`
+  `ToEveryGuest`): his SCN1 HELLO, CAPS / CAPS3, CUT, PAUSE, RESUME, SKIP, AREA, STORYTAG, CUTPLAN, NODE, FAST, SETS,
+  FACTS and MOVIE are queued on the second guest's channel 6 too; his HELLO and CAPS are kept and given to a guest whose
+  session starts later. So the host's cutscenes and section moves pull both guests. What answers or concerns the first
+  guest only (CUTANS, the friendly-fire hit, LIKE, LOOK, RESYNC) and every other channel 6 message (enemies, BTs, orders,
+  subtitles, cargo, ...) stay between the host and the first guest. The second guest's own channel 6 messages are still
+  acknowledged and dropped: a cutscene she starts first does not pull the host (the guest-first pull chain is open).
+* **Each screen shows the other two players.** The first partner is drawn as before. The second partner (a host's
+  guest 2; a guest's other guest, whose frames the host relays) has its own presence queues in the link
+  (`link::PopExtraPose` / `PopExtraJoints`, newer-seq filters, an epoch per source), its own `Partner` in `player_sync.cpp`
+  (`ExtraTick`: its pose ring, hidden state, character debounce) and its own real body (`real_body.cpp` slot `real2`)
+  with its name tag (name only; the overlay draws up to 3 tags). It shows while our Sam is up, not in our cutscene, and
+  its poses are fresh (5 s), live and come with joint frames (`players_rules.hpp` `ShowDecide`). Logs: `[players]
+  second partner '<name>': shown`, `[players] second partner body: real '<body>' is live for '<name>'`, every 10 s
+  `[players] second partner 10s: '<name>' body '<body>' live at (x, y, z), N m from its newest pose, N m from our Sam |
+  poses +N joints +N | applies +N updates +N forced +N | torn +0 rejects +0 aba +0 wpm +0 faults 0`, `[tags] second
+  partner label`; the host's `[link] star 10s` line adds `g2 save sent=N received=N | scene to further guests=N`.
+* **What stage 1 does not do** (said on the Host tab's "3 players" note): the second partner's voice, sounds, gear
+  props, look, outfit, suit colour, textures and collision capsule are not drawn, and no NPC-double guard runs for it;
+  enemies, BTs, vehicles, deliveries, handing over, world cargo, orders, subtitles, pings, Hey, likes and the ledger stay
+  between the host and the first guest (the second guest's enemies, BTs and vehicles run in her own game, and her
+  deliveries count only in her throwaway copy of the host's world). No slot promotion when the first guest leaves.
+* **Launcher.** Play > Host has a "Players" choice (2 or 3; launcher-settings.json `"debug"` `"host_players"`, saved only
+  when 3), written as `max_players=3` in the host's session.ini; the join code is unchanged (both guests use the same).
+  docs/launcher.md.
+* **Proof.** `st_players_rules_tests`, `launcher_core_tests` (`HostPlayersSettings`); hidden run `three-games-presence`
+  (results in docs/open-work.md "More than two players").
+* **Review fixes (round 11, 2026-12-10).**
+  * The first guest's late join (her link back, her title) and her down ask are offered to her only (`ev.to = 1`); before,
+    the second guest got them too and reloaded, losing her place.
+  * A guest's second partner comes through the host's relay, which names only the origin slot. When the player behind it
+    starts a new game (her pose seq from 0 again) or another player takes the slot, the frames used to be dropped as old for
+    as long as the new seq stayed behind (about 28 min at 30 Hz). Now a seq more than 256 behind, or any old seq after 2 s
+    with nothing taken, starts that source over (`players_rules.hpp TakeSeq`, unit-tested), and that origin's relayed
+    name is dropped until its next STN1. Log: `[players] second partner (origin N): seq A after B: the player behind it
+    started over ... (restart #N)`.
+  * The second partner's name tag is never "Host" / "<name> (host)": it is a guest on every screen
+    (`nametags.cpp`, `peer_is_host` false). Run 20261210-035013: both guests' tags are 14 B ("Taylor (guest)" on one Steam
+    account), where 20261210-012331 had 13 B ("Taylor (host)").
+  * The second partner's body (`real2`) gets the first partner's removal safety: its own destroy-guard watch slot
+    (`rmhook::kWatchBody2`; the game's removal seen before the free drops the slot without touching the entity), and
+    `ExtraTick` takes it down while the game removes its echoes or the collectors DB is freed or replaced (no spawn then).
+    Only read while it has a body, so the two-player path is unchanged. Not provable in a run (no removal happened);
+    `three-games-presence` 20261210-035013 passes with it.
+
+### Friendly visits (matchmaking, link, controllers, the ruleset, the launcher, the thank-you; 2026-12-10)
+
+A player who allows it (`visits=1`, a host of a host-held save session, two players only) takes one random Stranded
+Together visitor at a time into its open world, with no prompt (the user's decision: auto-accept), for `visit_len_s`
+(default 1200 = 20 min, 30..7200), then pauses `visit_cooldown_s` (default 600). A visitor (`visit=1` on a guest of the
+coop-guest sandbox: the host's world is only a copy there) searches, joins, gets a per-visit code, loads the host's fresh
+autosave through the existing late join, lands next to the host, and goes back to its title at the end ("Visit over"):
+one visit per game run. Friendly fire is forced off on both games while a visit is set up or runs (`visit::ForceFfOff`,
+`visit_rules.hpp FriendlyFireAllowed`, in `friendly_fire.cpp`'s rule: the host's toggle stays his for friends). With
+`visits=0` and `visit=0` (the defaults) nothing of it runs.
+
+* **The pure part** (`visit_rules.hpp`, `st_visit_rules_tests`): the lobby keys (`st`, `st_build`, `st_ep`, `st_open`,
+  `st_selftest`) and their filter, the spoiler rule (a visitor sees only hosts at its own furthest episode or earlier:
+  `visit_ep_max`; 0 = no limit given = no host ever matches), the block list (`visit_blocked`: SteamID64s), the host's
+  machine (off / closed / open / matched / visiting / ending / cooldown: open only in the world, safe by the follow save's
+  safety test (`FollowSaveBlock`), with the episode known and no friend linked or pinned; the timer from the visitor's
+  arrival; the ends: the time, the host out of the world 10 s, the link lost 60 s, the visitor never connecting 90 s, the
+  host 5 min where a visit cannot follow), the visitor's machine (searching / joining / connecting / loading / visiting /
+  over), the end reasons, the ruleset table the second half applies, VIS1 (12 bytes on channel 6: INFO with the length,
+  END with the reason), the chat line `STV1 <DST1 code>` and the test broker's lines.
+* **The link** (`link.cpp`, `link_session`): a visitor's link is held back at boot (`[link] visit=1: the link is held back
+  until a host is found`; session.ini's code is never used); `link::Retarget(host, secret)` starts it once with the
+  per-visit code. The host's `link::VisitBegin(secret)` swaps in the per-visit key for new handshakes (`Session::Rekey`:
+  the friends' code is refused `bad_code` while it runs), drops a lost old session and pins the visitor when it connects
+  (`Session::Unpin(true)`, both transports); `link::VisitEnd` cuts the visitor's session (`Session::EndCurrent`), clears
+  the pin (the hosting session's `pin_guest` rule back) and puts the friends' key back. The visitor's `link::Park` sends
+  one CLOSE and stops its session for good. `st_link_security_tests` TestVisitRekey: the friend refused during a visit, the
+  visitor pinned, a second visitor refused `pinned`, the first visitor's old session dropped after the end and not
+  reconnected, the friend back afterwards, a second visit with a new key refusing the old one.
+* **Steam lobbies** (`steam_lobby.cpp`, `visit_lobby=1`, transport steam): `SteamMatchMaking009` and `SteamUtils009`
+  through `SteamInternal_FindOrCreateUserInterface` (the versions and pointers logged), the old flat exports of the game's
+  steam_api64.dll (20, their first bytes checked against those read on 2026-12-10), every call on our own worker thread in
+  a `__try` thunk with a fault latch, the async results polled with `IsAPICallCompleted` / `GetAPICallResult`, members and
+  chat polled. The host's lobby is public, 2 members, `st_open=1` and joinable while open; the per-visit code goes ONLY into
+  the members-only lobby chat after the visitor joined (never into lobby data); the visitor takes it only from the lobby's
+  owner (`CodeFromOwner`) and leaves the lobby once the link starts. ds.exe itself never uses matchmaking.
+* **The controllers** (`visit.cpp`, game thread, 4 Hz). Host: open (the broker's open line / the lobby), a visitor joins:
+  a fresh random secret (BCryptGenRandom), `VisitBegin`, the code handed over, the late join held
+  (`coop::HoldLateJoin`) until the game's own autosave asked at the next safe point is written (60 s at most), then the
+  late join offers that newest save. The link up: VIS1 INFO and the info-log line "<visitor> has come to help you". END:
+  the thank-you LIKE, VIS1 END, then (the visitor's CLOSE, or 10 s) `VisitEnd`, the lobby left, "Visit over". Visitor: the title label
+  "Looking for someone to visit..." (the game's own title item, `title_wait`), the join, the code, `Retarget`, the late
+  join's load, the move next to the host (automatic: the late join's teleport with the move fade, no hold-F offer), "You
+  are helping <host>: <n> minutes"; at VIS1 END she stays 6 s more (`kEndLingerMs`, only with her like show path on) so the
+  host's thank-you pops on her HUD, then (or at once on a lost link / failure) `coop::GuestQuitToTitle`, `link::Park`, the
+  title label and the info-log line "Visit over". The host's episode: the story probe's episode; at the very start of the story the
+  episode facts are not set yet ("episode unknown", no main order done): that counts as episode 1.
+* **The test broker** (`visit_test_broker=1`, hidden runs only): instead of a lobby, `<game>\stranded_together\automation\
+  visit-broker\open.txt` ("open <episode> <build>"), `join.txt`, `code.txt` ("code <secret>"; never in the log) on the
+  UDP loopback link; the run's automation folder is removed at the end of every run.
+* **Logs:** `[visit] host: ...` / `[visit] visitor: ...`, `[lobby] ...`, `[link] visit ...`, `[config] visits=... visit=...
+  visit_len_s=... visit_cooldown_s=... visit_ep_max=... visit_lobby=... visit_test_broker=... visit_blocked=-|(set)`. The
+  debug action "Visit selftest" (docs/debug-actions.md) gives the status (0) and the one-PC lobby proof (1).
+
+Runs: `20261210-020900-visit-lobby-selftest` PASS (the lobby calls on one account: created, data read back, our own
+membership and ownership, a chat line to ourselves read back; RequestLobbyList with the selftest filter answered 0: Steam
+does not list the account's own lobby, so one account can never find its own host) and
+`20261210-022316-two-games-visit-lifecycle` PASS (the whole visit through the test broker: open at episode 1, joined,
+the code, the per-visit key and pin, the fresh autosave written, the late join (autosave0), the visitor in the world
+7.2 s after, the move next to the host, the 60 s timer, END, the visitor's QuitGame to "Visit over" in 0.3 s, the
+host's session cut, unpinned, the friends' code back, the partner body torn down, open again; saves unchanged, 0
+game-server writes, the stats guard on in both games).
+
+Not proven (one PC, one account): a real lobby search and join between two accounts, the code over a real lobby chat,
+region / episode filters on real lobbies, Steam's own blocking; so `visit_lobby` stays 0 and no real visit is made yet.
+Open (the second half): the launcher's switches (Host: allow visitors; Visit someone; the episode limit; the block list),
+the ruleset overrides beyond friendly fire (vehicle damage, lethal hits, the REMREQ ownership check, the ledger, the
+cutscene relay), rewards, a second visitor in one host run (`-two`), the two-PC test. (The second half, below, did the
+first three.)
+
+#### The second half: the visit ruleset, the launcher, the thank-you (2026-12-10)
+
+**The ruleset, forced on both games and enforced on the host.** A visitor game forces on itself, whatever its ini says
+(`config.cpp`, the `[config] visit=1 (a visitor): the visit ruleset forced here: ...` line): `friendly_fire`, `ff_melee`,
+`shots_friendly_fire`, `partner_vehicle_damage`, `enemy_hits_lethal`, `resource_ledger`, `cut_pull`, `cut_relay`,
+`story_guest_order_mirror`, `newgame_together` off and `store_guard` on. That alone would trust the visitor's game, so the
+HOST refuses each rule itself from the accept until the link's next session after the visit's finish (`visit::RulesOn()`;
+review, round 11: the visitor's messages still queued in the link when the finish cuts her are drained after the cut, so the
+rules hold until a new session starts with empty queues, `visit_rules.hpp HoldEnds`; friendly fire is forced off from the
+accept to the finish), whatever a modified visitor sends; each refusal is counted and logged as `[visit] host: refused (<rule>):
+<why>: <detail> (<n> this visit)` (`visit_rules.hpp Rule`, `RuleName`, `RuleWhy`):
+
+| Rule | Where the host refuses | What happens |
+|---|---|---|
+| `ledger` | `res_ledger.cpp OnSpend` | her LDG1 spend is acked refused and nothing is debited: the host does not pay for a visitor; her spending stays in her sandbox |
+| `lethal` | `enemy_combat.cpp HostHit` | her HIT with the lethal flag, or an attack whose registry entry is lethal, is refused before anything is read (HITRES lethal) |
+| `claim` | `vehicle_drive.cpp OnOwn` | every VOWN CLAIM (get on as the driver, a push) is DENIED (`kDenyHostDrives`): she rides as a passenger only; a vehicle she held comes back to the host |
+| `cutask` / `pull` | `cut_follow.cpp OnAsk`, `PullTick` | her CUTASK is answered refused; the host never pulls her into his cutscene (a pull in progress goes back); she keeps playing while he watches one |
+| `vehicle_hit` | `partner_tackle.cpp OnCrash`, `TryHit` | her vehicle never hurts his Sam (the host's `partner_vehicle_damage` is overridden for the visit) |
+| `remreq` | `world_share.cpp` REMREQ | she dismantles only what she built during THIS visit (`visit::NoteBuilt` at her GBUILD's create, `BuiltSet`, 128 at most: a full list refuses, the safe side); anything else is refused and its ADD sent again |
+| `blocked` | `visit.cpp HostStep` | a joiner on the launcher's block list or blocked / ignored on Steam (`ISteamFriends::GetFriendRelationship` 1 / 5 / 6, `SteamBlocked`) is refused; the visitor likewise never joins such a host |
+
+Friendly fire stays as in the first half (`ff::On` with `ForceFfOff`). With `visits=0` and `visit=0` `RulesOn()` is false and
+none of these branches runs: the two-player path is unchanged.
+
+**Names and Steam.** During a visit the other player's name is shown only through `ISteamUtils::FilterText` (SteamUtils009
+slot +0x100, its flat export's bytes checked like the lobby's, on the lobby worker's thread). Review, round 11: this now
+covers every place the name shows, not only the two lines below: `link::SetShownName` makes every `link::PeerName` caller
+(the name tag over her porter, the like, hand-over, ping, map and far-apart lines) get "A porter" until FilterText answers,
+then its answer (`visit.cpp ShownNameTick`; the host while the visit's rules are on, a visitor her whole run). Logs:
+`[visit] <side>: the other player's name is shown as "A porter" (name tag and info log) until FilterText answers`, then
+`... the other player's name through FilterText`. The info-log lines: "<visitor> has come to help you"
+(the host) and "You are helping <host>: <n> minutes" (the visitor); a name not known or not filtered within 3 s shows as
+"A porter" / "another porter", never raw. `ISteamFriends::SetPlayedWith` (SteamFriends017 +0x100) puts the other account in
+Steam's recent players on both sides (skipped with the test broker: no SteamID). Logs: `[lobby] social: ...`, `[lobby]
+FilterText on the other player's name: done`, `[lobby] SetPlayedWith (...nnnn): done`, `[visit] <side>: the info-log line
+"..." posted (the name through FilterText)`.
+
+**The thank-you.** At the visit's end the host sends the visitor a LIKE (SCN1 type 12, the reverse of the guest -> host
+relay; only to a visitor whose CAPS3 say `kCap3VisitLike` 0x80, which only a visit=1 game with its show path's byte checks
+passed sets: two-player CAPS3 are unchanged). How many: `ThanksLikes` = 5 + 1 per 2 minutes + 3 per structure she built +
+1 per hit of hers applied, 50 at most, none if she never reached the world. She shows it with the game's own like-counter
+pop, presentation only (`like_relay.cpp` `OnHostThanks`, `[like] visitor: shown #1: ... the like counter pop queued`).
+
+**The launcher.** Play > Host: "Allow friendly visitors" (off by default; needs Host holds the save) and the visit length
+(10 / 20 / 30 / 60 minutes); with 3 players it says visitors are not taken, in LAN mode that none come. Play > Join: "Visit
+someone" (role=guest visit=1 on the coop-guest sandbox like Join, no code; Steam only) with "Hosts up to" the episode limit
+(review, round 11: it starts on "Choose your episode" and "Visit someone" refuses until an episode is chosen,
+`core_text VisitEpisodeProblem`; the launcher cannot read the player's own episode, and "any episode" by default made the
+spoiler filter do nothing). The Host page's note says a friend's code does not work while a visitor is in the world. Both pages: the block list (SteamID64s; players blocked on Steam are refused too) and the tally
+("Visitors who helped you", "Porters helped") counted from `stranded_together\visit-tally.txt` (one line per finished visit
+that reached the world, written by the mod: `helper <min>` / `helped <min>`; no names, no IDs). Both switches write
+`visit_lobby=1`: the matchmaking between two PCs is new and has not been tested (the launcher says so).
+
+**More than two players.** A visit never opens with `max_players=3` (`link::VisitBegin` refuses in star mode); a two-player
+host opens only while no friend is linked or pinned. v1 therefore takes a visitor only when the host plays alone.
+
+**Review fixes (round 11, 2026-12-10).**
+* The rules hold after the finish until the link's next session (above).
+* Names: every shown name filtered (above).
+* The pin is bound to the joiner the host checked: `link::VisitBegin(secret, visitor)` keeps the joiner's SteamID; over
+  Steam, a session that another account completes with the per-visit code is cut at once and the pin stays open for the
+  visitor (`visit_rules.hpp VisitPeerOk`, unit-tested; `[link] visit: an account other than the joiner the host took ...`).
+  Not run: it needs Steam lobbies (two PCs); the broker runs have no SteamID (0: any account).
+* A lobby member who joins while the host is closing is dropped, never taken at a later open: `HostAdvertise(false)` clears
+  the pending joiner, and `visit.cpp` drains it whenever the state is not open (`[visit] host: a lobby member came in while
+  not open: dropped`).
+* Lobby data goes out only through our keys and safe values: `TSetData` refuses anything else (`visit::IsLobbyKey`,
+  `LobbyValueSafe`; `[lobby] SetLobbyData refused: ...`). Run 20261210-040159-visit-lobby-selftest passes with it.
+* Runs on the final build: 20261210-035214-two-games-visit-lifecycle and 20261210-035521-two-games-visit-rules PASS (the
+  latter also checks both "A porter" lines and, after the finish, Visit selftest op 3 still "rules on").
+
+Runs: `20261210-031102-two-games-visit-rules` PASS (the visitor's rule probe, Visit selftest op 2: a forged LDG1 spend,
+a lethal HIT, a VOWN CLAIM and a CUTASK straight to the host, each refused there; the host's postbox dismantled by her:
+refused, ADD again; her own generator of this visit dismantled: removed on the host; the info-log lines; the refusal
+totals at the end; the thank-you 10 likes shown on her HUD; saves unchanged, 0 game-server writes) and
+`20261210-031752-two-games-visit-like` PASS (a 60 s visit: the thank-you 5 likes sent, received, the pop queued (+5 on her
+HUD, screenshot L2), the 6 s linger, Quit Game, the tally lines on both sides).
 
 ## 6. Byte checks (coop_session.cpp `kSites`)
 

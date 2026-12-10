@@ -20,6 +20,8 @@ role host
 graphics low
 timeout 360
 launcherini local-test
+# his dropped piece stays a prop here (her request path, world_cargo 2); cargo_spawn (default 1) has its own run
+@guest ini cargo_spawn=0
 start control 200
 waitlog 60 \[vshare\] host: world ready
 @guest waitlog 60 \[vshare\] guest: world ready

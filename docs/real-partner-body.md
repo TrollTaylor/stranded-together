@@ -938,6 +938,54 @@ plays and sends no joint frames.
 Not reproduced hidden: the user's exact New Game first save (the player returning as the same pointer, with no third
 change); the two runs cover its two halves. The host's no-body rule did not fire in these runs (the guest's only load was
 the first one, before her character was known) [I].
+
+### 8.9 The self body after a world load: no spawn inside the load (GitHub issue #33)
+
+The report: "It takes a good 30 seconds sometimes to load in a players model other than sam". The user's v1.0.6 Local tests
+(2026-12-10 01:55-02:08 UTC; `stranded_together\instances\{host,guest}\stranded_together*.log`: guest Prepper, Mama,
+Sam (child); host Fragile (naked), Higgs, Mama (variant)) show where the time goes. The PARTNER bodies were never slow: each
+loaded in 0.03-0.35 s and was up 0.1-1.9 s after the world's load ended (it waits for the partner's first joint frame).
+The slow body is each player's OWN character, the self view. Its first spawn started in the same tick as the world's load
+(`the game is loading or settling` and `spawning '...'` together), and the load's player swap (A -> null -> B) then came:
+
+| World (log) | First self spawn | What happened | From the load's end to the body |
+|---|---|---|---|
+| guest Prepper (`prev2`) | 16.562 | not loaded at the swap (`loaded=0`); resident 2 s later (box prio -7, object set) but the spawner never finished; `did not load within 20 s` at 36.578, 10 s wait, the respawn loaded in 0.04 s | 25.7 s |
+| guest Sam (child) (`log`) | 18.360 | the same (resident at 20.360, timeout 38.360, respawn 48.360) | 26.0 s |
+| host Higgs (`prev`) | 23.547 | the same (resident at 25.563, timeout 43.547, respawn 53.547) | 26.7 s |
+| guest Mama (`prev`) | 17.750 | loaded and live at the swap, then removed by the game with the old world (`teardown (entity gone)`), 10 s wait | 8.6 s |
+| host Fragile (naked) (`prev2`) | 24.719 | the same | 8.2 s |
+| host Mama (variant) (`log`) | 26.031 | the same | 8.3 s |
+
+So: the issue #1 stall detector (section 8.8) watched only a load that was resident at its START; these were fresh loads
+that became resident and then hung, so only the 20 s timeout caught them, and every failure waited 10 s before the next
+spawn ("entity gone" too, though it is not a load failure). A spawn started once the load is over loaded in 0.02-0.35 s in
+every case seen (the retries above, every partner body of the same sessions).
+
+**`body_load_fast`** (session.ini, default 1 since run 20261209-232611; `self_load_rules.hpp`, `real_body.cpp` SelfTick /
+PollSlot; 0 = the v1.0.6 loads): (1) no self spawn while the game loads a world (`game::LoadOrSetup`): `[self] '<body>' waits
+for the load to end before it spawns`, at most 60 s (a load state that lasts longer no longer holds it); Sam is shown
+meanwhile, as he always was in a load (section 33's load rule never shows the body in one). (2) The resident stall: a load
+whose resource becomes resident while it runs (`[self] '<body>': its resource is resident ... s after the spawn started`)
+and has not finished `body_stall_ms` (4 s) later is cancelled and spawned again after 0.25 s, like the issue #1 stall.
+(3) A body the game removed (`entity gone`) is spawned again after 0.5 s, not 10 s. The partner slot is unchanged. Every
+world logs one `[self] load timing: '<body>' shown X s after the load ended (...; N spawn(s), M failed; body_load_fast=B)`
+line at its first show, whatever the key says.
+
+**Evidence** (hidden, `-SeedSaves story-pack -GuestSeed profile-only`, the launcher's Local test files, the host Higgs and
+the guest the Prepper, both with the self view; batch `b-i33`; saves unchanged, 0 game-server writes, both exit 0):
+
+| Run (`build-testenv\runs\`) | body_load_fast | Guest Prepper (self) | Host Higgs (self) |
+|---|---|---|---|
+| `20261209-232441-two-games-body-load-v106` | 0 (pinned) | live in the load, `entity gone` at 39.468, 10 s wait: **7.89 s** after the load's end | a second player change in the load respawned it at once: 0.47 s |
+| `20261209-232611-two-games-body-load-time` | 1 (pinned) | waited, spawned at the load's end, loaded in 0.10 s: **0.48 s** | waited, loaded in 0.17 s: **0.47 s** |
+| `20261209-232923-two-games-body-load-time` | 1 (the default) | **0.47 s** | **0.47 s** |
+
+The partner bodies in the same runs: real 0.1-0.2 s after the load's end on both screens (they wait for the first joint
+frame). The ~0.47 s left is the latch of the body's own pose and the show's wait for a fresh game update of Sam (section 8.3).
+Not reproduced hidden: the 20 s hang itself (the hidden runs' self spawns were loaded at the swap); the resident stall (2) is
+the safety net for it and has not fired in a run [I]. Not measured: the user's machine with the new default.
+
 ## 9. Outfit: the partner Sam wears the other player's own suit
 
 **Status (2026-11-17): works in hidden runs (solo and two games on one PC).** A partner shown as Sam
@@ -9255,7 +9303,9 @@ Fragile-only checks (the head offsets `ST_FGL_HEAD`, the Odradek chest anchor, "
   own-skeleton body keeps the v0.11 head lift.
 - `odra`: the Odradek anchor joint. Derived when the row says 0: joint 35 (left shoulder, Sam's) on Sam's skeleton,
   joint 5 (chest) on a body with its own skeleton. `gear 40 <mode> <joint>` still forces one.
-- `hoodless`: the rain hood is not drawn (Fragile's rows; derived: the key starts with `fragile`).
+- `hoodless`: the rain hood is not drawn (Fragile's rows; derived: the key starts with `fragile`). Since GitHub issue #34
+  `porter_suit` (section 50) decides whether Sam's raised hood is drawn at all, and every body without one keeps its hat in
+  the rain.
 - `feet`: `kFeetOwn` only for fragile_suit (her own boots); the rest wear Sam's boots scaled.
 - `cover`: see below.
 
@@ -9367,3 +9417,99 @@ frames over 3 cm (0: 8.0-10.1 cm, 19-28), the partner's cap and glasses props un
 **Not checked in game.** The skeleton at frame rates other than 60 (two-game runs run at 60), vehicles and the carried or
 seated cases (the step rule hands those to the plain copy, the same as the body), and a per-body fit of the skeleton for
 non-Sam bodies (fix E of the plan, later: the carrier follows the body's joints as before).
+
+## 50. The rain hood only on porter suits (GitHub issue #34, 2026-12-09; `session.ini hood_suit_only`, default 1)
+
+**The report.** "Hood shouldnt show on any characters who don't have the porter suit. It looks odd and ruins the looks. Any
+other accessories should be fine." The user's Local tests of 2026-12-10 01:55-02:08 UTC (v1.0.6; the launcher's log:
+guest_character prepper, mama, sam_child; the host Higgs) show it on both screens: the guest's
+`[fit] our character 'mama': derived row; ... Sam's hood` and then `[exo] carrier ... hood: up (part 54; the sender's porter
+hood up, state 6 ...)` (the host's Higgs body) and `[exo-self] carrier ... hood: up (part 54 ...)` (her own Mama); the same
+for prepper and sam_child. The exo carrier (section 37) drew Sam's raised hood on every body that is not Sam's own 107-part
+model.
+
+**The list** (`body_fit.hpp kPorterSuitIds`, `Fit::porter_suit`, ctest `st_body_fit_tests` TestPorterSuit), from
+`body_table.cpp`: Sam in the porter suit (1) and in the starting suit (15 `sam_mule`, 23 `sam_mule_flutter`: a Sam in the
+starting suit is sent as `sam_mule`, section 9.5, and the starting suit wears the hood), the porter in the suit (2) and its
+variants (52, 53), Fragile in her porter suit (16) and Higgs in his porter disguise (46: the Bridges porter suit, the tour
+frame `46-higgs_porter` of run `20261209-092405`). Every other body, among them the plain porter "no suit" (6), Sam's
+casual, private-room, naked and child bodies, Fragile's black suit, aged and naked bodies, the Bridges uniforms, the story
+characters and the soldiers, gets no hood. Id 0 (no body: Sam's own model) keeps his own hood.
+
+**What changes (`partner_gear.cpp`), with `hood_suit_only=1`:**
+- `HoodBodyOk` (in `SlotHood`, which feeds `HoodWanted` and `HoodDrive`): the slot's live body (`realbody::SlotLiveBody`)
+  must wear a porter suit, on both slots: the self view (our reading) and the partner body (the sender's STC1 hood bytes).
+  Otherwise there is no hood reading for the carrier: no carrier is made for the hood alone, and a carrier made for the
+  skeleton or the suit rig shows no hood part (`HoodAnimTick` with no type: none at once). One line per slot when the
+  answer changes: `[hood] self|partner body '<key>' wears a porter suit: Sam's raised hood is drawn on it` /
+  `... wears no porter suit: no raised hood on it (hood_suit_only=1)`. Her hair, her folded hood and the logo follow the
+  carrier's hood part as before (they act only on `fragile_suit`, which keeps the hood).
+- Her hat in the rain (section 26.8) now follows `body_fit.hpp HatInRain`: Fragile's rows as before, and every body without a
+  porter suit (no hood is drawn on it, so the worn hat the game hides under Sam's raised hood stays on it as a prop, on both
+  screens), except a body whose own head covers Sam's hats with `head_cover` on (Die-Hardman, Higgs, the helmets: that hat is
+  not worn there at all). `OwnHoodDrawnUp` (her hat hides under her own drawn hood) is false on a body without a porter suit.
+  Our character's fit decides it on the sending side (`my_character`); a second line in the log says so:
+  `[fit] hood_suit_only=1 (GitHub #34): ... our character 'mama' wears no porter suit: no hood, its hat stays on in the rain`.
+- Everything else (glasses, hats, the backpack, cargo, the skeleton and the suit rig on the carrier, boots, the Odradek)
+  is unchanged. No new game address: the gate reads nothing from the game.
+- `hood_suit_only=0` is v1.0.6 byte for byte (`HoodDrawn` is then always true and `HatInRain` is Fragile's `hoodless`;
+  the unit test checks it for every table body). `gear 42 <0/1/2>`: the key off / on at run time, 2 the status line
+  `[hood] hood_suit_only on|off: partner body <key> (hood up|none, carrier live|none), self body ...`.
+
+**Runs** (`two-games-hood-suit`, `-SeedSaves complete-100 -GuestSeed profile-only`, the launcher's Local test files; the host
+plays Fragile in her porter suit, the guest Mama, both with Sam's cap and glasses worn; heavy timefall at the Mountain Knot
+road raises both Sams' real sea otter hoods; complete-100 because it has the cap and glasses and an outdoor spot the
+timefall reaches, which the story pack's points do not give a hidden run):
+- `20261209-225204` PASS (97 steps; `ini hood_suit_only=1` before the default flip): the host's `[exo-self] carrier ... hood:
+  up` (his Fragile) and the guest's `[exo] carrier ... hood: up` (the host's Fragile on her screen); the gate lines for
+  `mama` on both (`self body` on the guest, `partner body` on the host); no `hood: up` for Mama on either screen (nolog), the
+  carrier of her still live for the rest of the gear; the guest's `[headgear] Sam's hood is up (state 5): the game hides
+  his worn cap00 ...; her character has no hood, so it stays on her`. Her self view swapped to Deadman (glasses and cap stay)
+  and Die-Hardman (no hood; his mask hides Sam's real cap and glasses, `[cover]`, but the cap's rain prop still shows on
+  his head in `S2`: the hat in the rain is decided by our character, Mama, not by the swapped self body; a debug swap only,
+  a player's body is their `my_character`), Mama again. The control `gear 42 0` brings the
+  hood back on Mama on both screens, `gear 42 1` takes it off at once (`hood: none`). Stills: `R1-guest-sees-self-mama-and-host-hood`
+  (Mama in Sam's cap and glasses, no hood; the host's Fragile behind her in the raised hood), `K0-guest-self-mama-hood-v106`
+  (the control: the hood on Mama), `S1-guest-self-deadman`.
+- `20261209-230442` PASS (112 steps; the default, no ini line): the same; the host's stills `R1c` / `K0c` / `K1c`
+  (`-side`) show Mama on his screen in Sam's cap without a hood, in the hood with the key off, in the cap again.
+- (`20261209-225828`, `20261209-230157`: the same passes on the default; only their host stills, with the camera tilted or
+  turned the wrong way, did not show Mama.)
+
+**Not checked in game.** The other porter-suit bodies (2, 15, 23, 46, 52, 53) under the gate in a run (the list is from the
+table and the tour frames; `sam_mule` keeps the hood in `two-games-start-suit` by the same rule), the hat in the rain on a
+partner Sam body, and a real two-PC session.
+
+## 51. More than two players: one partner body per game (2026-12-10, stage 0)
+
+Stage 0 of three players (docs/coop-session.md "More than two players") relays the presence frames (pose, joints,
+name, gear, sound, ride) between the two guests through the host, and each guest counts them by origin, but the body,
+the hologram and the nametag here still draw one partner: the host on a guest's screen, guest 1 on the host's. Drawing
+the other guest (a second partner body fed by the RELAYED frames of its origin slot) is stage 1, below.
+
+**Stage 1 (2026-12-10): the second partner body.** `real_body.cpp` has a third slot, `real2` (`g_slots[2]`, `g_p2`): the
+second partner (a host's guest 2, a guest's other guest). It spawns, validates, maps joints and latches like the partner
+slot (`BeginExtra` / `PollExtra` / `MoveExtra` / `RemoveExtra`, the same `BeginSlot` / `PollSlot` / `Teardown`), and the
+animate detour writes its pose like the partner's (`ApplyBody(g_p2, ..., false)`). Its frames have a ring of their own
+(64, `PushExtraFrame`), and `SampleExtra(play)` blends the two around the play time into a published frame of its own
+(`g_apply2`; no per-update interpolation, the partner's smooth path stays the partner's). The tick drives its model and
+update frequency like the partner's while it exists. Not on it yet: gear props (`ApplyBody` places gear on slot 0 only),
+the outfit, suit colour, textures and hood (`ResetSlot` leaves them to slots 0 and 1), the collision capsule, the enemy
+stimulus and the face. Review fix (round 11): it has the destroy guard now, on its own watch slot (`rmhook::kWatchBody2`:
+`PollSlot` drops the slot without touching the entity when the game's removal is seen before the free), and `ExtraTick`
+removes it while the game removes its echoes or the collectors DB is freed or replaced (the first partner's
+`TeardownTriggers`), starting no spawn meanwhile. The
+driver is `player_sync.cpp` `ExtraTick` (a `Partner` of its own: pose ring, hidden state, body id debounce;
+`players_rules.hpp` `ShowDecide`) and its tag is `nametags::SetExtra` (the overlay's `kMaxTags` is 3). docs/coop-session.md
+"More than two players (stage 1: presence)".
+
+## 52. A friendly visitor's body (2026-12-10; docs/coop-session.md "Friendly visits")
+
+A visitor is the host's partner for the visit: the same partner body path (its own character pick, its name tag), nothing
+new in the body code. When the visit ends the host cuts the visitor's link session and the body goes with the session
+(`[real] teardown (link session ended)`, `[sync] removed partner voice entity ... (link session ended)`), as when a friend
+leaves. Proven in `20261210-022316-two-games-visit-lifecycle` (the host's screenshot V3-host-with-visitor: the visitor's
+body with its name; the teardown 2.4 s after VIS1 END). The second half adds no body code either: a visitor's vehicle never
+hurts the host's Sam (`partner_tackle.cpp`, the `vehicle_hit` rule) and she rides his vehicles as a passenger only (the
+`claim` rule); the name tag stays the name only.
+

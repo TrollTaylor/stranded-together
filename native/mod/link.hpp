@@ -59,6 +59,23 @@ struct Info {
     std::int32_t steam_send_rate = -1, steam_ping_ms = -1, steam_quality = -1;
     std::uint64_t steam_send_fail = 0, steam_send_limit = 0;
     const char* steam_send_config = "";
+    // More than two players, stage 0 (max_players, docs/coop-session.md "More than two players"). players: this game's
+    // max_players (a host's; 2 on a guest and in every two-player session). A host's guest slots: [0] is the partner above
+    // (guest 1, the one every other module talks to), [1] the second guest; per slot its own state, rtt, frames and names
+    // received, presence frames relayed from it to the other guests and to it from them. A guest: the RELAYED frames it got
+    // per origin player (0 the host never relays, 1..2 a guest slot) and the newest name of each.
+    struct PeerInfo {
+        const char* state = "off";
+        bool connected = false;
+        char peer[48] = {};
+        char name[32] = {};
+        std::uint32_t rtt_ms = 0, session = 0;
+        std::uint64_t rx_frames = 0, relayed_from = 0, relayed_to = 0;
+    };
+    unsigned players = 2;
+    PeerInfo peers[2] = {};
+    std::uint64_t relayed_rx[3] = {};
+    char relayed_name[3][32] = {};
 };
 
 bool Start(const Config& config) noexcept;  // game thread, once
@@ -90,6 +107,41 @@ void SetLocalName(const char* utf8, bool send) noexcept;
 // The partner's name from its newest STN1 frame of the current session (sanitized). False when
 // none arrived this session. generation = the link session it came in (as PopPose's).
 bool PeerName(char* out, std::size_t cap, std::uint32_t* generation, bool* from_host) noexcept;
+// Friendly visits (review): while `on`, PeerName (and every caller: the name tag, the info-log lines) gives `shown` instead of
+// the raw STN1 name (visit.cpp: "A porter" until FilterText answers, then its answer). PeerNameRaw: the STN1 name itself (the
+// visit's FilterText job only).
+void SetShownName(bool on, const char* shown) noexcept;
+bool PeerNameRaw(char* out, std::size_t cap, std::uint32_t* generation) noexcept;
+// More than two players, stage 0: the name of player `slot`. A host: its guest slot (0 = PeerName above, 1 the second
+// guest's newest STN1 of its current session). A guest: the origin player of RELAYED frames (0 = PeerName above, the host;
+// 1..2 a guest slot's name the host forwarded). False when none arrived.
+bool PeerName(unsigned slot, char* out, std::size_t cap, std::uint32_t* generation = nullptr) noexcept;
+// A host's max_players (2 unless session.ini max_players=3 on a host; a guest always 2).
+unsigned Players() noexcept;
+// ---- More than two players, stage 1 (docs/coop-session.md "More than two players"). Every guest gets the host's save: a
+// host's guest `slot` (0 = guest 1, the calls above; 1 = guest 2) has its own channel 4 (sealed with its own session's keys in
+// UDP mode), its own receive queue (16) and its own window. False / the full window for a slot that is not there.
+bool SendSaveTo(unsigned slot, const void* bytes, std::size_t size) noexcept;
+unsigned SaveQueuedTo(unsigned slot) noexcept;
+bool PopSaveFrom(unsigned slot, std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+// A host's guest slot is connected now; *generation = that slot's link session counter (bumped by each new handshake).
+bool GuestSlotConnected(unsigned slot, std::uint32_t* generation = nullptr) noexcept;
+// The second partner's presence (partner index 1, extra_partner.cpp): a host's guest 2, a guest's other guest (the frames the
+// host relays). Poses and joint frames, oldest first (queues of 32 / 4, newer-seq filters); `generation` = an epoch bumped by
+// every new source (another session of that guest, another origin), so the caller resets its state.
+bool PopExtraPose(wire::Pose& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept;
+bool PopExtraJoints(wire::JointFrame& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept;
+struct ExtraInfo {
+    int origin = -1;              // -1: no second partner seen yet; a host: 1; a guest: the RELAYED origin (1..2)
+    std::uint32_t epoch = 0;
+    std::uint64_t last_ms = 0;    // NowMs() of the newest frame
+    std::uint64_t poses = 0, joints = 0;
+    bool have_name = false;
+    char name[48] = {};           // its newest STN1 name (sanitized)
+    std::uint64_t scene_sent = 0;               // a host: scene messages (SCN1) queued for the further guests
+    std::uint64_t save_sent = 0, save_received = 0;  // a host: guest 2's channel 4 messages
+};
+ExtraInfo GetExtraInfo() noexcept;
 // Round 48 (M14 G124): our STN1 frame alone in a datagram of its own (the title screen, loads, menus: no pose datagrams
 // carry it then), so the partner's title knows our name before any pose. False when not sending a name or not connected.
 bool SendNameAlone() noexcept;
@@ -290,6 +342,27 @@ Info GetInfo() noexcept;
 bool BuildJoinCode(char* out, std::size_t capacity) noexcept;
 // Round 48 (M14 G25): a Steam host whose first guest is pinned (pin_guest): steam_invite then drops its 'connect' presence.
 bool GuestPinned() noexcept;
+// ---- Friendly visits (visit.cpp, visit_rules.hpp; docs/coop-session.md "Friendly visits"). Game thread.
+// A visitor (session.ini visit=1 on a guest): Start holds the link back (Held; GetInfo says "waiting"); the code a visit hands over
+// starts it: Retarget(the host's SteamID (Steam; ignored on UDP: session.ini's peer), the per-visit secret). Once only (one visit
+// per game run); false when not held. Park: the visit is over: one CLOSE, then the session stops for good.
+bool Held() noexcept;
+bool Retarget(std::uint64_t host_id, const char (&secret)[20]) noexcept;
+void Park() noexcept;
+// A host (two players only): VisitBegin swaps in the per-visit secret's key for new handshakes (the friends' code is refused
+// while it runs), drops a lost old session and pins the visitor when it connects (both transports); false while a friend is
+// connected or pinned. VisitEnd cuts the visitor's session, clears the pin (the hosting session's pin_guest rule back) and puts
+// the friends' code back. VisitActive: between the two. `visitor` (review): the joiner's SteamID the host checked; over Steam a
+// session another account completes with the per-visit code is cut at once and the pin stays open (0 = the test broker).
+bool VisitBegin(const char (&secret)[20], std::uint64_t visitor) noexcept;
+bool VisitEnd() noexcept;
+bool VisitActive() noexcept;
+// VIS1 messages (visit_rules.hpp) on channel 6, the reliable send (SendCombat); received ones split out into a queue of 4 (the
+// oldest dropped, counted), at most kVisitMax bytes; a new link session clears them.
+inline constexpr std::size_t kVisitMax = 16;
+bool SendVisit(const void* bytes, std::size_t size) noexcept;
+bool PopVisit(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+void VisitCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept;
 void Shutdown() noexcept;  // process exit: one CLOSE, best effort
 
 }  // namespace st::link

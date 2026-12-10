@@ -108,7 +108,12 @@ void FormatAddress(std::uint32_t address, char (&out)[16]) noexcept;
 // DATAGRAM (5; docs/world-sync.md uses the reliable channel 1 instead): u8 channel 1..3 | u8 0 |
 // u16 0 | payload <= kMaxDatagramPayload, unreliable and unordered. A reader
 // that predates it skips it by its length like any unknown type.
-enum class MsgType : std::uint8_t { frame = 1, reliable = 2, close = 3, relack = 4, datagram = 5 };
+// RELAYED (6; more than two players, stage 0): u8 origin | a FRAME message's bytes. The host forwards a guest's presence
+// frames (pose, joints, name, gear, look, sound, ride) to its other guests in it; origin is the player the frame came from:
+// 0 the host, 1..kMaxGuests a guest slot. Never sent in a two-player session; a reader that predates it skips it.
+enum class MsgType : std::uint8_t { frame = 1, reliable = 2, close = 3, relack = 4, datagram = 5, relayed = 6 };
+// The host's star: at most this many guests (max_players 3 = the host + 2 guests).
+inline constexpr unsigned kMaxGuests = 2;
 inline constexpr std::size_t kMsgHeaderSize = 4;
 struct Message {
     std::uint8_t type;
@@ -118,6 +123,14 @@ struct Message {
 // Whole-body validation: a length overrun or nonzero message flags make the
 // packet malformed (dropped whole). Returns the number of messages.
 bool ValidateBody(const std::uint8_t* body, std::size_t size, unsigned& messages) noexcept;
+// A RELAYED message: the origin player (0 host, 1..kMaxGuests a guest) and the frame it carries. False for an empty
+// frame or an origin over kMaxGuests.
+struct RelayedMsg {
+    std::uint8_t origin;
+    const std::uint8_t* frame;
+    std::size_t size;
+};
+bool DecodeRelayed(const Message& m, RelayedMsg& out) noexcept;
 // Iterates a validated body.
 class MessageReader {
 public:
@@ -137,6 +150,8 @@ public:
     // RELIABLE: u8 channel | u8 0 | u16 msg_id | payload.
     bool AddReliable(std::uint8_t channel, std::uint16_t id, const void* payload, std::size_t size) noexcept;
     bool AddRelAck(std::uint8_t channel, std::uint8_t free_slots, std::uint16_t next_expected, std::uint32_t bits) noexcept;
+    // RELAYED: u8 origin (0..kMaxGuests) | frame (1.. bytes). False when it does not fit or the origin is out of range.
+    bool AddRelayed(std::uint8_t origin, const void* frame, std::size_t size) noexcept;
     std::size_t size() const noexcept { return used_; }
     std::size_t remaining() const noexcept { return capacity_ - used_; }
 
