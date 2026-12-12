@@ -1,0 +1,82 @@
+# Round 13 (the Discord report "the guest appears as the hologram object and not a character"; docs/real-partner-body.md
+# "The partner's game is stopped: no hologram"): the guest late-joins while the host sits in his private room.
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-late-room -SeedSaves story-pack -GuestSeed profile-only -Id <id>
+# The user's session: the host loaded a save made in his private room; the guest joined late and loaded it; her game sent
+# "system pause" for 611 s and the host showed the hologram all that time. This run is the repro of that order of events:
+# A. Both games in the world (the launcher's Local test files), the host shows her real body.
+# B. A link outage over 60 s sends the guest to her title (two-games-hostsave-linkloss); meanwhile the host loads the story
+#    pack's private room (story_load 12, manualsave12: Sam in the room).
+# C. The link is back: the guest loads his room save at her title (the late join's offer, or his in-world Load's offer announced
+#    again when the link keeps its session: run 20261211-230622 took that path), the guest loads it.
+# D. Her game state is logged every 10 s for 100 s with screenshots (does her system pause end by itself?), the host's
+#    status and his partner body lines (the hologram or no body while she is stopped).
+# Saves unchanged and 0 game-server writes as every run.
+# covers: partner-body host-save private-room presence
+# select: probe
+role host
+graphics low
+timeout 600
+launcherini local-test
+start control 200
+waitlog 90 \[sync\] partner body: real
+@guest waitlog 60 \[coop\] guest: in the world after
+log B. THE LINK DROPS (OVER 60 S); THE HOST GOES INTO HIS PRIVATE ROOM
+@both action coop_session 1 75000
+@guest waitlog 30 \[coop\] guest: the link to the host is lost
+action story_load 12
+waitlog 90 \[story\] load of manualsave12: in the world after
+waitlog 30 \[room\] this player is in the private room
+@guest waitlog 90 \[coop\] guest: the link stayed lost for 60 s: QuitGame
+log C. THE LINK IS BACK: LATE JOIN INTO HIS ROOM SAVE
+waitlog 90 \[coop\] host: (the partner is waiting while you are in the world: offering the newest save|offer #\d+ announced again)
+@guest waitlog 180 \[coop\] guest: in the world after .* save #
+log D. HER GAME STATE FOR 100 S
+@guest action log_status
+action log_status
+@guest screenshot d00-guest
+screenshot d00-host
+wait 10000
+@guest action log_status
+@guest screenshot d10-guest
+wait 10000
+@guest action log_status
+action log_status
+@guest screenshot d20-guest
+screenshot d20-host
+wait 10000
+@guest action log_status
+@guest screenshot d30-guest
+wait 10000
+@guest action log_status
+action log_status
+@guest screenshot d40-guest
+wait 10000
+@guest action log_status
+@guest screenshot d50-guest
+wait 10000
+@guest action log_status
+action log_status
+@guest screenshot d60-guest
+screenshot d60-host
+wait 10000
+@guest action log_status
+@guest screenshot d70-guest
+wait 10000
+@guest action log_status
+action log_status
+@guest screenshot d80-guest
+wait 10000
+@guest action log_status
+@guest screenshot d90-guest
+wait 10000
+@guest action log_status
+action log_status
+@guest screenshot d100-guest
+screenshot d100-host
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+action coop_session 0
+@guest action coop_session 0
+@guest quit
+wait 3000
+quit

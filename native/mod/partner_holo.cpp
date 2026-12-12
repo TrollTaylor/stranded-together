@@ -10,6 +10,7 @@
 
 #include "log.hpp"
 #include "partner_source.hpp"
+#include "body_chain_rules.hpp"
 
 namespace st::holo {
 namespace {
@@ -390,6 +391,13 @@ struct Timeouts {
     unsigned count;
 };
 std::vector<Timeouts> g_timeouts;
+// Round 13 (the hologram report): the items rejected for timing out twice (ForgetTimeouts takes only these back), the load clock
+// held while this game is stopped (body_pause_defer=1) and the test op's failures (body_chain 1).
+std::vector<std::uint32_t> g_rejected_timeout;
+bool g_pause_defer = false, g_local_stopped = false;
+double g_last_poll_ms = 0, g_held_ms = 0;
+bool g_held_logged = false;
+unsigned g_test_fail_loads = 0;
 
 bool Rejected(std::uint32_t h) {
     for (const std::uint32_t r : g_rejected)
@@ -401,6 +409,19 @@ void Reject(std::uint32_t h, const char* why) {
     if (!h || Rejected(h)) return;
     g_rejected.push_back(h);
     Log("[holo] item %08X will not be tried again this session (%s)", h, why);
+}
+
+// A load timeout of item h (real or the test op's): the second one rejects the item (until ForgetTimeouts).
+void CountTimeout(std::uint32_t h) {
+    for (auto& t : g_timeouts) {
+        if (t.hash != h) continue;
+        if (++t.count >= kMaxTimeoutsPerItem && !Rejected(h)) {
+            Reject(h, "timed out twice");
+            g_rejected_timeout.push_back(h);
+        }
+        return;
+    }
+    g_timeouts.push_back({h, 1});
 }
 
 std::uint64_t GameState() {
@@ -647,8 +668,31 @@ bool DbChanged() { return g_phase != Phase::idle && g_fn.db_global && Q(g_fn.db_
 void ResetRejected() {
     g_rejected.clear();
     g_timeouts.clear();
+    g_rejected_timeout.clear();
     g_logged_db = 0;
     g_logged_count = 0;
+}
+
+// Round 13 (body_recover=1): the load timeouts forgotten and the items "timed out twice" tried again (a new world, a new link
+// session, player_sync's climb back); an item rejected for another reason (no entity, Validate, no spawner) stays. True if any.
+bool ForgetTimeouts() {
+    const bool any = !g_timeouts.empty() || !g_rejected_timeout.empty();
+    for (const std::uint32_t h : g_rejected_timeout)
+        for (std::size_t i = 0; i < g_rejected.size(); ++i)
+            if (g_rejected[i] == h) {
+                g_rejected.erase(g_rejected.begin() + static_cast<std::ptrdiff_t>(i));
+                break;
+            }
+    g_rejected_timeout.clear();
+    g_timeouts.clear();
+    return any;
+}
+void ConfigureBodyChain(bool pause_defer) { g_pause_defer = pause_defer; }
+void SetLocalStopped(bool stopped) { g_local_stopped = stopped; }
+void TestFailLoads(unsigned n) { g_test_fail_loads = n; }
+void RefusalText(char* out, std::size_t cap) {
+    std::snprintf(out, cap, "holo rejected %zu (timed out twice %zu), items with timeouts %zu, test fails left %u", g_rejected.size(),
+                  g_rejected_timeout.size(), g_timeouts.size(), g_test_fail_loads);
 }
 
 BeginResult Begin(const game::WorldTransform& at, std::uint32_t want_hash, double now_ms, char* why, std::size_t cap) {
@@ -703,6 +747,7 @@ BeginResult Begin(const game::WorldTransform& at, std::uint32_t want_hash, doubl
     g_db = db;
     g_hash = it.hash;
     g_started_ms = now_ms;
+    g_last_poll_ms = now_ms, g_held_ms = 0, g_held_logged = false;  // round 13
     g_next_progress_ms = now_ms + 5000;
     g_realized = false;
     g_phase = Phase::loading;
@@ -731,6 +776,25 @@ PollResult Poll(double now_ms, char* why, std::size_t cap) {
         Teardown("entity gone");
         return PollResult::failed;
     }
+    // Round 13 (test op body_chain 1): this load ends as a load timeout, through the same teardown and count as a real one
+    if (g_test_fail_loads > 0) {
+        --g_test_fail_loads;
+        const std::uint32_t h = g_hash;
+        Set(why, cap, "item %08X did not load (test: body_chain 1, %u more)", h, g_test_fail_loads);
+        Log("[holo] %s", why);
+        Teardown("load timeout (test)");
+        CountTimeout(h);
+        return PollResult::failed;
+    }
+    // Round 13 (body_pause_defer=1): the clock held while this game is stopped (body_chain_rules.hpp LoadClock)
+    {
+        bodychain::LoadClock c{g_started_ms, g_last_poll_ms, g_held_ms};
+        if (bodychain::ClockPoll(c, now_ms, g_pause_defer && g_local_stopped) && !g_held_logged) {
+            g_held_logged = true;
+            Log("[holo] item %08X load clock held: this game is stopped (body_pause_defer=1)", g_hash);
+        }
+        g_started_ms = c.started_ms, g_last_poll_ms = c.last_poll_ms, g_held_ms = c.held_ms;
+    }
     const auto sp = reinterpret_cast<std::uintptr_t>(g_sp);
     std::uint8_t flags[2] = {};
     if (!mem::Read(sp + kSpLoaded, flags, sizeof(flags))) {
@@ -750,16 +814,14 @@ PollResult Poll(double now_ms, char* why, std::size_t cap) {
     if (!flags[0]) {
         if (now_ms - g_started_ms > kLoadTimeoutMs) {
             const std::uint32_t h = g_hash;
-            Set(why, cap, "item %08X did not load within %.0f s", h, kLoadTimeoutMs / 1000.0);
+            if (g_held_ms > 0)
+                Set(why, cap, "item %08X did not load within %.0f s (this game stopped %.1f s of it, not counted)", h, kLoadTimeoutMs / 1000.0,
+                    g_held_ms / 1000.0);
+            else
+                Set(why, cap, "item %08X did not load within %.0f s", h, kLoadTimeoutMs / 1000.0);
             Log("[holo] %s", why);
             Teardown("load timeout");
-            bool found = false;
-            for (auto& t : g_timeouts) {
-                if (t.hash != h) continue;
-                found = true;
-                if (++t.count >= kMaxTimeoutsPerItem) Reject(h, "timed out twice");
-            }
-            if (!found) g_timeouts.push_back({h, 1});
+            CountTimeout(h);
             return PollResult::failed;
         }
         if (now_ms >= g_next_progress_ms) {

@@ -570,6 +570,103 @@ void TestHitClass() {
     CHECK(std::strcmp(HitClassName(static_cast<HitClass>(99)), "other") == 0);
 }
 
+// r13 ff: the partner aim (shot_wire.hpp PartnerAimRule)
+void Norm(double (&v)[3]) {
+    const double n = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    for (double& x : v) x /= n;
+}
+PartnerAimIn AimScene() {
+    PartnerAimIn in;
+    const double cam[3] = {-1.5, 0.5, 1.8}, base[3] = {6, 0, 0.1}, top[3] = {6, 0, 1.7}, o[3] = {-0.6, 0.2, 1.4};
+    std::memcpy(in.cam, cam, sizeof(cam));
+    std::memcpy(in.base, base, sizeof(base));
+    std::memcpy(in.top, top, sizeof(top));
+    std::memcpy(in.o, o, sizeof(o));
+    double f[3] = {6 - cam[0], 0 - cam[1], 1.3 - cam[2]};
+    Norm(f);
+    std::memcpy(in.fwd, f, sizeof(f));
+    return in;
+}
+// the game's round from the muzzle toward the camera ray's place a metres out
+void AimAt(PartnerAimIn& in, double a) {
+    double d[3];
+    for (int k = 0; k < 3; ++k) d[k] = in.cam[k] + in.fwd[k] * a - in.o[k];
+    Norm(d);
+    for (int k = 0; k < 3; ++k) in.d[k] = static_cast<float>(d[k]);
+}
+double OffAxis(const PartnerAimIn& in, const float (&d)[3]) {
+    // the re-aimed line's nearest distance to the vertical axis at x 6, y 0
+    const double t = (6 - in.o[0]) / static_cast<double>(d[0]);
+    const double y = in.o[1] + t * static_cast<double>(d[1]), z = in.o[2] + t * static_cast<double>(d[2]);
+    return std::fabs(y) + (z < 0.1 ? 0.1 - z : z > 1.7 ? z - 1.7 : 0.0);
+}
+void TestPartnerAim() {
+    double a = 0, meet = 0, gap = 0;
+    float out[3] = {};
+    {  // the game aimed 40 m out (the ray passed through her): re-aimed onto her
+        PartnerAimIn in = AimScene();
+        AimAt(in, 40);
+        CHECK(PartnerAimRule(in, out, &a, &meet, &gap) == PartnerAim::fixed);
+        CHECK(a > 7.0 && a < 8.0);
+        CHECK(meet > 39 && meet < 41 && gap < 0.01);
+        CHECK(OffAxis(in, out) < 0.05);
+        PartnerAimIn before = in;
+        CHECK(OffAxis(before, before.d) > 0.1);  // the game's own line passed beside her
+    }
+    {  // the game's round parallel to the camera ray: re-aimed
+        PartnerAimIn in = AimScene();
+        for (int k = 0; k < 3; ++k) in.d[k] = static_cast<float>(in.fwd[k]);
+        CHECK(PartnerAimRule(in, out, &a, &meet, &gap) == PartnerAim::fixed);
+        CHECK(meet > 1e8);
+        CHECK(OffAxis(in, out) < 0.05);
+    }
+    {  // the game aimed at 5 m (a rock in front of her) or right at her (Sam's body): left alone
+        PartnerAimIn in = AimScene();
+        AimAt(in, 5);
+        CHECK(PartnerAimRule(in, out, &a, &meet, &gap) == PartnerAim::nearer);
+        AimAt(in, a);
+        CHECK(PartnerAimRule(in, out, &a, &meet, &gap) == PartnerAim::nearer);
+        AimAt(in, a + 0.5);
+        CHECK(PartnerAimRule(in, out, &a, &meet, &gap) == PartnerAim::nearer);
+        AimAt(in, a + 1.0);
+        CHECK(PartnerAimRule(in, out, &a, &meet, &gap) == PartnerAim::fixed);
+    }
+    {  // the camera looks 2 m beside her, over her head, or she is behind the camera: not at the partner
+        PartnerAimIn in = AimScene();
+        double f[3] = {6 - in.cam[0], 2 - in.cam[1], 1.3 - in.cam[2]};
+        Norm(f);
+        std::memcpy(in.fwd, f, sizeof(f));
+        AimAt(in, 40);
+        CHECK(PartnerAimRule(in, out, &a, &meet, &gap) == PartnerAim::off_body);
+        PartnerAimIn hi = AimScene();
+        double g[3] = {6 - hi.cam[0], 0 - hi.cam[1], 2.3 - hi.cam[2]};
+        Norm(g);
+        std::memcpy(hi.fwd, g, sizeof(g));
+        AimAt(hi, 40);
+        CHECK(PartnerAimRule(hi, out, &a, &meet, &gap) == PartnerAim::off_body);
+        PartnerAimIn back = AimScene();
+        for (double& x : back.fwd) x = -x;
+        AimAt(back, 40);
+        CHECK(PartnerAimRule(back, out, &a, &meet, &gap) == PartnerAim::off_body);
+    }
+    {  // the game's round does not follow the camera ray (hip fire, another source): left alone
+        PartnerAimIn in = AimScene();
+        in.o[0] = in.cam[0], in.o[1] = in.cam[1] - 1.2, in.o[2] = in.cam[2];  // a muzzle 1.2 m left of the camera, pitched 10 deg up
+        double d[3] = {in.fwd[0], in.fwd[1], in.fwd[2] + 0.18};
+        Norm(d);
+        for (int k = 0; k < 3; ++k) in.d[k] = static_cast<float>(d[k]);
+        CHECK(PartnerAimRule(in, out, &a, &meet, &gap) == PartnerAim::not_ray);
+    }
+    {  // the muzzle beside her: the change would be far over 20 degrees
+        PartnerAimIn in = AimScene();
+        const double o[3] = {5.0, 1.6, 1.3};
+        std::memcpy(in.o, o, sizeof(o));
+        for (int k = 0; k < 3; ++k) in.d[k] = static_cast<float>(in.fwd[k]);
+        CHECK(PartnerAimRule(in, out, &a, &meet, &gap) == PartnerAim::too_big);
+    }
+    CHECK(std::strcmp(PartnerAimName(PartnerAim::fixed), "re-aimed") == 0);
+}
+
 void TestAimed() {
     CHECK(ValueUnchanged(1000.0f, 1000.0f, 0.5f));
     CHECK(ValueUnchanged(1000.0f, 999.8f, 0.5f));
@@ -607,6 +704,7 @@ int main() {
     TestHitClass();
     TestReplayCargo();
     TestAimed();
+    TestPartnerAim();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

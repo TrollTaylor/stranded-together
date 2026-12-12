@@ -76,6 +76,17 @@ void RemoveCopy(const char* why) noexcept;  // the copy goes (and its pose targe
 bool CopyCollisionOff(game::Entity* e, const char* what) noexcept;
 // A live copy checked again: 1 off; 0 found on again and turned off again (logged); -1 unreadable or not off.
 int CopyCollisionKeepOff(game::Entity* e, const char* what) noexcept;
+// Round 13 (the self body throwing Sam, docs/real-partner-body.md "The self body throws Sam"): fault-free reads only, no
+// call: the entity's collision flag (+0x88 bit 0x4000) and how many of its model's parts carry a physics instance (part
+// +0xD0). False: unreadable (the model's back pointer or the part array did not check out).
+bool CopyCollisionState(game::Entity* e, bool* on, int* insts, int* parts) noexcept;
+// The collision switch's byte checks passed (checked once) and it has not faulted this session.
+bool CopyCollisionAvailable() noexcept;
+// Round 13 (the fixer's review): the self body's own use of the same switch. A fault on the self body turns off only the self
+// body's use (body_collision_off), not the solid copies, packs and props; its lines have their own log budget.
+bool SelfCollisionOff(game::Entity* e, const char* what) noexcept;
+int SelfCollisionKeepOff(game::Entity* e, const char* what) noexcept;
+bool SelfCollisionAvailable() noexcept;
 // The per-frame sync faulted and Tick will not run again: the copy is hidden where it stands, nothing more is sent.
 void EmergencyStop() noexcept;
 // Hidden tests (action vehicle_sync 10 <ms>, automation runs only): our sends are held until then, so the other side

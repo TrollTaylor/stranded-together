@@ -561,3 +561,36 @@
 20261211-222739-two-games-follow-save     # PASS: rerun before v1.0.8 after the follow_skip_order_start=0 pin
 20261211-222906-two-games-follow-save-net # PASS: rerun before v1.0.8 after the follow_skip_order_start=0 pin
 20261211-224816-two-games-ff-melee        # PASS: friendly-fire punches before v1.0.8 (gunfire hits open, see docs/open-work.md)
+20261211-233237-two-games-body-recover-off # PASS: round 13 hologram report, keys 0 repro: hologram at her start-up stop and 3 s into a simulated pause, marker stuck 75 s, a load during a simulated stop
+20261211-233542-two-games-body-recover     # PASS: round 13, keys pinned 1: no hologram while she is stopped, climb back from the marker, no load in a simulated stop (the default flip cites it)
+20261211-234104-two-games-body-recover     # PASS: round 13, defaults 1 on the launcher's ini (no pins)
+20261211-234423-two-games-late-room        # PASS: round 13 repro: her late join into his private-room save played in her room after 5 s (no long system pause)
+# Round 13 the flying guest (docs/real-partner-body.md section 54; docs/hidden-testing.md "Round 13: the flying guest")
+20261212-001655-self-body-fling            # FAIL kept as evidence: the repro, keys 0: cliff_fbk / security_v02 threw Sam, the realize census
+20261212-002421-self-body-fling-fix        # PASS: body_collision_off pinned 1: census 17-18 -> 0, normal walks (the default flip cites it)
+20261212-003420-self-body-fling-guard      # PASS: fix off, guard 2: trips for cliff_fbk (world, then session) and security_v02 (the guard default flip cites it)
+20261212-004048-two-games-self-body-reload # FAIL kept as evidence: the keep-off check refused the body after a Retry's load (fixed)
+20261212-004656-two-games-self-body-reload # PASS: two games, the guest cliff_fbk, two Retries, collision off each time, no throw
+20261212-005646-self-view-edges            # PASS: round 13 defaults (collision off, guard 2): no guard trip on the trike, sitting, the room, a nap
+# Round 13 friendly-fire gunfire (docs/coop-session.md "Friendly fire": the partner aim, shots_partner_aim)
+20261212-010541-two-games-ff-shots          # FAIL kept as evidence: the launcher's picks (host fragile_suit, guest porter): her 8 replays reached him, none hit (at the bullet seen 0)
+20261212-011012-two-games-ff-shots          # FAIL kept as evidence: geometry lines: her rounds passed the partner body's chest 0.6-0.8 m off (his Sam the same)
+20261212-011455-two-games-ff-shots-oldpicks # PASS: the A/B with the 12-08 picks (host Sam, guest Fragile): her rounds met the camera ray at the Sam body (6.87 m vs 6.84)
+20261212-012713-two-games-ff-shots          # FAIL kept as evidence: shots_partner_aim=1: C passed (8 kept), C' all 7 on a part of her Sam
+20261212-013428-two-games-ff-shots          # PASS: shots_partner_aim=1 pinned: host kept 7, her game 1 + 8 on ds_player_inventory (the default flip cites it)
+20261212-013949-two-games-ff-off            # PASS: partner aim default 1 with friendly fire off: her 9 re-aimed rounds reached him, 8 dropped, 0 kept
+20261212-014155-two-games-shots             # PASS: partner aim default 1: the shots scenario unchanged
+20261212-014508-two-games-ff-melee          # PASS: friendly-fire punches after the partner aim
+20261212-014647-two-games-ff-shots          # PASS: partner aim on the default (no ini line): host kept 9, her game 2 + 6 on ds_player_inventory
+# Round 13 fixer (2026-12-12; docs/hidden-testing.md "Round 13: the fixer's review runs"): the review fixes and the final regressions on the final build
+20261212-022711-self-body-fling-guard      # PASS: jerk rule on velocities, uneven frames skipped: the guard still trips for cliff_fbk (world, session) and security_v02, not the controls
+20261212-022935-two-games-body-recover     # PASS: partner load failure falls back at once (transient): porter, sam, hologram twice, marker, climb back 58 s later (holo proving run)
+20261212-023233-two-games-self-body-reload # FAIL kept as evidence: Retry 2's new player at the same address, coop never saw 'in the world' (docs/open-work.md); the self body fine
+20261212-023621-two-games-self-body-reload # PASS: final build: collision off at all three realizes, calm, no trip; the defer line once per load (fly proving run)
+20261212-023818-two-games-ff-shots         # PASS: C' two bursts, 4 kept on her Sam + 8 on her gear; C 9 on his Sam (ff proving run)
+20261212-024652-two-games-real             # PASS: final regression (guest seed full, as its header)
+20261212-024834-two-games-collision        # PASS: final regression
+20261212-025022-two-games-story-follow     # PASS: final regression
+20261212-025154-three-games-presence       # PASS: final regression
+20261212-025354-two-games-ff-melee         # PASS: final regression
+20261212-025529-self-body-fling-fix        # PASS: final build: census 17-18 -> 0 through the self body's own collision switch (fly proving run)

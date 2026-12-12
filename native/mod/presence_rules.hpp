@@ -81,6 +81,16 @@ inline void Reset(ActivityWatch& w) noexcept { w = ActivityWatch{}; }
 inline bool NoBodyWhileLoading(const ActivityWatch& w, double now, bool character_known) noexcept {
     return character_known && w.shown == wire::Activity::system_pause && wire::StopFresh(w.last_rx, now);
 }
+// Round 13 (body_wait_stopped=1; the Discord report "the guest appears as the hologram object"): the first-joint wait (no STJ1
+// yet this link session, her character not known) while the partner's game is stopped: a fresh stop pose (kPoseStopped within
+// wire::kStopFreshMs: her pause menu, the cuff map, a system pause, a load, the loading screen's Accept wait), or a fresh
+// system-pause / pause-menu code. A stopped game runs no animation, so no joint frame can come: the 3 s wait restarts after it
+// instead of the hologram standing in (the user's session: 611 s of hologram while her game sat in a system pause). The
+// hologram stays for a partner that plays and still sends no joint frames (no pose hook, an older build).
+inline bool WaitFirstJoints(const ActivityWatch& w, double rx_stop_ms, double now) noexcept {
+    if (wire::StopFresh(rx_stop_ms, now)) return true;
+    return (w.shown == wire::Activity::system_pause || w.shown == wire::Activity::pause_menu) && wire::StopFresh(w.last_rx, now);
+}
 // "<name> is in the map" (the opt-in notice; a stable text so nativeui's de-duplication works; loc_rules.hpp: the game's
 // written language where the table has it).
 inline loc::Msg ActivityMsg(wire::Activity a) noexcept {

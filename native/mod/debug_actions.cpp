@@ -308,6 +308,7 @@ bool DoEnemyHit(const Request& r, char* msg, std::size_t cap) { return ecombat::
 bool DoEnemyHitSend(const Request& r, char* msg, std::size_t cap) { return ecombat::HitSend(r.v, msg, cap); }
 bool DoEnemyHitWatch(const Request& r, char* msg, std::size_t cap) { return ecombat::HitWatch(r.v, msg, cap); }
 bool DoEnemyVitalsTest(const Request& r, char* msg, std::size_t cap) { return ecombat::VitalsTest(r.v, msg, cap); }
+bool DoBodyChain(const Request& r, char* msg, std::size_t cap) { return sync::BodyChainCommand(r.v, msg, cap); }  // round 13
 bool DoEnemyTarget(const Request& r, char* msg, std::size_t cap) { return ecombat::TargetProbe(r.v, msg, cap); }
 bool DoFriendlyFire(const Request& r, char* msg, std::size_t cap) { return ff::Command(r.v, msg, cap); }
 bool DoMoveFade(const Request& r, char* msg, std::size_t cap) { return movefade::DevCommand(r.v, msg, cap); }
@@ -561,6 +562,8 @@ constexpr Row kRows[] = {
      &DoEnemyHitWatch},
     {{Action::enemy_vitals_test, Tab::tools, "Enemy vitals test", "Hidden runs (round 49, shared MULE vitals; the owner game): <id | 0> <health> <stamina> (negative: unchanged) written into its own MULE's damage component, so the next VITALS carries them to the partner's copy.", false},
      &DoEnemyVitalsTest},
+    {{Action::body_chain, Tab::partner, "Body chain", "Round 13 (the partner shown as the hologram or the marker): 0 the status line ('[sync] body chain: body ... last fallback ... climb ... refusals ... keys'). Hidden runs or dev tools: 1 <real n> [holo n, default 3] the next partner loads end as a load timeout (the user's cascade without a pause); 2 <ms> this game's poses say stopped (system pause) and carry no joint frames (a long paused partner, simulated); 3 the partner's character forgotten as a new link session does (its body removed); 5 <ms> this game counts as stopped for the partner body only (the game itself runs: no real pause).", false},
+     &DoBodyChain},
     {{Action::enemy_target, Tab::tools, "Enemy target", "Hidden runs, the host (round 20 M1 probe): <op> [id | 0] [arg]: 0 read her body / our Sam / the MULE (AI agent, faction, hostility), 1 / 2 L1 alert (perfect / plain) -> 0 her body | 1 our Sam, 3 L3 phase 1..5, 4 0/1 her body's hit watch, 7 s follow (the MULE's facing), 8 the visual stimuli read, 9 <0 remove | 1 her agent | 2 + Sam's message | 3 the decoy> her body's visual stimulus (round 20 M2).", false},
      &DoEnemyTarget},
     {{Action::enemy_own, Tab::tools, "Enemy own", "The host (enemy_owner; real games too since round 26): a forced hand-over: <id | 0 the nearest the host owns to the partner | -5 the nearest the guest owns> <1 its whole camp to the host | 2 its whole camp to the guest | 3 this one alone to the guest (a single take: the round-25 levers act on it, on by default; enemy_single_rule may hold it or take its camp instead) | 4 a single one back>.", false},

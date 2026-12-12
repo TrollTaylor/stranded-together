@@ -368,7 +368,7 @@ bool HiddenIniFromLauncher(const std::string& launcher_text, const SessionOption
 bool LauncherIniOverrideAllowed(const std::string& key) {
     static const char* const kAllowed[] = {"fragile_suit_colour", "fragile_textures", "textures_send", "textures_receive", "textures_hot_reload", "textures_free",
                                            "textures_defaults", "boots_look", "boots_own_porter", "held_items", "room_outfit",
-                                           "fragile_hood", "hood_hair", "hood_colour", "hood_fold_hide", "shots_sync", "shots_friendly_fire",
+                                           "fragile_hood", "hood_hair", "hood_colour", "hood_fold_hide", "shots_sync", "shots_friendly_fire", "shots_partner_aim",
                                            "enemy_sync", "enemy_freeze", "enemy_mirror_radius", "enemy_pose_count", "enemy_place_far", "enemy_shots", "enemy_shots_hurt", "enemy_shots_sound", "enemy_mirror_guard", "enemy_hits",
                                            "enemy_hit_owner", "enemy_hit_path", "enemy_hits_lethal", "enemy_hit_rate", "enemy_owner",
                                            "enemy_restrain_relay", "enemy_replay_flush", "enemy_mirror_hold_check", "enemy_mirror_vehicle",
@@ -387,6 +387,8 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "boss_probe_zero_amount", "boss_puppet_classes", "boss_puppet_hits", "boss_puppet_life_line",
                                            "gate_test_late", "gate_host_vanilla", "net_probe", "login_ticket_guard", "partner_room_hide", "partner_activity_notice", "npc_double_guard", "notice_language", "native_notices", "overlay_banners", "overlay_layers", "startup_hint",
                                            "self_keep_load", "body_load_tries", "body_stall_ms", "body_load_fast",  // GitHub issues #1, #33
+                                           "body_wait_stopped", "body_pause_defer", "body_recover",  // round 13: the partner body chain
+                                           "body_collision_off", "self_throw_guard",  // round 13: the self body throwing Sam
                                            "newgame_together", "newgame_together_wait_s", "newgame_together_adopt",  // GitHub issue #3
                                            "newgame_together_auto",  // GitHub issue #5
                                            "guest_title_early",  // GitHub issue #35
@@ -440,7 +442,7 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "boots_own_porter", "held_items", "room_outfit", "fragile_hood", "hood_hair", "exo_carrier",
                                            "hood_colour", "hood_fold_hide", "shots_sync", "shots_muzzle", "shots_sound", "shots_friendly_fire",
                                            "visits", "visit", "visit_len_s", "visit_cooldown_s", "visit_ep_max", "visit_test_broker", "visit_blocked",  // friendly visits
-                                           "friendly_fire", "ff_melee", "cargo_follow", "cargo_spawn", "cargo_give", "order_cargo_once", "follow_keep_pack", "follow_skip_order_start", "carrier_ride", "shots_npc_drop", "shots_hit_drop", "shots_bt_drop", "enemy_sync", "enemy_freeze", "enemy_mirror_radius", "enemy_pose_count", "enemy_place_far", "enemy_shots", "enemy_shots_hurt", "enemy_shots_sound", "enemy_mirror_guard", "enemy_hits",
+                                           "friendly_fire", "ff_melee", "cargo_follow", "cargo_spawn", "cargo_give", "order_cargo_once", "follow_keep_pack", "follow_skip_order_start", "carrier_ride", "shots_npc_drop", "shots_hit_drop", "shots_bt_drop", "shots_partner_aim", "enemy_sync", "enemy_freeze", "enemy_mirror_radius", "enemy_pose_count", "enemy_place_far", "enemy_shots", "enemy_shots_hurt", "enemy_shots_sound", "enemy_mirror_guard", "enemy_hits",
                                            "enemy_hit_owner", "enemy_hit_path", "enemy_hits_lethal", "enemy_hit_rate", "enemy_owner",
                                            "enemy_restrain_relay", "enemy_replay_flush", "enemy_mirror_hold_check", "enemy_mirror_vehicle",
                                            "enemy_down_hold", "enemy_down_hold_radius", "vehicle_mule_log", "vehicle_mule_hold",
@@ -478,6 +480,8 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "partner_room_hide", "partner_activity_notice", "npc_double_guard", "notice_language", 
                                            "native_notices", "overlay_banners", "overlay_layers", "startup_hint",
                                            "self_keep_load", "body_load_tries", "body_stall_ms", "body_load_fast",  // GitHub issues #1, #33
+                                           "body_wait_stopped", "body_pause_defer", "body_recover",  // round 13: the partner body chain
+                                           "body_collision_off", "self_throw_guard",  // round 13: the self body throwing Sam
                                            "newgame_together", "newgame_together_wait_s", "newgame_together_adopt",  // GitHub issue #3
                                            "newgame_together_auto"};  // GitHub issue #5
 

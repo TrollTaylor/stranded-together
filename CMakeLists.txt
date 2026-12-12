@@ -948,6 +948,22 @@ target_compile_options(st_presence_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_presence_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_presence_rules_tests COMMAND st_presence_rules_tests)
 
+# ---- Round 13 (the hologram report): the partner body chain's climb back and its held load clocks, the pure part
+# (native/mod/body_chain_rules.hpp), and presence_rules.hpp's first-joint wait while the partner's game is stopped.
+add_executable(st_body_chain_rules_tests tests/body_chain_rules_tests.cpp native/mod/pose_wire.cpp)
+target_include_directories(st_body_chain_rules_tests PRIVATE native/mod)
+target_compile_options(st_body_chain_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_body_chain_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_body_chain_rules_tests COMMAND st_body_chain_rules_tests)
+
+# ---- Round 13 (the guest "flying in the air infinitely"): the self view's throw guard, the pure part
+# (native/mod/self_throw_rules.hpp).
+add_executable(st_self_throw_rules_tests tests/self_throw_rules_tests.cpp)
+target_include_directories(st_self_throw_rules_tests PRIVATE native/mod)
+target_compile_options(st_self_throw_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_self_throw_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_self_throw_rules_tests COMMAND st_self_throw_rules_tests)
+
 # ---- Round 48 (M14 G124): the mod's lines by the game's language, the name prefix and the game fonts (native/mod/loc_rules.hpp)
 add_executable(st_loc_rules_tests tests/loc_rules_tests.cpp)
 target_include_directories(st_loc_rules_tests PRIVATE native/mod)

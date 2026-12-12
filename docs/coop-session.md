@@ -5494,6 +5494,42 @@ taken away or swapped for another real body; the partner's name before a subtitl
   the Mountain Knot or the South Knot pad), the lift hold coming up (no scripted room exit), a real story NPC double in
   gameplay (no seed with Fragile in gameplay known), a Japanese game's notices, Korean / Chinese / Arabic names.
 
+### The partner's body while a game is stopped (round 13, 2026-12-11)
+
+The Discord report "the guest appears as the hologram object and not a character": the host saw the Bridges guard hologram
+for 10 minutes while the guest's game sat in a system pause after her late join, and the marker prop for 38 minutes after a
+pause menu of his own. Three keys, default 1 (docs/real-partner-body.md section 53):
+
+- `body_wait_stopped`: no hologram while the partner's game is stopped and her character is not known yet (no body; her
+  real character at her first joint frame). This alone shows nothing instead of the hologram while she is stopped.
+- `body_pause_defer`: no partner body load starts while this game is stopped or loading, and a load in flight does not count
+  the stopped time toward its timeout.
+- `body_recover`: a load timeout no longer refuses her character for the session (still at once, so the chain falls back
+  after one timeout as before, but only until a new world or a new link session); the chain climbs back from the hologram
+  or the marker to the real body (60 s, then 120 s, then 300 s; at once after a new world, a new link session, the end of
+  this game's stop or her new character). A climb at a body that still cannot load shows no partner body for one or two load
+  timeouts (about 20-40 s) before the fallback comes back, at most 5 times a world.
+
+Why her game stayed 611 s in a system pause is not known (the host's log cannot tell; the guest's log of that session was not
+sent). The hidden repro of the order (the host in his private room, the guest's late join) played 5 s after her load
+(run `20261211-234423-two-games-late-room`).
+
+### Your own character's body no longer throws Sam (round 13, 2026-12-12)
+
+The Discord report "the guest is flying in the air infinitely even after reloading save": with the self view on and a
+cinematic character (hers: Cliff in flashback), her own Sam was pushed around at 15-30 m/s, thrown off the slope and died
+21-25 m lower, and a reload put the same body back on him. The self body was a solid entity placed on Sam every update.
+Two keys, both on by default (docs/real-partner-body.md section 54):
+
+- `body_collision_off` (default 1): the self body's collision is turned off at its realize, before it is placed on Sam, and
+  kept off.
+- `self_throw_guard` (default 2): should a self body still move Sam (a fast jerky path, a drag across the ground, a lift),
+  two seconds in a row on foot, the body goes for this world (Sam shown, one native info-log line); its second trip turns it
+  off for the session. 1 logs only, 0 is off.
+
+The partner bodies are unchanged (the partner capsule needs their collision flag). Runs: docs/hidden-testing.md "Round 13:
+the flying guest".
+
 ### The partner's look: dirt, wet, the skeleton's light (round 48, M14 G120 + G128 + G86)
 
 Presentation only, no UI of the mod's (the user's native-UI rule): the partner body itself changes, nothing is drawn over it.
@@ -5895,6 +5931,41 @@ enemy_phit's query lane, scene_sync's CAPS3 / FHIT.
   off when the rule does (`[shots] off again`). Only a game without the shots' hooks (shots_sync=0 and no enemy sync) stays
   immune, with a log note. Run `20261209-191053-two-games-ff-shots-hidden` PASS (the guest with `shots_sync=0`: her game
   kept 6 of the host's rounds on her Sam).
+* **The partner aim (r13 ff, 2026-12-12; `shots_partner_aim`, default 1).** The game aims a round at the place its camera
+  ray (the reticle) first hits and fires it from the muzzle toward there. The Sam partner body (`demo_sam_clean`) has 17
+  physics shapes that ray hits (`[real] 'sam' collision at realize: flag 1, physics instances 17 of 63 parts`); Fragile
+  (porter suit), the porter and the other characters have none (`0 of 1` / `0 of 2`), so the ray passed through a partner
+  drawn as anyone but Sam and the round went toward whatever lay behind her. From the muzzle, below and left of the camera,
+  that line passed her chest 0.6-0.8 m off at 4 m and no round hit (run `20261212-011012`: `[shots] geometry: our shot #n
+  ... the partner body's chest (spine 4) 0.61 m off the line`, the host's Sam the same on his side). It surfaced when the
+  launcher's Local test picks became host Fragile / guest porter (the 2026-12-08 passes had host Sam / guest Fragile, and
+  her rounds met the camera ray at the Sam body: `the lines nearest 6.87 m along the camera`, the chest at 6.84 m, run
+  `20261212-011455`); v1.0.7 failed the same way with those picks. Real players were affected whenever the partner was drawn
+  as anyone but Sam (the default host sees his guest as Fragile). The fix: shot_sync's Enqueue detour re-aims our own Sam's
+  record (velocity +0x70, before the game copies it, so our round and the one we send fly the same line) when the camera
+  ray passes within 0.3 m of the partner's axis (root + 0.1 m to head + 0.12 m) and the game's round meets that ray more
+  than 0.75 m beyond her: the round goes from the muzzle to the camera ray's place nearest her axis (`shotw::PartnerAimRule`,
+  `st_shot_wire_tests` TestPartnerAim). Left alone: the game aimed nearer (a rock in front, the Sam body), the round not
+  along the camera ray (over 0.5 m from it), or a change over 20 deg. The game thread publishes the camera
+  (`nametags::CameraView`) and the axis (`realbody::HeadWorld`) every tick; the detour uses them while at most 150 ms old.
+  Friendly fire on or off (off: her game drops the damage as before). Lines: `[shots] partner aim on (shots_partner_aim=1)`,
+  the first 12 `[shots] partner aim: re-aimed (the camera ray through the partner at 7.03 m; the game's round met it at
+  14.65 m, 0.00 m apart): turned 6.3 deg onto her`, and with `shots 0` `[shots] partner aim (shots_partner_aim=1, friendly
+  fire on): re-aimed n; left: ...`. A round that reaches a part of the victim's Sam (an Entity child of him; the runs named
+  it `ds/entities/player/ds_player_inventory`, an item he carries) is kept on that part under the rule, as from any bullet:
+  `[shots] a replay hit a part of our Sam: kept (friendly fire) ...` and `[shots] parts of our Sam the partner's replays
+  hit: n kept (friendly fire) of n; the newest ... '<resource>'`. **Most of the host's rounds at the guest land on the gear
+  she carries, not on her**: her Sam carries her kit, the host's in these runs carried little. Run `20261212-013428` kept 1
+  on her and 8 on her gear, `014647` 2 and 6, `012713` and `013053` 0 and 7 each, and the final run `20261212-023818` 4 and
+  8 of two bursts (her stamina 1000 -> 956.3; the host's, from her 10 rounds, 1000 -> 941.8). Rounds on carried gear take
+  none of her stamina. That is the game's own rule for any bullet (the 2026-12-08 passes, the game's own aim at a Sam body,
+  had 4 of 9 on such a part), so the aim point stays the reticle's. Step C' of two-games-ff-shots now fires two bursts and
+  needs at least one round kept on her Sam herself (the fixer's review: the builder's version also passed on gear hits
+  alone). Defaults cited in config.hpp: the shipped version (friendly fire on or off) ran first in `20261212-013949`
+  (two-games-ff-off) and `20261212-014647`; `20261212-013428` ran the earlier, friendly-fire-on-only version. Only the first
+  partner body is aimed at (a third player's body is not). Not proven: the local tracer's line on the shooter's screen (only
+  the replays' hits were checked), long ranges, a moving partner, shotguns, whether the gear itself is damaged by these
+  rounds.
 * **Melee, tackles, cargo, blasts: FHIT (SCN1 type 22, 32 B; `ff_melee`, default 1).** The attacker's game catches its own
   Sam's strike on the partner body and sends FHIT; the victim's game applies it to its own Sam. Two catches feed one ring:
   the **query lane** (enemy_phit's byte-checked sphere / capsule detours, `ephit::FfInstall` / `SetFfTarget`): our Sam's melee
@@ -5921,6 +5992,12 @@ enemy_phit's query lane, scene_sync's CAPS3 / FHIT.
   `20261208-203750-two-games-ff-off` PASS (no key for the host, `friendly_fire=1` in the guest's ini ignored; her rounds
   dropped, our Sam 7, kept 0), `20261208-201606-two-games-ff-melee` PASS (each player's real punch caught, sent and applied
   on the other's own Sam, stamina 1000 -> 984; a strike 6 m off refused as dodged; `ff_melee` default 1 from here).
+  Round 13 (the partner aim; the launcher's picks host Fragile / guest porter): `20261212-010541` / `-011012` FAIL (before
+  the fix: no replay hit), `20261212-013428-two-games-ff-shots` PASS (`shots_partner_aim=1` pinned: the host kept 7 of her
+  rounds; her game 1 on her Sam and 8 on a carried item, all kept; the default flip cites it), `20261212-013949-two-games-ff-off`
+  PASS (her 9 re-aimed rounds reached him, our Sam 8 dropped, kept 0), `20261212-014155-two-games-shots` PASS,
+  `20261212-014508-two-games-ff-melee` PASS, `20261212-014647-two-games-ff-shots` PASS (the default, no ini line: kept 9;
+  her game 2 + 6 on the carried item).
 * **Not proven in a run:** a real tackle, kick, swung or thrown case and grenade blast on the partner (the same relay; the
   tackle's apply was proven by the test op only), a death by friendly fire, and EX / electric / hematic grenades. The
   launcher's note says so (review fix: it promised tackles, thrown cargo and blasts; now "gunfire and fists, full damage;

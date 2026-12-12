@@ -329,6 +329,99 @@ inline bool AnchoredOrigin(const Shot& s, bool have_hand, const double (&hand)[3
     return true;
 }
 
+// ---------------------------------------------------------------- the partner aim (r13 ff; session.ini shots_partner_aim)
+// The game aims a round at the place its camera ray (the reticle) first hits and fires it from the muzzle toward there. A
+// partner body drawn as Fragile, the porter or any other character but Sam has no physics shape that ray can hit (Sam's
+// demo body has 17: run 20261212-011455's census), so the ray passes through her and the round goes toward whatever lies
+// behind: from the muzzle, below and left of the camera, that line passed the partner's chest 0.6-0.8 m off at 4 m (run
+// 20261212-011012) and no round hit. PartnerAim re-aims one of our records: when the camera ray passes through the partner
+// (a capsule from `base` to `top`, `radius`) and the game's own round meets that ray beyond her (it aimed past her), the round
+// goes from the muzzle to the camera ray's place nearest her axis instead, as it would at a body the ray can hit.
+struct PartnerAimIn {
+    double o[3] = {};    // the round's start (the muzzle)
+    float d[3] = {};     // the game's direction (unit)
+    double cam[3] = {};  // the camera's place
+    double fwd[3] = {};  // the camera's forward (unit)
+    double base[3] = {}; // the partner's axis: her root (+ a little) ...
+    double top[3] = {};  // ... to her head
+    double radius = 0.3; // how far off that axis the camera ray may pass and still be on her
+};
+enum class PartnerAim : std::uint8_t {
+    fixed,     // re-aimed: out_dir set
+    off_body,  // the camera ray does not pass through the partner (or she is behind the camera / too far)
+    nearer,    // the game's round already meets the camera ray at or before her (it hit something there: a rock, Sam's body)
+    not_ray,   // the game's round does not follow the camera ray (more than 0.5 m from it where they come nearest): left alone
+    too_big,   // the change would be over 20 degrees or the muzzle is at the partner: left alone
+};
+inline const char* PartnerAimName(PartnerAim a) noexcept {
+    switch (a) {
+        case PartnerAim::fixed: return "re-aimed";
+        case PartnerAim::off_body: return "not at the partner";
+        case PartnerAim::nearer: return "the game aimed nearer";
+        case PartnerAim::not_ray: return "not along the camera";
+        case PartnerAim::too_big: return "too big a change";
+    }
+    return "?";
+}
+inline constexpr double kPartnerAimMaxM = 120.0, kPartnerAimBeyondM = 0.75, kPartnerAimGapM = 0.5, kPartnerAimMaxDeg = 20.0;
+// a_out: the camera ray's distance to its place nearest her axis; meet_out: where the game's round comes nearest the camera ray
+// (along the camera; 1e9 when parallel); gap_out: how far apart they are there.
+inline PartnerAim PartnerAimRule(const PartnerAimIn& in, float (&out_dir)[3], double* a_out, double* meet_out, double* gap_out) noexcept {
+    *a_out = -1, *meet_out = -1, *gap_out = -1;
+    // the camera ray against the axis segment: the nearest points (ray cam + a fwd, a >= 0; segment base + t (top - base), t in 0..1)
+    double u[3], w0[3];
+    for (int k = 0; k < 3; ++k) u[k] = in.top[k] - in.base[k], w0[k] = in.cam[k] - in.base[k];
+    double fu = 0, uu = 0, fw = 0, uw = 0;
+    for (int k = 0; k < 3; ++k) fu += in.fwd[k] * u[k], uu += u[k] * u[k], fw += in.fwd[k] * w0[k], uw += u[k] * w0[k];
+    double a = 0, t = 0;
+    const double den = uu - fu * fu;  // |fwd| = 1
+    if (uu < 1e-6) {
+        a = -fw, t = 0;
+    } else if (den > 1e-9) {
+        t = (uw - fu * fw) / den;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        a = t * fu - fw;
+    } else {
+        a = -fw, t = 0;  // parallel: any place on the axis
+    }
+    if (!(a >= 1.0) || a > kPartnerAimMaxM) return PartnerAim::off_body;
+    double dist2 = 0, aim[3];
+    for (int k = 0; k < 3; ++k) {
+        aim[k] = in.cam[k] + in.fwd[k] * a;
+        const double e = aim[k] - (in.base[k] + u[k] * t);
+        dist2 += e * e;
+    }
+    *a_out = a;
+    if (dist2 > in.radius * in.radius) return PartnerAim::off_body;
+    // where the game's round meets the camera ray: the nearest points of the two lines
+    double fd = 0, wf = 0, wd = 0, wq[3];
+    for (int k = 0; k < 3; ++k) wq[k] = in.cam[k] - in.o[k];
+    for (int k = 0; k < 3; ++k) fd += in.fwd[k] * static_cast<double>(in.d[k]), wf += in.fwd[k] * wq[k], wd += static_cast<double>(in.d[k]) * wq[k];
+    const double dl = 1.0 - fd * fd;
+    if (dl > 1e-6) {  // under ~0.08 deg apart: parallel
+        const double ma = (fd * wd - wf) / dl, mb = (wd - fd * wf) / dl;
+        double g2 = 0;
+        for (int k = 0; k < 3; ++k) {
+            const double e = in.cam[k] + in.fwd[k] * ma - (in.o[k] + static_cast<double>(in.d[k]) * mb);
+            g2 += e * e;
+        }
+        *meet_out = ma, *gap_out = std::sqrt(g2);
+        if (*gap_out > kPartnerAimGapM) return PartnerAim::not_ray;
+        if (ma <= a + kPartnerAimBeyondM) return PartnerAim::nearer;
+    } else {
+        *meet_out = 1e9, *gap_out = 0;  // parallel to the camera ray: it meets it nowhere near her
+    }
+    double nd[3], n = 0;
+    for (int k = 0; k < 3; ++k) nd[k] = aim[k] - in.o[k], n += nd[k] * nd[k];
+    n = std::sqrt(n);
+    if (!(n >= 0.5)) return PartnerAim::too_big;
+    double c = 0;
+    for (int k = 0; k < 3; ++k) nd[k] /= n, c += nd[k] * static_cast<double>(in.d[k]);
+    if (c < std::cos(kPartnerAimMaxDeg * 3.14159265358979323846 / 180.0)) return PartnerAim::too_big;
+    for (int k = 0; k < 3; ++k) out_dir[k] = static_cast<float>(nd[k]);
+    return PartnerAim::fixed;
+}
+
 // ---------------------------------------------------------------- the play gate
 // Hold a shot until the partner body plays the moment it was fired (the pose play time, in the sender's unwrapped ms), so
 // the flash meets the drawn arm. No body: at once. Due more than 500 ms ago: at once, counted late. More than 2 s ahead (a

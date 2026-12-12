@@ -87,6 +87,17 @@ const bodies::Body* CurrentBody() noexcept;
 // A body that failed to load or validate is not tried again this session.
 bool Refused(std::uint8_t body_id) noexcept;
 void ResetRefused() noexcept;
+// Round 13 (the hologram report; body_chain_rules.hpp): body_recover=1 makes a partner-slot load failure transient
+// (body_load_tries); these forget those refusals (a new world, a new link session, player_sync's climb back): true if any.
+bool ForgetLoadRefusals() noexcept;
+bool ForgetExtraLoadRefusals() noexcept;
+// body_pause_defer / body_recover (session.ini, player_sync's Init); SetLocalStopped: this game's stop state, every tick (a
+// partner load's clock is held while it lasts, body_pause_defer=1). TestFailLoads: the next n first-partner loads end as a
+// load timeout (test op body_chain 1). RefusalText: the status line's refusals.
+void ConfigureBodyChain(bool pause_defer, bool recover, int tries) noexcept;
+void SetLocalStopped(bool stopped) noexcept;
+void TestFailLoads(unsigned n) noexcept;
+void RefusalText(char* out, std::size_t cap) noexcept;
 
 // ---- pose stream (game thread)
 // Sam's newest captured pose as a frame (77 rotations + root/pelvis translation).
@@ -129,6 +140,10 @@ void ConfigureSelf(const bodies::Body* body) noexcept;
 // Self view fit (session.ini self_fit, default on): while the self body is shown, Sam's hidden
 // skeleton is reshaped to the body's bone lengths (docs/real-partner-body.md section 16).
 void ConfigureSelfFit(bool on) noexcept;
+// Round 13 (Discord: the guest "flying in the air infinitely"; docs/real-partner-body.md "The self body throws Sam"):
+// session.ini body_collision_off (the self body spawned 60 m below Sam, its collision turned off at its realize and kept off)
+// and self_throw_guard (self_throw_rules.hpp: 0 off, 1 log, 2 the body goes when Sam is thrown).
+void ConfigureSelfThrow(bool coll_off, int guard) noexcept;
 // GitHub issue #1 (self_load_rules.hpp, docs/real-partner-body.md section 8.8): the self view's loads. keep_load
 // (session.ini self_keep_load, default 1): a load in flight is kept when the local player entity changes. tries
 // (body_load_tries, default 3, 1..10): load failures (timeout, game cancel, stall) before the body is refused, until a new

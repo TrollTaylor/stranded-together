@@ -507,9 +507,14 @@ bool CallSetColl(std::uintptr_t fn, std::uintptr_t e, bool on) {
 
 // Collision off on our own copy (game thread). True when it reads off afterwards: the flag clear and no part with a
 // physics instance. A fault turns the solid copies off for the session (the holograms stand in).
-bool CollisionOff(Entity* ent, const char* what) {
+// Round 13 (the fixer's review): `self` = the self body (real_body's body_collision_off): a fault there turns off only the
+// self body's use (g_self_coll_fault), and its lines count against their own budget (g_self_coll_offs), so self respawns
+// neither switch the partner's solid vehicles off nor use up the copies' log lines.
+bool g_self_coll_fault = false;
+std::uint32_t g_self_coll_offs = 0;
+bool CollisionOff(Entity* ent, const char* what, bool self = false) {
     const auto e = reinterpret_cast<std::uintptr_t>(ent);
-    if (!e || !CollCheck()) return false;
+    if (!e || !CollCheck() || (self && g_self_coll_fault)) return false;
     const CollState before = ReadColl(e);
     if (!before.read) {
         Log("[vehicle] %s: its collision state is unreadable", what);
@@ -523,15 +528,22 @@ bool CollisionOff(Entity* ent, const char* what) {
         return false;
     }
     if (!CallSetColl(b + kSetColl, e, false)) {
-        g_coll_ok = false;
         ++g_coll_fails;
-        Log("[vehicle] %s: SetCollisionEnabled(false) FAULTED: the solid copies are off for this session", what);
+        if (self) {
+            g_self_coll_fault = true;
+            Log("[vehicle] %s: SetCollisionEnabled(false) FAULTED: the self body's collision switch is off for this session (the "
+                "solid copies keep theirs)",
+                what);
+        } else {
+            g_coll_ok = false;
+            Log("[vehicle] %s: SetCollisionEnabled(false) FAULTED: the solid copies are off for this session", what);
+        }
         return false;
     }
-    ++g_coll_offs;
+    const std::uint32_t offs = self ? ++g_self_coll_offs : ++g_coll_offs;
     const CollState after = ReadColl(e);
     const bool ok = after.read && !after.on && after.insts == 0;
-    if (g_coll_offs <= 40 || !ok)
+    if (offs <= 40 || !ok)
         Log("[vehicle] %s: collision turned off on the copy: flag %d -> %d, physics instances %d -> %d of %d parts%s", what, before.on ? 1 : 0,
             after.on ? 1 : 0, before.insts, after.insts, after.parts, ok ? "" : " - NOT off");
     if (!ok) ++g_coll_fails;
@@ -541,7 +553,7 @@ bool CollisionOff(Entity* ent, const char* what) {
 // A live copy's collision checked again (packs, cargo props, the gear props: section 22.13). 1 off; 0 it was found on
 // again and turned off again (logged); -1 unreadable, or it could not be turned off again.
 std::uint32_t g_coll_watch_checks = 0;
-int CollisionKeepOff(Entity* ent, const char* what) {
+int CollisionKeepOff(Entity* ent, const char* what, bool self = false) {
     const auto e = reinterpret_cast<std::uintptr_t>(ent);
     ++g_coll_watch_checks;
     const CollState s = ReadColl(e);
@@ -552,7 +564,7 @@ int CollisionKeepOff(Entity* ent, const char* what) {
     if (!s.on && s.insts == 0) return 1;
     ++g_coll_again;
     Log("[vehicle] %s: collision found ON again (flag %d, %d physics instances of %d parts): turning it off again", what, s.on ? 1 : 0, s.insts, s.parts);
-    return CollisionOff(ent, what) ? 0 : -1;
+    return CollisionOff(ent, what, self) ? 0 : -1;
 }
 
 // Where a copy, a pack copy or a cargo prop is spawned: its collision is live until its realize tick turns it off
@@ -2436,6 +2448,17 @@ void RemoveCopy(const char* why) noexcept { ClearCopy(why, true); }
 
 bool CopyCollisionOff(Entity* e, const char* what) noexcept { return CollisionOff(e, what); }
 int CopyCollisionKeepOff(Entity* e, const char* what) noexcept { return CollisionKeepOff(e, what); }
+bool CopyCollisionAvailable() noexcept { return CollCheck(); }
+bool SelfCollisionOff(Entity* e, const char* what) noexcept { return CollisionOff(e, what, true); }
+int SelfCollisionKeepOff(Entity* e, const char* what) noexcept { return CollisionKeepOff(e, what, true); }
+bool SelfCollisionAvailable() noexcept { return CollCheck() && !g_self_coll_fault; }
+bool CopyCollisionState(Entity* e, bool* on, int* insts, int* parts) noexcept {
+    const CollState s = ReadColl(reinterpret_cast<std::uintptr_t>(e));
+    if (on) *on = s.on;
+    if (insts) *insts = s.insts;
+    if (parts) *parts = s.parts;
+    return s.read;
+}
 
 bool SendMuted(double now) noexcept { return now < g_mute_until; }
 

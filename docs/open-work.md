@@ -1,7 +1,11 @@
-# Open work after v1.0.8
+# Open work after v1.0.9
 
-What v1.0.8 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
-(v1.0.8, round 12: GitHub #32 (the stuck "connecting" icon), #36 (the host picks up the guest's drops), #37 (order cargo once,
+What v1.0.9 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(v1.0.9, round 13: two Discord reports (the guest shown as the hologram or the marker on the host's screen; the guest's own
+character body throwing her Sam into the air), friendly-fire gunfire against a partner drawn as anyone but Sam
+(`shots_partner_aim`), and the round 13 review fixes; final regressions of 2026-12-12 in docs/hidden-testing.md "Round 13:
+the fixer's review runs".
+v1.0.8, round 12: GitHub #32 (the stuck "connecting" icon), #36 (the host picks up the guest's drops), #37 (order cargo once,
 her pack across loads, no reload on his order start), shared MULE and BT health, and the round 12 review fixes; final
 regressions of 2026-12-11 in docs/hidden-testing.md "Round 12 review fixes and final regressions".
 v1.0.7: GitHub #33, #34, #35, the cargo pick-up fix, the #27 follow-ups, three players (presence first), friendly visits,
@@ -176,6 +180,50 @@ The research notes and run ids behind them are in the session notes; the run dir
   `20261209-230442` (`S2`) Mama's cap prop showed on a swapped-in Die-Hardman, whose own mask should hide it. Players
   cannot swap bodies that way (the room outfit swaps Fragile's bodies only, which keep it), so it is left as is.
 
+## The guest shown as the hologram or the marker (round 13, Discord report: fixed, three keys default 1)
+
+- Fixed (`body_wait_stopped`, `body_pause_defer`, `body_recover`; docs/real-partner-body.md section 53): no hologram while her
+  game is stopped and her character is not known; no partner body load while this game is stopped, and the stopped time not
+  counted; load timeouts transient and the chain climbs back to the real body. Runs in docs/hidden-testing.md "Round 13".
+  Review fix: a partner slot's failed load still falls back at once (transient refusal), not after 3 tries of 20 s each.
+- Open: a climb at a body that still cannot load removes the hologram or marker before the real load proves itself, so each
+  such climb shows no body for one or two load timeouts (about 20-40 s), up to 5 times a world and again after every new
+  world or link session. Loading the real body while the hologram stays up (swap on live) would remove that; not built.
+- Not run: the second partner's slot with a forced load timeout under `body_recover` (unit-tested only).
+- Not known: why her game sat 611 s in a system pause after her late join (host 127-738 s). Our scene hold blocked input only
+  during his cutscenes (658-704, 720.66-728.95) and lets pad A, Enter and Space through; her pause ended 0.33 s after his lift
+  cut-in ended, which may be a coincidence or a press of another key our hold swallowed. Needs her log of such a session. The
+  hidden repro of the order played after 5 s; a room cutscene (his flashback) during her loading screen was not tried.
+- Not proven: a real pause menu (a hidden run cannot open it by pad; `body_chain 5` only marks this game as stopped), so a real
+  streaming stall and the held load clock never ran in game; a real 20 s load timeout; a two-PC session.
+- With `body_wait_stopped` the host sees no body (not the hologram) while she is stopped with her character unknown: her real
+  character could come sooner only if it were sent before her first joint frame (not built).
+
+## The guest flying in the air (round 13, Discord report: fixed, `body_collision_off` default 1, `self_throw_guard`)
+
+- Fixed (docs/real-partner-body.md section 54): the self body's collision is turned off at its realize (it was solid, spawned at
+  Sam and placed on him every update: cliff_fbk and security_v02 threw Sam; runs in docs/hidden-testing.md "Round 13: the flying
+  guest"). The throw guard turns a body that still moves Sam off for the world, then for the session.
+- Open: the partner bodies keep their physics instances (17-18 on these cinematic bodies) because the partner capsule needs the
+  entity's collision flag. Whether they push the other player's Sam besides the capsule was not measured; a fix would turn off
+  only the parts' physics and keep the flag (a new key, checked with the `collision` scenarios).
+- Not run: the reporter's 118-194 fps solo; bodies beyond the four measured; a false guard trip on a real fast move on foot.
+  Review fixes: the guard's jerk test now compares velocities and skips steps around an uneven frame (one hitch counted two
+  jerks before; unit cases with hitches, no run with real hitches); a body whose collision cannot be kept off respawns at most
+  once a world, then waits for a new world; the self body's use of the collision switch no longer turns off the solid
+  vehicle copies on a fault.
+- Not built: the self body's collision switch shares the solid copies' byte check, so a fault on a vehicle copy still turns
+  the self body's switch off too (the other direction is separated).
+
+## Co-op session: a Retry whose new player lands at the same address (found in round 13)
+
+- `coop_session.cpp` `wait_world` takes a load as done only when the player entity's pointer or guid differs from the one
+  before the load. In run `20261212-023233-two-games-self-body-reload` her Retry 2 loaded in 4 s but the new player came back
+  at the same address (`0000041AA3524000`), so "in the world" was never logged and the teleport to the host did not follow
+  (the step timed out at 90 s). The same scenario passed before and after (`-004656`, `-023621`). A real guest would stay
+  where the checkpoint put her after such a Retry. A fix would also accept "a load seen (game::LoadOrSetup) and over" after the
+  player gap; not built (it needs its own runs).
+
 ## GitHub #33 follow-ups (the character body slow to appear)
 
 - Cause (the user's v1.0.6 Local tests): not the partner body (0.03-0.35 s loads) but each player's OWN character. Its first
@@ -196,12 +244,17 @@ The research notes and run ids behind them are in the session notes; the run dir
 
 ## Friendly fire
 
-- **Gunfire hits on the partner no longer land in hidden runs (found 2026-12-11, open).** `two-games-ff-shots` and
-  `two-games-ff-off` fail: the guest's 10 replayed rounds reach the host's game (`replayed 10`) but none is seen at his
-  Sam (`seen 0`), so friendly fire by gun does no damage. The v1.0.7 build fails the same way (run
-  20261211-224505, a v1.0.7 build; this build: 20261211-223805), so round 12 did not cause it; the last passes were 2026-12-08. One change
-  since then: the bodies each game draws for the other (host sees 'porter', guest sees 'fragile_suit', before 'fragile_suit'
-  and 'sam'). Melee friendly fire is not affected by this finding (not rerun).
+- **Gunfire hits on the partner (fixed in round 13, 2026-12-12; was open since 2026-12-11).** A partner drawn as anyone but
+  Sam has no physics shape the reticle's ray hits, so the game aimed past her and the rounds missed by 0.6-0.8 m (real
+  players too, whenever the partner was not drawn as Sam). `shots_partner_aim` (default 1) re-aims our rounds onto her:
+  `two-games-ff-shots`, `two-games-ff-off`, `two-games-shots` and `two-games-ff-melee` pass again (docs/coop-session.md
+  "Friendly fire", the partner aim). Still open: the shooter's own tracer line was not checked on screen; long range, a
+  moving partner and shotguns not run; a third player's body is not aimed at; rounds that reach an item the victim carries
+  (`ds_player_inventory`) are kept on that item, not on Sam (the game's own rule for any bullet). That is most of the host's
+  rounds at the guest in every run (0-4 on her of 7-12 that reached her; her stamina 1000 -> 956 at best), so friendly
+  gunfire at a guest carrying cargo does little to her. Whether the item takes damage from them was not looked at. The
+  scenario's C' now needs at least one round on her Sam (review fix); with the earlier hit rates (2 of 4 runs had none on her
+  in one burst) it fires two bursts and may still fail by chance.
 
 - Proven in runs: punches and bullets.
 - Not run with real input:

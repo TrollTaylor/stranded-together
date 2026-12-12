@@ -341,6 +341,10 @@ enum class Action : std::uint8_t {
     // Round 49 (r12-health; enemy_combat.hpp; docs/debug-actions.md "Enemy vitals test"), hidden runs, the owner game: v[0] = id (0:
     // the look's / the nearest), v[1] = health, v[2] = stamina (negative: unchanged) written into its own MULE's component
     enemy_vitals_test,
+    // Round 13 (the hologram report; player_sync.cpp BodyChainCommand; docs/debug-actions.md "Body chain"): v[0] = op: 0 the
+    // status line; hidden runs or dev tools: 1 <real n> [holo n] the next partner loads end as a load timeout, 2 <ms> our poses say
+    // stopped without joint frames, 3 the partner's character forgotten (as a new link session), 5 <ms> a simulated stop here
+    body_chain,
     count
 
 };

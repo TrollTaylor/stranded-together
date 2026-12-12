@@ -61,6 +61,9 @@ double PartnerRoomLeftMs() noexcept;
 bool PartnerStopped(double* last_rx_ms, double* since_ms) noexcept;
 // Round 45 (M11 G94): this game is in a stop state now (sent on our poses).
 bool LocalStopped() noexcept;
+// Round 13 (the hologram report; docs/debug-actions.md "Body chain"): the partner body chain's status line and its test ops
+// (game thread; the debug action body_chain).
+bool BodyChainCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 // Collision tests (action collision 3): the partner body stands still `dist_m` ahead of Sam (along
 // the camera's forward, else his last walking direction), facing him, holding its last pose; 0 = it follows the stream again.
 // dz_m: the partner this far above (+) or below (-) Sam (tests: Sam on a ledge above it), -10..10.

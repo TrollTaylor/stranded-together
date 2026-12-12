@@ -520,6 +520,21 @@ double Dist3(const double (&a)[3], const double (&b)[3]) noexcept {
     return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
 }
 
+// A shot's line against a point: how far the point lies off the line (m) and how far along it (m) its nearest place is
+// (the partner shots' geometry lines below: where a shot passes the body it was aimed at, and our Sam on the other side).
+void LineOff(const double (&o)[3], const float (&d)[3], const double (&p)[3], double* off, double* along) noexcept {
+    double t = 0;
+    for (int k = 0; k < 3; ++k) t += (p[k] - o[k]) * static_cast<double>(d[k]);
+    double q = 0;
+    for (int k = 0; k < 3; ++k) {
+        const double e = o[k] + static_cast<double>(d[k]) * t - p[k];
+        q += e * e;
+    }
+    *off = std::sqrt(q), *along = t;
+}
+// A body's chest (spine joint 4 of the 77-joint layout, through its joint map), else its root + 1.2 m; false when unreadable.
+bool ChestOf(game::Entity* e, double (&p)[3], bool* joint) noexcept;
+
 // A registry list (count at +cnt, list at +lst) holds an entry keyed `id` (u8 at entry + 0x20): the entry, else 0.
 std::uintptr_t RegFind(std::uintptr_t cnt, std::uintptr_t lst, std::uint8_t id) noexcept {
     const std::uintptr_t reg = Reg();
@@ -573,6 +588,26 @@ void ReadCurrentWeapon(std::uintptr_t p, std::uint8_t* weapon, std::uint8_t* mag
         if (mp && mem::Rd(mp + 0x20, mk)) *mag = mk;
     }
 }
+
+// ---------------------------------------------------------------- the partner aim (r13 ff; shot_wire.hpp PartnerAimRule)
+// session.ini shots_partner_aim (default 1: runs 20261212-013949 ff-off and 20261212-014647 ff-shots ran this version; 013428 ran
+// the first, friendly-fire-on-only one; friendly fire on or off): our Sam's rounds whose camera ray
+// passes through the partner body are re-aimed in the Enqueue (before the game copies the record, so our own round and the
+// one we send fly the same line). The game thread publishes the camera and the partner's axis every tick; a detour on a
+// worker thread uses them while they are at most 150 ms old.
+std::atomic<bool> g_pa_on{false};
+SRWLOCK g_pa_lock = SRWLOCK_INIT;
+struct PaView {
+    double t = -1;  // link::NowMsPrecise when published; < 0 none
+    double cam[3] = {}, fwd[3] = {}, base[3] = {}, top[3] = {};
+    bool head = false;  // the top from the head joint (else the root + 1.6 m)
+} g_pa;
+std::atomic<unsigned> g_pa_n[5] = {}, g_pa_stale{0}, g_pa_faults{0}, g_pa_logged{0};
+constexpr double kPaFreshMs = 150, kPaRadiusM = 0.3;
+// r13 ff: the self body (realbody::SelfEntity, published by the game thread): a replay's hit on a part of our Sam is named
+std::atomic<std::uintptr_t> g_self_ent{0};
+std::atomic<unsigned> g_part_logged{0}, g_part_kept{0};
+std::atomic<std::uintptr_t> g_last_part{0};  // the newest part of our Sam a replay hit (its resource named by shots 0)
 
 // ---------------------------------------------------------------- the Enqueue detour (any thread)
 void CountOwner(std::uintptr_t owner, std::uintptr_t rec) noexcept {
@@ -653,6 +688,75 @@ void BossRoundTick(double now) {
         g_br_actor.load(std::memory_order_relaxed), wm >> 8, wm & 0xFFu);
 }
 
+// One of our Sam's records (the Enqueue detour, any thread): re-aimed at the partner when the rule says so.
+void PartnerAimRecord(std::uintptr_t rec) {
+    shotw::PartnerAimIn in;
+    double t = -1;
+    AcquireSRWLockShared(&g_pa_lock);
+    t = g_pa.t;
+    std::memcpy(in.cam, g_pa.cam, sizeof(in.cam));
+    std::memcpy(in.fwd, g_pa.fwd, sizeof(in.fwd));
+    std::memcpy(in.base, g_pa.base, sizeof(in.base));
+    std::memcpy(in.top, g_pa.top, sizeof(in.top));
+    ReleaseSRWLockShared(&g_pa_lock);
+    if (t < 0) return;  // no partner body, the key off or no camera: nothing published (friendly fire on or off publishes)
+    const double now = link::NowMsPrecise();
+    if (now - t > kPaFreshMs) {
+        g_pa_stale.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    float ov[8] = {};
+    if (!mem::Read(rec + 0x60, ov, sizeof(ov))) return;  // origin +0x60, velocity +0x70 (3 floats each)
+    const double sp = std::sqrt(static_cast<double>(ov[4]) * ov[4] + static_cast<double>(ov[5]) * ov[5] + static_cast<double>(ov[6]) * ov[6]);
+    if (!(sp > 0.1) || !std::isfinite(sp)) return;
+    for (int k = 0; k < 3; ++k) in.o[k] = ov[k], in.d[k] = static_cast<float>(ov[4 + k] / sp);
+    in.radius = kPaRadiusM;
+    float nd[3] = {};
+    double a = 0, meet = 0, gap = 0;
+    const shotw::PartnerAim r = shotw::PartnerAimRule(in, nd, &a, &meet, &gap);
+    g_pa_n[static_cast<unsigned>(r)].fetch_add(1, std::memory_order_relaxed);
+    double deg = 0;
+    if (r == shotw::PartnerAim::fixed) {
+        auto* v = reinterpret_cast<volatile float*>(rec + 0x70);
+        for (int k = 0; k < 3; ++k) v[k] = static_cast<float>(static_cast<double>(nd[k]) * sp);
+        double c = 0;
+        for (int k = 0; k < 3; ++k) c += static_cast<double>(nd[k]) * static_cast<double>(in.d[k]);
+        deg = std::acos(c > 1 ? 1 : c < -1 ? -1 : c) * 57.29577951308232;
+    }
+    if (r != shotw::PartnerAim::off_body && g_pa_logged.fetch_add(1, std::memory_order_relaxed) < 12)
+        LogLater("[shots] partner aim: %s (the camera ray through the partner at %.2f m; the game's round met it at %.2f m, %.2f m apart)%s%.1f%s",
+                 shotw::PartnerAimName(r), a, meet > 1e8 ? -1.0 : meet, gap, r == shotw::PartnerAim::fixed ? ": turned " : "",
+                 r == shotw::PartnerAim::fixed ? deg : 0.0, r == shotw::PartnerAim::fixed ? " deg onto her" : "");
+}
+void PartnerAimGuarded(std::uintptr_t rec) noexcept {
+    __try {
+        PartnerAimRecord(rec);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (g_pa_faults.fetch_add(1, std::memory_order_relaxed) == 0) LogLater("[shots] partner aim FAULT: the round left as the game aimed it");
+    }
+}
+// Game thread (TickBody): the camera and the partner's axis published (or withdrawn).
+void PartnerAimTick(const TickIn& in) {
+    PaView v;
+    // friendly fire on or off: the rounds go where the reticle shows either way (off: her game drops their damage, two-games-ff-off)
+    if (g_pa_on.load(std::memory_order_relaxed) && in.local_ok && in.body && g_have_body_xf &&
+        nametags::CameraView(in.local, v.cam, v.fwd)) {
+        const double fn = std::sqrt(v.fwd[0] * v.fwd[0] + v.fwd[1] * v.fwd[1] + v.fwd[2] * v.fwd[2]);
+        if (fn > 0.5 && std::isfinite(fn)) {
+            for (double& x : v.fwd) x /= fn;
+            v.base[0] = g_body_xf.pos.x, v.base[1] = g_body_xf.pos.y, v.base[2] = g_body_xf.pos.z + 0.1;
+            double head[3];
+            v.head = realbody::HeadWorld(in.body, head);
+            if (v.head) v.top[0] = head[0], v.top[1] = head[1], v.top[2] = head[2] + 0.12;
+            else v.top[0] = v.base[0], v.top[1] = v.base[1], v.top[2] = g_body_xf.pos.z + 1.6;
+            v.t = link::NowMsPrecise();
+        }
+    }
+    AcquireSRWLockExclusive(&g_pa_lock);
+    g_pa = v;
+    ReleaseSRWLockExclusive(&g_pa_lock);
+}
+
 int H_Enqueue(std::uintptr_t sys, std::uintptr_t rec) {
     if (t_replaying) {
         // our replay (CreateBullet built the record on its stack): make it the original field for field but its owner, then
@@ -720,6 +824,7 @@ int H_Enqueue(std::uintptr_t sys, std::uintptr_t rec) {
     std::uint32_t shooter = shotw::kShooterSam;
     bool take = how && g_on.load(std::memory_order_relaxed);
     if (!how && owner && shotw::EnemyCaptureOn(g_enemy_role.load(std::memory_order_relaxed)) && g_shooters.Find(owner, &shooter, false)) take = true;
+    if (take && how && g_pa_on.load(std::memory_order_relaxed)) PartnerAimGuarded(rec);  // r13 ff: before the capture and the original
     if (take) {
         Cap c;
         if (mem::Read(rec, c.rec, kRecSize)) {
@@ -1052,6 +1157,24 @@ bool JudgeBullet(std::uintptr_t bullet, std::uintptr_t receiver) {
     if (!our_sam && sam && PartOfOurSam(ReceiverEntity(receiver), sam)) {
         g_hd_part.fetch_add(1, std::memory_order_relaxed);
         our_sam = erules::ReplayPolicy(PolicyIn(kind)) == erules::Dmg::keep;
+        g_last_part.store(ReceiverEntity(receiver), std::memory_order_relaxed);
+        if (our_sam) g_part_kept.fetch_add(1, std::memory_order_relaxed);
+        if (g_part_logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+            // which part (r13 ff: run 20261212-012713's 7 replays all hit parts of her Sam and none her)
+            const std::uintptr_t pe = ReceiverEntity(receiver), self = g_self_ent.load(std::memory_order_relaxed);
+            const char* pn = mem::RttiName(mem::RttiOf(pe));
+            int depth = 0, self_at = -1;
+            for (std::uintptr_t e = pe; e && depth < 5; e = mem::Q(e + kEntityParent), ++depth) {
+                if (self && e == self && self_at < 0) self_at = depth;
+                if (e == sam) break;
+            }
+            const std::uintptr_t par = mem::Q(pe + kEntityParent);
+            const char* parn = par ? mem::RttiName(mem::RttiOf(par)) : nullptr;
+            LogLater("[shots] a replay hit a part of our Sam: %s (the part takes the round, as from any bullet: run 20261212-013428 named it ds_player_inventory, an item he carries); "
+                     "%s %p (parent %s %p), %d level(s) under him; the self body %s", our_sam ? "kept (friendly fire)" : "dropped", pn ? pn : "?",
+                     reinterpret_cast<void*>(pe), parn ? parn : "-", reinterpret_cast<void*>(par), depth,
+                     self_at == 0 ? "itself" : self_at > 0 ? "is its parent" : self ? "not in its chain" : "none");
+        }
     }
     const bool keep = kind == shotw::kReplayKindAimed && g_aimed_keep.load(std::memory_order_relaxed);
     if (our_sam) g_hd_sam.fetch_add(1, std::memory_order_relaxed);
@@ -1583,6 +1706,45 @@ void ShooterTick(const TickIn& in) {
         Hist(g_weapon_hist_id, g_weapon_hist_n, s.weapon_id);
         Hist(g_mag_hist_id, g_mag_hist_n, s.magazine_id);
         fresh[nf++] = s;
+        // the first shots' geometry: where each passes the partner body's chest (the line it was aimed along)
+        static unsigned geo_sent = 0;
+        if (geo_sent < 12 && in.body) {
+            double c[3] = {}, off = -1, along = 0;
+            bool j = false;
+            if (ChestOf(in.body, c, &j)) LineOff(s.origin, s.dir, c, &off, &along);
+            ++geo_sent;
+            // the camera's ray (where the reticle looks): how far it passes the chest, the angle between it and the shot, and
+            // where along it the shot's line comes nearest (the place the game aimed the round at)
+            double cp[3] = {}, cf[3] = {}, coff = -1, calong = 0, ang = -1, meet = -1, gap = -1;
+            if (nametags::CameraView(in.local_ok ? in.local : nullptr, cp, cf)) {
+                const float cff[3] = {static_cast<float>(cf[0]), static_cast<float>(cf[1]), static_cast<float>(cf[2])};
+                LineOff(cp, cff, c, &coff, &calong);
+                double dt = 0;
+                for (int k = 0; k < 3; ++k) dt += cf[k] * static_cast<double>(s.dir[k]);
+                ang = std::acos(dt > 1 ? 1 : dt < -1 ? -1 : dt) * 57.29577951308232;
+                // nearest points of two lines: camera cp + a cf, shot o + b d
+                double w[3], a2 = 0, b2 = 0;
+                for (int k = 0; k < 3; ++k) w[k] = cp[k] - s.origin[k];
+                double e1 = 0, e2 = 0;
+                for (int k = 0; k < 3; ++k) e1 += cf[k] * w[k], e2 += static_cast<double>(s.dir[k]) * w[k];
+                const double den = 1.0 - dt * dt;
+                if (den > 1e-6) {
+                    a2 = (dt * e2 - e1) / den, b2 = (e2 - dt * e1) / den;
+                    double q = 0;
+                    for (int k = 0; k < 3; ++k) {
+                        const double x = cp[k] + cf[k] * a2 - (s.origin[k] + static_cast<double>(s.dir[k]) * b2);
+                        q += x * x;
+                    }
+                    meet = a2, gap = std::sqrt(q);
+                }
+            }
+            Log("[shots] geometry: our shot #%u from (%.2f, %.2f, %.2f) dir (%.3f, %.3f, %.3f): the partner body's chest (%s) (%.2f, %.2f, %.2f) "
+                "%.2f m off the line, %.2f m along it; the camera at (%.2f, %.2f, %.2f) fwd (%.3f, %.3f, %.3f) passes the chest %.2f m off at "
+                "%.2f m, %.1f deg from the shot, the lines nearest %.2f m along the camera (%.2f m apart)",
+                s.shot_id, s.origin[0], s.origin[1], s.origin[2], static_cast<double>(s.dir[0]), static_cast<double>(s.dir[1]),
+                static_cast<double>(s.dir[2]), j ? "spine 4" : "root + 1.2 m", c[0], c[1], c[2], off, along, cp[0], cp[1], cp[2], cf[0], cf[1],
+                cf[2], coff, calong, ang, meet, gap);
+        }
         if (g_echo && have_sx) {
             Held h;
             h.s = s;
@@ -1770,6 +1932,13 @@ bool BodyHand(game::Entity* body, double (&hand)[3], float* yaw, double (&root)[
     *yaw = shotw::YawOf(fwd);
     return realbody::JointWorld(body, kHandJoint, hand);
 }
+bool ChestOf(game::Entity* e, double (&p)[3], bool* joint) noexcept {
+    WorldTransform xf{};
+    if (!e || !ReadXf(reinterpret_cast<std::uintptr_t>(e), xf)) return false;
+    *joint = realbody::JointWorld(e, 4, p) && p[2] > xf.pos.z + 0.6 && p[2] < xf.pos.z + 1.8;
+    if (!*joint) p[0] = xf.pos.x, p[1] = xf.pos.y, p[2] = xf.pos.z + 1.2;
+    return true;
+}
 
 unsigned ReplayTick(const TickIn& in) {
     if (!g_nhold) return 0;
@@ -1820,6 +1989,21 @@ unsigned ReplayTick(const TickIn& in) {
                 ++g_ref_origin;
                 continue;
             }
+        }
+        // the first replays' geometry: the start used (the drawn hand's) against the shot's own, and where the line passes our
+        // Sam's chest
+        static unsigned geo_rep = 0;
+        if (geo_rep < 12 && !h.echo && !h.test) {
+            double c[3] = {}, off = -1, along = 0, offa = -1, alonga = 0;
+            bool j = false;
+            game::Entity* sam = in.local_ok ? in.local : nullptr;
+            if (ChestOf(sam, c, &j)) LineOff(origin, h.s.dir, c, &off, &along), LineOff(h.s.origin, h.s.dir, c, &offa, &alonga);
+            ++geo_rep;
+            Log("[shots] geometry: replay of #%u from (%.2f, %.2f, %.2f) (its own start (%.2f, %.2f, %.2f), %.2f m apart, hand %s) dir "
+                "(%.3f, %.3f, %.3f): our Sam's chest (%s) %.2f m off the line, %.2f m along it (from its own start %.2f m off)",
+                h.s.shot_id, origin[0], origin[1], origin[2], h.s.origin[0], h.s.origin[1], h.s.origin[2], Dist3(origin, h.s.origin),
+                (h.s.flags & shotw::kHandRel) && have_hand ? "yes" : "no", static_cast<double>(h.s.dir[0]), static_cast<double>(h.s.dir[1]),
+                static_cast<double>(h.s.dir[2]), j ? "spine 4" : "root + 1.2 m", off, along, offa);
         }
         ReplayShot(h.s, origin, h.test ? 3 : 1, true);
         ++done;
@@ -2372,6 +2556,8 @@ void TickBody(const TickIn& in, double now) {
     if (g_br_on.load(std::memory_order_relaxed)) BossRoundTick(now);  // round 35 puppet probe 1
     g_have_body_xf = in.body && ReadXf(reinterpret_cast<std::uintptr_t>(in.body), g_body_xf);
     g_body_ent.store(in.body ? reinterpret_cast<std::uintptr_t>(in.body) : 0, std::memory_order_relaxed);
+    PartnerAimTick(in);  // r13 ff: shots_partner_aim
+    g_self_ent.store(reinterpret_cast<std::uintptr_t>(realbody::SelfEntity()), std::memory_order_relaxed);
     // a steered aim at enemy_look's enemy needs no partner body (P2-0, solo: her rifle at a MULE)
     if (g_aim.on && g_aim.steer && (g_have_body_xf || g_aim_override_until > g_now)) {
         const bool chest = g_have_body_xf && realbody::JointWorld(in.body, 4, g_body_chest) && g_body_chest[2] > g_body_xf.pos.z + 0.6 &&
@@ -2607,6 +2793,12 @@ void Install(const Config& config) noexcept {
         on ? "ON" : "off (enemy sync only)", g_filter_registered ? "on" : "OFF", g_npc_hooked ? "on" : config.shots_npc_drop ? "OFF (checks)" : "off (shots_npc_drop=0)",
         g_hit_hooked ? "on" : config.shots_hit_drop ? "OFF" : "off (shots_hit_drop=0)", g_bt_hooked ? "on" : "off", config.shots_muzzle ? 1 : 0,
         g_cfg.shots_sound ? 1 : 0, config.shots_friendly_fire ? 1 : 0);
+    // r13 ff: the partner aim (shots_partner_aim) rides the Enqueue detour too
+    g_pa_on.store(config.shots_partner_aim, std::memory_order_relaxed);
+    Log("[shots] partner aim %s (shots_partner_aim=%d): %s", config.shots_partner_aim ? "on" : "off", config.shots_partner_aim ? 1 : 0,
+        config.shots_partner_aim ? "our rounds whose camera ray passes through the partner body go to her (a body "
+                                   "drawn as anyone but Sam has no shape that ray can hit)"
+                                 : "our rounds fly where the game aims them (through a partner drawn as anyone but Sam)");
     // round 35 puppet probe 1: the boss-round diag rides the Enqueue detour (in by here; boss_probe's own gate: dev tools or a
     // hidden run)
     g_br_on.store(config.boss_probe && (config.dev_tools || automation::Enabled()), std::memory_order_relaxed);
@@ -2717,6 +2909,17 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             char line[1400];
             StatusLine(line, sizeof(line));
             Log("[shots] status: %s", line);
+            Log("[shots] partner aim (shots_partner_aim=%d, friendly fire %s): re-aimed %u; left: not at the partner %u, the game aimed nearer %u, "
+                "not along the camera %u, too big a change %u, stale %u; faults %u",
+                g_pa_on.load() ? 1 : 0, ff::On() ? "on" : "off", g_pa_n[0].load(), g_pa_n[1].load(), g_pa_n[2].load(), g_pa_n[3].load(), g_pa_n[4].load(),
+                g_pa_stale.load(), g_pa_faults.load());
+            if (const std::uintptr_t part = g_last_part.load(std::memory_order_relaxed)) {
+                char path[200] = {};
+                std::uint8_t guid[16] = {};
+                const bool named = realbody::ResourceIdentity(reinterpret_cast<game::Entity*>(part), path, sizeof(path), guid, nullptr);
+                Log("[shots] parts of our Sam the partner's replays hit: %u kept (friendly fire) of %u; the newest %p '%s'", g_part_kept.load(),
+                    g_hd_part.load(), reinterpret_cast<void*>(part), named ? path : "(unnamed)");
+            }
             // round 46 (G102): the item in our hand now, and the maser gun's classification so far
             if (g_hand.on)
                 Log("[shots] hand weapon: '%s' (weapon id %d, %s) for %.1f s: %u round(s) captured, %u sent; maser gun: %u holding(s) with rounds through the "

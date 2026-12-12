@@ -712,6 +712,16 @@ void BodyGoing(game::Entity* body) noexcept {
     }
 }
 
+int SamCapsuleState(game::Entity* sam) noexcept {
+    const std::uintptr_t s = reinterpret_cast<std::uintptr_t>(sam);
+    const std::uintptr_t b = mem::Base();
+    const std::uintptr_t ref = s ? Q(s + kSamCapsuleRef) : 0;
+    if (!b || !ref) return -1;
+    const std::uintptr_t c = ref - 0x20;
+    if (Q(c) != b + kCapsuleVtable || Q(c + kCapEntity) != s) return -1;
+    return SamCapsuleInWorld(c) ? 1 : 0;
+}
+
 void EmergencyStop() noexcept {
     if (g_b.comp && !g_b.disabled && g_checked > 0 && CompValid(g_b.e, g_b.comp)) {
         CallComp(kDisable, g_b.comp);

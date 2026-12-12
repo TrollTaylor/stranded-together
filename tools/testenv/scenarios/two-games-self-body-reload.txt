@@ -1,0 +1,76 @@
+# Round 13 (Discord: the guest "flying in the air infinitely even after reloading save"; docs/real-partner-body.md "The self body throws
+# Sam"): the reporter's setup on the launcher's own Local test files (host_save=1, both games sandboxed): the guest plays cliff_fbk with
+# the self view on (`@guest ini my_character=cliff_fbk`, `self_character=1`), the host the porter, the frame rate uncapped-like (240 fps;
+# hers was 118-194). Both on the highway west of Mountain Knot City, the guest 2 m beside the host (the shared spawn of a loaded save).
+# The guest stands for the first seconds after her body's show, then walks 4 s; then her Retry (`coop_session 7 2`: the Game Over
+# screen's checkpoint Retry as the redirect sees it, the host's save she is in loads instead, then the teleport to the host), the same
+# stand and walk after the new show, and a second Retry. Keys pinned: body_collision_off=1, self_throw_guard=2 (the defaults since
+# runs 20261212-002421 and 20261212-003420).
+# Pass: her body's collision turned off before the follow places it (every spawn), no throw window, no guard trip, no death
+# (`[scene] down #`), positions near the host after each load, no FAULT lines; the run's own checks (saves unchanged, 0 game-server writes).
+# The host's census line for his partner body is logged (`collision at realize ... partner slot: kept`).
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-self-body-reload -SeedSaves complete-100 -GuestSeed profile-only -Id r13-fly
+# covers: self-view host-save partner-body
+role host
+graphics low 240
+timeout 600
+launcherini local-test
+@host ini my_character=porter
+@guest ini my_character=cliff_fbk
+@guest ini self_character=1
+ini body_collision_off=1
+ini self_throw_guard=2
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 5 \[coop\] guest: in-world load redirect ON
+goto road-holo
+@guest goto -1446.20 403.10 0
+@guest waitlog 60 \[self\] showing 'cliff_fbk' in place of Sam
+@guest waitlog 5 \[self\] 'cliff_fbk' collision turned off before the follow places it on Sam: flag 0, physics instances 0
+wait 3000
+@both action log_positions
+@guest pad none 4000 ly=32767
+wait 1500
+@both action log_positions
+@guest screenshot 01-guest-walk
+screenshot 01-host-sees-guest
+# ---- her Retry #1
+log GUEST: RETRY 1
+@guest action coop_session 7 2
+@guest waitlog 90 \[coop\] guest: in-world load request #1 \(TEST: retry\): the host's save #1 is loaded instead
+@guest waitnew 90 \[self\] showing 'cliff_fbk' in place of Sam
+?@guest waitlog 30 \[coop\] guest: Game Over: teleport to the host
+wait 3000
+@both action log_positions
+@guest pad none 4000 ly=32767
+wait 1500
+@both action log_positions
+@guest screenshot 02-guest-after-retry1
+# ---- her Retry #2
+log GUEST: RETRY 2
+@guest action coop_session 7 2
+@guest waitlog 90 \[coop\] guest: in-world load request #2 \(TEST: retry\): the host's save #[0-9]+ is loaded instead
+@guest waitnew 90 \[self\] showing 'cliff_fbk' in place of Sam
+wait 3000
+@both action log_positions
+@guest pad none 4000 ly=32767
+wait 1500
+@both action log_positions
+@guest screenshot 03-guest-after-retry2
+screenshot 03-host
+@guest action self_view 27
+waitlog 5 collision at realize: .*partner slot: kept
+@guest nolog \[self\] 'cliff_fbk' collision at realize: .*kept: body_collision_off=0
+@guest nolog \[self\] throw watch: (shake|drag|lift)
+@guest nolog \[self\] Sam is being thrown
+@guest nolog \[scene\] down #
+@guest nolog \[self\].*refused: its collision
+@guest nolog \[self\] '[^']+': its collision (is unreadable|keeps coming back)
+@guest nolog \[self\] body 'cliff_fbk' will not be tried again
+@guest nolog \[self\] '[^']+' collision changed
+nolog \[(scene|coop|dev|self)\].*FAULT
+@guest nolog \[(scene|coop|dev|rescue|self)\].*FAULT
+@guest quit
+wait 3000
+quit

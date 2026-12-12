@@ -72,6 +72,7 @@ void FillDebugSnapshot(debug::Snapshot& s) noexcept {
     s.ticks = 4321;
 }
 
+bool BodyChainCommand(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "body chain (stub)"), true; }
 void DebugRespawnPartner() noexcept {
     Seen();
     ++stub::respawns;

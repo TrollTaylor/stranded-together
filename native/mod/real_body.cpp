@@ -37,6 +37,10 @@
 #include "game_actions.hpp"
 #include "room_outfit_rules.hpp"
 #include "self_load_rules.hpp"
+#include "body_chain_rules.hpp"
+#include "self_throw_rules.hpp"
+#include "vehicle_sync.hpp"
+#include "native_ui.hpp"
 #include "body_fit.hpp"
 #include "face_sync.hpp"
 #include "hood_fold.hpp"
@@ -269,6 +273,9 @@ struct BodySlot {
     const bodies::Body* body = nullptr;
     double started_ms = 0;
     double next_progress_ms = 0;
+    // Round 13 (body_pause_defer=1, body_chain_rules.hpp LoadClock): the partner slots' load clock held while this game is stopped
+    double last_poll_ms = 0, held_ms = 0;
+    bool held_logged = false;
     std::uint8_t guid[16] = {};
     std::uintptr_t live_sm = 0;
     bool mirror = false;  // debug body: copy Sam's live pose (no delay)
@@ -298,6 +305,10 @@ struct BodySlot {
     std::uintptr_t freq_e = 0;
     std::uint8_t freq_orig = 0xFF;
     unsigned freq_calls = 0;
+    // Round 13 (body_collision_off=1, the self slot only): its collision was turned off at its realize; how often the
+    // once-a-second check found it on again since
+    bool coll_off = false;
+    unsigned coll_again = 0;
 };
 // More than two players, stage 1 (docs/coop-session.md "More than two players"): slot 2 is the second partner (extra_partner.cpp:
 // a host's second guest, a guest's other guest). Its pose comes from its own ring and published frame (g_apply2, no per-update
@@ -1828,6 +1839,27 @@ void TrackSam(float dt) {
     g_sam_track_busy.store(false, std::memory_order_release);
 }
 
+// Round 13 (self_throw_rules.hpp): Sam's world in his own update while a self body is live, into the throw guard's window (any
+// follow mode). Fault-free reads, no game call. SelfTick marks a window with a load, a cutscene, a menu or no Sam in the world
+// (g_tw_excl); SelfStats judges it once a second (ThrowWatch).
+std::atomic<bool> g_tw_busy{false};
+selfthrow::Window g_tw;               // under g_tw_busy
+std::atomic<bool> g_tw_excl{false};
+void ThrowSample() {
+    if (!g_me.e.load(std::memory_order_acquire) || g_qpc_per_ms <= 0) return;
+    const std::uintptr_t sam = g_sam_e.load(std::memory_order_acquire);
+    if (!sam) return;
+    double p[3];
+    if (!mem::Read(sam + kEntWorld, p, sizeof(p))) return;
+    std::uintptr_t parent = 0;
+    const bool ride = !Rd(sam + kEntParent, parent) || parent != 0 || g_sam_carried.load(std::memory_order_relaxed) ||
+                      collision::SamCapsuleState(reinterpret_cast<game::Entity*>(sam)) == 0;  // a ladder, a zipline, a sequence
+    const double ms = static_cast<double>(Qpc()) / g_qpc_per_ms;
+    if (g_tw_busy.exchange(true, std::memory_order_acquire)) return;
+    selfthrow::Add(g_tw, p, ms, ride);
+    g_tw_busy.store(false, std::memory_order_release);
+}
+
 // The meter's score of the last body update's candidates against Sam's world now (body update, under g_pm_busy).
 void PredMeterScore(const PackedWt& now, const SamTrack& t) {
     if (!g_pm_last.have || t.n < 1 || t.cur.qpc <= g_pm_last.qpc) return;  // Sam not updated since: not a frame's end yet
@@ -3121,6 +3153,7 @@ void Detour(void* sm, float dt) {
     const bool menu_src = g_self_src.load(std::memory_order_seq_cst) == 1;
     if (s == g_sam_sm.load(std::memory_order_seq_cst)) {
         CaptureSam(s);
+        ThrowSample();  // round 13: the throw guard's window (any follow mode)
         const int follow = g_self_follow.load(std::memory_order_relaxed);
         if (follow == 4) TrackSam(dt);
         if ((follow == 1 || follow == 4) && !menu_src) CopySamTransform();
@@ -3505,6 +3538,8 @@ void ResetSlot(BodySlot& b) {
     b.start_hidden = false;
     b.last_game_ms = 0;
     b.freq_e = 0;  // a new body (even at the same address) is read and boosted afresh
+    b.coll_off = false;
+    b.coll_again = 0;
 }
 
 void Refuse(BodySlot& slot, const bodies::Body* b, const char* why, bool transient = false) {
@@ -3530,17 +3565,66 @@ bool g_body_load_fast = selfload::kDefaultLoadFast;  // GitHub issue #33 (sessio
 // refuses the body at once, as before: player_sync's fallback chain (PickBody, DriveReal) waits on that refusal. The self slot
 // tries again up to body_load_tries times, then refuses it until a new world loads (one transient stall used to turn the self
 // view off for the whole process: the user's New Game, issue #1).
+// Round 13 (body_recover=1): a partner slot's refusal (the first and the second partner) is transient: a new world, a new link
+// session or player_sync's climb back forgets it (ForgetLoadRefusals). The user's session: one load timeout during the host's
+// pause menu refused 'sam' for the whole session, and the chain stayed at the marker for 38 minutes. Still at the first failed
+// load (body_chain_rules.hpp OnLoadFailed): the builder's first version retried the same body body_load_tries times, 20 s each,
+// so each climb at a body that could not load left no partner body for about a minute (the fixer's review).
+bool g_chain_recover = false;
+bool g_chain_pause_defer = false;  // round 13 (body_pause_defer=1): the partner slots' load clocks held while this game is stopped
+bool g_local_stopped = false;      // ... this game is stopped (player_sync's g_local_stop, every tick)
+unsigned g_test_fail_loads = 0;    // round 13 test op body_chain 1: the next n first-partner loads end as a load timeout
 void LoadFailed(BodySlot& slot, const bodies::Body* b, const char* why) {
-    if (&slot != &g_me) {
-        Refuse(slot, b, why);
-        return;
-    }
     if (!b) return;
-    if (selfload::CountFailure(slot.fails, b->id, g_body_load_tries)) {
-        Refuse(slot, b, why, true);
-        return;
+    const bool self = &slot == &g_me;
+    const bool used_up = selfload::CountFailure(slot.fails, b->id, g_body_load_tries);
+    switch (bodychain::OnLoadFailed(self, g_chain_recover, used_up)) {
+        case bodychain::LoadFail::refuse_session: Refuse(slot, b, why); return;
+        case bodychain::LoadFail::refuse_world: Refuse(slot, b, why, true); return;
+        case bodychain::LoadFail::retry: break;
     }
     Log("[%s] '%s' will be tried again (%u of %u failed loads: %s)", slot.tag, b->key, static_cast<unsigned>(slot.fails.n), g_body_load_tries, why);
+}
+
+// Round 13 (Discord: the guest "flying in the air infinitely even after reloading save"; docs/real-partner-body.md "The self
+// body throws Sam"). session.ini body_collision_off: the self body is spawned 60 m below Sam, its collision is turned off at
+// its realize before the follow places it on Sam (vsync::SelfCollisionOff: Entity::SetCollisionEnabled(false), byte-checked,
+// as for every copy the mod spawns: section 22.13) and kept off every second. self_throw_guard (self_throw_rules.hpp): Sam
+// thrown while a self body is live -> 1 logged, 2 the body goes for this world (the second trip: for the session).
+bool g_self_coll_off = true;  // session.ini body_collision_off (ConfigureSelfThrow), default 1
+int g_throw_guard = selfthrow::kGuardAct;  // session.ini self_throw_guard (ConfigureSelfThrow), default 2
+constexpr double kSelfSpawnBelowM = 60.0;
+constexpr std::uintptr_t kEntFirstChildRb = 0x78, kEntSiblingRb = 0x80, kEntFlagsRb = 0x88;
+constexpr std::uint64_t kEntCollisionRb = 0x4000;
+
+// A body's collision census: its flag and its model parts' physics instances, then its child entities' (a collider outside
+// the model's parts would not show in the first count). Fault-free reads, no call.
+void CollCensus(game::Entity* e, char* out, std::size_t cap) {
+    bool on = false;
+    int insts = 0, parts = -1;
+    const bool ok = vsync::CopyCollisionState(e, &on, &insts, &parts);
+    int o = ok ? std::snprintf(out, cap, "flag %d, physics instances %d of %d parts", on ? 1 : 0, insts, parts)
+               : std::snprintf(out, cap, "flag %d, its model parts unreadable", on ? 1 : 0);
+    unsigned n = 0, coll = 0, ci = 0;
+    std::uintptr_t c = 0;
+    if (e && Rd(reinterpret_cast<std::uintptr_t>(e) + kEntFirstChildRb, c)) {
+        for (; c && n < 32; ++n) {
+            bool con = false;
+            int cin = 0, cp = -1;
+            if (vsync::CopyCollisionState(reinterpret_cast<game::Entity*>(c), &con, &cin, &cp)) {
+                if (con) ++coll;
+                ci += static_cast<unsigned>(cin);
+            } else {
+                std::uint64_t f = 0;
+                if (Rd(c + kEntFlagsRb, f) && (f & kEntCollisionRb)) ++coll;
+            }
+            std::uintptr_t nx = 0;
+            if (!Rd(c + kEntSiblingRb, nx)) break;
+            c = nx;
+        }
+    }
+    if (o > 0 && static_cast<std::size_t>(o) < cap)
+        std::snprintf(out + o, cap - static_cast<std::size_t>(o), "; %u child entities (%u with the collision flag, %u physics instances)", n, coll, ci);
 }
 
 // Unpublish the body's model and wait until no detour is inside it.
@@ -3762,6 +3846,7 @@ BeginResult BeginSlot(BodySlot& slot, const bodies::Body& body, const game::Worl
     }
     slot.phase = Phase::loading;
     slot.started_ms = now_ms;
+    slot.last_poll_ms = now_ms, slot.held_ms = 0, slot.held_logged = false;  // round 13
     slot.next_progress_ms = now_ms + 2000;
     Set(why, cap, "loading '%s'", body.key);
     return BeginResult::started;
@@ -3803,6 +3888,27 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
         slot.last_gone = true;  // issue #33: not a load failure (SelfTick's retry wait)
         return PollResult::failed;
     }
+    // Round 13 (test op body_chain 1, hidden runs or dev tools): the first partner's load ends as a load timeout, through the same
+    // teardown and LoadFailed as a real one (the user's cascade without a pause: real, then the hologram, then the marker)
+    if (&slot == &g_p && g_test_fail_loads > 0) {
+        --g_test_fail_loads;
+        const bodies::Body* b = slot.body;
+        Set(why, cap, "body '%s' did not load (test: body_chain 1, %u more)", b ? b->key : "?", g_test_fail_loads);
+        Log("[%s] %s", slot.tag, why);
+        Teardown(slot, "load timeout (test)");
+        LoadFailed(slot, b, "load timeout (test)");
+        return PollResult::failed;
+    }
+    // Round 13 (body_pause_defer=1): a partner load in flight while this game is stopped (its pause menu, a system pause: the
+    // game's streaming does not finish it then; the user's 4 of 4 loads in his pause menu timed out) keeps its clock still
+    if (&slot != &g_me) {
+        bodychain::LoadClock c{slot.started_ms, slot.last_poll_ms, slot.held_ms};
+        if (bodychain::ClockPoll(c, now_ms, g_chain_pause_defer && g_local_stopped) && !slot.held_logged) {
+            slot.held_logged = true;
+            Log("[%s] '%s' load clock held: this game is stopped (body_pause_defer=1)", slot.tag, slot.body ? slot.body->key : "?");
+        }
+        slot.started_ms = c.started_ms, slot.last_poll_ms = c.last_poll_ms, slot.held_ms = c.held_ms;
+    }
     char w[200] = {};
     switch (holo::SpawnPoll(slot.spawn, w, sizeof(w))) {
         case holo::SpawnState::loading: {
@@ -3842,7 +3948,11 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
             }
             if (now_ms - slot.started_ms > kLoadTimeoutMs) {
                 const bodies::Body* b = slot.body;
-                Set(why, cap, "body '%s' did not load within %.0f s", b ? b->key : "?", kLoadTimeoutMs / 1000);
+                if (slot.held_ms > 0)
+                    Set(why, cap, "body '%s' did not load within %.0f s (this game stopped %.1f s of it, not counted)", b ? b->key : "?",
+                        kLoadTimeoutMs / 1000, slot.held_ms / 1000);
+                else
+                    Set(why, cap, "body '%s' did not load within %.0f s", b ? b->key : "?", kLoadTimeoutMs / 1000);
                 Log("[%s] %s", slot.tag, why);
                 Teardown(slot, "load timeout");
                 LoadFailed(slot, b, "load timeout");
@@ -3884,6 +3994,36 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
         return PollResult::failed;
     }
     partner::DescribeEntity(e, "real body realized");
+    {
+        // Round 13: every real body's collision census at its realize. A partner body keeps its flag (the partner capsule
+        // attaches to it, partner_collision.cpp); the self body's collision goes with body_collision_off=1, before Validate
+        // publishes it to the follow (so before the first placement on Sam).
+        char cs[200];
+        CollCensus(e, cs, sizeof(cs));
+        const bool self_off = &slot == &g_me && g_self_coll_off;
+        Log("[%s] '%s' collision at realize: %s (%s)", slot.tag, b ? b->key : "?", cs,
+            &slot != &g_me ? "partner slot: kept" : self_off ? "turning it off: body_collision_off=1" : "kept: body_collision_off=0");
+        if (self_off) {
+            char lbl[96];
+            std::snprintf(lbl, sizeof(lbl), "self body '%s'", b ? b->key : "?");
+            if (!vsync::SelfCollisionAvailable()) {
+                Log("[self] body_collision_off: the collision switch is unavailable (its byte check failed or it faulted): '%s' keeps its "
+                    "collision (self_throw_guard still watches)",
+                    b ? b->key : "?");
+            } else if (!vsync::SelfCollisionOff(e, lbl)) {
+                Set(why, cap, "'%s' refused: its collision could not be turned off", b ? b->key : "?");
+                Log("[%s] %s", slot.tag, why);
+                Teardown(slot, "collision not off");
+                Refuse(slot, b, "its collision could not be turned off");
+                return PollResult::failed;
+            } else {
+                slot.coll_off = true;
+                slot.coll_again = 0;
+                CollCensus(e, cs, sizeof(cs));
+                Log("[self] '%s' collision turned off before the follow places it on Sam: %s", b ? b->key : "?", cs);
+            }
+        }
+    }
     if (const char* bad = Validate(slot, reinterpret_cast<std::uintptr_t>(e))) {
         Set(why, cap, "'%s' refused: %s", b ? b->key : "?", bad);
         Log("[%s] %s", slot.tag, why);
@@ -3980,6 +4120,11 @@ double g_self_asleep_since = 0;
 // again), and since when there has been no local player (1 s of none, then one: a new world; self_load_rules.hpp NewWorld).
 bool g_self_off_transient = false;
 double g_self_noplayer_since = 0;
+// Round 13, the fixer's review: the self bodies torn down this world because their collision could not be checked or turned off
+// again (SelfCollKeepOff's -1), by body id. ResetSlot clears the slot's own count at every respawn, so this one bounds the
+// spawn -> show -> teardown loop: the kSelfCollLostMax-th time in a world refuses the body until a new world loads.
+constexpr std::uint8_t kSelfCollLostMax = 2;
+std::uint8_t g_self_coll_lost[256] = {};
 const char* g_self_not_shown = "";  // the last reason the body is not shown (logged on change)
 std::uint32_t g_self_tick_moves = 0;
 double g_self_dist_sum = 0, g_self_dist_max = 0;
@@ -4194,6 +4339,12 @@ bool SelfShow(std::uintptr_t sam, double now_ms) {
         "fit %s",
         g_me.body ? g_me.body->key : "?", static_cast<unsigned long long>(m), g_self_follow.load(), g_self_shows,
         fit ? fit : "on (Sam's hidden skeleton takes the body's bone lengths: his gear sits on the body)");
+    {
+        char cs[200];
+        CollCensus(e, cs, sizeof(cs));
+        Log("[self] '%s' collision at the show: %s (body_collision_off=%d, turned off %s)", g_me.body ? g_me.body->key : "?", cs,
+            g_self_coll_off ? 1 : 0, g_me.coll_off ? "yes" : "no");
+    }
     if (g_self_lt.armed && !g_self_load) {
         // Issue #33: measured from the load's end (the world playable), its start and the first spawn of this load.
         Log("[self] load timing: '%s' shown %.2f s after the load ended (%.2f s after it began; the first spawn %.2f s before the show; "
@@ -4661,6 +4812,7 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
     if (!sam) {
         if (g_self_noplayer_since == 0) g_self_noplayer_since = now_ms > 0 ? now_ms : 1;
     } else {
+        if (selfload::NewWorld(g_self_noplayer_since, now_ms)) std::memset(g_self_coll_lost, 0, sizeof(g_self_coll_lost));
         if (selfload::NewWorld(g_self_noplayer_since, now_ms) && (g_me.refused_transient.Any() || g_me.fails.n || g_self_off_transient)) {
             const bool on_again = g_self_off_transient && !g_self_on && g_self_body;
             const unsigned fails = g_me.fails.n;
@@ -4709,9 +4861,11 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
     if (cut_on && g_menu_active) MenuEnd("a cutscene began (Sam is shown in it)");
     if (sam && !cut_on && MenuTick(sam, now_ms)) {
         g_self_asleep_since = 0;
+        g_tw_excl.store(true, std::memory_order_relaxed);  // round 13: the throw guard does not judge this second
         return;
     }
     if (!sam || !local_active) {
+        g_tw_excl.store(true, std::memory_order_relaxed);
         if (g_self_shown) SelfUnshow("Sam asleep (load, cutscene, knot space)");
         if (g_self_asleep_since == 0) g_self_asleep_since = now_ms > 0 ? now_ms : 1;
         if ((g_me.phase != Phase::idle || g_me.spawn.sp) && now_ms - g_self_asleep_since >= 1000) Teardown(g_me, "Sam asleep (self view)");
@@ -4762,6 +4916,7 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
         ++g_cut_unshows;
         SelfUnshow(cut);
     }
+    if (load_now || cut || clothes || cut_on) g_tw_excl.store(true, std::memory_order_relaxed);  // round 13: not judged
     if (cut) HideStrayBody(cut);  // review fix: a body drawn without g_self_shown (a menu's leftover) never stays in a cutscene
     // Section 33 (review): the private room's close-up after a load (PrivateRoom|Cutscene in the 8 s after a load / Setup ends).
     // With Sam hidden there the game never draws the room after it (the user's black screen from the field), so the body is not
@@ -4847,6 +5002,9 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
         }
         game::WorldTransform at{};
         if (!game::TryGetTransform(local, &at)) return;
+        // Round 13 (body_collision_off=1): spawned well below Sam, out of his way, until its realize turns its collision off
+        // (the follow then places it on him)
+        if (g_self_coll_off) at.pos.z -= kSelfSpawnBelowM;
         char why[200] = {};
         g_me.start_hidden = true;
         const BeginResult r = BeginSlot(g_me, *look, at, Owner::self, now_ms, why, sizeof(why));
@@ -5081,11 +5239,127 @@ void FitStats() {
     g_fit_d_n = 0;
 }
 
+// Round 13 (self_throw_rules.hpp; docs/real-partner-body.md "The self body throws Sam"): the throw guard. ThrowJudge takes the
+// window of Sam's world samples (ThrowSample) once a second and judges it; ThrowAct then logs a window that looks wrong and,
+// on kTripWindows bad windows in a row, acts by session.ini self_throw_guard: 1 logs only, 2 tears the self body down (the
+// fit off first, Sam shown) and refuses it until a new world loads; the same body's second trip refuses it for the session.
+// One native info-log line per trip that acts (no panel, no banner).
+selfthrow::Run g_tw_run;
+selfthrow::Verdict g_tw_last;
+std::uint8_t g_throw_trips[256] = {};
+std::uint32_t g_throw_trip_n = 0, g_throw_acts = 0;
+void ThrowJudge() {
+    selfthrow::Window w;
+    bool got = false;
+    if (!g_tw_busy.exchange(true, std::memory_order_acquire)) {
+        w = g_tw;
+        selfthrow::Reset(g_tw);
+        g_tw_busy.store(false, std::memory_order_release);
+        got = true;
+    }
+    const bool excl = g_tw_excl.exchange(false, std::memory_order_relaxed) || g_me.phase != Phase::live || !got;
+    g_tw_last = selfthrow::Judge(w, excl);
+}
+void ThrowAct() {
+    const selfthrow::Verdict& v = g_tw_last;
+    const bodies::Body* b = g_me.body;
+    const bool fit = g_fit_want.load(std::memory_order_relaxed);
+    if (v.bad() || v.speed >= 8.0 || v.rise >= 1.5 || v.jerks > 0)
+        Log("[self] throw watch: %s: path %.1f m/s (ground %.1f, net %.1f), %u jerks and %u reversals in %u steps, rise %.2f m, z %.2f..%.2f (body '%s', "
+            "fit %s, collision %s, follow %d, shown %d, guard %d)",
+            selfthrow::KindName(v.kind), v.speed, v.hspeed, v.net, v.jerks, v.revs, v.n, v.rise, v.z_min, v.z_max, b ? b->key : "?", fit ? "on" : "off",
+            g_me.coll_off ? "off" : "on", g_self_follow.load(), g_self_shown ? 1 : 0, g_throw_guard);
+    if (g_throw_guard == selfthrow::kGuardOff || !selfthrow::Step(g_tw_run, v) || !b) return;
+    const selfthrow::Act a = selfthrow::OnTrip(g_throw_guard, g_throw_trips[b->id]);
+    ++g_throw_trip_n;
+    Log("[self] Sam is being thrown (trip %u): %s, path %.1f m/s (net %.1f), %u jerks, rise %.2f m, z %.2f..%.2f, %u windows in a "
+        "row (body '%s', fit %s, collision %s, follow %d): %s",
+        g_throw_trip_n, selfthrow::KindName(v.kind), v.speed, v.net, v.jerks, v.rise, v.z_min, v.z_max, selfthrow::kTripWindows, b->key,
+        fit ? "on" : "off", g_me.coll_off ? "off" : "on", g_self_follow.load(),
+        a == selfthrow::Act::log     ? "logged only (self_throw_guard=1)"
+        : a == selfthrow::Act::world ? "the self body goes for this world: the fit off, Sam shown (self_throw_guard=2)"
+                                     : "the self body goes for this session: its second trip (self_throw_guard=2)");
+    if (a != selfthrow::Act::world && a != selfthrow::Act::session) return;
+    ++g_throw_acts;
+    if (g_throw_trips[b->id] < 255) ++g_throw_trips[b->id];
+    FitOff();
+    Teardown(g_me, "it was throwing Sam (self_throw_guard)");
+    if (a == selfthrow::Act::world) {
+        Refuse(g_me, b, "it was throwing Sam (self_throw_guard)", true);
+    } else {
+        g_me.refused_transient.Clear(b->id);
+        Refuse(g_me, b, "it threw Sam twice (self_throw_guard)");
+    }
+    if (!g_tw_busy.exchange(true, std::memory_order_acquire)) {  // a fresh window for whatever comes next
+        selfthrow::Clear(g_tw);
+        g_tw_busy.store(false, std::memory_order_release);
+    }
+    g_tw_run = selfthrow::Run{};
+    const bool q = nativeui::Post(a == selfthrow::Act::world ? "Stranded Together: your character's body was pushing Sam, so Sam is shown here"
+                                                             : "Stranded Together: your character's body kept pushing Sam, so Sam is shown for this session");
+    Log("[self] throw guard notice %s", q ? "queued for the info log" : nativeui::Enabled() ? "not queued (the queue is full)" : "not posted (native notices off)");
+}
+// body_collision_off=1: the self body's collision checked every second (vsync::SelfCollisionKeepOff); found on again (and turned
+// off again) more than three times: the body goes for the session (Sam shown). Not readable / not off: the body goes and a new
+// one spawns; the second time in a world refuses that body until a new world loads (g_self_coll_lost).
+// Only while the body is shown and the game is not removing its echoes: a load destroys the self body's entity before the
+// slot's own teardown (hidden run 20261212-004048: the second Retry read it as unreadable and refused the body for the session).
+bool SelfCollCheckable() {
+    return g_me.phase == Phase::live && g_me.spawn.e && g_self_shown && !partner::GameRemovingEchoes();
+}
+void SelfCollKeepOff() {
+    if (!g_me.coll_off || !SelfCollCheckable()) return;
+    const bodies::Body* b = g_me.body;
+    char lbl[96];
+    std::snprintf(lbl, sizeof(lbl), "self body '%s'", b ? b->key : "?");
+    const int k = vsync::SelfCollisionKeepOff(g_me.spawn.e, lbl);
+    if (k == 0) ++g_me.coll_again;
+    if (k >= 0 && g_me.coll_again <= 3) return;
+    if (k < 0) {
+        // unreadable (an entity going away) or the switch failed: this body goes, the slot spawns a new one (its own realize
+        // turns that one's collision off again or refuses it). The fixer's review: counted per body this world, so a part whose
+        // physics comes back on show and that the switch cannot clear does not loop spawn -> show -> teardown: the second time
+        // refuses the body until a new world loads (as the throw guard's first trip).
+        const std::uint8_t n = b ? ++g_self_coll_lost[b->id] : 0;
+        const bool refuse = b && n >= kSelfCollLostMax;
+        Log("[self] '%s': its collision is unreadable or could not be turned off again (%u this world): the body goes (Sam shown; %s)",
+            b ? b->key : "?", static_cast<unsigned>(n), refuse ? "not tried again until a new world loads" : "a new one spawns");
+        Teardown(g_me, "its collision could not be checked");
+        if (refuse) Refuse(g_me, b, "its collision could not be kept off", true);
+        return;
+    }
+    Log("[self] '%s': its collision keeps coming back on (more than 3 times): the body goes (Sam shown)", b ? b->key : "?");
+    Teardown(g_me, "its collision would not stay off");
+    Refuse(g_me, b, "its collision would not stay off");
+}
+// The self body's collision census, logged when it changes (a part enabled after the realize could bring a physics instance
+// back while the entity's flag is set).
+void SelfCollWatch(char* out, std::size_t cap) {
+    static game::Entity* s_e = nullptr;
+    static int s_insts = -2, s_on = -2;
+    out[0] = 0;
+    if (!SelfCollCheckable()) {
+        s_e = nullptr;
+        return;
+    }
+    bool on = false;
+    int insts = 0, parts = -1;
+    const bool ok = vsync::CopyCollisionState(g_me.spawn.e, &on, &insts, &parts);
+    std::snprintf(out, cap, ok ? "collision flag %d physics %d/%d" : "collision flag %d parts unreadable", on ? 1 : 0, insts, parts);
+    if (s_e == g_me.spawn.e && (insts != s_insts || (on ? 1 : 0) != s_on))
+        Log("[self] '%s' collision changed: flag %d -> %d, physics instances %d -> %d of %d parts (shown %d)", g_me.body ? g_me.body->key : "?", s_on,
+            on ? 1 : 0, s_insts, insts, parts, g_self_shown ? 1 : 0);
+    s_e = g_me.spawn.e, s_insts = insts, s_on = on ? 1 : 0;
+}
+
 void SelfStats(double now) {
     LogLatch(g_me);
     FitSample();
     if (g_me.phase == Phase::idle || now < g_next_self_stats_ms) return;
     g_next_self_stats_ms = now + 1000;
+    ThrowJudge();  // round 13: this second's window (its z range goes into the lines below)
+    char collw[96];
+    SelfCollWatch(collw, sizeof(collw));
     static std::uint32_t prev_app = 0, prev_copies = 0, prev_fail = 0, prev_stale = 0, prev_rej = 0, prev_obs = 0, prev_moves = 0;
     static std::uint32_t prev_aba = 0, prev_nocap = 0, prev_wpm = 0, prev_caba = 0;
     const std::uint32_t app = g_me.ct.applies.load(), copies = g_self_copies.load(), fail = g_self_copy_fail.load(),
@@ -5104,12 +5378,13 @@ void SelfStats(double now) {
     g_me.prev_forced = g_me.forced, g_me.prev_skipped = g_me.forced_skipped;
     Log("[self] shown=%d '%s' app=%u obs=%u copies=%u (failed %u, aba %u) tick-moves=%u pose age avg %.2f max %.2f ms stale=%u "
         "body-Sam distance avg %.1f max %.1f cm; Sam's Root mask 0x%llX global mask 0x%llX flags 0x%llX scene-hide %d repairs %u; rej=%u(last %d) aba=%u "
-        "nocap=%u wpm=%u faults=%u forced=%u game-drove=%u",
+        "nocap=%u wpm=%u faults=%u forced=%u game-drove=%u; Sam z %.2f..%.2f m, path %.1f m/s, %u jerks (%s); %s",
         g_self_shown ? 1 : 0, g_me.body ? g_me.body->key : "?", app - prev_app, obs - prev_obs, copies - prev_copies, fail - prev_fail,
         caba - prev_caba, g_self_tick_moves - prev_moves, n ? static_cast<double>(us) / static_cast<double>(n) / 1000.0 : 0.0,
         static_cast<double>(mx) / 1000.0, stale - prev_stale, g_self_dist_n ? g_self_dist_sum / g_self_dist_n * 100.0 : 0.0,
         g_self_dist_max * 100.0, static_cast<unsigned long long>(mask), static_cast<unsigned long long>(gmask), static_cast<unsigned long long>(sam_flags), scene, g_self_repairs,
-        rej - prev_rej, g_me.ct.last_reject.load(), aba - prev_aba, nocap - prev_nocap, wpm - prev_wpm, g_me.ct.faults.load(), fz, sk);
+        rej - prev_rej, g_me.ct.last_reject.load(), aba - prev_aba, nocap - prev_nocap, wpm - prev_wpm, g_me.ct.faults.load(), fz, sk,
+        g_tw_last.z_min, g_tw_last.z_max, g_tw_last.speed, g_tw_last.jerks, selfthrow::KindName(g_tw_last.kind), collw);
     prev_app = app, prev_copies = copies, prev_fail = fail, prev_stale = stale, prev_rej = rej, prev_obs = obs, prev_moves = g_self_tick_moves;
     prev_aba = aba, prev_nocap = nocap, prev_wpm = wpm, prev_caba = caba;
     // Follow mode 4 (section 26): the body's updates that got this frame's predicted world (of them seated), those after Sam's
@@ -5130,13 +5405,13 @@ void SelfStats(double now) {
             const std::uint64_t dpre = pren - ppren;
             Log("[self] follow %d (rule %s): predicted %u (seated %u), after Sam %u, skipped %u (no history %u, stale %u, jump %u, read %u, moved %u, "
                 "ride %u, gate %u), failed %u, aba %u; step cm mean %.1f max %.1f, scale %.2f; Sam's frame span ms %.1f; Sam moved outside his update "
-                "cm %.2f; far hips %u (rule %s)",
+                "cm %.2f; far hips %u (rule %s); Sam z min/max %.2f/%.2f m",
                 follow, g_pred_rule.load() ? "v0.20" : "v0.19", dn, sen - pse, an - pa,
                 (hn - ph) + (sn - ps) + (jn - pj) + (rn - pr) + (mvn - pmv) + (rdn - prd) + (gn - pg), hn - ph, sn - ps, jn - pj, rn - pr, mvn - pmv,
                 rdn - prd, gn - pg, fn - pf, abn - pab, dn ? static_cast<double>(um - pum) / dn / 1e4 : 0.0,
                 static_cast<double>(g_pred_step_max_um.exchange(0)) / 1e4, dsn ? static_cast<double>(kk - pk) / dsn / 1000.0 : 0.0,
                 dsn ? static_cast<double>(ss - pss) / dsn / 1000.0 : 0.0, dpre ? static_cast<double>(pre - ppre) / dpre / 1e4 : 0.0,
-                g_far_hips_n.exchange(0), g_far_hips_rule.load() ? "on" : "off");
+                g_far_hips_n.exchange(0), g_far_hips_rule.load() ? "on" : "off", g_tw_last.z_min, g_tw_last.z_max);
         }
         pp = pn, pa = an, ph = hn, ps = sn, pj = jn, pr = rn, pf = fn, pab = abn, psn = scn, pmv = mvn, prd = rdn, pum = um, ppre = pre,
         ppren = pren, pss = ss, pse = sen, pg = gn, pk = kk;
@@ -5206,6 +5481,8 @@ void SelfStats(double now) {
     }
     FitStats();
     g_self_dist_sum = 0, g_self_dist_max = 0, g_self_dist_n = 0;
+    ThrowAct();        // round 13: after the lines (it may tear the body down)
+    SelfCollKeepOff();
 }
 
 void Stats(double now) {
@@ -6041,6 +6318,35 @@ const char* PhaseName() noexcept { return g_p.phase == Phase::live ? "live" : g_
 const bodies::Body* CurrentBody() noexcept { return g_p.body; }
 bool Refused(std::uint8_t id) noexcept { return g_p.refused.Has(id); }
 void ResetRefused() noexcept { g_p.refused = selfload::BodyBits{}; }
+// Round 13 (body_recover=1): the load failures' refusals of a partner slot forgotten (a new world, a new link session, the climb
+// back); a refusal for a body that loaded but cannot be used (no entity, Validate) stays.
+namespace {
+bool ForgetSlotLoadRefusals(BodySlot& s) {
+    const bool any = s.refused_transient.Any() || s.fails.n;
+    s.refused = selfload::RefusedAfterNewWorld(s.refused, s.refused_transient);
+    s.refused_transient = selfload::BodyBits{};
+    selfload::Forget(s.fails);
+    return any;
+}
+unsigned CountBits(const selfload::BodyBits& b) {
+    unsigned n = 0;
+    for (const std::uint64_t w : b.w) n += static_cast<unsigned>(__popcnt64(w));
+    return n;
+}
+}  // namespace
+bool ForgetLoadRefusals() noexcept { return ForgetSlotLoadRefusals(g_p); }
+bool ForgetExtraLoadRefusals() noexcept { return ForgetSlotLoadRefusals(g_p2); }
+void ConfigureBodyChain(bool pause_defer, bool recover, int tries) noexcept {
+    g_chain_pause_defer = pause_defer;
+    g_chain_recover = recover;
+    g_body_load_tries = selfload::ClampTries(tries);  // the same key as the self view's (session.ini body_load_tries)
+}
+void SetLocalStopped(bool stopped) noexcept { g_local_stopped = stopped; }
+void TestFailLoads(unsigned n) noexcept { g_test_fail_loads = n; }
+void RefusalText(char* out, std::size_t cap) noexcept {
+    std::snprintf(out, cap, "real refused %u (transient %u, failed loads %u of '%d'), test fails left %u", CountBits(g_p.refused),
+                  CountBits(g_p.refused_transient), static_cast<unsigned>(g_p.fails.n), g_p.fails.body, g_test_fail_loads);
+}
 
 game::Entity* LiveEntity() noexcept {
     if (g_p.phase != Phase::live || !holo::SpawnAlive(g_p.spawn)) return nullptr;
@@ -7240,6 +7546,17 @@ void ConfigureSelfLoad(bool keep_load, int tries, int stall_ms, bool fast) noexc
                "after body_stall_ms is a stall, a body the game removed is spawned again after 0.5 s"
              : "the v1.0.6 loads (the self spawn may start in a load; 10 s after a body the game removed)");
 }
+void ConfigureSelfThrow(bool coll_off, int guard) noexcept {
+    g_self_coll_off = coll_off;
+    g_throw_guard = selfthrow::ClampGuard(guard);
+    Log("[self] body_collision_off=%d (round 13): %s; self_throw_guard=%d: %s", coll_off ? 1 : 0,
+        coll_off ? "the self body spawns 60 m below Sam, its collision is turned off at its realize and kept off"
+                 : "the self body keeps its collision (the v1.0.8 spawn at Sam)",
+        g_throw_guard,
+        g_throw_guard == 2   ? "Sam thrown while the self body is live: the body goes for this world (twice: the session)"
+        : g_throw_guard == 1 ? "Sam thrown while the self body is live: logged only"
+                             : "off");
+}
 void ConfigureSelfFit(bool on) noexcept {
     g_fit_cfg.store(on);
     if (!on) FitOff();
@@ -8122,6 +8439,29 @@ bool DebugCommand(int op, const double (&v)[3], char* msg, std::size_t cap) noex
             if (v[0] == 20) return facesync::SetMode(static_cast<int>(v[1]), msg, cap);  // self_view 20 <mask>: her face (1), the partner's (2)
             if (v[0] == 21) {  // self_view 21: the face sync's status line
                 facesync::Status(msg, cap);
+                return true;
+            }
+            if (v[0] == 26) {  // self_view 26 <0/1>: body_collision_off (round 13; the next spawn)
+                g_self_coll_off = v[1] != 0;
+                Set(msg, cap, "self body collision %s (body_collision_off=%d; applies to the next spawn: self_view 1 <id> respawns)",
+                    g_self_coll_off ? "turned off at its realize, spawned 60 m below Sam" : "kept (the v1.0.8 spawn at Sam)", g_self_coll_off ? 1 : 0);
+                Log("[self] %s", msg);
+                return true;
+            }
+            if (v[0] == 27) {  // self_view 27: the live self body's collision census now
+                char cs[200] = "no live self body";
+                if (g_me.phase == Phase::live && g_me.spawn.e) CollCensus(g_me.spawn.e, cs, sizeof(cs));
+                Set(msg, cap, "self body '%s' collision: %s (turned off %s, found on again %u); throw guard %d, trips %u, acts %u",
+                    g_me.body ? g_me.body->key : "-", cs, g_me.coll_off ? "yes" : "no", g_me.coll_again, g_throw_guard, g_throw_trip_n, g_throw_acts);
+                Log("[self] %s", msg);
+                return true;
+            }
+            if (v[0] == 28) {  // self_view 28 <0/1/2>: self_throw_guard (round 13): 0 off, 1 log only, 2 act
+                g_throw_guard = selfthrow::ClampGuard(static_cast<int>(v[1]));
+                g_tw_run = selfthrow::Run{};
+                Set(msg, cap, "self throw guard %d (%s)", g_throw_guard,
+                    g_throw_guard == 2 ? "acts: the self body goes when it throws Sam" : g_throw_guard == 1 ? "logs only" : "off");
+                Log("[self] %s", msg);
                 return true;
             }
             if (v[0] == 16) {  // self_view 16 <0/1>: Sam's head items onto her drawn head (section 26.8): 1 v0.22 (default), 0 v0.21

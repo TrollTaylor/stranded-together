@@ -6005,7 +6005,14 @@ side is `launcher_core_tests` FriendlyFireSettings). All four on the 100% save:
 * `two-games-ff-shots`: the rule on in both games over CAPS3; on the outcrop at -1153.4, 338.0 placed as two-games-shots
   places them (at `mknot-road` her rifle does not fire, as two-games-shots found); C her rounds kept on his Sam, C' his on
   hers (his stamina is gone after C: `dev_refill`, B, the rifle again); then apply tests 0x117 / 0x10B / 0x16D (logs only).
+  Round 13: the re-aimed rounds go to her chest, where the gear she carries takes most of them (`a replay hit a part of our
+  Sam: kept (friendly fire)`). The builder's C' accepted those alone; after the fixer's review C' fires two bursts and needs
+  at least one round kept on her Sam herself (`replay hit on our Sam: kept (friendly fire)`, the status's `kept` >= 1: that
+  count is the Sam filter's, her Sam only). `20261212-023818` PASS: 4 on her, 8 on her gear.
 * `two-games-ff-off`: no key for the host, `@guest ini friendly_fire=1` (ignored); both `rule off`, her rounds dropped.
+* `two-games-ff-shots-oldpicks` (round 13 A/B, not in a lean set): two-games-ff-shots with `@host ini my_character=sam`,
+  `self_character=0`, `@guest ini my_character=fragile_suit`, `self_character=1` over the launcher's picks (the picks of the
+  2026-12-08 passes).
 * `two-games-ff-melee`: `ff_melee=1` on both (now the default); A his real pad X at 1.5 m from her body (the query lane's
   hit, FHIT, her stamina), B hers on his (he stands 3 m in front of her first, so she is placed on the road), C a test FHIT
   6 m off: dodged.
@@ -6026,6 +6033,17 @@ side is `launcher_core_tests` FriendlyFireSettings). All four on the 100% save:
 | **`20261208-203228-two-games-ff-shots`** | **PASS** (100 steps): the rule on in both (`[ff] friendly fire on (the host's setting; the partner's CAPS3)`), her rounds kept on his Sam (kept 7, stamina 1000 -> 941.8), his on hers (kept 5, stamina -> 956.3). |
 | `20261208-203547-two-games-ff-off` | FAIL on the scenario: the guest's status shows `key 0` (the guest's key is never the rule; its start line says it was ignored). |
 | **`20261208-203750-two-games-ff-off`** | **PASS** (59 steps): `[ff] start (guest): this game's own friendly_fire key is ignored`, both `rule off`, her rounds dropped on his Sam (our Sam 7, kept 0). |
+| `20261211-223805-two-games-ff-shots`, `20261211-223536-two-games-ff-off` | FAIL at C: her 8-10 replays reach his game, none at his Sam (`seen 0`, impact noise 8). The launcher's Local test picks had become host Fragile / guest porter. A v1.0.7 build the same (`r13\v107` worktree run 20261211-224505). |
+| `20261212-010541-two-games-ff-shots` | FAIL at C (round 13, the current tree, the self body's collision off): not the self body's collision. The porter body uses Sam's own skeleton (the hand anchor is right). |
+| `20261212-011012-two-games-ff-shots` | FAIL at C with `[shots] geometry` lines: her rounds pass the partner body's chest 0.61-0.78 m off the line at 3 m, his Sam the same on his side. |
+| **`20261212-011455-two-games-ff-shots-oldpicks`** | **PASS** (the A/B, before the fix): with her partner body the Sam body (17 physics shapes) her rounds meet the camera ray at it (6.87 m, the chest 6.84 m); the cause: Fragile / porter bodies have no shape the reticle's ray hits. |
+| `20261212-012713-two-games-ff-shots` | FAIL at C' (`shots_partner_aim=1`): C passed (8 re-aimed, 8 kept on his Sam); his 8 re-aimed rounds reached her, 7 on a part of her Sam, 0 on her. |
+| `20261212-013053-two-games-ff-shots` | FAIL at C' the same: the part named, a plain Entity child of her Sam (the status later named such parts `ds/entities/player/ds_player_inventory`). |
+| **`20261212-013428-two-games-ff-shots`** | **PASS** (100 steps; `shots_partner_aim=1` pinned, C' accepting a part): host kept 7; her game 1 on her Sam + 8 on `ds_player_inventory`, all kept. `shots_partner_aim` defaults to 1 from this run (and works with friendly fire off too). |
+| **`20261212-013949-two-games-ff-off`** | **PASS** (59 steps, the default): her 9 rounds re-aimed, our Sam 8 dropped, kept 0. |
+| **`20261212-014155-two-games-shots`** | **PASS** (134 steps, the default; 9 of her rounds re-aimed). |
+| **`20261212-014508-two-games-ff-melee`** | **PASS** (70 steps). |
+| **`20261212-014647-two-games-ff-shots`** | **PASS** (100 steps, the default, no ini line): host kept 9 (6 re-aimed, 2 not at the partner as the recoil climbed); her game 2 on her Sam + 6 on the carried item. |
 
 All runs: saves unchanged, 0 game-server writes (OTGC reads only), the Steam stats guard on.
 
@@ -6170,3 +6188,90 @@ All are in tools/testenv/protected-runs.txt.
   with a give open, her reload with a made piece lying, the drop guard's snapshot fix with 3+ kit pieces, hers-first order
   cargo, his cancel of a skipped order start.
 * All: saves unchanged, 0 game-server writes. In tools/testenv/protected-runs.txt.
+
+## Round 13: the hologram report (`two-games-body-recover`, `two-games-body-recover-off`, `two-games-late-room`; devdash `r13-holo`)
+
+The Discord report "the guest appears as the hologram object and not a character" (docs/real-partner-body.md section 53). All
+three use `launcherini local-test`, `-SeedSaves story-pack -GuestSeed profile-only`, and the `body_chain` debug op
+(debug-actions.md "Body chain") to make each state deterministic: `2` (her poses stopped with no joint frames), `3` (the host
+forgets her character), `1` (the next loads fail as a timeout), `5` (this game counts as stopped for the partner body).
+
+* **`two-games-body-recover-off`** (the three keys pinned 0, `# select: probe`): the repro. **`20261211-233237` PASS** (48
+  steps): the hologram at her start-up stop (`its activity system pause, stopped now`) and 3 s into the simulated pause, the
+  real body only after it; the cascade ends at the marker, still there 75 s later with no climb; a load during the simulated
+  stop.
+* **`two-games-body-recover`**: **`20261211-233542` PASS** (keys pinned 1, 49 steps; the default flip cites it): no hologram at
+  her start-up stop nor in the simulated pause (`no body until its first joint frame (not the hologram)`, the body chain status
+  `present 0`), the real body after; the cascade (3 failed loads per real body, then the hologram twice, then the second
+  item) reaches the marker and climbs back (`trying the real body again (from 'marker', try 1 of 5)`) 58 s later; during the
+  simulated stop `not loading while this game is stopped`, the real body 0.1 s after it. **`20261211-234104` PASS** with the
+  ini lines removed (the defaults on the launcher's ini).
+* **`two-games-late-room`** (`# select: probe`): the report's order. The host loads his private-room save (`story_load 12`), the
+  link drops for 75 s, the guest quits to her title, the link comes back and she takes his room save at her title.
+  `20261211-230622` FAIL (scenario: it waited for the late-join offer line; with the link session kept the host announces his
+  in-world Load offer again); **`20261211-234423` PASS** (64 steps): her system pause lasted 5.2 s, she played in her room; no
+  hologram.
+* Not run: a real pause menu (no pad route), so neither a real streaming stall under a pause nor the held load clock (unit
+  test `st_body_chain_rules_tests`); a real 20 s load timeout; the 611 s pause itself.
+* All: saves unchanged, 0 game-server writes. In tools/testenv/protected-runs.txt.
+
+## Round 13: the flying guest (`self-body-fling`, `self-body-fling-fix`, `self-body-fling-guard`, `two-games-self-body-reload`; devdash `r13-fly`)
+
+The Discord report "the guest is flying in the air infinitely even after reloading save" (docs/real-partner-body.md section
+54). The three solo scenarios share one leg list and differ only in their keys and end checks (each leg: `self_view 0`, the road west of Mountain Knot, the
+body turned on with its follow mode, `waitnew` for its show, 2.5 s standing, a 3 s walk with the stick full forward, the
+census `self_view 27`): A cliff_tar (follow 4, the control with the same fit), B cliff_fbk (follow 4, the reporter's setup),
+C cliff_fbk (follow 2: no prediction), D cliff_fbk (the fit off), E security_v02, F security_v01 (control). Solo on
+`-SeedSaves complete-100`, the game at 30 fps.
+
+* **`self-body-fling`** (keys 0, guard 1, `# select: baseline`): the repro. **`20261212-001655`** (FAIL on 4 optional `goto`s while
+  Sam was being thrown, 0 required failures; it ran the first version of the scenario, whose `?waitlog` show checks matched
+  old lines): cliff_fbk threw Sam in B, C and D (11-16 gated steps a second, the walks 18-27 m), security_v02 lifted him 8 m
+  and 16 m in E (34 m walk); cliff_tar and security_v01 calm. The realize census: cliff_fbk 17 of 35 physics instances,
+  security_v02 17 of 19, cliff_tar 18 of 23, security_v01 0 of 2, no child entities.
+* **`self-body-fling-fix`** (body_collision_off pinned 1, guard 1): **`20261212-002421` PASS** (105 steps): every body's census
+  17-18 -> 0 at the realize, 0 at the show and at each leg's end; no gate skip, no bad throw window; the walks 4.7-9.2 m at
+  4.4-6.1 m/s for every body (the same as the controls); screenshots: each body on the road with its gear. (Its `throw watch`
+  nolog gained `drag` after the run; the run logged no drag window.)
+* **`self-body-fling-guard`** (body_collision_off pinned 0, guard 2): **`20261212-003420` PASS** (103 steps): trips for
+  cliff_fbk in B (drag 19.6 m/s, 2 s after its show: refused until a new world, the info-log notice queued), C and D (its
+  second trip: for the session; a manual `self_view 1` clears it for the next leg) and security_v02 in E (shake 25 m/s); none
+  for cliff_tar or security_v01; Sam standing still after each trip.
+* **`two-games-self-body-reload`** (`launcherini local-test`, `-SeedSaves complete-100 -GuestSeed profile-only`, 240 fps; the
+  guest cliff_fbk with the self view, the host the porter, keys pinned 1 / 2, stand and walk after the start and after each of
+  two Retries: `coop_session 7 2`, the host's save loaded instead, the teleport to the host): `20261212-004048` FAIL (line 54:
+  no show after the second Retry: the load destroyed the self body's entity first and the collision check refused it for the
+  session; fixed in real_body.cpp `SelfCollCheckable`); **`20261212-004656` PASS** (0 failed): the collision off at each of
+  her body's three realizes, the walks 11.6-14.4 m in 4 s, calm windows only, no trip, no `[scene] down #`; the host's
+  census of her body `partner slot: kept`.
+* **`self-view-edges`** on the new defaults (no pins): **`20261212-005646` PASS** (0 failed): no guard trip on the trike ride,
+  sitting, in the private room or a nap; the Fragile body's collision off at its realize.
+* Not run: her 118-194 fps solo (the solo game runs at 30 fps here), other cinematic bodies, a false trip on a real fast move
+  on foot (unit cases only: `st_self_throw_rules_tests`), a two-PC session.
+* All: saves unchanged, 0 game-server writes. In tools/testenv/protected-runs.txt.
+
+## Round 13: the fixer's review runs (devdash `r13-fixer`)
+
+The review fixes: the throw guard's jerk test on velocities, with uneven frame times skipped (`self_throw_rules.hpp`); a
+partner slot's failed load falls back at once under `body_recover` (`body_chain_rules.hpp OnLoadFailed`); the self body's
+collision-lost respawns bounded per world (`g_self_coll_lost`) and its own use of the collision switch (`vsync::SelfCollision*`);
+the `not loading while this game is stopped` line once per stop or load; two-games-ff-shots C' needs a round on her Sam.
+Targeted runs, then the final regressions on the final build (one each, foreground):
+
+| Run | Result |
+|---|---|
+| `20261212-022711-self-body-fling-guard` | PASS (103 steps): the guard still trips for cliff_fbk (shake; world, then session) and security_v02; never for the controls. |
+| `20261212-022935-two-games-body-recover` | PASS (49): each real body refused at its first failed load ('porter', 'sam'), the hologram twice, the marker, the climb back 58 s later. |
+| `20261212-023233-two-games-self-body-reload` | FAIL kept as evidence: after Retry 2 her new player entity came back at the same address (`0000041AA3524000`), so coop_session's `wait_world` (it needs a different player pointer or guid) never logged "in the world" and the teleport did not follow; the self body was fine (collision off at the realize). A pre-existing gap, in docs/open-work.md. |
+| `20261212-023621-two-games-self-body-reload` | PASS (55): the same, the Retry's player at a new address; the defer line once per load. |
+| `20261212-023818-two-games-ff-shots` | PASS (105): C' 4 rounds kept on her Sam, 8 on her gear; C 9 on his Sam. |
+| `20261212-024122-two-games-real` | FAIL: run with `-GuestSeed profile-only` by mistake: the guest had no save to continue (the scenario predates host_save). |
+| `20261212-024652-two-games-real` | PASS (69): with the guest's full seed, as its header says. |
+| `20261212-024834-two-games-collision` | PASS (67). |
+| `20261212-025022-two-games-story-follow` | PASS (55). |
+| `20261212-025154-three-games-presence` | PASS (90). |
+| `20261212-025354-two-games-ff-melee` | PASS (70). |
+| `20261212-025529-self-body-fling-fix` | PASS (105): census 17-18 -> 0 through the self body's own switch. |
+
+two-games-real and two-games-collision predate `launcherini local-test` and were run as they are (their `my_character` lines are
+not launcher overrides). All: saves unchanged, 0 game-server writes. The passing runs are in tools/testenv/protected-runs.txt.

@@ -66,6 +66,15 @@ bool SetShown(bool shown);
 bool Describe(const char* what);
 // F7 / respawn: forget items refused earlier and log the DB table again.
 void ResetRejected();
+// Round 13 (the hologram report; body_chain_rules.hpp): ForgetTimeouts takes back the load timeouts and the items rejected for
+// timing out twice (body_recover=1: a new world, a new link session, the climb back; true if any). ConfigureBodyChain: session.ini
+// body_pause_defer (the load clock held while SetLocalStopped(true)). TestFailLoads: the next n loads end as a load timeout
+// (test op body_chain 1). RefusalText: the status line.
+bool ForgetTimeouts();
+void ConfigureBodyChain(bool pause_defer);
+void SetLocalStopped(bool stopped);
+void TestFailLoads(unsigned n);
+void RefusalText(char* out, std::size_t cap);
 
 // ---------------------------------------------------------------- collectors DB
 // One DSCollectorsItemResource, read fresh. `ptr` is valid for the current frame

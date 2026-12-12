@@ -101,6 +101,7 @@
 #include "fragile_textures.hpp"
 #include "texture_share.hpp"
 #include "automation.hpp"
+#include "body_chain_rules.hpp"
 
 namespace st::sync {
 namespace {
@@ -378,6 +379,17 @@ unsigned g_spawn_failures = 0;
 unsigned g_holo_failures = 0;
 bool g_spawn_disabled = false;
 bool g_chain_exhausted = false;  // every body failed; F7 / respawn starts over
+// Round 13 (the Discord report "the guest appears as the hologram object"; body_chain_rules.hpp): body_recover's climb back to the
+// real body, the cause of the last fallback (the status line and the climb's log line), the once-per-stop log lines of
+// body_wait_stopped / body_pause_defer, and the test op body_chain's stops (2: our poses say stopped, 5: this game counts as
+// stopped for the partner body only).
+bodychain::Climb g_climb;
+char g_fallback_why[200] = "";
+bool g_wait_stopped_logged = false;
+bool g_defer_logged = false;
+bool g_body_stop_prev = false;
+double g_test_stop_until_ms = 0;
+double g_test_local_stop_until_ms = 0;
 double g_next_spawn_ms = 0;
 double g_body_wait_since_ms = 0;  // when the current body started waiting for its data
 double g_next_wait_log_ms = 0;
@@ -560,6 +572,8 @@ void ResetBodyChain() {
 
 void FallBack(const char* why, double now) {
     const PartnerBody from = CurrentBody();
+    std::snprintf(g_fallback_why, sizeof(g_fallback_why), "%s", why ? why : "?");
+    if (g_cfg.body_recover) bodychain::OnFallBack(g_climb, now);  // round 13: the climb back after the backoff
     RemoveBody("falling back to another body");
     partner::Release(g_slot.src);
     g_body_wait_since_ms = 0;
@@ -653,6 +667,8 @@ void PeerBodyId(std::uint8_t id) {
     std::memcpy(g_joints_pos, g_rx_pos, sizeof(g_joints_pos));
     const bool first = !g_peer_body.Known();
     if (!g_peer_body.Push(id)) return;
+    // round 13 (body_recover=1): her character is known or changed while the body is not real: try the real body again soon
+    if (g_cfg.body_recover && CurrentBody() != PartnerBody::real) bodychain::Arm(g_climb, link::NowMsPrecise());
     const bodies::PartnerChoice c = bodies::ChoosePartner(g_cfg.partner_character.c_str(), true, id);
     g_peer_word_id.store(c.body->id);
     char when[48];
@@ -757,6 +773,83 @@ void FollowPeerCharacter(double now) {
     g_next_spawn_ms = now;
 }
 
+// Round 13 (body_pause_defer=1): this game stopped or loading for the partner body (its pause menu, a system pause, the cuff map,
+// a load; or the test op body_chain 5's simulated stop): no partner body load starts then (the second partner's gate), a load in
+// flight keeps its clock still.
+bool BodyStopNow(double now) { return g_local_stop || now < g_test_local_stop_until_ms; }
+const char* BodyStopWhy(double now) {
+    if (now < g_test_local_stop_until_ms) return "a simulated stop (test op body_chain 5)";
+    return "its pause menu, map, system pause or a load";
+}
+
+// Round 13 (body_recover=1): after a fallback below 'real' that ReturnToReal does not own (a load timeout, a refusal, a hologram
+// rejection), the real body is tried again while the partner's joint frames flow (body_chain_rules.hpp: 60 s / 120 s / 300 s, at
+// most 5 per world; at once after a new world, a new link session, the end of our stop or her new character). The user's
+// session: a marker for 38 minutes with 300 joint frames every 10 s, until the host's F9 Respawn partner.
+void ClimbToReal(double now) {
+    if (!g_cfg.body_recover || g_chain_len == 0 || g_chain[0] != PartnerBody::real || CurrentBody() == PartnerBody::real) return;
+    if (g_spawn_held || g_spawn_disabled || !bodychain::Due(g_climb, now)) return;
+    bodychain::ClimbIn in;
+    in.recover = true;
+    in.body_real = false;
+    in.starved = g_starved_fallback;
+    in.known = g_peer_body.Known();
+    in.joints_age_ms = g_last_joints_ms > 0 ? now - g_last_joints_ms : 1e9;
+    in.local_stop = BodyStopNow(now);
+    in.local_active = g_local_active;
+    in.available = realbody::Available();
+    in.loading = holo::GetPhase() == holo::Phase::loading || (RealOurs() && realbody::GetPhase() == realbody::Phase::loading);
+    if (bodychain::ClimbBlock(in)) return;  // stays due: the next tick that may climb does
+    const bool forgot_real = realbody::ForgetLoadRefusals(), forgot_holo = holo::ForgetTimeouts();
+    const bodies::Body* want = RealBodyToShow();
+    bodychain::Tried(g_climb, now);
+    if (!want) {
+        Log("[sync] partner body: the real body cannot be tried again (every real body refused for good; last fallback: %s)", g_fallback_why);
+        return;
+    }
+    Log("[sync] partner body: trying the real body again (from '%s', try %u of %u): joint frames flow and '%s' is not refused "
+        "(last fallback: %s; load refusals forgotten: real %s, hologram %s)",
+        PartnerBodyName(CurrentBody()), g_climb.tries, bodychain::kClimbMaxTries, want->key, g_fallback_why, forgot_real ? "yes" : "none",
+        forgot_holo ? "yes" : "none");
+    RemoveBody("trying the real body again");
+    partner::Release(g_slot.src);
+    g_chain_pos = 0;
+    g_chain_exhausted = false;
+    g_starved_fallback = false;
+    g_holo_failures = 0;
+    g_spawn_failures = 0;
+    g_body_wait_since_ms = 0;
+    g_next_spawn_ms = now;
+}
+
+// Round 13 (body_wait_stopped=1): a hologram that stands in because no joint frame came (a starvation fallback) while the partner's
+// character is not known yet goes away while her game is stopped (her load, the loading screen, her pause menu): a stopped game
+// sends no joint frame, so the hologram would stay for the whole stop (the user's 611 s). Back to waiting for her first frame.
+void StoppedNoHolo(double now) {
+    if (!g_cfg.body_wait_stopped || g_chain_len == 0 || g_chain[0] != PartnerBody::real || CurrentBody() != PartnerBody::holo) return;
+    if (!g_starved_fallback || g_peer_body.Known() || !presence::WaitFirstJoints(g_rx_act, g_rx_stop_ms, now)) return;
+    Log("[sync] partner body: the partner's game is stopped (%s) and her character is not known yet: no hologram, waiting for her "
+        "first joint frame again",
+        wire::ActivityName(g_rx_act.shown));
+    RemoveBody("the partner's game is stopped");
+    partner::Release(g_slot.src);
+    g_chain_pos = 0;
+    g_chain_exhausted = false;
+    g_starved_fallback = false;
+    g_holo_failures = 0;
+    g_first_joints_wait_ms = 0;
+    g_next_spawn_ms = now + 250;
+}
+
+// Round 13: the forgets of body_recover (a new world, a new link session): the partner slots' load refusals and the hologram's
+// timeouts; true if any were forgotten.
+bool ForgetBodyRefusals() {
+    const bool a = realbody::ForgetLoadRefusals();
+    const bool b = realbody::ForgetExtraLoadRefusals();
+    const bool c = holo::ForgetTimeouts();
+    return a || b || c;
+}
+
 // Cloning Sam's own DSPlayerEntityResource crashes the game (it needs a
 // DSPlayerController; first in-game run 2026-11-16), so the partner is always
 // a non-player entity: see the body chain above.
@@ -764,6 +857,17 @@ void TrySpawn(const WorldTransform& at, double now) {
     if (g_spawn_disabled || g_spawn_held || g_chain_exhausted || now < g_next_spawn_ms || !g_local) return;
     if (!g_local_active) return;                // never spawn while Sam is asleep (loading, cutscene, knot space)
     if (g_local_cut || g_rx_hidden) return;     // section 43: nor while either player is in a cutscene
+    // Round 13 (body_pause_defer=1): nor while this game is stopped or loading (the second partner's gate, now real for the first:
+    // the user's host started four loads in his pause menu and every one timed out)
+    if (g_cfg.body_pause_defer && (BodyStopNow(now) || game::LoadOrSetup(nullptr, nullptr))) {
+        if (!g_defer_logged) {
+            g_defer_logged = true;
+            Log("[sync] partner body: not loading while this game is stopped (%s; body_pause_defer=1)",
+                BodyStopNow(now) ? BodyStopWhy(now) : "a load or its setup");
+        }
+        g_next_spawn_ms = now + 250;
+        return;
+    }
     if (partner::GameRemovingEchoes()) {
         static double logged_ms = -1e9;
         if (now - logged_ms > 30000) {
@@ -783,14 +887,34 @@ void TrySpawn(const WorldTransform& at, double now) {
             // it might be the wrong character (the body_id comes with STJ1). Wait 3 s, then the
             // hologram stands in (ReturnToReal brings the real body when joints arrive).
             if (!g_peer_body.Known()) {
+                // Round 13 (body_wait_stopped=1, presence::WaitFirstJoints): her game is stopped (a load, the loading screen, her
+                // pause menu): no joint frame can come, so no hologram either; the 3 s count starts after her stop
+                if (g_cfg.body_wait_stopped && presence::WaitFirstJoints(g_rx_act, g_rx_stop_ms, now)) {
+                    g_first_joints_wait_ms = 0;
+                    g_next_spawn_ms = now + 250;
+                    if (!g_wait_stopped_logged) {
+                        g_wait_stopped_logged = true;
+                        Log("[sync] partner body 'real': the partner's game is stopped (%s): no body until its first joint frame "
+                            "(not the hologram)",
+                            wire::ActivityName(g_rx_act.shown));
+                    }
+                    return;
+                }
+                g_wait_stopped_logged = false;
                 if (g_first_joints_wait_ms == 0) {
                     g_first_joints_wait_ms = now;
                     Log("[sync] partner body 'real': waiting for the partner's first joint frame (STJ1)");
                 }
-                if (now - g_first_joints_wait_ms > 3000)
-                    StarvedFallBack("the partner sends positions but no joint frames (STJ1) for 3 s", now);
-                else
+                if (now - g_first_joints_wait_ms > 3000) {
+                    char w[200];
+                    std::snprintf(w, sizeof(w), "the partner sends positions but no joint frames (STJ1) for 3 s; its activity %s, %s",
+                                  wire::ActivityName(g_rx_act.shown),
+                                  g_rx_stop_ms > 0 ? (wire::StopFresh(g_rx_stop_ms, now) ? "stopped now" : "not stopped now")
+                                                   : "no stop pose this session");
+                    StarvedFallBack(w, now);
+                } else {
                     g_next_spawn_ms = now + 250;
+                }
                 return;
             }
             // Issue #1: taken away for the partner's load (DriveReal): no body while it lasts, then the real body as usual
@@ -923,6 +1047,7 @@ void DriveReal(double now) {
             g_holo_failures = 0;
             BodySpawned(now);
             Log("[sync] partner body: real '%s'", realbody::CurrentBody() ? realbody::CurrentBody()->key : "?");
+            bodychain::Reached(g_climb);  // round 13
             return;
         case realbody::PollResult::failed:
             g_remote_state = "failed";
@@ -1543,6 +1668,9 @@ void Init(const Config& config, const std::wstring& mod_dir) noexcept {
         "selector, radio call) is logged%s", config.partner_activity_notice ? 1 : 0,
         config.partner_activity_notice ? "; one info-log line once one has lasted 30 s" : " only");
     npcdouble::Init(config);  // round 48 (M14 G129)
+    realbody::ConfigureBodyChain(config.body_pause_defer, config.body_recover, config.body_load_tries);  // round 13
+    holo::ConfigureBodyChain(config.body_pause_defer);
+    if (realbody::HookInstalled()) realbody::ConfigureSelfThrow(config.body_collision_off, config.self_throw_guard);  // round 13
     if (config.self_character) {
         const bool sam = !g_own_body || g_own_body->id == bodies::Default().id;
         if (sam)
@@ -1629,6 +1757,12 @@ void Tick() noexcept {
         // echoes explicitly too). Liveness (vtable + per-creation GUID) tells a
         // live partner from freed memory without risking a fault.
         RemoveBody("local player changed");
+        // round 13 (body_recover=1): a new world (no local player before): the partner slots' load refusals and the hologram's
+        // timeouts are forgotten, the climb back armed
+        if (g_cfg.body_recover && !g_local && local) {
+            if (ForgetBodyRefusals()) Log("[sync] a new world: the partner body's load refusals are forgotten (body_recover=1)");
+            bodychain::Arm(g_climb, now);
+        }
         if (g_lift.on) Log("[room] lift hold #%u dropped: the local player changed", g_lift.holds);
         g_lift.on = false;  // round 48 (M14 G121)
         npcdouble::Forget();  // round 48 (M14 G129): a new world
@@ -1712,6 +1846,19 @@ void Tick() noexcept {
             }
         }
         g_local_stop = stop;
+        // Round 13: the partner body's view of our stop (body_pause_defer: no load starts, a load's clock held; the test op's simulated
+        // stop counts too) and its end: the waits restart (they must not count the pause), the climb back soon (body_recover)
+        const bool bstop = BodyStopNow(now);
+        realbody::SetLocalStopped(bstop);
+        holo::SetLocalStopped(bstop);
+        if (g_body_stop_prev && !bstop) {
+            if (g_cfg.body_pause_defer) g_body_wait_since_ms = 0, g_first_joints_wait_ms = 0;
+            if (g_cfg.body_recover && CurrentBody() != PartnerBody::real) bodychain::ArmSoon(g_climb, now);
+        }
+        // the once-per-stop line of TrySpawn's gate: re-armed only when its whole condition is false (the fixer's review: a post-load
+        // Setup with Sam awake is not a stop, and the line came every 250 ms retry; run 20261212-004656, 32.8-33.9 s)
+        if (!bstop && !game::LoadOrSetup(nullptr, nullptr)) g_defer_logged = false;
+        g_body_stop_prev = bstop;
         // the partner's run of them ended (no stop pose for kStopFreshMs)
         if (g_rx_stop_since_ms > 0 && !wire::StopFresh(g_rx_stop_ms, now)) {
             Log("[sync] partner runs again after %.1f s stopped", (g_rx_stop_ms - g_rx_stop_since_ms) / 1000.0);
@@ -1818,8 +1965,9 @@ void Tick() noexcept {
             if (partner::mem::Q(reinterpret_cast<std::uintptr_t>(g_local) + kEntityParent) != 0) p.flags |= wire::kPoseInVehicle;
             // Carried as the partner's passenger (ride_together.hpp): kPosePassenger | kPoseInVehicle (its capsule out there too).
             p.flags |= ride::PoseFlags();
-            if (g_local_stop) p.flags |= wire::kPoseStopped, ++g_stop_tx;  // round 45 (M11 G94)
-            p.flags = wire::WithActivity(p.flags, g_local_act);             // round 48 (M14 G122)
+            const bool test_stop = now < g_test_stop_until_ms;  // round 13 test op body_chain 2: a long stopped partner, simulated
+            if (g_local_stop || test_stop) p.flags |= wire::kPoseStopped, ++g_stop_tx;  // round 45 (M11 G94)
+            p.flags = wire::WithActivity(p.flags, test_stop ? wire::Activity::system_pause : g_local_act);  // round 48 (M14 G122)
             p.x = g_local_wt.pos.x, p.y = g_local_wt.pos.y, p.z = g_local_wt.pos.z;
             p.rot = wire::QuatFromMatrix(g_local_wt.rot.m);
             p.speed = g_speed;
@@ -1835,7 +1983,7 @@ void Tick() noexcept {
             // decode path, so the played-back animation is exactly what a peer would receive.
             static wire::JointFrame jf, back;
             double capture_ms = 0;
-            const bool have_joints = !hide && realbody::HookInstalled() && realbody::CaptureFrame(&jf, &capture_ms);
+            const bool have_joints = !hide && !test_stop && realbody::HookInstalled() && realbody::CaptureFrame(&jf, &capture_ms);
             if (have_joints) {
                 jf.seq = p.seq;
                 jf.sender_ms = p.sender_ms;
@@ -2038,6 +2186,22 @@ void Tick() noexcept {
                 texshare::NewSession(gen);  // the receiver forgets the previous partner's textures look
                 Log("[sync] new link session (#%u): interpolation reset", gen);
                 if (BodyPresent()) RemoveBody("new link session");  // session end of the previous partner
+                g_wait_stopped_logged = false;
+                // Round 13 (body_recover=1): a new partner session starts the chain at 'real' with the load refusals forgotten (the user's
+                // marker survived three new link sessions)
+                if (g_cfg.body_recover && g_chain_len > 0) {
+                    const bool forgot = ForgetBodyRefusals();
+                    if (g_chain_pos != 0 || g_chain_exhausted || forgot)
+                        Log("[sync] new link session: the body chain starts at '%s' again (was '%s'; load refusals forgotten: %s; body_recover=1)",
+                            PartnerBodyName(g_chain[0]), PartnerBodyName(CurrentBody()), forgot ? "yes" : "none");
+                    g_chain_pos = 0;
+                    g_chain_exhausted = false;
+                    g_starved_fallback = false;
+                    g_holo_failures = 0;
+                    g_spawn_failures = 0;
+                    g_body_wait_since_ms = 0;
+                    bodychain::Arm(g_climb, link::NowMsPrecise());
+                }
             }
         };
         while (link::PopPose(p, recv, gen)) {
@@ -2185,6 +2349,8 @@ void Tick() noexcept {
     DriveReal(now);
     FollowPeerCharacter(now);
     ReturnToReal(now);
+    ClimbToReal(now);    // round 13 (body_recover)
+    StoppedNoHolo(now);  // round 13 (body_wait_stopped)
     CutHideTick(now);  // D5: after the spawns of this tick (a body gone live in a cutscene is hidden before its first frame)
     const double delay = g_net ? static_cast<double>(g_cfg.interp_delay_ms) : g_cfg.echo_delay_s * 1000.0;
     const bool remote_fresh = g_last_remote_ms > 0 && now - g_last_remote_ms < 10000;
@@ -2668,6 +2834,84 @@ bool PartnerStopped(double* last_rx_ms, double* since_ms) noexcept {
     return g_net && wire::StopFresh(g_rx_stop_ms, now);
 }
 bool LocalStopped() noexcept { return g_local_stop; }
+
+// Round 13 (docs/debug-actions.md "Body chain"): 0 the status line; hidden runs or dev tools: 1 <real n> [holo n, default 3] the
+// next loads end as a load timeout; 2 <ms> our poses say stopped (system pause) and carry no joint frames; 3 the partner's
+// character forgotten as a new link session does (the body removed); 5 <ms> this game counts as stopped for the partner body.
+bool BodyChainCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept {
+    const double now = link::NowMsPrecise();
+    const int op = static_cast<int>(v[0]);
+    if (op != 0 && !(automation::Enabled() || g_cfg.dev_tools)) return std::snprintf(msg, cap, "body_chain %d: hidden runs or dev tools only", op), false;
+    switch (op) {
+        case 0: {
+            char real[160], hol[160];
+            realbody::RefusalText(real, sizeof(real));
+            holo::RefusalText(hol, sizeof(hol));
+            bodychain::ClimbIn in;
+            in.recover = g_cfg.body_recover;
+            in.body_real = CurrentBody() == PartnerBody::real;
+            in.starved = g_starved_fallback;
+            in.known = g_peer_body.Known();
+            in.joints_age_ms = g_last_joints_ms > 0 ? now - g_last_joints_ms : 1e9;
+            in.local_stop = BodyStopNow(now);
+            in.local_active = g_local_active;
+            in.available = realbody::Available();
+            in.loading = holo::GetPhase() == holo::Phase::loading || (RealOurs() && realbody::GetPhase() == realbody::Phase::loading);
+            const char* block = bodychain::ClimbBlock(in);
+            Log("[sync] body chain: body '%s' (pos %u of %u%s), present %d, state %s; last fallback: %s; starved %d; climb: tries %u, "
+                "next in %.1f s, total %u, %s; %s; %s; this game stopped %d; partner stopped %d (activity %s), character %s; keys "
+                "body_wait_stopped=%d body_pause_defer=%d body_recover=%d",
+                PartnerBodyName(CurrentBody()), g_chain_pos, g_chain_len, g_chain_exhausted ? ", exhausted" : "", BodyPresent() ? 1 : 0,
+                g_remote_state, g_fallback_why[0] ? g_fallback_why : "none", g_starved_fallback ? 1 : 0, g_climb.tries,
+                g_climb.next_ms > 0 ? (g_climb.next_ms - now) / 1000.0 : -1.0, g_climb.total, block ? block : "may climb", real, hol,
+                BodyStopNow(now) ? 1 : 0, wire::StopFresh(g_rx_stop_ms, now) ? 1 : 0, wire::ActivityName(g_rx_act.shown),
+                g_peer_body.Known() ? "known" : "not known", g_cfg.body_wait_stopped ? 1 : 0, g_cfg.body_pause_defer ? 1 : 0,
+                g_cfg.body_recover ? 1 : 0);
+            std::snprintf(msg, cap, "body chain: '%s', climb %s", PartnerBodyName(CurrentBody()), block ? block : "may climb");
+            return true;
+        }
+        case 1: {
+            const unsigned rn = v[1] > 0 ? static_cast<unsigned>(v[1]) : 0, hn = v[2] > 0 ? static_cast<unsigned>(v[2]) : (v[1] > 0 ? 3u : 0u);
+            realbody::TestFailLoads(rn);
+            holo::TestFailLoads(hn);
+            Log("[sync] body chain test: the next %u real and %u hologram partner loads end as a load timeout (body_chain 1)", rn, hn);
+            std::snprintf(msg, cap, "body_chain 1: real %u, holo %u", rn, hn);
+            return true;
+        }
+        case 2: {
+            const double ms = v[1] > 0 ? v[1] : 0;
+            g_test_stop_until_ms = ms > 0 ? now + ms : 0;
+            Log("[sync] body chain test: our poses say stopped (system pause) with no joint frames for %.1f s (body_chain 2)", ms / 1000.0);
+            std::snprintf(msg, cap, "body_chain 2: %.0f ms", ms);
+            return true;
+        }
+        case 3: {
+            Log("[sync] body chain test: the partner's character forgotten as at a new link session (body_chain 3; was %s)",
+                g_peer_body.Known() ? "known" : "not known");
+            g_peer_body.Reset();
+            g_peer_word_id.store(0);
+            realbody::ResetFrames();
+            g_first_joints_wait_ms = 0;
+            g_loading_nobody = false;
+            g_wait_stopped_logged = false;
+            if (BodyPresent()) RemoveBody("test: the partner's character forgotten");
+            g_next_spawn_ms = now;
+            std::snprintf(msg, cap, "body_chain 3: done");
+            return true;
+        }
+        case 5: {
+            const double ms = v[1] > 0 ? v[1] : 0;
+            g_test_local_stop_until_ms = ms > 0 ? now + ms : 0;
+            Log("[sync] body chain test: this game counts as stopped for the partner body for %.1f s (body_chain 5; the game itself runs)",
+                ms / 1000.0);
+            std::snprintf(msg, cap, "body_chain 5: %.0f ms", ms);
+            return true;
+        }
+        default:
+            std::snprintf(msg, cap, "body_chain: 0 status, 1 <real n> [holo n], 2 <ms>, 3, 5 <ms>");
+            return false;
+    }
+}
 bool PartnerRoomVisit(bool* in, unsigned* visits, double* since_ms) noexcept {
     if (!g_net || g_room_visit.visits == 0) return false;
     if (in) *in = g_room_visit.in;

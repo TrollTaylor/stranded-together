@@ -1,0 +1,68 @@
+# Round 13 (the Discord report "the guest appears as the hologram object and not a character"): the REPRO twin of
+# two-games-body-recover, the three round 13 keys pinned to 0 (the v1.0.8 behaviour), on the launcher's own Local test files:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-body-recover-off -SeedSaves story-pack -GuestSeed profile-only -Id <id>
+# Each leg must show the user's state: A2 the hologram 3 s into her simulated pause (and the real body only after it); B the
+# marker still 75 s after the cascade (no climb back: the user's 38 minutes); C a load started while this game counts as stopped.
+# A1. The natural join: a hologram during her start-up stop is logged if it happens (optional; 208 of 266 runs had it).
+# A2. Her simulated long pause (body_chain 2 30000) with her character forgotten (body_chain 3): the hologram 3 s in, the
+#     real body only after her joint frames come back (ReturnToReal).
+# B.  The simulated cascade (body_chain 1 6 3): the marker, still there 75 s later with no climb back; F7 (respawn_partner)
+#     brings the real body, as the user's host did after 38 minutes.
+# C.  This game counted as stopped (body_chain 5 20000): the respawn loads at once (no gate).
+# Saves unchanged and 0 game-server writes as every run.
+# covers: partner-body presence partner-holo
+# select: probe
+role host
+graphics low
+timeout 600
+launcherini local-test
+ini body_wait_stopped=0
+ini body_pause_defer=0
+ini body_recover=0
+start control 200
+waitlog 90 \[sync\] partner body: real
+@guest waitlog 60 \[coop\] guest: in the world after
+waitlog 5 \[config\] body_wait_stopped=0 body_pause_defer=0 body_recover=0
+?waitlog 1 stopped now\): falling back to 'holo'
+wait 5000
+log A2. HER LONG PAUSE WITH HER CHARACTER NOT KNOWN (SIMULATED)
+@guest action body_chain 2 30000
+waitnew 10 \[sync\] partner stopped \(
+action body_chain 3
+waitnew 10 \[sync\] partner body 'real' unavailable \(the partner sends positions but no joint frames \(STJ1\) for 3 s; its activity system pause, stopped now\): falling back to 'holo'
+waitnew 20 \[sync\] partner body: hologram
+wait 8000
+action body_chain 0
+waitnew 5 \[sync\] body chain: body 'holo' \(pos 1 .*present 1
+screenshot a2-host-holo
+@guest screenshot a2-guest
+waitnew 40 \[sync\] the partner sends joint frames \(STJ1\) again: back to the real body \(from 'holo'\)
+waitnew 30 \[sync\] partner body: real
+screenshot a2-host-real
+log B. LOAD TIMEOUTS: REAL, HOLOGRAM, MARKER (SIMULATED)
+action body_chain 1 6 3
+action respawn_partner
+waitnew 120 \[sync\] partner body 'holo' unavailable .*: falling back to 'marker'
+action body_chain 1 0 0
+action body_chain 0
+waitnew 5 \[sync\] body chain: body 'marker'
+screenshot b-host-marker
+wait 75000
+action body_chain 0
+waitnew 5 \[sync\] body chain: body 'marker'
+nolog \[sync\] partner body: trying the real body again
+screenshot b-host-marker-75s
+action respawn_partner
+waitnew 30 \[sync\] partner body: real
+log C. THIS GAME STOPPED (SIMULATED): NO LOAD STARTS
+action body_chain 5 20000
+action respawn_partner
+waitnew 10 \[sync\] partner body: real
+nolog not loading while this game is stopped
+screenshot c-host-real
+action body_chain 1 0 0
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

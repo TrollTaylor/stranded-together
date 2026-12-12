@@ -926,7 +926,8 @@ moves without joint frames gets no body instead of the hologram (`presence_rules
 `[sync] the partner's game is in a system pause (a load) and moves without joint frames: no partner body until it ends (not
 the hologram)`, then `[sync] the partner's system pause is over: the real body comes back`. A partner whose character is not
 known yet (the first load of a link session, as in the report) still gets the hologram after 3 s, and so does one that
-plays and sends no joint frames.
+plays and sends no joint frames. Since round 13 (section 53, `body_wait_stopped=1`) a partner whose character is not known yet gets no body
+either while her game is stopped; the hologram stays only for one that plays and sends no joint frames.
 
 **Evidence** (hidden, `-SeedSaves complete-100`, batch `issue1-self-load`):
 
@@ -9513,3 +9514,161 @@ body with its name; the teardown 2.4 s after VIS1 END). The second half adds no 
 hurts the host's Sam (`partner_tackle.cpp`, the `vehicle_hit` rule) and she rides his vehicles as a passenger only (the
 `claim` rule); the name tag stays the name only.
 
+
+## 53. The partner shown as the hologram or the marker: fixed for good (round 13, 2026-12-11; `session.ini body_wait_stopped`, `body_pause_defer`, `body_recover`, default 1)
+
+The Discord report "the guest appears as the hologram object and not a character" (a host's log of v1.0.7, one guest). His
+log has two separate failures in the host's body chain (`player_sync.cpp`, `real_body.cpp`, `partner_holo.cpp`):
+
+- **A. The hologram while her game was stopped.** She late-joined while the host sat in his private room; her poses said
+  `system pause` (kPoseStopped) for 611 s, so no joint frame (STJ1) came, her character was not known, and TrySpawn's 3 s
+  first-joint wait stood the Bridges guard hologram in (issue #1's `NoBodyWhileLoading` needs a known character). The same
+  hologram shows for a few seconds in most two-game runs during the guest's first load (208 of 266 runs since 2026-12-08).
+- **B. The marker for 38 minutes.** The host's own pause menu (2167-2633 s) stalled every partner body load started in it
+  (4 of 4 timed out, 18 of 18 outside it took 0.0-0.05 s); the 20 s / 15 s timeouts counted the paused time; one timeout
+  refused the body on the partner slot for the session, two the hologram item, so the chain fell to the marker prop, and
+  nothing climbed back (ReturnToReal needs a starvation fallback; new link sessions, a new world and her character change
+  did not reset it) until the host pressed F9 Respawn partner.
+
+**What changed** (each key default 0 until its run passed, then 1):
+
+- `body_wait_stopped=1` (`presence::WaitFirstJoints`): while her character is not known and her game is stopped (a fresh
+  stop pose, or a fresh system-pause / pause-menu code), the first-joint wait restarts instead of falling back:
+  `[sync] partner body 'real': the partner's game is stopped (system pause): no body until its first joint frame (not the
+  hologram)`. A hologram that already stands in for a starvation fallback goes away when she stops (`StoppedNoHolo`). The
+  hologram stays for a partner that plays and still sends no joint frame (no pose hook, an older build). This alone only
+  replaces the hologram with **no body** while she is stopped; it does not bring her character sooner.
+- `body_pause_defer=1`: TrySpawn starts no partner body load while this game is stopped or loading (`g_local_stop`: its
+  pause menu, a system pause, the cuff map; `game::LoadOrSetup`), the gate the second partner already had:
+  `[sync] partner body: not loading while this game is stopped (...)`. A load already in flight keeps its clock still while
+  this game is stopped (`body_chain_rules.hpp LoadClock`; `[real] '<key>' load clock held`, `[holo] item ... load clock
+  held`; the timeout line adds `(this game stopped N s of it, not counted)`). The waits for the hologram's data, the marker
+  and the first joint frame restart when our stop ends.
+- `body_recover=1`: a partner-slot load failure (the first and the second partner) still refuses the body at the first failed
+  load, but only until a new world loads (`will not be tried again in this slot until a new world loads (..., 1 failed
+  loads)`), so the chain falls back after one timeout as before (`body_chain_rules.hpp OnLoadFailed`). The builder's first
+  version retried the same body up to `body_load_tries` (3) times, 20 s each, and the fixer's review found the cost: each climb
+  at a body that still cannot load, and a genuinely stalled first load, left the host with no partner body for about a minute
+  where he used to get the hologram after 20 s, and the second partner (with player_sync's 30 s backoff) about 94 s before the
+  Sam fallback. The paused clock is `body_pause_defer`'s job; the way back is the climb's. The hologram's "timed out twice" rejections are kept apart
+  from its other rejections. A new world and a new link session forget them (`[sync] new link session: the body chain starts
+  at 'real' again`). Any fallback below 'real' that ReturnToReal does not own climbs back (`ClimbToReal`): while her joint
+  frames flow (500 ms), her character is known, this game runs and no load is in flight, 60 s after the fallback, then 120 s,
+  then 300 s, at most 5 per world; 2 s after a new world, a new link session or her new character (the count back to 0) and
+  after the end of our stop (the count kept): `[sync] partner body: trying the real body again (from 'marker', try 1 of 5):
+  ...`. A refusal for a body that loaded but cannot be used (no entity, Validate) stays for the session.
+
+**Proof** (hidden, `-SeedSaves story-pack -GuestSeed profile-only`, `launcherini local-test`; docs/hidden-testing.md
+"Round 13: the hologram report"):
+
+| Run | What it shows |
+|---|---|
+| `20261211-233237-two-games-body-recover-off` (keys pinned 0) | The user's states: the hologram at her start-up stop (`its activity system pause, stopped now`); the hologram 3 s into her simulated 30 s pause with her character forgotten (`body_chain 2`, `body_chain 3`), the real body only after it; the simulated cascade (`body_chain 1 6 3`: 'porter' and 'sam' refused for the session, FD1B3326 timed out twice, D2039157) ends at the marker, still there 75 s later; a load during a simulated stop of this game (`body_chain 5`). |
+| `20261211-233542-two-games-body-recover` (keys pinned 1) | No hologram at her start-up stop nor in the simulated pause (no body, then the real 'porter'); the cascade (each real body 3 failed loads) reaches the marker and climbs back to the real body 58 s later; no load during the simulated stop, the real body 0.1 s after it. Saves unchanged, 0 game-server writes. |
+| `20261211-234104-two-games-body-recover` (the defaults, no ini line) | The same, on the launcher's own ini. |
+| `20261212-022935-two-games-body-recover` (the defaults, after the fixer's review) | PASS: the cascade now refuses each real body at its first failed load ('porter', then 'sam', `1 failed loads`, until a new world loads), the hologram twice, the marker, and the climb back to the real body 58 s later; the rest as before. Saves unchanged, 0 game-server writes. |
+| `20261211-234423-two-games-late-room` | The repro of the report's order: the host in his private room (`story_load 12`), her title load of his room save after a 75 s outage: in her room and playing 5 s after her load (no long system pause in a hidden run). |
+
+**Not proven.** The real pause menu was never opened (no pad route in a hidden run: `body_chain 5` only marks this game as
+stopped for the partner body, so a real streaming stall under a pause and the held clock of a load in flight were not run;
+the clock rule is unit-tested, `st_body_chain_rules_tests`). The cascade is simulated (`body_chain 1` fails the loads at their
+first poll); no 20 s timeout ran. A climb at a body that still cannot load removes the hologram or marker first, so each such
+climb shows no partner body for one or two load timeouts (her character, then 'sam': about 20-40 s), at most 5 times a world
+(not run; loading the real body while the hologram stays up is not built). The second partner's slot under `body_recover` was
+not run with a forced timeout (unit-tested; three-games-presence ran on the final build without one). Why her game sat 611 s in a system pause is not known: the host-side log cannot tell her
+loading screen's Accept wait from her pause menu, and the hidden repro of the same order (a late join into his room save)
+played after 5 s. A two-PC session.
+
+## 54. The self body throws Sam: its collision off (round 13, 2026-12-12; `session.ini body_collision_off`, default 1, and `self_throw_guard`)
+
+The Discord report "the guest is flying in the air infinitely even after reloading save" (a guest's logs of v1.0.7, her
+`my_character=cliff_fbk`, the self view on, uncapped at 118-194 fps). Her own Sam's world moved 20-60 cm per record with
+30-40 % of the follow-4 steps gated (the step changed direction or size every few frames), he was thrown off the slope south
+of the spawn and died 21-25 m lower (`[scene] down #`, sqCs99S00200); a reload put her at the same spot with the same body,
+and the death spots repeated in two of her logs. The old tour run `20261209-092405` threw a standing Sam the same way with
+cliff_fbk and security_v02/v02b/v03/v04 (screenshot `67-security_v02.png`, Sam in mid-air).
+
+**Cause (proven by runs).** The self body is a spawned cinematic `DSControlledEntity`. It came out of its spawner with its
+collision on (entity flag `+0x88` bit `0x4000`) and physics instances on most of its model parts (part `+0xD0`), was spawned
+at Sam's transform, and the follow then placed it on Sam every update, so Sam's character controller stood inside a solid
+body that moved with him. Every other copy the mod spawns (gear props, packs, cargo, the BB pod, the exo carrier: section
+22.13) was already spawned away and had its collision turned off at its realize; the self body never did. The census at the
+realize (`[self] '<key>' collision at realize: flag 1, physics instances N of M parts`), run `20261212-001655`:
+
+| Body | Physics instances | Sam (body_collision_off=0) |
+|---|---|---|
+| cliff_fbk | 17 of 35 | thrown with follow 4, with follow 2 (no prediction) and with the fit off: 11-16 of ~31 steps gated a second, path 13-29 m/s, rises of 5-10 m |
+| security_v02 | 17 of 19 | thrown: lifted 8 m, then 16 m (z 391-407 against a road at 362) |
+| cliff_tar | 18 of 23 | not thrown (step 0-10 cm, gate 0): its parts' shapes do not push Sam (not measured why) |
+| security_v01 | 0 of 2 | not thrown |
+
+So the push comes through the body's physics, not the fit (section 16) and not follow 4's "+ last step" prediction (section
+26): the throw stayed with both turned off. The physics instances are what `Entity::SetCollisionEnabled(false)` destroys
+(no component outside the model's parts, no child entity: both logged 0).
+
+**What changed:**
+
+- `body_collision_off=1` (`real_body.cpp`): the self body spawns 60 m below Sam; at its realize, before `Validate` publishes it to
+  the follow, `vsync::SelfCollisionOff` (`Entity::SetCollisionEnabled(false)`, byte-checked, the vtable slot checked per call,
+  as section 22.11) turns its collision off; `[self] '<key>' collision turned off before the follow places it on Sam: flag 0,
+  physics instances 0 of M parts`. Checked every second while the body is shown and the game is not removing its echoes
+  (`vsync::SelfCollisionKeepOff`): found on again more than 3 times, the body goes for the session (Sam shown); unreadable or
+  not turned off again, this body goes and a new one spawns (a load destroys the entity before the slot's own teardown: the
+  first two-game run, `20261212-004048`, refused cliff_fbk for the session on its second Retry before that rule). The
+  fixer's review: that respawn is counted per body and world (`g_self_coll_lost`; the slot's own count is cleared at every
+  respawn), and the second time in a world refuses the body until a new world loads (`[self] '<key>': its collision is
+  unreadable or could not be turned off again (2 this world): the body goes (Sam shown; not tried again until a new world
+  loads)`). Otherwise a part whose physics comes back on show and that the switch cannot clear (it returns at once when the
+  flag already reads off: ds.exe+0x234A530) would loop spawn, show, teardown for the rest of the world (not seen in a run).
+  The self body has its own use of the switch: a fault on it turns off only the self body's use (the solid copies, packs and
+  props keep theirs) and its lines have their own 40-line budget. A body whose collision cannot be turned off is refused (`refused: its
+  collision could not be turned off`). With the switch's byte check failed the body keeps its collision and the guard below
+  still watches. The partner slots are not changed: their flag is what the partner capsule needs (partner_collision.cpp).
+- `self_throw_guard` (`self_throw_rules.hpp`, unit-tested in `st_self_throw_rules_tests`): Sam's world sampled in his own update
+  while a self body is live (any follow mode), judged once a second: **shake** (path 6 m/s or more and 3 or more jerks: a step
+  that differs from the one before by over 0.75 of it and over 25 cm, follow 4's gate, and whose velocity differs from the one
+  before by over 0.75 of it and over 7.5 m/s, compared only when this frame time and the two before are within 2.5x of each
+  other: the fixer's review found that on raw steps one frame hitch made two jerks, so a sprint at 8 m/s with two 40 ms hitches
+  a second at 190 fps would have tripped the guard), **drag** (11 m/s or more across the
+  ground), **lift** (2.5 m risen within the second and still 2 m up at its end). Not judged while Sam is seated, carried, his own
+  capsule out of the world (a ladder, a zipline, a sequence), teleported, or in a load, a cutscene, a menu or the clothes change.
+  Two bad seconds in a row: 1 logs `[self] Sam is being thrown (trip n): ...`; 2 also turns the fit off, tears the body down
+  (Sam shown) and refuses it until a new world loads; the same body's second trip refuses it for the session. One native
+  info-log line per act ("your character's body was pushing Sam, so Sam is shown here"). Whatever the mechanism of a future
+  throw, this ends a reload loop after two loads.
+- Logging, regardless of the keys: the collision census at every real body's realize (partner slots too) and at the self body's
+  show, a `collision changed` line when the self body's census changes, `Sam z a..b m, path v m/s, n jerks (calm|shake|drag|lift)`
+  and the census on the `[self] shown=` line, `Sam z min/max` on the follow line, `[self] throw watch:` for every second that
+  looks fast, high or jerky.
+- Debug: `self_view 26 <0/1>` (body_collision_off now, next spawn), `self_view 27` (the census now), `self_view 28 <0/1/2>`
+  (the guard's mode); docs/debug-actions.md.
+
+**Proof** (hidden, solo on `-SeedSaves complete-100`, the game at 30 fps; docs/hidden-testing.md "Round 13: the flying guest"):
+
+| Run | What it shows |
+|---|---|
+| `20261212-001655-self-body-fling` (body_collision_off=0, guard 1; the scenario's first version) | The table above. Sam thrown for cliff_fbk (follow 4, follow 2, fit off) and security_v02 while standing in the first seconds after the show and while walking; the pad's 3 s walks moved Sam 7-34 m (ending at up to 21 m/s; cliff_tar 5.3 m at 1.6 m/s). |
+| `20261212-002421-self-body-fling-fix` (body_collision_off=1, guard 1) | PASS: every body's census 17-18 -> 0 at the realize and 0 at the show; no follow-4 gate skip, no throw window; standing 0 cm; the 3 s walks 4.7-9.2 m ending at 4.4-6.1 m/s (security_v01, the control, 4.8 m at 5.2 m/s; cliff_tar's first leg 1.1 m); the screenshots show each body standing on the road with its gear. |
+| `20261212-003420-self-body-fling-guard` (body_collision_off=0, guard 2) | PASS: the guard trips for cliff_fbk 2 s after its show (drag, 19.6 m/s across the ground; trip 1: the body goes for this world, the notice queued, Sam shown and standing still), again with follow 2 and with the fit off (its second trip: for the session), and for security_v02 (shake, 25 m/s, 10 jerks); never for cliff_tar or security_v01. Each trip came two 1 s windows after the throw began. |
+| `20261212-004048-two-games-self-body-reload` (two games, `launcherini local-test`, 240 fps; the guest cliff_fbk, keys 1/2) | FAIL: no throw (walks 12.9 m and 14.1 m in 4 s, calm windows), but the second Retry's load destroyed the self body's entity before the slot's teardown and the once-a-second collision check refused cliff_fbk for the session (the check now runs only while the body is shown and the game is not removing its echoes; unreadable: a new body spawns). |
+| `20261212-004656-two-games-self-body-reload` (the same, after that fix) | PASS (0 failed steps): her body's collision 17 -> 0 at each of its three realizes (start, Retry 1, Retry 2), shown each time, the walks 13.0 / 14.4 / 11.6 m in 4 s ending at 3.4-4.1 m/s, calm windows only, no guard trip, no death; the host's partner body of her cliff_fbk logs `17 of 35 parts (partner slot: kept)`; saves unchanged, 0 game-server writes. |
+| `20261212-005646-self-view-edges` (the defaults, no pins: Fragile, the trike ride, sitting, the private room, a nap) | PASS (0 failed): the collision off at the realize, no trip on the trike, sitting or in the room (calm or not judged windows only). |
+| `20261212-022711-self-body-fling-guard` (after the fixer's review: the jerk rule on velocities, uneven frames skipped) | PASS: the guard still trips for cliff_fbk (shake, 13 jerks; world, then session) and security_v02 (shake, 10 jerks); never for cliff_tar or security_v01. |
+| `20261212-023621-two-games-self-body-reload` (the final build) | PASS: collision off at all three realizes, calm windows only, no trip; the `not loading while this game is stopped` line once per load (it came every 250 ms during a post-load Setup before). The run before it, `20261212-023233`, failed only at the coop step after Retry 2: her new player entity came back at the same address, so coop_session never saw "in the world" (docs/open-work.md); the self body was fine there too. |
+| `20261212-025529-self-body-fling-fix` (the final build) | PASS: census 17-18 -> 0 at every realize through the self body's own switch, no throw window. |
+
+**Not proven.** Her frame rate (118-194 fps) was not run solo (the solo game ran at 30 fps); the two-game run covers 240 fps.
+Bodies other than these four were not measured: the fix is generic (every self body), but which other bodies carry pushing
+physics is not known. Why cliff_tar's 18 physics instances do not push Sam is not known. The partner bodies keep their
+physics instances (the census logs them); whether they push the other player's Sam besides the intended partner capsule is
+open (docs/open-work.md). The guard's thresholds were set from these runs and the unit cases; a false trip on a real fast
+move of Sam's on foot (a speed skeleton, a slide, a BT's drag) was not run; uneven frame times are covered by unit cases only
+(a sprint and a fall with hitches, three frame-time models), not by a run with real hitches.
+
+## 55. Shooting at a partner drawn as anyone but Sam (round 13, 2026-12-12; `session.ini shots_partner_aim`, default 1)
+
+The partner slot keeps each body's collision flag, but only the Sam body (`demo_sam_clean`) has physics shapes (17 of 63
+parts, the realize census); Fragile (porter suit) has 0 of 1, the porter 0 of 2. The game aims a round at the place its
+camera ray first hits, so a partner drawn as anyone but Sam let the ray through and the rounds flew past her. Nothing is added
+to the body (no shape): shot_sync re-aims the shooter's own rounds onto her instead. See docs/coop-session.md "Friendly fire"
+(the partner aim) for the rule, the lines and the runs (`20261212-013428-two-games-ff-shots` and later).

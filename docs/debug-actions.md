@@ -348,6 +348,25 @@ allowed | <reason>`, and `dev_status 0` logs `[dev] status: time of day: ...` an
 partner: allowed`. The weather rule reads session.ini, not the live link: a guest whose weather sync is not applying yet
 (no host hello) still has the time rows off. Scenario: `two-games-player-rows` (hidden-testing.md "Round 42 G66").
 
+### Body chain (`body_chain`, Partner tab; round 13)
+
+The host's partner body chain (real, hologram, marker, echo; docs/real-partner-body.md section 53). `action body_chain 0` logs
+`[sync] body chain: body '<body>' (pos n of m), present 0|1, state <s>; last fallback: <why>; starved 0|1; climb: tries n, next
+in s, total n, <may climb | why not>; real refused n (transient n, failed loads n of '<id>'), test fails left n; holo rejected n
+(timed out twice n), items with timeouts n, test fails left n; this game stopped 0|1; partner stopped 0|1 (activity <a>),
+character known | not known; keys body_wait_stopped=.. body_pause_defer=.. body_recover=..`. Hidden runs or `dev_tools=1`
+only (refused otherwise):
+
+| Op | What it does |
+|---|---|
+| `1 <real n> [holo n]` | The next n first-partner real loads and holo n hologram loads (default 3 when real n is given) end as a load timeout at their first poll, through the same teardown and `LoadFailed` / timeout count as a real timeout (`[real] body '<key>' did not load (test: body_chain 1, n more)`). `1 0 0` clears both. The user's cascade without a pause. Since the round 13 review a failed load refuses the body at once (transient with body_recover=1), so `1 6 3` uses two real failures (her character, then 'sam'); the rest wait until `1 0 0`. |
+| `2 <ms>` | This game's live poses say stopped (kPoseStopped, activity system pause) and carry no joint frame (STJ1) for ms: a long paused or loading partner, simulated, for the other game. `2 0` ends it. |
+| `3` | The receiver forgets the partner's character as a new link session does (`g_peer_body`, the frame ring; the body removed); the chain position is kept. With `2` on the other game: the user's state of a late join whose character is not known yet. |
+| `5 <ms>` | This game counts as stopped for the partner body only (body_pause_defer's gate, the load clocks, the climb's block) for ms; the game itself runs and nothing is sent. It does not prove that a real pause menu stalls the game's streaming. |
+
+Scenarios: `two-games-body-recover` and its keys-0 twin `two-games-body-recover-off` (hidden-testing.md "Round 13: the
+hologram report").
+
 ### Voice ping (`voice_ping`, Partner tab)
 
 `DSEchoComponent::Play` `0x142BBF3A0(comp, idx, tableSel=0, delay=0.05)` on the partner
@@ -1588,6 +1607,16 @@ camp), `two-games-enemy-single-walk` and its -know, -camp, -tickets, -hold, -rol
   dropped n; reused references kept on our Sam n; refused (dummy unknown) n` (review fixes: the owner is read first, so a
   bullet of the game's own is never counted; `BT on` only with `session.ini shots_bt_drop=1`). A hit on our Sam is a replay's
   only when its attacker is the bullet system's dummy too (`reused references kept` counts the others).
+* Round 13 (the partner aim, `shots_partner_aim`; docs/coop-session.md "Friendly fire"): `shots 0` also logs `[shots] partner
+  aim (shots_partner_aim=1, friendly fire on|off): re-aimed n; left: not at the partner n, the game aimed nearer n, not along
+  the camera n, too big a change n, stale n; faults n` and, once a replay hit a part of our Sam, `[shots] parts of our Sam the
+  partner's replays hit: n kept (friendly fire) of n; the newest <entity> '<resource>'`. Without an action: the first 12
+  `[shots] partner aim: re-aimed (the camera ray through the partner at a m; the game's round met it at m m, g m apart):
+  turned d deg onto her` (or why it was left), the first 8 `[shots] a replay hit a part of our Sam: kept (friendly fire) | dropped
+  ...`, and the first 12 each of `[shots] geometry: our shot #n from (...) dir (...): the partner body's chest (spine 4) (...)
+  d m off the line, t m along it; the camera at (...) fwd (...) passes the chest c m off at a m, x deg from the shot, the lines
+  nearest m m along the camera (g m apart)` (the shooter) and `[shots] geometry: replay of #n from (...) (its own start (...),
+  m apart, hand yes|no) dir (...): our Sam's chest (spine 4) d m off the line, t m along it` (the victim).
 * `[link] combat parts: ... fire off (the partner does not replay shots: shots_sync=0 or its damage drop is not installed)`:
   the partner's beacon lacks the fire bit.
 * Other lines (review): `[shots] OFF for replays: the NPC drop is not installed (...)` (`shots_npc_drop=1` but the Humanoid
@@ -2290,6 +2319,13 @@ hook, which is installed at start-up only with `session.ini partner_body=real` o
   bound to a sequence for every body. 0 (off, v0.45) is refused since the character choice and the rule stays 1 (the
   message says `self_cutscene=0 ignored: cutscenes always show Sam`). Logs `[self] self view cutscene rule ...` with the
   cutscenes and unshows counted so far.
+  Round 13 (the guest "flying in the air infinitely", docs/real-partner-body.md section 54): `self_view 26 <0/1>` sets
+  `session.ini body_collision_off` now (it applies to the next spawn: `self_view 1 <id>` respawns): 1 the self body spawns
+  60 m below Sam and its collision is turned off at its realize, before the follow places it on him, and kept off; 0 the
+  v1.0.8 spawn at Sam, solid. `self_view 27`: the live self body's collision census in the log and the message (its flag,
+  how many of its model parts carry a physics instance, its child entities), whether it was turned off and how often it
+  was found on again, the throw guard's mode, trips and acts. `self_view 28 <0/1/2>`: `session.ini self_throw_guard` now
+  (0 off, 1 log only, 2 the self body goes when it throws Sam: for this world, the second time for the session).
   `self_view 4`: the
   subspace work object's state and menu kind, and every ArtPart of the menu's figure (asked / effective
   visible, top-level, children) in the log. In hidden tests a `[menu] subspace state ...` line is logged on

@@ -327,6 +327,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.enemy_pause_keep_s = t < 0 ? 0 : t > 600 ? 600 : t;  // (erules::ClampPauseKeepS)
             continue;
         }
+        if (k == "shots_partner_aim") {  // r13 ff: our rounds re-aimed onto a partner the camera ray passes through (friendly fire)
+            c.shots_partner_aim = ParseBool(v);
+            continue;
+        }
         if (k == "shots_replay_noise") {  // round 45 M11 G98: 0 drops a replay's impact noise (outside the else-if chain: C1061)
             c.shots_replay_noise = ParseBool(v);
             continue;
@@ -854,6 +858,28 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "body_load_fast") {  // GitHub issue #33
             c.body_load_fast = ParseBool(v);
+            continue;
+        }
+        if (k == "body_wait_stopped") {  // round 13 (the hologram report): presence::WaitFirstJoints
+            c.body_wait_stopped = ParseBool(v);
+            continue;
+        }
+        if (k == "body_pause_defer") {  // round 13: no partner body load while this game is stopped; load clocks held
+            c.body_pause_defer = ParseBool(v);
+            continue;
+        }
+        if (k == "body_recover") {  // round 13: transient partner-slot refusals, the climb back to the real body
+            c.body_recover = ParseBool(v);
+            continue;
+        }
+        if (k == "body_collision_off") {  // round 13 (the guest flying): the self body's collision off at its realize
+            c.body_collision_off = ParseBool(v);
+            continue;
+        }
+        if (k == "self_throw_guard") {  // round 13: 0 off, 1 log, 2 the self body goes when Sam is thrown
+            c.self_throw_guard = std::atoi(v.c_str());
+            if (c.self_throw_guard < 0) c.self_throw_guard = 0;
+            if (c.self_throw_guard > 2) c.self_throw_guard = 2;
             continue;
         }
         if (k == "body_stall_ms") {
@@ -1426,6 +1452,9 @@ Config LoadConfig(const std::wstring& dir) {
         PartnerBodyName(c.partner_body), c.partner_holo, c.partner_marker, c.partner_voice ? 1 : 0,
         c.partner_character.empty() ? "-" : c.partner_character.c_str(), c.my_character.empty() ? "-" : c.my_character.c_str(),
         c.self_character ? 1 : 0, c.self_fit ? 1 : 0, c.self_keep_load ? 1 : 0, c.body_load_tries, c.body_stall_ms, c.body_load_fast ? 1 : 0, c.pose_hook ? 1 : 0);
+    Log("[config] body_wait_stopped=%d body_pause_defer=%d body_recover=%d (round 13: the partner body chain)", c.body_wait_stopped ? 1 : 0,
+        c.body_pause_defer ? 1 : 0, c.body_recover ? 1 : 0);
+    Log("[config] body_collision_off=%d self_throw_guard=%d (round 13: the self body throwing Sam)", c.body_collision_off ? 1 : 0, c.self_throw_guard);
     Log("[config] name_tags=%d font=%s name=%s", c.name_tags ? 1 : 0, c.name_tag_game_font ? "game" : "default", c.player_name.empty() ? "- (Steam name)" : "set");
     Log("[config] partner_collision=%d layer=%d height=%.2f", c.partner_collision ? 1 : 0, c.partner_collision_layer,
         static_cast<double>(c.partner_collision_height));
@@ -1541,8 +1570,8 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] enemy_corpses=%d enemy_hits_lethal_stagger=%d enemy_owned_lethal_guard=%d", c.enemy_corpses ? 1 : 0, c.enemy_hits_lethal_stagger ? 1 : 0,
         c.enemy_owned_lethal_guard ? 1 : 0);
     Log("[config] enemy_tie_keep=%d enemy_carry=%d", c.enemy_tie_keep, c.enemy_carry ? 1 : 0);
-    Log("[config] enemy_pause_keep_s=%d enemy_camp_alert=%d shots_replay_noise=%d", c.enemy_pause_keep_s, c.enemy_camp_alert ? 1 : 0,
-        c.shots_replay_noise ? 1 : 0);
+    Log("[config] enemy_pause_keep_s=%d enemy_camp_alert=%d shots_replay_noise=%d shots_partner_aim=%d", c.enemy_pause_keep_s, c.enemy_camp_alert ? 1 : 0,
+        c.shots_replay_noise ? 1 : 0, c.shots_partner_aim ? 1 : 0);
     Log("[config] enemy_vitals=%d", c.enemy_vitals ? 1 : 0);  // round 49 (r12-health)
     Log("[config] enemy_hits=%d%s owner=%s path=%s lethal=%d rate=%d", c.enemy_hits ? 1 : 0, c.enemy_hits_set ? "" : " (default: on with enemy_sync)",
         cfgval::HitOwnerName(c.enemy_hit_owner), c.enemy_hit_path == 1 ? "query" : "direct", c.enemy_hits_lethal ? 1 : 0, c.enemy_hit_rate);

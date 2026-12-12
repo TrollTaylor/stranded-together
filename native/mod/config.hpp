@@ -78,6 +78,51 @@ struct Config {
     // Default 1 since hidden run 20261209-232611-two-games-body-load-time (pinned 1: the guest's Prepper 0.48 s and the host's
     // Higgs 0.47 s from the load's end to the body; the v1.0.6 baseline 20261209-232441: 7.89 s and 0.47 s).
     bool body_load_fast = true;
+    // Round 13 (the Discord report "the guest appears as the hologram object and not a character"; docs/real-partner-body.md
+    // "The partner's game is stopped: no hologram" and "The body chain climbs back"; body_chain_rules.hpp), the host's partner
+    // body chain:
+    //   body_wait_stopped=1: no hologram while the partner's game is stopped and her character is not known yet (no STJ1 this
+    //     link session): the first-joint wait restarts while her stop poses are fresh (presence::WaitFirstJoints); the
+    //     hologram stays for a partner that plays without joint frames. Alone it replaces the hologram with no body.
+    //   body_pause_defer=1: no partner body load starts while this game is stopped or loading (the second partner already had
+    //     this gate); a load in flight keeps its 20 s / 15 s timeout clock still while this game is stopped; the waits for
+    //     the hologram's data, the marker and the first joint frame restart when our stop ends.
+    //   body_recover=1: a partner-slot load failure refuses the body at once but transiently (body_chain_rules.hpp OnLoadFailed;
+    //     the review fix: not after body_load_tries tries of 20 s each), forgotten on a new world
+    //     and a new link session; a fallback below 'real' climbs back (60 s / 120 s / 300 s, at most 5 per world) while her
+    //     joint frames flow, at once (2 s) after a new world, a new link session, the end of our stop or her new character.
+    // All three default 1 since run 20261211-233542-two-games-body-recover (PASS, keys pinned 1: no hologram at her start-up stop
+    // nor during her simulated 30 s pause with her character forgotten, the real body after it; the simulated cascade real ->
+    // hologram -> marker climbed back to the real body after 58 s; no load started during a simulated stop of this game, the real
+    // body 0.1 s after it). Its keys-0 twin 20261211-233237-two-games-body-recover-off (PASS) reproduces each user state: the
+    // hologram at her start-up stop and 3 s into the simulated pause, the marker still there 75 s later, a load during the stop.
+    // After the review fix (one failed load per body): 20261212-022935-two-games-body-recover (PASS, the defaults).
+    bool body_wait_stopped = true;
+    bool body_pause_defer = true;
+    bool body_recover = true;
+    // Round 13 (the Discord report "the guest is flying in the air infinitely even after reloading save"; docs/real-partner-body.md
+    // "The self body throws Sam"; self_throw_rules.hpp): the self view's body is a solid entity the mod spawned at Sam and
+    // places on him every update.
+    //   body_collision_off=1: the self body spawns 60 m below Sam, its collision is turned off at its realize (before the follow
+    //     places it on him: Entity::SetCollisionEnabled(false), byte-checked, as every copy the mod spawns) and checked every
+    //     second while shown (found on again more than 3 times: the body goes for the session; unreadable or not off again: a
+    //     new one spawns, the second time in a world the body waits for a new world).
+    //   self_throw_guard: 0 off, 1 log only, 2 Sam thrown while the self body is live (a fast shaking path, a drag of 11 m/s
+    //     or more across the ground, or a lift of 2.5 m within a second, two seconds in a row, on foot outside loads, cutscenes and menus): the fit off, the body torn down,
+    //     Sam shown, the body refused until a new world loads; its second trip refuses it for the session; one native info-log
+    //     line.
+    // body_collision_off: default 1 since hidden run 20261212-002421-self-body-fling-fix (PASS, pinned 1: cliff_fbk, cliff_tar and
+    // security_v02 went from 17-18 physics instances to 0 at their realize; no follow-4 gate skip, no throw window, every body
+    // walked at the controls' 4-6 m/s; the before run 20261212-001655 with it 0: cliff_fbk threw Sam with follow 4, follow 2
+    // and the fit off, security_v02 lifted him 8-16 m).
+    // self_throw_guard: default 2 since hidden run 20261212-003420-self-body-fling-guard (PASS, body_collision_off pinned 0 so the
+    // bodies throw: cliff_fbk tripped it 2 s after its show (drag, 19.6 m/s), then with follow 2 and the fit off (its second
+    // trip: for the session), security_v02 tripped it (shake, 25 m/s); cliff_tar and security_v01 never did; the fix run
+    // 20261212-002421 logged no bad window with it 1). After the review fix (jerks judged on velocities, uneven frames skipped):
+    // 20261212-022711-self-body-fling-guard (PASS: cliff_fbk and security_v02 still trip it, the controls do not) and
+    // 20261212-025529-self-body-fling-fix (PASS).
+    bool body_collision_off = true;
+    int self_throw_guard = 2;
     // Self view headgear (docs/real-partner-body.md section 20): with the fit on, Sam's cap and glasses get an offset of
     // their own in his head helper's frame (the accessory's own mover), made for the character's head, instead of the
     // head lift. Default on; self_headgear=0 keeps the v0.11 head lift.
@@ -1116,6 +1161,16 @@ struct Config {
     // update 0x1429440B0 posts from +0x460 / +0x468) is dropped, so a partner's replayed rounds never alert this world's MULEs;
     // 1: the game's own noise as before.
     bool shots_replay_noise = false;
+    // r13 ff: shots_partner_aim (default 1; 0: the game's own aim). Runs: 20261212-013428 two-games-ff-shots passed with it
+    // pinned to 1, on the first version (re-aimed with friendly fire on only); the shipped version (friendly fire on or off) was
+    // first run in 20261212-013949 two-games-ff-off (friendly fire off: re-aimed, dropped) and 20261212-014647 two-games-ff-shots
+    // (the default, no ini line), and those two prove the default; the final run 20261212-023818 two-games-ff-shots (the default,
+    // C' needing a round on her Sam) passed too. With friendly fire on or off, our Sam's rounds whose camera ray
+    // (the reticle) passes through the partner body are re-aimed in the bullet Enqueue from the muzzle onto her, as the game
+    // itself aims at a body its ray can hit. A partner drawn as anyone but Sam (Fragile, the porter, the other characters) has
+    // no physics shape for that ray, so the game aimed past her and her rounds missed (runs 20261212-011012 / -011455;
+    // shot_wire.hpp PartnerAimRule, docs/coop-session.md "Friendly fire").
+    bool shots_partner_aim = true;
     // Enemy sync P1a (docs/enemy-sync.md 8; enemy_sync.hpp): the host owns every enemy; the guest freezes its own copies near her
     // (MsgGameActorSequenceOccupied), drives them to the host's places (SEN1) and poses the nearest from the host's joints (SEP1),
     // and the host MULEs' gunfire is replayed on her screen from the mirrors' guns (enemy_shots). Both games need it, with equal

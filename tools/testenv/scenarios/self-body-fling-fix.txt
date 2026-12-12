@@ -1,0 +1,120 @@
+# Round 13 (docs/real-partner-body.md section 54 "The self body throws Sam"): the FIX run, solo: self-body-fling's legs with
+# body_collision_off=1 (the self body spawned 60 m below Sam, its collision turned off at its realize, kept off) and
+# self_throw_guard=1 (detect and log only, so a throw would show and not be hidden by the guard).
+# Pass: every body's collision turned off (flag 0, physics instances 0), no throw window, no guard line, the controls' walks as before.
+# Legs: A cliff_tar (31, control: the same fit ratio as cliff_fbk); B cliff_fbk (29, follow 4, fit on: the reporter's setup); C cliff_fbk (29, follow 2: the body at Sam's world, no "+ last step" prediction); D cliff_fbk (29, follow 4, the fit off); E security_v02 (67, no fit needed); F security_v01 (66, control).
+# Lines to read: "[self] '<key>' collision at realize / at the show / changed", "[self] throw watch:", "[self] Sam is being
+# thrown", the shown line's "Sam z a..b m, path v m/s, n jerks", the follow line's "Sam z min/max", the trace (`self_view 23 1`).
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios self-body-fling-fix -SeedSaves complete-100 -GuestSeed profile-only -Id r13-fly
+# covers: self-view partner-body
+role solo
+graphics low 60
+timeout 700
+ini partner_body=real
+ini my_character=fragile_suit
+ini self_character=1
+ini body_collision_off=1
+ini self_throw_guard=1
+start control 200
+goto mknot-road
+action self_view 23 1
+# ---- A cliff_tar (control: the same fit ratio as cliff_fbk)
+action self_view 0
+?goto mknot-road
+log FLING A: cliff_tar follow 4
+action self_view 1 31 4
+?waitnew 30 \[self\] showing 'cliff_tar' in place of Sam
+wait 2500
+action log_positions
+screenshot 01-A-cliff_tar-stand
+pad none 3000 ly=32767
+wait 1500
+action log_positions
+screenshot 02-A-cliff_tar-walk
+action self_view 27
+# ---- B cliff_fbk (follow 4, fit on: the reporter's setup)
+action self_view 0
+?goto mknot-road
+log FLING B: cliff_fbk follow 4
+action self_view 1 29 4
+?waitnew 30 \[self\] showing 'cliff_fbk' in place of Sam
+wait 2500
+action log_positions
+screenshot 03-B-cliff_fbk-stand
+pad none 3000 ly=32767
+wait 1500
+action log_positions
+screenshot 04-B-cliff_fbk-walk
+action self_view 27
+# ---- C cliff_fbk (follow 2: the body at Sam's world, no "+ last step" prediction)
+action self_view 0
+?goto mknot-road
+log FLING C: cliff_fbk follow 2
+action self_view 1 29 2
+?waitnew 30 \[self\] showing 'cliff_fbk' in place of Sam
+wait 2500
+action log_positions
+screenshot 05-C-cliff_fbk-stand
+pad none 3000 ly=32767
+wait 1500
+action log_positions
+screenshot 06-C-cliff_fbk-walk
+action self_view 27
+# ---- D cliff_fbk (follow 4, the fit off)
+action self_view 0
+?goto mknot-road
+log FLING D: cliff_fbk follow 4 fit off
+action self_view 5 0
+action self_view 1 29 4
+?waitnew 30 \[self\] showing 'cliff_fbk' in place of Sam
+wait 2500
+action log_positions
+screenshot 07-D-cliff_fbk-stand
+pad none 3000 ly=32767
+wait 1500
+action log_positions
+screenshot 08-D-cliff_fbk-walk
+action self_view 27
+action self_view 5 1
+# ---- E security_v02 (no fit needed)
+action self_view 0
+?goto mknot-road
+log FLING E: security_v02 follow 4
+action self_view 1 67 4
+?waitnew 30 \[self\] showing 'security_v02' in place of Sam
+wait 2500
+action log_positions
+screenshot 09-E-security_v02-stand
+pad none 3000 ly=32767
+wait 1500
+action log_positions
+screenshot 10-E-security_v02-walk
+action self_view 27
+# ---- F security_v01 (control)
+action self_view 0
+?goto mknot-road
+log FLING F: security_v01 follow 4
+action self_view 1 66 4
+?waitnew 30 \[self\] showing 'security_v01' in place of Sam
+wait 2500
+action log_positions
+screenshot 11-F-security_v01-stand
+pad none 3000 ly=32767
+wait 1500
+action log_positions
+screenshot 12-F-security_v01-walk
+action self_view 27
+action self_view 0
+wait 1500
+waitlog 5 \[self\] 'cliff_fbk' collision turned off before the follow places it on Sam: flag 0, physics instances 0
+waitlog 5 \[self\] 'security_v02' collision turned off before the follow places it on Sam: flag 0, physics instances 0
+waitlog 5 \[self\] 'cliff_tar' collision turned off before the follow places it on Sam: flag 0, physics instances 0
+nolog \[self\] .*collision at realize: .*kept: body_collision_off=0
+nolog \[self\] throw watch: (shake|drag|lift)
+nolog \[self\] Sam is being thrown
+nolog \[self\].*refused: its collision
+nolog \[self\] .*its collision (is unreadable|keeps coming back)
+nolog \[self\] '[a-z0-9_]+' collision changed
+nolog \[(self|real|vehicle)\].*FAULT
+action log_status
+quit

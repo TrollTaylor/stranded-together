@@ -44,5 +44,8 @@ void Tick(game::Entity* local, bool local_active, game::Entity* body, bool partn
 void BodyGoing(game::Entity* body) noexcept;
 // The per-frame sync faulted and will not run again: take the capsule out of the world.
 void EmergencyStop() noexcept;
+// Round 13 (the self throw guard, self_throw_rules.hpp): Sam's own capsule found by its exact vtable (fault-free reads): 1 in
+// the world, 0 not in the world (a ladder, a zipline, a scripted sequence), -1 unknown (no capsule that checks out). Any thread.
+int SamCapsuleState(game::Entity* sam) noexcept;
 
 }  // namespace st::collision

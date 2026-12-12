@@ -11,7 +11,12 @@
 #      where her rifle did not fire.)
 #   C: the guest 4 m in front of the host, aimed at his chest (shots 4 2 1), fires (dev_god 0 on both): the host keeps the
 #      replayed rounds ("[shots] replay hit on our Sam: kept (friendly fire)"; status kept >= 1).
-#   C': the host 4 m in front of the guest, aimed at her chest, fires: her game keeps them the same way.
+#   C': the host 4 m in front of the guest, aimed at her chest, fires two bursts: her game keeps at least one on her Sam
+#      herself (an Entity child of her Sam, the gear she carries, takes most of them, as from any bullet; those are kept too
+#      but do not pass this step).
+#   r13 ff (shots_partner_aim, default 1): with the launcher's picks a partner drawn as Fragile or the porter has no
+#      shape the reticle's ray hits, so the game aimed past her (runs 20261212-010541 / -011012 failed at C, the A/B with the
+#      old picks 20261212-011455 passed); '[shots] partner aim: re-aimed' turns the rounds onto her.
 #   (Her non-lethal rounds take his stamina: the [ff] status after C reads it.)
 # covers: friendly-fire shots
 role host
@@ -92,8 +97,19 @@ screenshot 02-host-fires-at-guest
 @guest screenshot 02-guest-under-fire
 pad none 0
 wait 2500
+# a second burst, steered again (the fixer's review of round 13): most of the host's rounds land on the gear she carries (an
+# Entity child of her Sam, ds_player_inventory: runs 20261212-013428 1 on her + 8 on it, 014647 2 + 6, 012713 / 013053 0 + 7),
+# so more rounds for at least one on her Sam herself
+action shots 4 2 1
+waitnew 45 \[shots\] camera aimed #[0-9]+ at the partner body \(steered
+pad none 900 lt=255 rt=255 keep
+pad none 0
+wait 2500
 action shots 0
 @guest action shots 0
+# at least one round kept on her Sam herself (the status's kept counts only those); the rounds on her carried gear are kept by
+# the friendly-fire rule too (the part takes the round, as from any bullet; the 2026-12-08 passes had 5 on her and 4 on it)
+# but take none of her stamina, so they alone no longer pass this step
 @guest waitlog 3 \[shots\] replay hit on our Sam: kept \(friendly fire\)
 @guest waitlog 3 \[shots\] status: .*replay hits dropped: our Sam [0-9]+ \(dummy-owner hits seen in tests [0-9]+\), NPCs [0-9]+, kept [1-9][0-9]*;
 @guest action friendly_fire 0

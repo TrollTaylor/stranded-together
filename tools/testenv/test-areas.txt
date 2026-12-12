@@ -411,8 +411,10 @@ native/mod/gear_*                      gear
 native/mod/boots_look.hpp              boots
 native/mod/room_outfit_rules.hpp       self-view private-room partner-body
 native/mod/self_load_rules.hpp         self-view
+native/mod/self_throw_rules.hpp        self-view
 native/mod/room_rules.hpp              private-room partner-body
 native/mod/presence_rules.hpp          presence private-room name-tags
+native/mod/body_chain_rules.hpp        partner-body presence
 native/mod/npc_double.*                presence partner-body
 native/mod/loc_rules.hpp               native-ui subtitles name-tags
 native/mod/held_*                      held-items
@@ -930,6 +932,8 @@ native/mod/pose_wire.*      ~Activity                                           
 native/mod/nametags.*       ~[Pp]hoto|TagHideWhy|presence::                                   presence
 native/mod/debug_actions.*  ~npc_double|npcdouble::|DoNpcDouble                               presence
 native/mod/config.*         ~partner_activity_notice|npc_double_guard                         presence
+native/mod/config.*         ~body_wait_stopped|body_pause_defer|body_recover                    partner-body presence
+native/mod/config.*         ~body_collision_off|self_throw_guard                              self-view partner-body
 native/mod/player_sync.*    ~facesync|kJointsFace                                             face
 native/mod/real_body.*      ~facesync                                                         face
 native/mod/pose_wire.*      ~kJointsFace|kFaceSize|kFaceFlags|\bFace\b                        face
