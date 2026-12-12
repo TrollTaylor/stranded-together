@@ -285,6 +285,10 @@ struct StoryTrigger {
     // priority (StoryLow), its save offered at most once per the larger gap (StoryDue's low_gap_ms).
     std::uint32_t base_major = 0, target_major = 0;
     bool q_low = false;                       // the queued save is a low-priority one
+    // Review fix (round 12, GitHub issue #37): the partner's real story before the first order start that was taken back
+    // (StorySkipOrderStart): his story back there (he cancelled that order before any follow) is nothing to follow.
+    bool have_skip = false;
+    std::uint32_t skip_base = 0, skip_base_major = 0;
 };
 enum class StoryEvent : std::uint8_t { none, armed, coalesced, back };
 // `major` (round 39, G44): the key without the world progress (the callers that do not split it pass the key itself: never
@@ -298,6 +302,12 @@ inline StoryEvent StoryObserve(StoryTrigger& t, double now_ms, std::uint32_t sto
     }
     if (!t.armed) {
         if (story == t.base) return StoryEvent::none;
+        if (t.have_skip && story == t.skip_base) {  // review fix: back to her real story (a skipped start cancelled): nothing to follow
+            t.base = story;
+            t.base_major = major;
+            t.have_skip = false;
+            return StoryEvent::none;
+        }
         t.armed = true;
         t.armed_ms = now_ms;
         t.target = story;
@@ -331,6 +341,7 @@ inline void StoryRearm(StoryTrigger& t, double now_ms, std::uint32_t story, std:
     t.base = ~story;
     t.base_major = ~major;   // the partner's story differs: a normal arm, never low priority
     t.armed = false;
+    t.have_skip = false;
     StoryObserve(t, now_ms, story, major);
 }
 inline void StoryRearm(StoryTrigger& t, double now_ms, std::uint32_t story) noexcept { StoryRearm(t, now_ms, story, story); }
@@ -387,6 +398,7 @@ inline bool StorySaveFinished(StoryTrigger& t, bool ok, int type, int index) noe
     t.base = t.target;
     t.base_major = t.target_major;
     t.armed = false;
+    t.have_skip = false;  // her world gets his story with this save
     return true;
 }
 // Round 39 (G44): the world progress's own minimum gap (story_progress_gap_s, default 120 s): a low-priority save is offered
@@ -474,6 +486,23 @@ inline OrderEdge DiffOrders(const std::uint64_t* before, int nb, std::uint32_t d
     return e;
 }
 inline bool AnyOrderEdge(const OrderEdge& e) noexcept { return e.started > 0 || e.ended > 0 || e.completed; }
+// GitHub issue #37 (session.ini follow_skip_order_start, the host): an order START alone (none ended, none completed) does not
+// make the guest load his save: the trigger this probe armed for it (`e` armed, one change, not a section's) is taken back and
+// its story becomes the partner's base (her world gets the order with the next follow save another edge arms: a completion, a
+// fail, a section, world progress; another start alone is skipped too; the D2 mirror starts his main order in her world
+// meanwhile, a sub or standard order is not in her world until then). Review fix (round 12): his story back at her real one
+// (he cancelled the skipped order first) is nothing to follow (have_skip). Before, his order accept asked his game for a follow save and her load of it was a black screen and
+// a rollback, with her pack replaced by his. True: taken back (the caller logs it).
+inline bool OrderStartOnly(const OrderEdge& e) noexcept { return e.started > 0 && e.ended == 0 && !e.completed; }
+inline bool StorySkipOrderStart(StoryTrigger& t, StoryEvent e, const OrderEdge& oe) noexcept {
+    if (e != StoryEvent::armed || !t.armed || t.changes != 1 || t.section != SectionArm::none || !OrderStartOnly(oe)) return false;
+    if (!t.have_skip) t.have_skip = true, t.skip_base = t.base, t.skip_base_major = t.base_major;
+    t.armed = false;
+    t.snap = false;
+    t.base = t.target;
+    t.base_major = t.target_major;
+    return true;
+}
 inline const char* OrderEdgeName(const OrderEdge& e) noexcept {
     if (e.completed) return e.started ? "completed (and another started)" : "completed";
     if (e.started && e.ended) return "changed (one started, one ended)";

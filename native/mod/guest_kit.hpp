@@ -20,6 +20,7 @@
 // Pure part: kit_rules.hpp (tests/kit_rules_tests.cpp).
 #pragma once
 #include <cstddef>
+#include <cstdint>
 
 #include "config.hpp"
 
@@ -40,5 +41,9 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 // CreateAndAddBaggageToPlayer (this file's byte checks, the catalogue check, __try; slot 1 = on Sam). The manager makes it on its
 // next update. Game thread; the caller's gate (the host_save=1 guest on redirected saves). false (with why) when not requested.
 bool GiveToSam(std::uint32_t code, const char** why) noexcept;
+// Review fix (round 12, GitHub issue #36 cargo_give; world_cargo.cpp OnTake): her piece of NameCode `code` went to the host (his
+// pick-up of the real piece for her drop; her game deleted hers). When her kit or pack snapshot still counts more of it than her
+// Sam holds (the drop guard kept an old snapshot), one comes out, so the next load never gives it back. Game thread.
+void GivenAway(std::uint32_t code) noexcept;
 
 }  // namespace st::guestkit

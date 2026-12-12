@@ -2505,4 +2505,74 @@ inline constexpr bool FeedbackDue(bool key, std::uint8_t result, bool restrain, 
     return key && result == 0 && !restrain && (last_ms < -1e17 || now_ms < last_ms || now_ms - last_ms >= kFeedbackGapMs);
 }
 
+// ---------------------------------------------------------------- round 49 (r12-health): shared MULE vitals (VITALS, SCB1 type 16)
+// The game that runs a MULE (the host for his, the guest for the ones she owns) is its vitals' owner. Its health (+0x1EC), stamina
+// (+0x1F0) and sleep gauge (+0x1F4) go to the partner, who writes them into its frozen copy's own DSMuleDamageComponent, so a camp
+// handed over in either direction keeps its damage and both games' copies read alike. Index 0 health, 1 stamina, 2 sleep.
+inline constexpr float kVitalsStep = 5.0f;         // a change this big is sent (stamina regenerates in small steps)
+inline constexpr double kVitalsGapMs = 200.0;      // at most 5 a second per enemy
+inline constexpr double kVitalsRefreshMs = 2000.0; // while any value is off its rest (below full, or a sleep gauge up), again every 2 s
+inline constexpr double kVitalsKeepMs = 30000.0;   // a received entry older than this is not written
+inline constexpr float kVitalsFloor = 1.0f;        // health / stamina never written below this: a down stays the OUTCOME's
+inline constexpr float kVitalsTolerance = 0.5f;    // the copy within this of the owner's value: nothing written
+struct VitalsSent {
+    bool have = false;
+    float v[3] = {0, 0, 0};
+    double ms = -1e18;
+};
+// The rest state: health and stamina at their maxima (when known: a max <= 0 is unknown and counts as at rest), the sleep gauge 0.
+inline bool VitalsAtRest(const float (&now)[3], const float (&max)[3]) noexcept {
+    return (!(max[0] > 0) || now[0] >= max[0] - kVitalsTolerance) && (!(max[1] > 0) || now[1] >= max[1] - kVitalsTolerance) && now[2] <= kVitalsTolerance;
+}
+// The owner's send decision for one MULE: never sent and off its rest (a copy at rest needs nothing); a step of kVitalsStep or
+// more since the last send, or back at rest from a sent value off it (the last regenerating steps), at most every kVitalsGapMs; off
+// its rest, again every kVitalsRefreshMs (a copy that came in late, a follow-load). Non-finite values are never sent.
+inline bool VitalsSendDue(const VitalsSent& s, const float (&now)[3], const float (&max)[3], double now_ms) noexcept {
+    for (int k = 0; k < 3; ++k)
+        if (!std::isfinite(now[k])) return false;
+    const bool rest = VitalsAtRest(now, max);
+    if (!s.have) return !rest;
+    const double since = now_ms - s.ms;
+    if (since < kVitalsGapMs && since >= 0) return false;
+    bool step = false, moved = false;
+    for (int k = 0; k < 3; ++k) {
+        const float d = std::fabs(now[k] - s.v[k]);
+        step = step || d >= kVitalsStep;
+        moved = moved || d > kVitalsTolerance;
+    }
+    if (step) return true;
+    if (rest) return moved;  // back at rest: once with the exact values
+    return since >= kVitalsRefreshMs || since < 0;
+}
+inline void VitalsNoteSent(VitalsSent& s, const float (&now)[3], double now_ms) noexcept {
+    s.have = true, s.ms = now_ms;
+    for (int k = 0; k < 3; ++k) s.v[k] = now[k];
+}
+// The copy's write: which fields (bit k) and the clamped values. Health and stamina within [kVitalsFloor, their max] (max unknown:
+// no upper clamp), the sleep gauge within [0, its max - 1] (max unknown: never written: a full gauge is a sleep). A field already
+// within kVitalsTolerance of the clamped value is left alone; a non-finite input is never written.
+struct VitalsWrite {
+    unsigned mask = 0;
+    float v[3] = {0, 0, 0};
+};
+inline VitalsWrite VitalsWriteFor(const float (&copy)[3], const float (&want)[3], const float (&max)[3]) noexcept {
+    VitalsWrite w;
+    for (int k = 0; k < 3; ++k) {
+        if (!std::isfinite(want[k]) || !std::isfinite(copy[k])) continue;
+        float t = want[k];
+        if (k < 2) {
+            if (t < kVitalsFloor) t = kVitalsFloor;
+            if (max[k] > kVitalsFloor && t > max[k]) t = max[k];
+        } else {
+            if (!(max[2] > 1.0f)) continue;
+            if (t < 0) t = 0;
+            if (t > max[2] - 1.0f) t = max[2] - 1.0f;
+        }
+        if (std::fabs(copy[k] - t) <= kVitalsTolerance) continue;
+        w.mask |= 1u << k;
+        w.v[k] = t;
+    }
+    return w;
+}
+
 }  // namespace st::erules

@@ -1,0 +1,59 @@
+# GitHub issue #32 ("Connecting message stuck on host"), round 12: the REPRODUCTION with the fix off (login_ticket_guard=0),
+# hidden, on the launcher's own Local test files (docs/world-sync.md "The connecting icon (#32)"):
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-login-stuck -SeedSaves story-pack -GuestSeed profile-only -Id r12-net -Title "#32 repro (guard off)"
+# The cause (Ghidra): the game's Steam login manager sets its login state 3 on ANY Steam ticket answer (its callback
+# 0x1434714A0 checks neither the handle nor that it waits for one). Both test games share one Steam account, so the guest's
+# login hands its ticket answer to the host's game too: his login state 7 (online) -> 3 while his login task is done. The
+# next login attempt (the user's: a dev place teleport with a load, run of 2026-12-10 15:41, 214.97 s) sets the attempt flag
+# +0x309 and never runs: the 'connecting' icon stays on.
+# A. Both games in the world (story point 14), the guard OFF on both, the host's login state goes 7 -> 3 (the guest's answer).
+# B. The host teleports to the nearest delivery base and then to the second nearest (dev_place, as the user did; a load).
+# C. Pass = reproduced: the host's icon ON with the login attempt running in login state 3, and still ON after 60 s.
+# Saves unchanged, 0 game-server writes (the run's own checks).
+# covers: gate
+role host
+graphics low
+timeout 540
+launcherini local-test
+ini net_probe=1
+ini login_ticket_guard=0
+start story 14 control 200
+waitlog 30 \[gate\] net probe ON \(host\)
+@guest waitlog 30 \[gate\] net probe ON \(guest\)
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 90 \[coop\] guest: in the world after
+# ---- A. the host's login state 7 -> 3 (the guest's ticket answer)
+log A: THE GUEST'S LOGIN
+waitlog 90 \[gate\] net: login state 7 -> 3
+@guest waitlog 30 \[gate\] net: login state [0-9]+ -> 7
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+# the game asks for a login retry when Sam enters another region (0x14349BF00) but starts the attempt only once its retry
+# delay since the last attempt has passed (+0x318 + +0x320; run 20261211-183008: a teleport 31 s after the login started
+# none; the user's log: 89 s after, started one): wait 100 s first
+wait 100000
+# ---- B. the host's teleports (a load, another region)
+log B: HOST TELEPORTS
+action dev_place 1 -1
+waitworld 60 goto
+wait 8000
+screenshot B1-host-at-base
+?action dev_place 0 -1
+?waitworld 60 goto
+wait 3000
+screenshot B2-host-at-base2
+# ---- C. the stuck attempt
+log C: THE ICON
+waitlog 60 \[gate\] net: the game's 'connecting' icon ON \(host\): a login attempt is running .*login state 3
+waitlog 90 \[gate\] net: the game's 'connecting' icon still ON after 60 s \(host\)
+screenshot C1-host-icon
+action world_sync 13
+waitnew 10 \[gate\] net probe gate \(host\): icon ON
+@guest action world_sync 13
+@guest waitnew 10 \[gate\] net probe gate \(guest\): icon
+nolog \[gate\] net probe OFF
+@guest nolog \[gate\] net probe OFF
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

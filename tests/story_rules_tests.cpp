@@ -1130,6 +1130,17 @@ void TestProgress() {
     CHECK(PickRaise(nullptr, 0, 0, &why) < 0 && std::strstr(why, "residents"));
 }
 
+// GitHub issue #37 (order_cargo_once): her start of an order the host has in progress.
+void TestOnceStart() {
+    CHECK(OnceRefusesStart(true, true, false));
+    CHECK(!OnceRefusesStart(false, true, false));
+    CHECK(!OnceRefusesStart(true, false, false));
+    CHECK(!OnceRefusesStart(true, true, true));  // her own New Game opening
+    char b[96];
+    CHECK(LockBanner(LockNote::host_has, "Sam", b, sizeof(b)) > 0 && std::strcmp(b, "Sam has that order: its cargo is Sam's") == 0);
+    CHECK(LockBanner(LockNote::host_has, nullptr, b, sizeof(b)) > 0 && std::strstr(b, "the host has that order"));
+}
+
 }  // namespace
 
 // Round 35 puppet phase 2: the cut follow's boss-fight refusal (scenerules::BossFightCutMission) holds for every catalogued row of
@@ -1957,6 +1968,7 @@ int main() {
     TestOrderMirror();
     TestMirrorDelete();
     TestCutLengths();
+    TestOnceStart();
     std::printf("story_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

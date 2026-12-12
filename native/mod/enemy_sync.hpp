@@ -229,6 +229,8 @@ bool Holding(std::uint32_t id) noexcept;
 std::uint8_t PeerDefeat(std::uint32_t id) noexcept;
 // Our frozen copies now (either game): ids, actors and entities, at most cap.
 unsigned FrozenCopies(std::uint32_t* ids, std::uintptr_t* actors, std::uintptr_t* entities, unsigned cap) noexcept;
+// Round 49 (r12-health, game thread): the guest's enemies she owns now (her copy runs it): ids and actors, at most cap (0 on the host).
+unsigned OwnedCopies(std::uint32_t* ids, std::uintptr_t* actors, unsigned cap) noexcept;
 // round 28 T1: <id>'s copy is kept seated in a V3 truck here (hidden and asleep; her rounds never reach it): the debug actions'
 // nearest / first frozen-copy picks skip it (an explicit id still takes it). Game thread.
 bool SeatedCopy(std::uint32_t id) noexcept;

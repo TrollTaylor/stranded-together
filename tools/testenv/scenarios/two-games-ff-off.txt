@@ -16,7 +16,8 @@ waitlog 5 \[shots\] ON: Enqueue hooked, Sam filter on, NPC drop on, drop at the 
 waitlog 5 \[ff\] start \(host\): friendly_fire=0: off
 @guest waitlog 5 \[ff\] start \(guest\): this game's own friendly_fire key is ignored: the host decides \(CAPS3\)
 @guest waitlog 120 \[world\] guest: snapshot #1 complete
-@guest waitlog 60 \[ff\] the partner knows the friendly-fire rule \(CAPS3 0x1F\)
+# (round 49: the CAPS3 also carry kCap3EnemyVitals 0x100 / kCap3BtHealth 0x200 by default: the low byte is the rule's)
+@guest waitlog 60 \[ff\] the partner knows the friendly-fire rule \(CAPS3 0x[0-9A-F]*1F\)
 waitlog 60 \[ff\] the partner knows the friendly-fire rule \(CAPS3 0x[0-9A-F]+\)
 @both goto mknot-road
 wait 4000
@@ -59,7 +60,7 @@ waitlog 3 \[shots\] status: .*replay hits dropped: our Sam [1-9][0-9]* \(dummy-o
 action friendly_fire 0
 @guest action friendly_fire 0
 waitlog 3 \[ff\] status: ff \(host\): rule off \(key 0
-@guest waitlog 3 \[ff\] status: ff \(guest\): rule off \(key 0, partner CAPS3 0x1F\)
+@guest waitlog 3 \[ff\] status: ff \(guest\): rule off \(key 0, partner CAPS3 0x[0-9A-F]*1F\)
 nolog \[shots\] FAULT
 @guest nolog \[shots\] FAULT
 nolog \[shots\] replay hit on our Sam: kept

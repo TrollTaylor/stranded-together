@@ -34,6 +34,7 @@
 #include "partner_source.hpp"
 #include "partner_tackle.hpp"
 #include "real_body.hpp"
+#include "scene_sync.hpp"
 #include "shot_sync.hpp"
 #include "shot_wire.hpp"
 #include "throw_rules.hpp"
@@ -78,7 +79,7 @@ constexpr std::uintptr_t kActId = 0x08, kActInUse = 0x20, kActState = 0x24, kAct
 constexpr std::uintptr_t kCompHealth = 0x1EC, kCompStamina = 0x1F0, kCompSleep = 0x1F4, kCompRestraint = 0x1F8, kCompDefeat = 0x314, kCompHead = 0x528;
 constexpr std::uintptr_t kEParent = 0x70, kEComponents = 0x90, kReceiverOfEntity = 0x38;
 
-enum Group : unsigned { kGOnHit = 1, kGMule = 2, kGStamps = 4, kGApply = 8, kGOutcome = 16, kGEntry = 32, kGCarry = 64 };
+enum Group : unsigned { kGOnHit = 1, kGMule = 2, kGStamps = 4, kGApply = 8, kGOutcome = 16, kGEntry = 32, kGCarry = 64, kGVitals = 128 };
 constexpr std::uintptr_t kOutcomeSet = 0x142AA8000;   // P1c: the MULE outcome setter (DSMuleGameActor*, k 0 faint, 1 sleep, 2 restrained, 3 dead)
 struct Site {
     std::uintptr_t va;
@@ -127,6 +128,10 @@ constexpr Site kSites[] = {
     {0x142B269B0,   "8B 86 E0 01 00 00", "the stamina maximum (+0x1E0)", kGOutcome},
     {0x142B26923,   "C7 86 14 03 00 00 01 00 00 00", "the defeat now (+0x314 = 1)", kGOutcome},
     {0x142B079C2,   "8B 83 DC 01 00 00", "the revive (+0x1DC)", kGOutcome},
+    // round 49 (r12-health): the revive's own plain stores (health = its max +0x1DC, stamina = its max +0x1E0) and the sleep / restraint
+    // clear (+0x1F4 qword): the game writes these floats directly, as VITALS does on a frozen copy; a mismatch turns only VITALS off
+    {0x142B079C2,   "8B 83 DC 01 00 00 ?? ?? 89 83 EC 01 00 00 8B 83 E0 01 00 00 89 83 F0 01 00 00", "the revive's health / stamina stores", kGVitals},
+    {0x142B079E8,   "48 89 AB F4 01 00 00", "the revive's sleep / restraint clear (+0x1F4)", kGVitals},
     {0x142EDA10A,   "8B 81 A0 0E 00 00", "DsIsMuleDeadOrFainted (+0xEA0)", kGOutcome},
     {0x142AF8A24,   "8B 42 68", "the entry's part (DI+0x68)", kGEntry},
     {0x142AF8A2A,   "41 89 41 60", "the entry's part (+0x60)", kGEntry},
@@ -1816,6 +1821,200 @@ void TieKeepTick() {
     }
 }
 
+// ---------------------------------------------------------------- round 49 (r12-health): shared MULE vitals (docs/enemy-sync.md "Round 49")
+// The game that runs a MULE (the host for his, the guest for the ones she owns) sends its health / stamina / sleep gauge (VITALS,
+// SCB1 type 16; erules::VitalsSendDue); the other game writes them into its frozen copy's DSMuleDamageComponent (the fields the
+// game's own revive writes, kGVitals; never a warrior's component; never below 1: a down stays the OUTCOME's). Both games' copies
+// then read alike, and a camp handed over in either direction keeps its damage (the old "health not carried").
+bool g_vit_want = false;  // enemy_vitals=1, installed, kGVitals and kGOutcome passed (TakesVitals: the CAPS3 bit)
+bool g_vit_on = false;    // last tick: on (logged on a change)
+double g_vit_next = 0;
+std::map<std::uint32_t, erules::VitalsSent> g_vit_sent;
+struct VitIn {
+    float v[3] = {0, 0, 0};
+    double rx_ms = -1e18;
+    std::uint8_t flags = 0;
+};
+std::map<std::uint32_t, VitIn> g_vin;
+std::set<std::uint32_t> g_vit_logged;  // the ids whose first write here was logged (each later write: LogNth)
+unsigned g_vit_tx = 0, g_vit_tx_entries = 0, g_vit_rx = 0, g_vit_rx_entries = 0, g_vit_refused = 0, g_vit_writes = 0, g_vit_faults = 0, g_vit_skip_warrior = 0,
+         g_vit_skip_down = 0;
+constexpr std::uintptr_t kCompHealthMax = 0x1DC, kCompStaminaMax = 0x1E0, kCompSleepMax = 0x1E4;
+
+void VitalsMax(std::uintptr_t comp, float (&max)[3]) noexcept {
+    max[0] = F32(comp + kCompHealthMax), max[1] = F32(comp + kCompStaminaMax), max[2] = F32(comp + kCompSleepMax);
+    for (float& m : max)
+        if (!std::isfinite(m) || m < 0 || m > ewire::kVitalsMaxValue) m = 0;
+}
+// The fields in `mask` written (SEH): 1 written, -1 a fault.
+int SehWriteVitals(std::uintptr_t comp, unsigned mask, const float (&v)[3]) noexcept {
+    __try {
+        if (mask & 1u) *reinterpret_cast<volatile float*>(comp + kCompHealth) = v[0];
+        if (mask & 2u) *reinterpret_cast<volatile float*>(comp + kCompStamina) = v[1];
+        if (mask & 4u) *reinterpret_cast<volatile float*>(comp + kCompSleep) = v[2];
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+const char* VitWho(std::uint8_t flags) noexcept { return (flags & ewire::kVitFromGuest) ? "the guest" : "the host"; }
+
+// The owner's sends (10 Hz): the host's MULEs she mirrors (his 10 Hz class, minus his frozen copies of hers), the guest's own.
+void VitalsSend(const esync::GateView& gv) {
+    std::uint32_t ids[64];
+    std::uintptr_t actors[64];
+    unsigned n = 0;
+    if (g_role == 1) {
+        n = esync::NearEnemies(ids, actors, 64);
+        std::uint32_t fids[64];
+        std::uintptr_t fa[64], fe[64];
+        const unsigned nf = esync::FrozenCopies(fids, fa, fe, 64);
+        unsigned w = 0;
+        for (unsigned i = 0; i < n; ++i) {
+            bool frozen = false;
+            for (unsigned j = 0; j < nf && !frozen; ++j) frozen = fids[j] == ids[i];
+            if (!frozen) ids[w] = ids[i], actors[w] = actors[i], ++w;
+        }
+        n = w;
+    } else {
+        n = esync::OwnedCopies(ids, actors, 64);
+    }
+    // a MULE that left the set forgets its last send (it is sent again, once off its rest, when it comes back)
+    for (auto it = g_vit_sent.begin(); it != g_vit_sent.end();) {
+        bool in = false;
+        for (unsigned i = 0; i < n && !in; ++i) in = ids[i] == it->first;
+        it = in ? std::next(it) : g_vit_sent.erase(it);
+    }
+    ewire::Vitals out[ewire::kVitalsMax];
+    unsigned k = 0;
+    auto flush = [&]() {
+        if (!k) return;
+        ewire::ScbHeader h;
+        h.guids_fp = gv.key_guids, h.seq = g_scb_seq + 1;
+        std::uint8_t buf[ewire::kScbHeader + ewire::kVitalsMax * ewire::kVitalsSize];
+        const std::size_t size = ewire::EncodeVitals(h, out, k, buf, sizeof(buf));
+        if (size && link::SendCombat(buf, size)) {
+            ++g_scb_seq, ++g_vit_tx, g_vit_tx_entries += k;
+            for (unsigned i = 0; i < k; ++i) {
+                const float now[3] = {out[i].health, out[i].stamina, out[i].sleep};
+                erules::VitalsNoteSent(g_vit_sent[out[i].key], now, g_now);
+            }
+            if (LogNth(g_vit_tx))
+                Log("[enemy] VITALS sent #%u: %u enemy(ies) to %s, first id=%05X health %.1f stamina %.1f sleep %.1f%s", g_vit_tx, k, g_role == 1 ? "the guest" : "the host",
+                    out[0].key, static_cast<double>(out[0].health), static_cast<double>(out[0].stamina), static_cast<double>(out[0].sleep), esync::SectionTag());
+        }
+        k = 0;
+    };
+    for (unsigned i = 0; i < n; ++i) {
+        MuleNow m;
+        if (!ReadMule(actors[i], ids[i], m) || !m.realized || !m.comp || mem::Q(m.comp) != A(kMuleDmgVt)) continue;
+        const float now[3] = {m.vals[0], m.vals[1], m.vals[2]};
+        float max[3];
+        VitalsMax(m.comp, max);
+        const auto it = g_vit_sent.find(ids[i]);
+        const erules::VitalsSent s = it != g_vit_sent.end() ? it->second : erules::VitalsSent{};
+        if (!erules::VitalsSendDue(s, now, max, g_now)) continue;
+        ewire::Vitals& v = out[k++];
+        v = ewire::Vitals{};
+        v.key = ids[i];
+        v.health = std::clamp(now[0], 0.0f, ewire::kVitalsMaxValue), v.stamina = std::clamp(now[1], 0.0f, ewire::kVitalsMaxValue);
+        v.sleep = std::clamp(now[2], 0.0f, ewire::kVitalsMaxValue);
+        v.flags = static_cast<std::uint8_t>(g_role == 2 ? ewire::kVitFromGuest : 0);
+        if (k == ewire::kVitalsMax) flush();
+    }
+    flush();
+}
+// The copy's writes (10 Hz): every frozen copy here with a fresh entry from the owner. An entry for an id that is not a frozen
+// copy here now (owned here, released, gone) is dropped: a stale value never reaches a later copy.
+void VitalsApply() {
+    std::uint32_t ids[64];
+    std::uintptr_t actors[64], ents[64];
+    const unsigned n = esync::FrozenCopies(ids, actors, ents, 64);
+    for (auto it = g_vin.begin(); it != g_vin.end();) {
+        bool in = false;
+        for (unsigned i = 0; i < n && !in; ++i) in = ids[i] == it->first;
+        it = in && g_now - it->second.rx_ms <= erules::kVitalsKeepMs ? std::next(it) : g_vin.erase(it);
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        const auto it = g_vin.find(ids[i]);
+        if (it == g_vin.end()) continue;
+        MuleNow m;
+        if (!ReadMule(actors[i], ids[i], m) || !m.realized || !m.comp) continue;
+        if (mem::Q(m.comp) != A(kMuleDmgVt)) {  // a warrior's component: read only
+            ++g_vit_skip_warrior;
+            continue;
+        }
+        // a down or dead copy here (MULE state 3 / 4 / 5), or the owner's down (health or stamina at the floor): the OUTCOME's
+        if (m.ea0 == 3 || m.ea0 == 4 || m.ea0 == 5 || !(it->second.v[0] > erules::kVitalsFloor) || !(it->second.v[1] > erules::kVitalsFloor)) {
+            ++g_vit_skip_down;
+            continue;
+        }
+        const float copy[3] = {m.vals[0], m.vals[1], m.vals[2]};
+        float max[3];
+        VitalsMax(m.comp, max);
+        const erules::VitalsWrite w = erules::VitalsWriteFor(copy, it->second.v, max);
+        if (!w.mask) continue;
+        if (SehWriteVitals(m.comp, w.mask, w.v) < 0) {
+            ++g_vit_faults;
+            Log("[enemy] VITALS write FAULTED id=%05X (component %p): this copy skipped", ids[i], reinterpret_cast<void*>(m.comp));
+            g_vin.erase(it);
+            continue;
+        }
+        ++g_vit_writes;
+        const bool first = g_vit_logged.insert(ids[i]).second;
+        if (first || LogNth(g_vit_writes))
+            Log("[enemy] VITALS applied id=%05X (from %s%s): health %.1f -> %.1f, stamina %.1f -> %.1f, sleep %.1f -> %.1f (the owner's %.1f / %.1f / %.1f; max %.0f / "
+                "%.0f / %.0f)%s",
+                ids[i], VitWho(it->second.flags), (it->second.flags & ewire::kVitTest) ? ", a test" : "", static_cast<double>(copy[0]),
+                static_cast<double>((w.mask & 1u) ? w.v[0] : copy[0]), static_cast<double>(copy[1]), static_cast<double>((w.mask & 2u) ? w.v[1] : copy[1]),
+                static_cast<double>(copy[2]), static_cast<double>((w.mask & 4u) ? w.v[2] : copy[2]), static_cast<double>(it->second.v[0]),
+                static_cast<double>(it->second.v[1]), static_cast<double>(it->second.v[2]), static_cast<double>(max[0]), static_cast<double>(max[1]),
+                static_cast<double>(max[2]), esync::SectionTag());
+    }
+}
+void VitalsTick(const esync::GateView& gv, bool hits_on) {
+    const bool peer = scene::PeerTakesEnemyVitals();
+    const bool on = g_vit_want && hits_on && (g_role == 1 || g_role == 2) && peer;
+    if (on != g_vit_on) {
+        g_vit_on = on;
+        Log("[enemy] vitals %s", on ? "on: this game's MULE vitals go to the partner, the partner's are written into our frozen copies (VITALS, kCap3EnemyVitals)"
+                               : !g_vit_want ? "off (enemy_vitals=0, or its byte checks)"
+                               : !hits_on    ? "off (hits off)"
+                               : !peer       ? "off (the partner's CAPS3 lack kCap3EnemyVitals: its enemy_vitals=0 or an older build)"
+                                             : "off");
+        if (!on) g_vit_sent.clear(), g_vin.clear();
+    }
+    if (!on || g_now < g_vit_next) return;
+    g_vit_next = g_now + 100;
+    VitalsSend(gv);
+    VitalsApply();
+}
+void VitalsRx(const std::uint8_t* buf, std::size_t n, const esync::GateView& gv) {
+    static ewire::Vitals v[ewire::kVitalsMax];
+    ewire::ScbHeader h;
+    if (!ewire::DecodeVitals(buf, n, h, v)) {
+        ++g_bad_msg;
+        return;
+    }
+    ++g_vit_rx;
+    const char* refuse = !g_vit_on ? "vitals off here" : !gv.key_guids || h.guids_fp != gv.key_guids ? "another world (the guids fingerprint)" : nullptr;
+    for (unsigned i = 0; i < h.n && !refuse; ++i) {
+        // the direction: the host takes only the guest's (her owned ones), the guest only the host's
+        const bool from_guest = (v[i].flags & ewire::kVitFromGuest) != 0;
+        if (from_guest != (g_role == 1)) {
+            ++g_vit_refused;
+            continue;
+        }
+        VitIn& e = g_vin[v[i].key];
+        e.v[0] = v[i].health, e.v[1] = v[i].stamina, e.v[2] = v[i].sleep, e.rx_ms = g_now, e.flags = v[i].flags;
+        ++g_vit_rx_entries;
+    }
+    if (refuse) {
+        g_vit_refused += h.n;
+        if (LogNth(g_vit_refused)) Log("[enemy] VITALS refused (%u entries): %s", h.n, refuse);
+    }
+}
+
 // ---------------------------------------------------------------- the guest: captures out, HITRES and OUTCOMEs in
 void GuestSend(const Cap& c);  // (below)
 void GuestCapture(const Cap& c, bool hits_on) {
@@ -2132,6 +2331,8 @@ void DrainCombat(const esync::GateView& gv) {
             else GuestPlace(pl, h.guids_fp, gv);  // round 27 run 4: op 11's PLACE
         } else if (h.type == ewire::kScbPhit) {
             ephit::OnScb(buf, n, gv.key_guids);  // round 28 E2: the PHIT relay (its own decode, gates and counters)
+        } else if (h.type == ewire::kScbVitals) {
+            VitalsRx(buf, n, gv);  // round 49 (r12-health): the owner's MULE vitals
         }
     }
 }
@@ -2154,6 +2355,7 @@ void ResetWorld() {
     g_rwatch.clear(), g_rsent.clear(), g_rback.clear(), g_rres_out.clear(), g_scan_was.clear();
     if (!g_ties.empty()) Log("[enemy] tie keep: %zu record(s) dropped (a reset)", g_ties.size());
     g_ties.clear();
+    g_vit_sent.clear(), g_vin.clear(), g_vit_logged.clear();  // round 49 (r12-health)
     g_actors.clear();
     g_actors_at = -1e18;
     g_ids_done = false;
@@ -2337,6 +2539,7 @@ void TickBody(const TickIn& in, double now) {
     if ((g_role == 1 && gv.mirroring) || g_role == 0) HostOutcomes(on && g_role == 1);  // solo: the test hits' enemies
     if (g_role == 1 && on) SendOut(gv.key_guids);
     else if (g_role == 1) g_res_out.clear(), g_oc_out.clear();
+    VitalsTick(gv, on);  // round 49 (r12-health): after the drain and the outcome read
     EffectsTick();
 }
 bool TickGuarded(const TickIn& in, double now) noexcept {
@@ -2375,11 +2578,12 @@ bool Checks() {
         else bad |= d.group, first = first ? first : d.name, Log("[enemy] hits: byte check FAILED: %s", d.name);
     }
     g_checks_n = n, g_checks_ok = ok;
-    g_groups = (kGOnHit | kGMule | kGStamps | kGApply | kGOutcome | kGEntry | kGCarry) & ~bad;
+    g_groups = (kGOnHit | kGMule | kGStamps | kGApply | kGOutcome | kGEntry | kGCarry | kGVitals) & ~bad;
     Log("[enemy] hits: byte checks %u/%u ok (onhit %s, muledmg %s, stamps %s, apply %s, outcome %s, entry %s)", ok, n, (bad & kGOnHit) ? "FAILED" : "ok",
         (bad & kGMule) ? "FAILED" : "ok", (bad & kGStamps) ? "FAILED" : "ok", (bad & kGApply) ? "FAILED" : "ok", (bad & kGOutcome) ? "FAILED" : "ok",
         (bad & kGEntry) ? "FAILED" : "ok");
     Log("[enemy] hits: outcome carry checks %s (P1c)", (bad & kGCarry) ? "FAILED: her downs keep a camp hers" : "ok");
+    Log("[enemy] hits: vitals checks %s (round 49)", (bad & (kGVitals | kGOutcome)) ? "FAILED: no VITALS (enemy_vitals has no effect)" : "ok");
     // round 34 E: the warrior component (WW1's soldiers), reads only; a mismatch leaves their vitals unread (not fatal)
     const bool wok = mem::Q(A(kWarriorDmgVt)) == A(0x142B80A00) && mem::Q(A(kWarriorDmgVt) + 0x158) == A(0x142B7CC50);
     g_warrior_vt_ok.store(wok, std::memory_order_relaxed);
@@ -2387,7 +2591,7 @@ bool Checks() {
     else Log("[enemy] hits: byte check FAILED: DSWarriorDamageComponent's vtable (the warrior vitals stay unread; not fatal)");
     // the MULE handler (G3) is a backstop: its own failure leaves it out; the carry (P1c) only turns itself off; every other group
     // is needed
-    return !(bad & ~static_cast<unsigned>(kGMule | kGCarry));
+    return !(bad & ~static_cast<unsigned>(kGMule | kGCarry | kGVitals));
 }
 
 }  // namespace
@@ -2436,6 +2640,7 @@ void Install(const Config& config) noexcept {
     }
     g_want = true;
     g_installed = true;
+    g_vit_want = config.enemy_vitals && (g_groups & kGVitals) && (g_groups & kGOutcome);  // round 49 (r12-health)
     if (config.enemy_restrain_relay) TieChecks();  // round 45 (M11 G91): the tie keep's sites
     Log("[enemy] hits installed: owner %s, path %s, lethal %d, rate %d/s; OnHit hooked, the MULE handler %s (both games need enemy_hits=1)",
         cfgval::HitOwnerName(config.enemy_hit_owner), config.enemy_hit_path ? "query" : "direct", config.enemy_hits_lethal ? 1 : 0, config.enemy_hit_rate,
@@ -2554,6 +2759,7 @@ unsigned DrainHitEvents(HitEv* out, unsigned cap) noexcept {
     return n;
 }
 unsigned NoEffectCount() noexcept { return g_no_effect; }
+bool TakesVitals() noexcept { return g_vit_want; }
 bool PhitApplyReady() noexcept { return DrainsCombat() && (g_groups & kGApply) != 0; }
 bool Vitals(std::uintptr_t entity, float* health, float* stamina) noexcept {
     const std::uintptr_t comp = DamageComponent(entity);
@@ -2595,6 +2801,10 @@ void Status() noexcept {
         !g_tie_checked ? "not checked" : g_tie_sites_ok ? "on" : "OFF (byte check)", g_cfg.enemy_tie_keep, g_tie_n, g_tie_fills, g_tie_tops, g_tie_over, g_tie_untied,
         g_tie_lost, g_tie_faults, g_ties.size());
     // round 45 (M11 G92 / G97)
+    Log("[enemy] vitals (round 49): %s (enemy_vitals=%d); sent %u (%u entries, %zu tracked), received %u (%u entries, refused %u), written %u (faults %u, warriors "
+        "skipped %u, down skipped %u), holding %zu",
+        g_vit_on ? "on" : "off", g_cfg.enemy_vitals ? 1 : 0, g_vit_tx, g_vit_tx_entries, g_vit_sent.size(), g_vit_rx, g_vit_rx_entries, g_vit_refused, g_vit_writes,
+        g_vit_faults, g_vit_skip_warrior, g_vit_skip_down, g_vin.size());
     Log("[enemy] hits by source (round 45): melee %u, vehicle rams %u, cargo %u (thrown or swung by the cargo rule %u), rounds %u, other %u (her throws' blasts by "
         "the throw rule %u); rams deduped %u; her pushes 0x15E: body contact dropped %u; hit feedback (enemy_hit_feedback=%d): played %u (posed here %u)",
         g_a_src[1].load(), g_a_src[2].load(), g_a_src[3].load(), g_a_thrown.load(), g_a_src[0].load(), g_a_src[4].load(), g_a_blast.load(), g_ram_deduped,
@@ -2642,6 +2852,21 @@ void OutcomeTable() noexcept {
         ++n;
     }
     Log("[enemy] outcome table: %u", n);
+    // round 49 (r12-health): the vitals of every frozen copy here (ours) and the owner's newest VITALS for it
+    std::uint32_t ids[64];
+    std::uintptr_t actors[64], ents[64];
+    const unsigned nf = esync::FrozenCopies(ids, actors, ents, 64);
+    for (unsigned i = 0; i < nf; ++i) {
+        MuleNow m;
+        if (!ReadMule(actors[i], ids[i], m) || !m.comp) continue;
+        const auto it = g_vin.find(ids[i]);
+        char own[112] = "; no VITALS from the owner";
+        if (it != g_vin.end())
+            std::snprintf(own, sizeof(own), "; the owner's %.1f / %.1f / %.1f (%.1f s ago)", static_cast<double>(it->second.v[0]), static_cast<double>(it->second.v[1]),
+                          static_cast<double>(it->second.v[2]), (g_now - it->second.rx_ms) / 1000.0);
+        Log("[enemy] vitals id=%05X copy: health %.1f stamina %.1f sleep %.1f%s", ids[i], static_cast<double>(m.vals[0]), static_cast<double>(m.vals[1]),
+            static_cast<double>(m.vals[2]), own);
+    }
 }
 
 // ---------------------------------------------------------------- debug actions
@@ -2892,6 +3117,32 @@ bool Restrain(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     esync::HoldCopy(id, erules::kRestrainHoldMs, "enemy_restrain");
     Log("[enemy] enemy_restrain id=%05X: the outcome setter k %u on our copy (%s): the watch reads it next [enemy_restrain test]", id, k, rc == 1 ? "called" : "deferred");
     return std::snprintf(msg, cap, "%05X: k %u on our copy, watched", id, k), true;
+}
+
+// enemy_vitals_test <id | 0> <health> <stamina> (round 49, hidden runs): the owner's own MULE's component set to these values (the
+// revive's plain field writes; a negative value: unchanged), so the next VITALS carries them. Never on a frozen copy here.
+bool VitalsTest(const double (&v)[3], char* msg, std::size_t cap) noexcept {
+    if (!Hidden(msg, cap) || !Ready(msg, cap)) return false;
+    if (!g_vit_want) return std::snprintf(msg, cap, "vitals off (enemy_vitals=0 or its byte checks)"), false;
+    const std::uint32_t id = v[0] > 0 ? static_cast<std::uint32_t>(v[0]) : g_role == 2 ? esync::LookId() : Target(0);
+    if (!id) return std::snprintf(msg, cap, "no MULE"), false;
+    {
+        std::uint32_t fids[64];
+        std::uintptr_t fa[64], fe[64];
+        const unsigned nf = esync::FrozenCopies(fids, fa, fe, 64);
+        for (unsigned j = 0; j < nf; ++j)
+            if (fids[j] == id) return std::snprintf(msg, cap, "%05X is a frozen copy here (its owner decides)", id), false;
+    }
+    if (g_role == 2 && !esync::OwnedHere(id)) return std::snprintf(msg, cap, "the guest: an enemy she owns only"), false;
+    MuleNow m;
+    const std::uintptr_t actor = ActorOf(id);
+    if (!actor || !ReadMule(actor, id, m) || !m.realized || !m.comp || mem::Q(m.comp) != A(kMuleDmgVt)) return std::snprintf(msg, cap, "%05X: no MULE component", id), false;
+    const float w[3] = {static_cast<float>(v[1]), static_cast<float>(v[2]), 0};
+    const unsigned mask = (v[1] >= 0 ? 1u : 0u) | (v[2] >= 0 ? 2u : 0u);
+    if (!mask || SehWriteVitals(m.comp, mask, w) < 0) return std::snprintf(msg, cap, "%05X: not written", id), false;
+    Log("[enemy] vitals test id=%05X: health %.1f -> %.1f, stamina %.1f -> %.1f (the owner's own copy) [enemy_vitals_test]", id, static_cast<double>(m.vals[0]),
+        static_cast<double>((mask & 1u) ? w[0] : m.vals[0]), static_cast<double>(m.vals[1]), static_cast<double>((mask & 2u) ? w[1] : m.vals[1]));
+    return std::snprintf(msg, cap, "%05X written", id), true;
 }
 
 bool HitWatch(const double (&v)[3], char* msg, std::size_t cap) noexcept {

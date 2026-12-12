@@ -78,6 +78,12 @@ std::uint32_t LastHitId() noexcept;                   // the newest HIT's enemy 
 bool DrainsCombat() noexcept;
 bool PhitApplyReady() noexcept;  // round 28 E2: this game drains channel 6 and its apply group passed (the guest's PHIT hello says so)
 bool Vitals(std::uintptr_t entity, float* health, float* stamina) noexcept;
+// Round 49 (r12-health; docs/enemy-sync.md "Round 49: shared MULE vitals"): this game takes VITALS (SCB1 type 16): enemy_vitals=1,
+// the hits installed and the vitals sites (the revive's own health / stamina stores) byte-checked. Read once at install (any thread).
+bool TakesVitals() noexcept;
+// enemy_vitals_test <id | 0> <health> <stamina> (hidden runs; the owner game): that MULE's own component set to these values (the
+// game's revive-style field writes), as a hit would leave it, so the next VITALS carries them (a negative value: unchanged).
+bool VitalsTest(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 void Status() noexcept;                               // the `enemy_sync 0` lines
 // Round 27 run 4 (enemy_target.cpp's op 11; hidden runs, the host, game thread): an SCB1 PLACE to the guest: her Sam to (x, y)
 // ground-snapped, facing (fx, fy), for the MULE `id`'s arm `code`. False with the reason in `why`; `seq` the PLACE's number.

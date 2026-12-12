@@ -1122,6 +1122,8 @@ void SandboxRules() {
           "cargo_follow (GitHub issue #31) is a scenario ini key and a launcher ini test switch");
     Check(te::ScenarioIniKeyAllowed("cargo_spawn") && te::LauncherIniOverrideAllowed("cargo_spawn") && !te::ScenarioIniKeyAllowed("cargo_spaw"),
           "cargo_spawn (the v1.0.6 Local test cargo report) is a scenario ini key and a launcher ini test switch");
+    for (const char* k : {"cargo_give", "order_cargo_once", "follow_keep_pack", "follow_skip_order_start"})
+        Check(te::ScenarioIniKeyAllowed(k) && te::LauncherIniOverrideAllowed(k), "GitHub issues #36 / #37: the cargo keys are scenario ini keys and launcher ini test switches");
     Check(te::LauncherIniOverrideAllowed("carrier_ride") && te::ScenarioIniKeyAllowed("carrier_ride") && !te::LauncherIniOverrideAllowed("carrier_rid"),
           "carrier_ride may be set on the launcher's files and in a scenario ini (the carrier ride runs)");
     Check(te::ScenarioIniKeyAllowed("cut_relay") && te::LauncherIniOverrideAllowed("cut_relay") && !te::LauncherIniOverrideAllowed("cut_relay_wait"),

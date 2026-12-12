@@ -76,9 +76,10 @@ that match across two worlds (docs/debug-actions.md "Actor census"; `two-games-a
 `tools\testenv\actor-census-compare.py`).
 
 The net probe (GitHub issue #32, session.ini `net_probe=1`, default; read only, no tier gate, every role): the game's own
-"connecting" icon and its inputs (login state and attempt, online-inventory counter, facility slot), logged on change as
-`[gate] net: ...`; `world_sync 13` prints the probe's line with the gate's counts (`mirroring leaks n`). docs/world-sync.md
-"The connecting icon (#32)".
+"connecting" icon and its inputs (login state and attempt, the login task state (round 12), online-inventory counter,
+facility slot), logged on change as `[gate] net: ...`; `world_sync 13` prints the probe's line with the gate's counts
+(`mirroring leaks n`) and the login ticket guard's (`login_ticket_guard=1`, default since round 12: `ticket guard on (taken n,
+ignored n)`; `[gate] login: ...` lines). docs/world-sync.md "The connecting icon (#32)".
 
 Carrier ride (session.ini `carrier_ride=1`, default 0; docs/coop-session.md "Carrier ride"): `carriers 7` stands Sam beside a
 carrier, `carriers 8` forces / marks spares, `carriers 9` the ride summary, `carriers 10` leaves near mirrors awake (dev tools

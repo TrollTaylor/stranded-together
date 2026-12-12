@@ -2799,6 +2799,14 @@ void HostOrderEdge(StoryHost& h, double now, const sr::Summary& s, rules::StoryE
     if (id) std::snprintf(what, sizeof(what), "Order %d (%s, id %llu)", order_no, main ? "main" : "sub", static_cast<unsigned long long>(id));
     else std::snprintf(what, sizeof(what), "an order");
     const char* how = rules::OrderEdgeName(oe);
+    // GitHub issue #37 (follow_skip_order_start=1): an order start alone never makes the guest load (no follow save, no offer)
+    if (g_cfg.follow_skip_order_start && h.road_new.empty() && rules::StorySkipOrderStart(h.trig, e, oe)) {
+        Log("[coop] host: %s %s (%d in progress now, episode %d, %d completed): no story follow for an order start alone "
+            "(follow_skip_order_start=1: the guest keeps playing; her game gets it with your next follow save from a completion or a fail; a sub or "
+            "standard order has no marker or order-list entry in her game until then)",
+            what, how, na, s.episode, s.completed_count);
+        return;
+    }
     if (!h.trig.armed) {
         Log("[coop] host: %s %s (%d in progress now, episode %d, %d completed): %s", what, how, na, s.episode, s.completed_count,
             e == rules::StoryEvent::back ? "the story is back to the partner's: nothing to follow" : "story follow not armed: nothing to follow");

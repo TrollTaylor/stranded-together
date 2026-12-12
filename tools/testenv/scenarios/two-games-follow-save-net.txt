@@ -10,6 +10,8 @@ role host
 graphics low
 timeout 360
 launcherini local-test
+# GitHub issue #37: this run's follow save is armed by an order start (follow_skip_order_start=0)
+ini follow_skip_order_start=0
 ini test_net_latency_ms=100
 ini test_net_jitter_ms=60
 ini test_net_loss_permille=30

@@ -1,0 +1,167 @@
+# GitHub issue #36 ("Host cant pick up guest dropped cargo"; docs/coop-session.md "Her drop, a real piece for the host"): a
+# piece the guest puts down becomes a REAL piece in the host's world that he picks up with the game's own pick-up (the pad's Y),
+# and her piece goes (world_cargo.cpp's cargo_give, both games). Hidden, on the launcher's own Local test files (host_save=1,
+# dev_tools=1; both games sandboxed):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-give -SeedSaves story-pack -GuestSeed profile-only
+# Story point 11: the host's Sam carries Order 2's morphine (NameCode 709475486 = 0x2A49BC9E, order 20); G50 strips her copy.
+# A. A piece only her sandbox has: she is given a Ladder (dev_give 0 1458972140, her kit) and puts it down (dev_cargo 2: the
+#    game's own PlaceTemporaryListBaggagesAroundPlayer). His game makes a real ladder at her ladder's place (the game's
+#    CreateBaggage); he is put next to it (world_cargo 6: a dev goto, facing it) and picks it up with the pad (Y); his TAKE
+#    deletes her ladder (the game's DeleteBaggage): one ladder, his.
+# B. A piece of his: he puts his morphine down (cargo_spawn makes her copy), she picks her copy up with the pad (the hand-over:
+#    his order cargo's proxy), walks on and puts it down (dev_cargo 2). His OWN morphine is moved to her proxy's place (the
+#    game's baggage setter: the same piece, nothing made); he picks it up with the pad; his pick-up revokes her grant, the
+#    hand-over deletes her proxy (TAKE answered "her proxy"). Counts: 1 on his Sam, 0 in her world.
+# A3 (review fix, round 12): her ladder leaves her kit snapshot; a Normal M case she puts down stays a prop (not gear).
+# Pass: every step; no NOT / FAILED lines; nothing made for the morphine in his world; the run's own checks (host saves
+# unchanged, 0 game-server writes, steam stats guard).
+# covers: world-cargo handover
+role host
+graphics low
+timeout 600
+launcherini local-test
+ini cargo_give=1
+@guest ini cargo_give=1
+@guest ini cargo_spawn=1
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+waitlog 5 \[config\] cargo_give=1
+@guest waitlog 5 \[config\] cargo_give=1
+waitlog 5 \[wcargo\] host: her drop a real piece for the host \(issue #36, cargo_give\): on
+@guest waitlog 5 \[wcargo\] guest: her drop a real piece for the host \(issue #36, cargo_give\): on
+waitlog 30 \[hand\] host: the partner takes the hand-over
+@guest waitlog 30 \[hand\] guest: the partner takes the hand-over
+waitlog 60 \[wcargo\] host: give: the guest's game takes TAKE \(her GIVE hello\)
+@guest waitlog 60 \[cargo\] guest:   #[0-9]+: 0x2A49BC9E attr 0 case [0-9]+ vol [0-9]+ order 20 state [0-9]+: order cargo -> stripped$
+@guest waitlog 15 \[cargo\] guest: after the strip .*\(ok\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+action handover 1 1458972140
+waitnew 10 \[hand\] host: count: NameCode 1458972140 \(0x56F625EC\) in this world: [0-9]+ piece\(s\)
+@guest action handover 1 1458972140
+@guest waitnew 10 \[hand\] guest: count: NameCode 1458972140 \(0x56F625EC\) in this world: [0-9]+ piece\(s\)
+# ---- A. her ladder (a piece only her sandbox has): made in his world, his pad pick-up deletes hers
+log A: SHE PUTS DOWN HER LADDER
+@guest log A: SHE PUTS DOWN HER LADDER
+@guest action dev_give 0 1458972140 1
+@guest waitnew 20 \[dev\] give Ladder: 1/1 arrived
+@guest wait 3000
+@guest action handover 1 1458972140
+@guest waitnew 10 \[hand\] guest: count: NameCode 1458972140 \(0x56F625EC\) in this world: [0-9]+ piece\(s\)
+@guest action dev_cargo 10 1458972140
+@guest waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 1458972140
+@guest action dev_cargo 2
+@guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest pad none 900 ly=32767
+waitlog 20 \[wcargo\] host: give: her piece #[0-9]+ NameCode 0x56F625EC .* put down at .*: a real piece of that NameCode asked at its place in his world
+waitlog 10 \[wcargo\] host: give: her piece #[0-9]+ NameCode 0x56F625EC: a real piece made in his world at her piece's place: his slot #[0-9]+
+action handover 1 1458972140
+waitnew 10 \[hand\] host: count: NameCode 1458972140 \(0x56F625EC\) in this world: [0-9]+ piece\(s\)
+@guest action handover 1 1458972140
+@guest waitnew 10 \[hand\] guest: count: NameCode 1458972140 \(0x56F625EC\) in this world: [0-9]+ piece\(s\)
+action world_cargo 6 1458972140
+waitnew 5 \[wcargo\] host: to his made piece \(slot #[0-9]+\) NameCode 0x56F625EC at her piece #[0-9]+'s place
+waitworld 45 goto
+wait 1000
+screenshot A1-host-next-to-her-ladder
+@guest screenshot A1-guest-her-ladder
+until 20 1500 \[wcargo\] host: give: the host picked up his made piece #[0-9]+ NameCode 0x56F625EC => pad Y 400
+waitlog 10 \[wcargo\] host: give: the guest's answer to TAKE #[0-9]+ \(her piece #[0-9]+ NameCode 0x56F625EC\): her piece deleted from her world
+@guest waitlog 10 \[wcargo\] guest: give: the host's TAKE #[0-9]+ for her piece #[0-9]+ NameCode 0x56F625EC .*: her piece deleted from her world
+wait 1500
+action handover 1 1458972140
+waitnew 10 \[hand\] host: count: NameCode 1458972140 \(0x56F625EC\) in this world: [0-9]+ piece\(s\)
+@guest action handover 1 1458972140
+@guest waitnew 10 \[hand\] guest: count: NameCode 1458972140 \(0x56F625EC\) in this world: [0-9]+ piece\(s\)
+wait 1000
+screenshot A2-host-took-the-ladder
+@guest screenshot A2-guest-ladder-gone
+# ---- A3 (review fix, round 12): her ladder went to him: out of her kit snapshot; a piece of hers that is not gear from her
+# kit (a Normal M case: her copy of the save could have such a piece elsewhere in his world) is never made in his world: it stays a prop
+log A3: HER CASE (NOT GEAR) PUT DOWN
+@guest log A3: HER CASE (NOT GEAR) PUT DOWN
+@guest waitlog 10 \[kit\] guest: NameCode 0x56F625EC went to the host \(he picked up the real piece for her drop\)
+@guest action dev_cargo 1 1
+@guest waitnew 20 \[dev\] cargo .*: 1/1 arrived
+@guest wait 3000
+@guest action dev_cargo 2
+@guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+waitlog 20 \[wcargo\] host: give: her piece #[0-9]+ NameCode 0x[0-9A-F]+ sid 0 at .*: no real piece in his world: not gear from her kit
+# ---- B. a piece of his (his order cargo): her proxy put down, HIS piece moved there, his pad pick-up removes her proxy
+log B: HIS MORPHINE, HER PROXY PUT DOWN
+@guest log B: HIS MORPHINE, HER PROXY PUT DOWN
+action handover 1 709475486
+waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(1 on Sam, 0 on the ground, 0 elsewhere\)
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 0 piece\(s\)
+action dev_cargo 10 709475486
+waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 709475486
+action dev_cargo 2
+waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+pad none 900 ly=32767
+@guest waitlog 15 \[wcargo\] guest: follow: her copy of the host's piece #[0-9]+ NameCode 0x2A49BC9E sid [1-9][0-9]* made in her world at his piece's place
+@guest wait 1500
+@guest action world_cargo 5 709475486
+@guest waitnew 5 \[wcargo\] guest: to her made copy \(slot #[0-9]+\) of the host's piece #[0-9]+ NameCode 0x2A49BC9E
+@guest waitworld 45 goto
+@guest wait 1000
+@guest untilnew 20 1500 \[wcargo\] guest: follow: she picked up her copy \(slot #[0-9]+\) of the host's piece #[0-9]+ NameCode 0x2A49BC9E => pad Y 400
+@guest waitnew 10 \[hand\] guest: the host's piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, order 20 on his side\) is on her Sam as a proxy
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(1 on Sam, 0 on the ground, 0 elsewhere\)
+# she walks on (out of his piece's reach: it is not the twin there) and puts her proxy down
+@guest pad none 1500 ly=32767
+@guest wait 500
+@guest action dev_cargo 10 709475486
+@guest waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 709475486
+@guest action dev_cargo 2
+@guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 10 \[hand\] guest: proxy of the host's piece sid [1-9][0-9]*: put on the ground in her world
+@guest pad none 900 ly=32767
+waitlog 20 \[wcargo\] host: give: her piece #[0-9]+ NameCode 0x2A49BC9E sid [1-9][0-9]* \(his order cargo\) put down at .*: HIS piece #[0-9]+ moved there with the game's baggage setter
+action handover 1 709475486
+waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(0 on Sam, 1 on the ground, 0 elsewhere\)
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(0 on Sam, 1 on the ground, 0 elsewhere\)
+action world_cargo 6 709475486
+waitnew 5 \[wcargo\] host: to his moved piece \(slot #[0-9]+\) NameCode 0x2A49BC9E at her piece #[0-9]+'s place
+waitworld 45 goto
+wait 1000
+screenshot B1-host-next-to-his-moved-piece
+@guest screenshot B1-guest-her-proxy-down
+until 20 1500 \[wcargo\] host: give: the host picked up his moved piece #[0-9]+ NameCode 0x2A49BC9E => pad Y 400
+waitlog 10 \[wcargo\] host: table: piece sid [1-9][0-9]*: the guest's grant is revoked \(the host picked it up
+@guest waitlog 10 \[hand\] guest: proxy of the host's piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, her slot #[0-9]+\): removed from her world with the game's DeleteBaggage \(the host revoked the grant\)
+waitlog 10 \[wcargo\] host: give: the guest's answer to TAKE #[0-9]+ \(her piece #[0-9]+ NameCode 0x2A49BC9E\): her (proxy of his piece: the hand-over removes it|piece is not in her world any more)
+wait 1500
+action handover 1 709475486
+waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(1 on Sam, 0 on the ground, 0 elsewhere\)
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 0 piece\(s\)
+wait 1000
+screenshot B2-host-carries-it
+@guest screenshot B2-guest-nothing-left
+action world_cargo 0
+waitnew 5 \[wcargo\] status: give \(issue #36\): on; her GIVE hello fresh; 0 making / 0 lying / 0 taken now; 1 made, 1 moved, [0-9]+ put again, 2 taken by him, [0-9]+ TAKE\(s\) sent, 2 answered, 0 made deleted
+@guest action world_cargo 0
+@guest waitnew 5 \[wcargo\] status: give \(issue #36\): on; TAKE\(s\) from the host: [0-9]+ \(1 deleted, 1 her proxy left to the hand-over,
+nolog \[wcargo\] host: give: .*NameCode 0x2A49BC9E.*a real piece of that NameCode asked
+nolog \[wcargo\].*FAILED
+nolog \[wcargo\].* NOT
+nolog \[wcargo\].*off for this game run
+nolog \[hand\].* NOT
+nolog \[hand\].*FAULT
+@guest nolog \[wcargo\].*FAILED
+@guest nolog \[wcargo\].* NOT
+@guest nolog \[wcargo\].*off for this game run
+@guest nolog \[wcargo\] guest: native info log: ".*cannot be handed over yet"
+@guest nolog \[hand\].* NOT
+@guest nolog \[hand\].*FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

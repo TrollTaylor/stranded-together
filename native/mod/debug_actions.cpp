@@ -307,6 +307,7 @@ bool DoEnemyHitMode(const Request& r, char* msg, std::size_t cap) { return ecomb
 bool DoEnemyHit(const Request& r, char* msg, std::size_t cap) { return ecombat::HitTest(r.v, msg, cap); }
 bool DoEnemyHitSend(const Request& r, char* msg, std::size_t cap) { return ecombat::HitSend(r.v, msg, cap); }
 bool DoEnemyHitWatch(const Request& r, char* msg, std::size_t cap) { return ecombat::HitWatch(r.v, msg, cap); }
+bool DoEnemyVitalsTest(const Request& r, char* msg, std::size_t cap) { return ecombat::VitalsTest(r.v, msg, cap); }
 bool DoEnemyTarget(const Request& r, char* msg, std::size_t cap) { return ecombat::TargetProbe(r.v, msg, cap); }
 bool DoFriendlyFire(const Request& r, char* msg, std::size_t cap) { return ff::Command(r.v, msg, cap); }
 bool DoMoveFade(const Request& r, char* msg, std::size_t cap) { return movefade::DevCommand(r.v, msg, cap); }
@@ -558,6 +559,8 @@ constexpr Row kRows[] = {
      &DoEnemyHitSend},
     {{Action::enemy_hit_watch, Tab::tools, "Enemy hit watch", "Hidden runs (enemy hits): every DamageInfo on one enemy logged at OnHit and the MULE handler (its hits pass): <id | 0> <0 off | 1 on>.", false},
      &DoEnemyHitWatch},
+    {{Action::enemy_vitals_test, Tab::tools, "Enemy vitals test", "Hidden runs (round 49, shared MULE vitals; the owner game): <id | 0> <health> <stamina> (negative: unchanged) written into its own MULE's damage component, so the next VITALS carries them to the partner's copy.", false},
+     &DoEnemyVitalsTest},
     {{Action::enemy_target, Tab::tools, "Enemy target", "Hidden runs, the host (round 20 M1 probe): <op> [id | 0] [arg]: 0 read her body / our Sam / the MULE (AI agent, faction, hostility), 1 / 2 L1 alert (perfect / plain) -> 0 her body | 1 our Sam, 3 L3 phase 1..5, 4 0/1 her body's hit watch, 7 s follow (the MULE's facing), 8 the visual stimuli read, 9 <0 remove | 1 her agent | 2 + Sam's message | 3 the decoy> her body's visual stimulus (round 20 M2).", false},
      &DoEnemyTarget},
     {{Action::enemy_own, Tab::tools, "Enemy own", "The host (enemy_owner; real games too since round 26): a forced hand-over: <id | 0 the nearest the host owns to the partner | -5 the nearest the guest owns> <1 its whole camp to the host | 2 its whole camp to the guest | 3 this one alone to the guest (a single take: the round-25 levers act on it, on by default; enemy_single_rule may hold it or take its camp instead) | 4 a single one back>.", false},

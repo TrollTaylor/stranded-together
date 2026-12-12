@@ -27,6 +27,9 @@ ini enemy_take_role=0
 ini enemy_take_face=0
 # the host-owned mirrors this scenario tests (her camp ownership off, as two-games-enemy-hit)
 ini enemy_owner=0
+# round 49 (r12-health): the vitals pinned off: this scenario proves her copy untouched (health and stamina 1000); with
+# enemy_vitals on her copy follows the host's (two-games-enemy-vitals)
+ini enemy_vitals=0
 start control 200
 waitlog 60 \[vshare\] host: world ready
 @guest waitlog 60 \[vshare\] guest: world ready

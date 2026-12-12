@@ -905,7 +905,198 @@ void TestFollowSpawn() {
           std::strcmp(FollowDoText(FollowDo::unmake), "unmake") == 0);
 }
 
+// GitHub issue #36 (cargo_give): her drop is a real piece for the host.
+void TestGiveDecide() {
+    GiveIn in;
+    in.peer_takes = true, in.flags = kFromSam, in.dist = 10, in.gear = true;
+    GiveWhy w = GiveWhy::ok;
+    CHECK(GiveDecide(in, &w) == GiveDo::make && w == GiveWhy::ok);  // her ladder: made in his world
+    GiveIn x = in;
+    x.peer_takes = false;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::no_peer);
+    x = in, x.flags = kFromSam | kHeld;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::held);
+    x = in, x.flags = 0;  // a piece of the save (both worlds have it): never made
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::not_hers);
+    x = in, x.twin = true;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::twin);
+    x = in, x.dist = kGiveM + 1;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::distant);
+    x = in, x.dist = -1;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::distant);
+    x = in, x.fails = kGiveFailMax;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::failed);
+    // order cargo with no piece of his named: never made (it exists once)
+    x = in, x.flags = kFromSam | kOrder;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::order);
+    // her proxy / copy of one of his pieces: his piece moved, only while it lies on his ground
+    x = in, x.flags = kFromSam | kOrder, x.bound = true, x.his = Where::ground;
+    CHECK(GiveDecide(x, &w) == GiveDo::move && w == GiveWhy::ok);
+    x.his = Where::on_sam;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::his_held);
+    x.his = Where::shared_vehicle;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::his_held);
+    x.his = Where::unknown;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::his_unknown);
+    CHECK(GiveDecide(in, nullptr) == GiveDo::make);
+    // review fixes (round 12): a sid named but not bound (his piece held, delivered, his world reloaded): never made
+    x = in, x.names_his = true, x.bound = false;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::his_named);
+    x = in, x.names_his = true, x.bound = true, x.his = Where::ground;  // bound: moved as before
+    CHECK(GiveDecide(x, &w) == GiveDo::move);
+    // not gear from her kit (materials, cargo she picked up in her copy of the save): stays a prop
+    x = in, x.gear = false;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::not_gear);
+    // made once already for this piece of hers (a failed / refused / unanswered TAKE, his piece on a carrier): never twice
+    x = in, x.given = true;
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::given);
+    x = in, x.given = true, x.names_his = true, x.bound = true, x.his = Where::ground;  // a move is never blocked by it
+    CHECK(GiveDecide(x, &w) == GiveDo::move);
+    x = in, x.flags = kFromSam | kOrder, x.gear = false;  // order cargo keeps its own reason
+    CHECK(GiveDecide(x, &w) == GiveDo::none && w == GiveWhy::order);
+    CHECK(std::strcmp(GiveWhyText(GiveWhy::order), "order cargo with no piece of his named: never made in his world (it exists once)") == 0);
+}
+
+void TestGiveSteps() {
+    Give g;
+    g.used = true, g.st = GiveSt::lying, g.made = true, g.host_idx = 40, g.her_idx = 7, g.code = 0x56F6B26C;
+    g.at[0] = 10, g.at[1] = 0, g.at[2] = 0;
+    // his pick-up wins, whatever her side says
+    CHECK(GiveHostStep(g, Where::on_sam, HerSide::lying) == GiveStep::take);
+    CHECK(GiveHostStep(g, Where::on_sam, HerSide::taken) == GiveStep::take);
+    CHECK(GiveHostStep(g, Where::shared_vehicle, HerSide::lying) == GiveStep::take);
+    CHECK(GiveHostStep(g, Where::unknown, HerSide::lying) == GiveStep::end);
+    // review fix (round 12): his piece seen lying, then on another carrier / no entity: taken (her piece goes); before it was
+    // seen lying, it waits (a made piece can be in his array before its entity)
+    CHECK(GiveHostStep(g, Where::other, HerSide::lying) == GiveStep::none);
+    g.seen_ground = true;
+    CHECK(GiveHostStep(g, Where::other, HerSide::lying) == GiveStep::take);
+    CHECK(GiveHostStep(g, Where::other, HerSide::taken) == GiveStep::take);
+    // she took hers back: a made piece goes, a moved one of his stays
+    CHECK(GiveHostStep(g, Where::ground, HerSide::taken) == GiveStep::unmake);
+    CHECK(GiveHostStep(g, Where::ground, HerSide::gone) == GiveStep::unmake);
+    Give m = g;
+    m.made = false, m.sid = 3;
+    CHECK(GiveHostStep(m, Where::ground, HerSide::taken) == GiveStep::leave);
+    CHECK(GiveHostStep(g, Where::ground, HerSide::moved) == GiveStep::again);
+    CHECK(GiveHostStep(g, Where::ground, HerSide::lying) == GiveStep::none);
+    CHECK(GiveHostStep(g, Where::ground, HerSide::unknown) == GiveStep::none);
+    Give t = g;
+    t.st = GiveSt::taken;
+    CHECK(GiveHostStep(t, Where::on_sam, HerSide::lying) == GiveStep::none);
+    t.st = GiveSt::making;
+    CHECK(GiveHostStep(t, Where::on_sam, HerSide::lying) == GiveStep::none);
+    // her side from her census
+    Piece q = P(7, 0x56F6B26C, 10, 0, 0, kFromSam);
+    const float sam[3] = {0, 0, 0};
+    CHECK(GiveHerSide(g, &q, true, sam, kCensusRadiusM) == HerSide::lying);
+    q.pos[0] = 10.5f;
+    CHECK(GiveHerSide(g, &q, true, sam, kCensusRadiusM) == HerSide::moved);
+    q.flags = kHeld;
+    CHECK(GiveHerSide(g, &q, true, sam, kCensusRadiusM) == HerSide::taken);
+    CHECK(GiveHerSide(g, nullptr, true, sam, kCensusRadiusM) == HerSide::gone);
+    CHECK(GiveHerSide(g, nullptr, false, sam, kCensusRadiusM) == HerSide::unknown);  // not complete: no news
+    const float far_sam[3] = {200, 0, 0};
+    CHECK(GiveHerSide(g, nullptr, true, far_sam, kCensusRadiusM) == HerSide::unknown);  // outside her census
+    CHECK(std::strcmp(GiveStepText(GiveStep::unmake), "unmake") == 0 && std::strcmp(GiveStText(GiveSt::taken), "taken by him (her piece asked to go)") == 0);
+}
+
+// Review fix (round 12): the pieces of hers a piece was made for.
+void TestGivenSet() {
+    GivenSet gv;
+    CHECK(!gv.Has(7, 11));
+    gv.Put(7, 11), gv.Put(7, 11), gv.Put(8, 11);
+    CHECK(gv.n == 2 && gv.Has(7, 11) && gv.Has(8, 11) && !gv.Has(7, 12));
+    gv.Drop(7, 11);
+    CHECK(gv.n == 1 && !gv.Has(7, 11) && gv.Has(8, 11));
+    gv.Drop(9, 9);  // not in it: nothing
+    CHECK(gv.n == 1);
+    for (unsigned i = 0; i < kGivenMax + 3; ++i) gv.Put(static_cast<std::uint16_t>(100 + i), 5);
+    CHECK(gv.n == kGivenMax && !gv.Has(8, 11) && gv.Has(static_cast<std::uint16_t>(100 + kGivenMax + 2), 5));  // the oldest went
+    gv.Clear();
+    CHECK(gv.n == 0 && !gv.Has(100 + kGivenMax + 2, 5));
+    CHECK(TakeLeftNoPiece(TakeResult::deleted) && TakeLeftNoPiece(TakeResult::not_there) && TakeLeftNoPiece(TakeResult::proxy));
+    CHECK(!TakeLeftNoPiece(TakeResult::refused) && !TakeLeftNoPiece(TakeResult::failed));  // her piece may still lie there
+}
+
+void TestGives() {
+    Gives gs;
+    Give* a = gs.New();
+    CHECK(a && !a->used);
+    a->used = true, a->her_idx = 7, a->code = 11, a->host_idx = 40, a->st = GiveSt::lying;
+    CHECK(gs.Find(7, 11) == a && !gs.Find(7, 12) && !gs.Find(8, 11));
+    CHECK(gs.ByHost(40, 11) == a && !gs.ByHost(41, 11) && !gs.ByHost(-1, 11));
+    CHECK(gs.Count(GiveSt::lying) == 1);
+    a->fails = 2, a->st = GiveSt::ended;
+    CHECK(!gs.Find(7, 11) && !gs.ByHost(40, 11));  // ended: not found, its fails remembered
+    CHECK(gs.FailsOf(7, 11) == 2 && gs.FailsOf(7, 12) == 0);
+    a->end_ms = 1000;
+    CHECK(gs.Quiet(7, 11, 1000 + kGiveQuietMs - 1) && !gs.Quiet(7, 11, 1000 + kGiveQuietMs) && !gs.Quiet(7, 12, 1001));
+    Give e;
+    e.used = true, e.st = GiveSt::lying;
+    GiveEnd(e, 5);
+    CHECK(e.st == GiveSt::ended && e.end_ms == 5);
+    for (unsigned i = 1; i < kGiveMax; ++i) {
+        Give* x = gs.New();
+        CHECK(x != nullptr);
+        if (x) x->used = true, x->st = GiveSt::lying, x->her_idx = static_cast<std::uint16_t>(100 + i);
+    }
+    Give* re = gs.New();  // full: the ended one is reused
+    CHECK(re == a && !re->used && re->fails == 0);
+    re->used = true, re->st = GiveSt::lying;
+    CHECK(gs.New() == nullptr);
+    gs.Clear();
+    CHECK(gs.Count(GiveSt::lying) == 0 && gs.New() != nullptr);
+}
+
+void TestTakeWire() {
+    Take t;
+    t.id = 0x80010002u, t.her_idx = 1505, t.sid = 4, t.code = 0x56F6B26Cu, t.pos[0] = -1259.25f, t.pos[1] = 353.36f, t.pos[2] = 353.27f;
+    std::uint8_t b[64];
+    CHECK(EncodeTake(t, b, sizeof(b)) == kTakeSize);
+    CHECK(TypeOf(b, kTakeSize) == kTypeTake);
+    Take u;
+    CHECK(DecodeTake(b, kTakeSize, u) && u.id == t.id && u.her_idx == 1505 && u.sid == 4 && u.code == t.code && u.pos[2] == t.pos[2]);
+    CHECK(!DecodeTake(b, kTakeSize - 1, u));
+    Take z = t;
+    z.id = 0;
+    CHECK(EncodeTake(z, b, sizeof(b)) == 0);
+    z = t, z.pos[0] = NAN;
+    CHECK(EncodeTake(z, b, sizeof(b)) == 0);
+    CHECK(EncodeTake(t, b, kTakeSize - 1) == 0);
+    Taken k;
+    k.id = 0x80010002u, k.result = TakeResult::proxy, k.her_idx = 34, k.code = 0x2A49BC9Eu;
+    CHECK(EncodeTaken(k, b, sizeof(b)) == kTakenSize);
+    Taken l;
+    CHECK(DecodeTaken(b, kTakenSize, l) && l.id == k.id && l.result == TakeResult::proxy && l.her_idx == 34 && l.code == k.code);
+    b[6] = 9;  // a result out of range
+    CHECK(!DecodeTaken(b, kTakenSize, l));
+    k.result = static_cast<TakeResult>(0);
+    CHECK(EncodeTaken(k, b, sizeof(b)) == 0);
+    CHECK(EncodeGiveHello(77, b, sizeof(b)) == kGiveHelloSize);
+    std::uint32_t w = 0;
+    CHECK(DecodeGiveHello(b, kGiveHelloSize, &w) && w == 77);
+    CHECK(!DecodeGiveHello(b, kGiveHelloSize + 1, &w));
+    // the census / request decoders never take these types (an older build counts them as bad, nothing else)
+    Census c;
+    Request r;
+    CHECK(!DecodeCensus(b, kGiveHelloSize, c) && !DecodeRequest(b, kGiveHelloSize, r));
+    // her answer
+    CHECK(TakeDecide(false, false, false, true, 0) == TakeResult::not_there);
+    CHECK(TakeDecide(true, true, true, false, 0) == TakeResult::proxy);
+    CHECK(TakeDecide(true, false, true, false, 100) == TakeResult::deleted);  // on her Sam: the host's pick-up won the race
+    CHECK(TakeDecide(true, false, false, true, 1.0) == TakeResult::deleted);
+    CHECK(TakeDecide(true, false, false, true, kTakeNearM + 1) == TakeResult::refused);
+    CHECK(TakeDecide(true, false, false, false, 0) == TakeResult::refused);  // in a vehicle or a locker
+    CHECK(std::strcmp(TakeResultText(TakeResult::failed), "her piece could NOT be deleted") == 0);
+}
+
 int main() {
+    TestGiveDecide();
+    TestGiveSteps();
+    TestGivenSet();
+    TestGives();
+    TestTakeWire();
     TestGate();
     TestQuat();
     TestWire();

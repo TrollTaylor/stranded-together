@@ -678,6 +678,72 @@ void TestMarkers() {
     CHECK(bk.n == 0);
 }
 
+// Round 49 (r12-health): BTHP, a gazer's lowered health
+void TestBtHp() {
+    BtsHp m;
+    m.field = 0x1111u, m.loc = 0x40AB1A93u, m.world = 0x55AD7620u, m.health = 0.5f, m.full = 1.0f, m.flags = kKfSandboxed | kKfTest, m.sender_ms = 1234;
+    std::uint8_t b[kBtsHpSize + 4];
+    std::size_t n = EncodeHp(5, m, b, sizeof(b));
+    CHECK(n == kBtsHpSize && b[4] == kBtsHp && b[4] == 19);
+    BtsHp o;
+    CHECK(DecodeHp(b, n, o) && o.field == m.field && o.loc == m.loc && o.world == m.world && o.health == 0.5f && o.full == 1.0f && o.flags == m.flags &&
+          o.sender_ms == 1234);
+    BtsKill kk;
+    CHECK(!DecodeHp(b, n - 1, o) && !DecodeKill(b, n, kk));
+    b[33] = 1;  // the pad
+    CHECK(!DecodeHp(b, n, o));
+    b[33] = 0;
+    CHECK(DecodeHp(b, n, o));
+    BtsHp x = m;
+    x.health = 0;
+    CHECK(EncodeHp(5, x, b, sizeof(b)) == 0);  // a death is KILL's
+    x = m, x.loc = 0;
+    CHECK(EncodeHp(5, x, b, sizeof(b)) == 0);
+    x = m, x.flags = 2;
+    CHECK(EncodeHp(5, x, b, sizeof(b)) == 0);
+    x = m, x.health = std::numeric_limits<float>::quiet_NaN();
+    CHECK(EncodeHp(5, x, b, sizeof(b)) == 0);
+    CHECK(EncodeHp(5, m, b, kBtsHpSize - 1) == 0);
+    // the sender's track
+    HpTrack t;
+    CHECK(!HpObserve(t, 1.0f, 0.0) && t.have && t.full == 1.0f);  // the first look: the baseline only
+    CHECK(!HpObserve(t, 0.99f, 100.0));                           // below the 2 % step
+    CHECK(HpObserve(t, 0.9f, 300.0) && t.base == 0.9f);
+    CHECK(!HpObserve(t, 0.8f, 400.0));                            // within 200 ms of the last send
+    CHECK(HpObserve(t, 0.8f, 600.0));
+    CHECK(!HpObserve(t, 0.95f, 900.0) && t.base == 0.95f);        // its own recovery: the baseline only
+    CHECK(!HpObserve(t, 0.0f, 1200.0) && !HpObserve(t, std::numeric_limits<float>::quiet_NaN(), 1300.0));  // a death: KILL's
+    HpNoteWritten(t, 0.5f);
+    CHECK(!HpObserve(t, 0.5f, 2000.0));  // a partner's value written here is not sent back
+    // the receiver's gate
+    HpApplyIn in;
+    in.bt_hp = 1, in.role = 1, in.sender_sandboxed = true, in.world_equal = true, in.records_equal = true, in.streamed = true, in.here = 1.0f, in.want = 0.5f;
+    CHECK(HpApplyGate(in) == nullptr);
+    HpApplyIn y = in;
+    y.bt_hp = 0;
+    CHECK(HpApplyGate(y) != nullptr);
+    y = in, y.sender_sandboxed = false;
+    CHECK(HpApplyGate(y) != nullptr);  // the guest on her own real save
+    y = in, y.world_equal = false;
+    CHECK(HpApplyGate(y) != nullptr);
+    y = in, y.records_equal = false;
+    CHECK(HpApplyGate(y) != nullptr);
+    y = in, y.role = 2, y.sandboxed = false;
+    CHECK(HpApplyGate(y) != nullptr);  // the guest on her real save
+    y = in, y.role = 2, y.sandboxed = true, y.sender_sandboxed = false, y.world_equal = false;
+    CHECK(HpApplyGate(y) == nullptr);  // the guest (sandboxed) takes the host's
+    y = in, y.want = 1.2f;
+    CHECK(HpApplyGate(y) != nullptr);  // never raised
+    y = in, y.want = 0;
+    CHECK(HpApplyGate(y) != nullptr);  // never to 0
+    y = in, y.guard = kKillFlags;
+    CHECK(HpApplyGate(y) != nullptr);
+    y = in, y.streamed = false;
+    CHECK(HpApplyGate(y) != nullptr);
+    y = in, y.not_playing = "loading";
+    CHECK(HpApplyGate(y) != nullptr);
+}
+
 void TestKillRules() {
     std::uint8_t cause = 9;
     // the relay rule
@@ -754,7 +820,7 @@ void TestKillRules() {
     for (unsigned i = 0; i < 16; ++i) er.Add(100 + i, 2000);
     CHECK(!er.Has(0x40AB1A93, 2000));  // pushed out
     // the op and the test sequence
-    CHECK(SyncOp(0) == 0 && SyncOp(1) == 1 && SyncOp(2) == -1 && SyncOp(5) == 5 && SyncOp(7) == 7 && SyncOp(8) == 8 && SyncOp(11) == 11 && SyncOp(12) == 12 && SyncOp(13) == 13 && SyncOp(14) == -1 && SyncOp(1.5) == -1 &&
+    CHECK(SyncOp(0) == 0 && SyncOp(1) == 1 && SyncOp(2) == -1 && SyncOp(5) == 5 && SyncOp(7) == 7 && SyncOp(8) == 8 && SyncOp(11) == 11 && SyncOp(12) == 12 && SyncOp(13) == 13 && SyncOp(14) == 14 && SyncOp(15) == -1 && SyncOp(1.5) == -1 &&
           SyncOp(-1) == -1 && SyncOp(std::numeric_limits<double>::quiet_NaN()) == -1);
     CHECK(TestStepAt(-1) == -1 && TestStepAt(0) == 0 && TestStepAt(1499) == 0 && TestStepAt(1500) == 1 && TestStepAt(4600) == 3 &&
           TestStepAt(9000) == 4);
@@ -1843,6 +1909,7 @@ int main() {
     TestTrouble();
     TestMarkers();
     TestKillRules();
+    TestBtHp();
     TestR31Forecast();
     TestR31Schedule();
     TestR31WxRow();

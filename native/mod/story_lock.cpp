@@ -123,6 +123,19 @@ std::atomic<unsigned> g_mirror_starts{0}, g_mirror_passes{0};
 std::atomic<ULONGLONG> g_pass_log{0};
 std::atomic<std::uint64_t> g_pass_log_id{0};
 
+// GitHub issue #37 (order_cargo_once): the host's orders in progress (every kind, not done; written by the game thread from his
+// fresh ORD1, read by H_Start on any thread) and the refusals of her starts of them.
+std::atomic<bool> g_once{false};
+constexpr int kOnceIds = 16;
+std::atomic<std::uint64_t> g_once_ids[kOnceIds] = {};
+std::atomic<ULONGLONG> g_once_until{0};
+std::atomic<unsigned> g_once_refused{0};
+std::atomic<ULONGLONG> g_once_log{0};
+std::atomic<std::uint64_t> g_once_log_id{0};
+double g_once_next = 0;
+std::uint64_t g_once_told[kOnceIds] = {};
+int g_once_told_n = -1;
+
 // Tick's state (game thread).
 struct Check {
     bool on = false;
@@ -244,8 +257,32 @@ bool PassHostOrder(std::uintptr_t ms, std::uint64_t id, std::uintptr_t ret) noex
     return true;
 }
 
+// GitHub issue #37 (order_cargo_once), any thread: her game's start of an order the host has in progress is refused (its cargo
+// exists once: his). Atomics and mem reads only.
+bool RefuseHostOrder(std::uintptr_t ms, std::uint64_t id) noexcept {
+    if (!g_once.load() || !g_on.load() || !coop::Active() || !id) return false;
+    const ULONGLONG t = GetTickCount64();
+    bool listed = false;
+    if (t < g_once_until.load())
+        for (int i = 0; i < kOnceIds && !listed; ++i) listed = g_once_ids[i].load() == id;
+    if (!sr::OnceRefusesStart(true, listed, ngt::GuestCoStarted())) return false;
+    int order = 0;
+    const sr::LockKind kind = Classify(ms, id, &order);
+    g_refused.fetch_add(1);
+    g_once_refused.fetch_add(1);
+    Note(sr::LockNote::host_has);
+    if (g_once_log_id.exchange(id) != id || t - g_once_log.load() > 10000) {  // once per id per 10 s (the game may ask again)
+        g_once_log.store(t);
+        Log("[story] order cargo once: the game's start of %s Order %d (id %llu) refused: the host has it in progress: its cargo is his "
+            "(order_cargo_once=1; he can hand it over)",
+            kind == sr::LockKind::none ? "a" : sr::LockKindName(kind), order, static_cast<unsigned long long>(id));
+    }
+    return true;
+}
+
 std::uint8_t H_Start(std::uintptr_t ms, std::uint64_t id, std::uint8_t a, std::uint8_t b) {
     if (PassHostOrder(ms, id, reinterpret_cast<std::uintptr_t>(_ReturnAddress()))) return o_start(ms, id, a, b);
+    if (RefuseHostOrder(ms, id)) return 0;  // GitHub issue #37: before the lock's bits (a sub / standard order too)
     if (Refuse(ms, id, false)) return 0;
     return o_start(ms, id, a, b);
 }
@@ -528,6 +565,46 @@ Track* TrackOf(std::uint64_t id, bool make) noexcept {
     return nullptr;
 }
 
+// GitHub issue #37 (order_cargo_once), game thread: the host's orders in progress (his fresh ORD1, every kind, not in his done
+// list) into the atomic list H_Start reads (until 2 s from now). A change of the list is logged.
+void OnceTick(double now) noexcept {
+    if (!g_once.load() || now < g_once_next) return;
+    g_once_next = now + 250;
+    orderrules::Msg h;
+    double age = 0;
+    if (!orders::HostOrders(now, &h, &age)) {
+        g_once_until.store(0);
+        return;
+    }
+    std::uint64_t ids[kOnceIds] = {};
+    int k = 0;
+    for (int i = 0; i < h.n_orders && i < orderrules::kMaxOrders && k < kOnceIds; ++i) {
+        bool done = false;
+        for (int j = 0; j < h.n_done && j < orderrules::kMaxDone && !done; ++j) done = h.done[j] == h.orders[i].id;
+        if (!done && h.orders[i].id) ids[k++] = h.orders[i].id;
+    }
+    for (int i = 0; i < kOnceIds; ++i) g_once_ids[i].store(ids[i]);
+    g_once_until.store(GetTickCount64() + 2000);
+    bool same = g_once_told_n == k;
+    for (int i = 0; i < k && same; ++i) same = g_once_told[i] == ids[i];
+    if (same) return;
+    g_once_told_n = k;
+    char list[200] = "";
+    std::size_t at = 0;
+    for (int i = 0; i < k; ++i) {
+        g_once_told[i] = ids[i];
+        int order_no = 0;
+        bool main = false;
+        for (int j = 0; j < h.n_orders && j < orderrules::kMaxOrders; ++j)
+            if (h.orders[j].id == ids[i]) order_no = h.orders[j].order_no, main = h.orders[j].main;
+        const int w = std::snprintf(list + at, sizeof(list) - at, "%sOrder %d (%s, id %llu)", i ? ", " : "", order_no, main ? "main" : "sub/standard",
+                                    static_cast<unsigned long long>(ids[i]));
+        if (w < 0 || static_cast<std::size_t>(w) >= sizeof(list) - at) break;
+        at += static_cast<std::size_t>(w);
+    }
+    Log("[story] order cargo once: the host's orders in progress: %d%s%s: her game's start of any of them is refused", k, k ? ": " : "", list);
+}
+
 void MirrorTick(double now) noexcept {
     const int mode = g_mirror_mode.load();
     if (mode <= 0 || !g_on.load()) return;
@@ -728,6 +805,11 @@ void Install(const Config& cfg) noexcept {
     }
     g_bits.store(bits);
     g_on.store(true);
+    // GitHub issue #37: her start of an order the host has in progress (any kind) refused too
+    g_once.store(cfg.order_cargo_once);
+    Log("[story] order cargo once (issue #37, order_cargo_once=%d): %s", cfg.order_cargo_once ? 1 : 0,
+        cfg.order_cargo_once ? "on: her game's start of ANY order the host has in progress (his ORD1) is refused: its cargo is his"
+                             : "off: only the lock's bits decide her starts");
     Log("[story] guest lock on (story_guest_lock=%d: %s): the game's order success 0x%llX of %s and the start 0x%llX of %s are refused in our "
         "game while the host-held session runs; the host leads the story",
         bits, sr::LockBitsText(bits), static_cast<unsigned long long>(kOrderSuccess), sr::LockBitsText(bits),
@@ -772,6 +854,8 @@ void Install(const Config& cfg) noexcept {
 bool Active() noexcept { return g_on.load(); }
 int Bits() noexcept { return g_on.load() ? g_bits.load() : 0; }
 unsigned RefusedCount() noexcept { return g_refused.load(); }
+bool OnceOn() noexcept { return g_on.load() && g_once.load(); }
+unsigned OnceRefusedCount() noexcept { return g_once_refused.load(); }
 
 void SetWide(unsigned long long until_tick, const char* why) noexcept {
     if (why) g_wide_why.store(why);
@@ -815,6 +899,7 @@ void Tick(double now_ms) noexcept {
     for (unsigned i = 0; i < n; ++i) Relay(q[i], now_ms);
     CheckTick(now_ms);
     TerminalTick(now_ms);
+    OnceTick(now_ms);  // GitHub issue #37
     MirrorTick(now_ms);
 }
 

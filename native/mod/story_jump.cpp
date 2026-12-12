@@ -28,6 +28,7 @@
 #include "scene_rules.hpp"
 #include "scene_sync.hpp"
 #include "story_catalogue.hpp"
+#include "order_relay.hpp"
 #include "story_lock.hpp"
 #include "story_state.hpp"
 
@@ -1655,8 +1656,13 @@ bool OrderCmd(int op, int n, char* msg, std::size_t cap) {
     if (!Has(need | kFGate, msg, cap)) return false;
     char b[200];
     // Round 39 (G41): on the guest only a complete (op 2), only in a hidden run and only with the guest lock on (it refuses it).
-    const bool lock_test = op == 2 && automation::Enabled() && storylock::Active();
-    if (const char* w = Gate(tier, false, b, sizeof(b), op != 5, lock_test)) return Say(g_order_line, sizeof(g_order_line), "order %d: refused: %s", n, w), Put(msg, cap, "%s", w), false;
+    // GitHub issue #37 (order_cargo_once): a start (op 1) on the guest too, only in a hidden run with the refusal on, and only of an
+    // order the host has in progress (checked below): the stand-in for her terminal's accept of his order (refused by the hook).
+    const bool once_test = op == 1 && automation::Enabled() && storylock::OnceOn();
+    const bool lock_test = (op == 2 && automation::Enabled() && storylock::Active()) || once_test;
+    // (the guest's lock-test pass of the gate is the lab tier's: her saves redirected, a hidden run)
+    if (const char* w = Gate(once_test && g_session.role == 2 ? sr::JumpTier::lab : tier, false, b, sizeof(b), op != 5, lock_test))
+        return Say(g_order_line, sizeof(g_order_line), "order %d: refused: %s", n, w), Put(msg, cap, "%s", w), false;
     if (g_order.kind != OrderRun::none) return Put(msg, cap, "order %d is still being watched", g_order.order), false;
     if (op == 2 && n <= 0) {
         OrderRes first;
@@ -1710,12 +1716,20 @@ bool OrderCmd(int op, int n, char* msg, std::size_t cap) {
             ep_set = true;
             Log("[story] order %d: episode set %d -> %d first (SetEpisode)", n, ep_now, o.episode);
         }
+        if (once_test && g_session.role == 2 && !orders::HostHasOrder(g_now, static_cast<std::uint32_t>(o.id), nullptr, nullptr))
+            return Say(g_order_line, sizeof(g_order_line), "order %d start refused: on the guest only an order the host has in progress (the order cargo once test)", n),
+                   Put(msg, cap, "%s", g_order_line), false;
+        const unsigned once0 = storylock::OnceRefusedCount();
         const int r = CallOrder(A(kOrderStart), ms, o.id);
         if (r <= 0 && ep_set) {  // the start did not happen: the episode back as it was
             const std::uintptr_t g0 = EpisodeGuid(ep_now);
             const bool back = g0 && CallSetEpisode(g0);
             Log("[story] order %d: the start did not happen; episode %d -> %d %s", n, o.episode, ep_now, back ? "restored" : "NOT restored");
         }
+        if (r == 0 && storylock::OnceRefusedCount() != once0)  // GitHub issue #37: the start hook refused it (the host has it in progress)
+            return Say(g_order_line, sizeof(g_order_line), "order %d start: refused by order cargo once (id %llu): the host has it in progress, its cargo is his", n,
+                       static_cast<unsigned long long>(o.id)),
+                   Put(msg, cap, "%s", g_order_line), false;
         if (r < 0) {
             g_features &= ~kFOrder;
             return Say(g_order_line, sizeof(g_order_line), "order %d: the start FAULTED; the order tools are off for this run", n), Put(msg, cap, "%s", g_order_line), false;

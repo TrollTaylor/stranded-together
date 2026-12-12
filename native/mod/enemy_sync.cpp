@@ -7348,6 +7348,13 @@ unsigned FrozenCopies(std::uint32_t* ids, std::uintptr_t* actors, std::uintptr_t
         if (m.frozen && n < cap) ids[n] = m.id, actors[n] = m.actor, entities[n] = m.entity, ++n;
     return n;
 }
+unsigned OwnedCopies(std::uint32_t* ids, std::uintptr_t* actors, unsigned cap) noexcept {
+    unsigned n = 0;
+    if (g_role != 2) return 0;
+    for (const auto& kv : g_gown)
+        if (kv.second.g.owned && n < cap) ids[n] = kv.first, actors[n] = kv.second.actor, ++n;
+    return n;
+}
 bool SeatedCopy(std::uint32_t id) noexcept { return g_seat_hid.count(id) != 0; }
 bool GuardOn() noexcept { return g_guard.load(std::memory_order_relaxed); }
 std::uintptr_t MirrorEntity(std::uint32_t actor_id) noexcept {

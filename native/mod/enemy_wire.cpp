@@ -133,14 +133,15 @@ std::int16_t X100(float v) noexcept {
 std::size_t PerEntry(std::uint8_t type) noexcept {
     return type == kScbHit ? kHitSize : type == kScbHitRes ? kHitResSize : type == kScbOutcome ? kOutcomeSize : type == kScbResync ? 0
          : type == kScbOwn || type == kScbOwnAck ? kOwnSize : type == kScbOwnReset ? kOwnResetSize : type == kScbPlace ? kPlaceSize
-         : type == kScbPhit ? kPhitSize : type == kScbIdMap ? kIdmpPairSize : type == kScbCorpse ? kCorpseSize : type == kScbAlert ? kAlertSize : SIZE_MAX;
+         : type == kScbPhit ? kPhitSize : type == kScbIdMap ? kIdmpPairSize : type == kScbCorpse ? kCorpseSize : type == kScbAlert ? kAlertSize
+         : type == kScbVitals ? kVitalsSize : SIZE_MAX;
 }
 // The bytes before the entries, after the header (round 34: IDMP's fixed part).
 std::size_t FixedOf(std::uint8_t type) noexcept { return type == kScbIdMap ? kIdmpFixed : 0; }
 unsigned MaxOf(std::uint8_t type) noexcept {
     return type == kScbHit ? kHitMax : type == kScbHitRes ? kHitResMax : type == kScbOutcome ? kOutcomeMax : type == kScbOwn || type == kScbOwnAck ? kOwnMax
          : type == kScbOwnReset || type == kScbPlace || type == kScbPhit ? 1 : type == kScbIdMap ? kIdmpMax : type == kScbCorpse ? kCorpseMax
-         : type == kScbAlert ? kAlertMax : 0;
+         : type == kScbAlert ? kAlertMax : type == kScbVitals ? kVitalsMax : 0;
 }
 // (IDMP: n 0 is an empty map; its fixed part says so, DecodeIdmp checks it)
 bool CountOk(std::uint8_t type, unsigned n) noexcept { return type == kScbResync ? n == 0 : type == kScbIdMap ? n <= kIdmpMax : n >= 1 && n <= MaxOf(type); }
@@ -459,6 +460,50 @@ bool DecodeAlerts(const std::uint8_t* d, std::size_t n, ScbHeader& h, Alert (&ou
         a.phase = p[4], a.flags = p[5];
         if (Get16(p + 6) || !AlertOk(a)) return false;
         out[i] = a;
+    }
+    h = hh;
+    return true;
+}
+
+// ---------------------------------------------------------------- SCB1 VITALS (round 49, r12-health)
+namespace {
+bool VitalOk(float f) noexcept { return std::isfinite(f) && f >= 0.0f && f <= kVitalsMaxValue; }
+bool VitalsOk(const Vitals& v) noexcept {
+    return enemy::IsHumanEnemyId(v.key) && VitalOk(v.health) && VitalOk(v.stamina) && VitalOk(v.sleep) && !(v.flags & ~kVitalsFlagsKnown);
+}
+}  // namespace
+
+std::size_t EncodeVitals(const ScbHeader& h, const Vitals* v, unsigned n, std::uint8_t* out, std::size_t cap) noexcept {
+    if (!v) return 0;
+    for (unsigned i = 0; i < n && i < kVitalsMax; ++i)
+        if (!VitalsOk(v[i])) return 0;
+    const std::size_t size = Header(h, kScbVitals, n, out, cap);
+    if (!size) return 0;
+    for (unsigned i = 0; i < n; ++i) {
+        std::uint8_t* p = out + kScbHeader + kVitalsSize * i;
+        Put32(p + 0, v[i].key);
+        PutF(p + 4, v[i].health);
+        PutF(p + 8, v[i].stamina);
+        PutF(p + 12, v[i].sleep);
+        p[16] = v[i].flags, p[17] = 0;
+        Put16(p + 18, 0);
+    }
+    return size;
+}
+
+bool DecodeVitals(const std::uint8_t* d, std::size_t n, ScbHeader& h, Vitals (&out)[kVitalsMax]) noexcept {
+    ScbHeader hh;
+    if (!DecodeScbHeader(d, n, hh) || hh.type != kScbVitals) return false;
+    for (unsigned i = 0; i < hh.n; ++i) {
+        const std::uint8_t* p = d + kScbHeader + kVitalsSize * i;
+        Vitals v;
+        v.key = Get32(p + 0);
+        v.health = GetF(p + 4);
+        v.stamina = GetF(p + 8);
+        v.sleep = GetF(p + 12);
+        v.flags = p[16];
+        if (p[17] || Get16(p + 18) || !VitalsOk(v)) return false;
+        out[i] = v;
     }
     h = hh;
     return true;

@@ -2125,6 +2125,49 @@ void TestGuestReqRules() {
     CHECK(!r::IsQuickSaveDirName(nullptr));
 }
 
+// GitHub issue #37 (follow_skip_order_start): an order start alone never makes the guest load.
+void TestSkipOrderStart() {
+    namespace r = st::coop::rules;
+    const std::uint32_t a = r::StoryKey(0x1111u, 1), b = r::StoryKey(0x2222u, 1), c = r::StoryKey(0x3333u, 1);
+    const std::uint64_t before[1] = {20}, after[2] = {20, 30};
+    const r::OrderEdge start = r::DiffOrders(before, 1, 7, after, 2, 7);
+    CHECK(r::OrderStartOnly(start));
+    const r::OrderEdge done = r::DiffOrders(after, 2, 7, before, 1, 8);
+    CHECK(!r::OrderStartOnly(done));
+    const r::OrderEdge failed = r::DiffOrders(after, 2, 7, before, 1, 7);
+    CHECK(!r::OrderStartOnly(failed));
+    r::StoryTrigger t;
+    r::StoryObserve(t, 0, a);
+    const r::StoryEvent e = r::StoryObserve(t, 1000, b);
+    CHECK(e == r::StoryEvent::armed);
+    CHECK(r::StorySkipOrderStart(t, e, start) && !t.armed && t.base == b && t.base_major == b);
+    CHECK(r::StoryObserve(t, 2000, b) == r::StoryEvent::none);  // the new base: nothing to follow
+    // review fix (round 12): he cancels the skipped order: his story is back at hers: nothing to follow, the base moves back
+    CHECK(t.have_skip && t.skip_base == a);
+    CHECK(r::StoryObserve(t, 3000, a) == r::StoryEvent::none && !t.armed && t.base == a && !t.have_skip);
+    CHECK(r::StoryObserve(t, 4000, c) == r::StoryEvent::armed);  // a real change after it still arms
+    // two starts skipped: the first start's base is kept (her real story)
+    r::StoryTrigger w;
+    r::StoryObserve(w, 0, a);
+    r::StoryEvent ew = r::StoryObserve(w, 1000, b);
+    CHECK(r::StorySkipOrderStart(w, ew, start));
+    ew = r::StoryObserve(w, 2000, c);
+    CHECK(ew == r::StoryEvent::armed && r::StorySkipOrderStart(w, ew, start) && w.base == c && w.skip_base == a);
+    // a completion still arms; a start coalesced into an armed follow is left as it is
+    r::StoryTrigger u;
+    r::StoryObserve(u, 0, a);
+    const r::StoryEvent e1 = r::StoryObserve(u, 1000, b);
+    CHECK(!r::StorySkipOrderStart(u, e1, done) && u.armed);
+    const r::StoryEvent e2 = r::StoryObserve(u, 2000, c);
+    CHECK(e2 == r::StoryEvent::coalesced && !r::StorySkipOrderStart(u, e2, start) && u.armed && u.target == c);
+    // a section's arm is never taken back
+    r::StoryTrigger v;
+    r::StoryObserve(v, 0, a);
+    const r::StoryEvent e3 = r::StoryObserve(v, 1000, b);
+    v.section = r::SectionArm::start;
+    CHECK(!r::StorySkipOrderStart(v, e3, start) && v.armed);
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);   // a crash still shows the FAIL lines before it
     TestSha256();
@@ -2148,6 +2191,7 @@ int main() {
     TestStoryLowRules();
     TestFollowSaveRules();
     TestGuestReqRules();
+    TestSkipOrderStart();
     if (g_fail) {
         std::printf("st_save_xfer_tests: %d of %d checks FAILED\n", g_fail, g_checks);
         return 1;

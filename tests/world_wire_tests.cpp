@@ -454,6 +454,26 @@ void TestRules() {
     CHECK(iw.Step(false, 71000) == IE::off && iw.last_ms == 70000 && iw.longest_ms == 70000 && iw.total_ms == 70000);
     CHECK(iw.Step(true, 72000) == IE::on && iw.Step(false, 72500) == IE::off && iw.last_ms == 500 && iw.longest_ms == 70000);
     CHECK(iw.ons == 2 && iw.total_ms == 70500 && iw.OnFor(80000) == 0);
+    // round 12 (#32): the Steam login manager's ticket answer guard
+    {
+        using TV = wr::TicketVerdict;
+        wr::TicketIn ti;
+        ti.login = 7, ti.handle = 5, ti.own = 4;
+        CHECK(wr::TicketCheck(ti) == TV::pass);  // guard off: the game's own handler (vanilla)
+        ti.guard = true;
+        CHECK(wr::TicketCheck(ti) == TV::not_waiting);  // online (7): the other game's answer would clobber 7 -> 3
+        ti.login = 8;
+        CHECK(wr::TicketCheck(ti) == TV::not_waiting);  // failed / timed out: a late answer changes nothing
+        ti.login = 3;
+        CHECK(wr::TicketCheck(ti) == TV::not_waiting);
+        ti.login = 2;
+        CHECK(wr::TicketCheck(ti) == TV::foreign);  // waiting for its own ticket, this is another one
+        ti.handle = 4;
+        CHECK(wr::TicketCheck(ti) == TV::pass);  // its own answer while waiting: the login goes on
+        ti.login = -1, ti.handle = 9;
+        CHECK(wr::TicketCheck(ti) == TV::pass);  // the manager unreadable: never block the game's own path
+        CHECK(std::strcmp(wr::TicketVerdictName(TV::foreign), "not this game's ticket") == 0);
+    }
     // OTGC write names
     CHECK(wr::OtgcWriteName("createObject"));
     CHECK(wr::OtgcWriteName("otgc://gateway/e/deleteObject"));

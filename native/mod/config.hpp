@@ -218,6 +218,15 @@ struct Config {
     // load...) the mod asks his game for its OWN autosave (DSCreateSaveGame type 4; the game may refuse it: combat, enemy
     // territory, the cooldown), so the guest follows within seconds. 0: the guest follows at his next save of his own.
     bool story_follow_quicksave = true;
+    // GitHub issue #37 (docs/coop-session.md "Order changes and the host's follow save"), the host: follow_skip_order_start=1:
+    // an order START alone (nothing completed or failed) no longer arms the story follow (no follow save, nothing offered): the
+    // guest keeps playing and her game gets the order with the next follow save another change arms (his next completion, fail
+    // or section; a plain save of his does not bring it; another start alone is skipped too). The D2 mirror starts his main
+    // order in her world meanwhile; a sub or standard order has no marker, order-list entry or compass destination in her game
+    // until then (review fix, round 12: the wording; his cancel of a skipped order arms nothing). Before, his order accept asked his game for an autosave and her load of it was a black screen and a rollback
+    // with her pack replaced by his (the #37 report). Completions and fails still arm it. The launcher writes none. 0: as before.
+    // Default 1: hidden run 20261211-195859-two-games-order-once passed (his Order 3 start: no follow; she kept playing).
+    bool follow_skip_order_start = true;
     // Round 39 (M5 G44, docs/coop-session.md "World progress"), the host, with story_follow=1: his world progress (each place's
     // connection level and points, the preppers' and the chiral network's Q-pid units) is part of the story the guest follows.
     // A change of it alone (a standard order, a level up, a prepper joining; done_crc and the orders unchanged) arms a
@@ -713,6 +722,22 @@ struct Config {
     // as a proxy) 20261209-221243-two-games-cargo-spawn PASS and 20261209-221411-two-games-handover PASS (cargo_spawn=0 pinned there:
     // her request path for a prop).
     bool cargo_spawn = true;
+    // GitHub issue #36 ("Host cant pick up guest dropped cargo"; docs/coop-session.md "Her drop, a real piece for the host"; a
+    // host_save=1 session with world_cargo=1, set on both games): cargo_give=1: a piece the guest puts down (drops or throws) near
+    // the host's Sam becomes a REAL piece in his world that he can pick up with the game's own pick-up, not a collision-off prop:
+    // one of his pieces (her proxy of it, or her copy of it that followed his piece) is his own piece moved to her piece's place
+    // (the game's baggage transform setter 0x142CB2E00, byte-checked); gear from her kit (dev give's allow list: a ladder, an
+    // anchor) that names none of his pieces is made there (the game's CreateBaggage 0x142CD1450, byte-checked; inside
+    // ScopeMirroring), once per piece of hers (round 12 review fixes: never for a piece naming one of his, never for her other
+    // cargo, never twice; a link drop keeps the gives, her reload leaves a made piece in his world). Re-proven after the review
+    // fixes: 20261211-215159-two-games-cargo-give. When he picks it up her
+    // piece goes (BAG1 TAKE type 10: her game's DeleteBaggage; her proxy is left to the hand-over's revoke). She takes hers back
+    // first: a made piece goes from his world, a moved one stays his. Order cargo with no piece of his named is never made (it
+    // exists once). The game state his game later saves (a piece moved or made in his world) is accepted, as for her builds;
+    // never a save of the mod's own. Only toward a guest that sends the GIVE hello (type 12; an older build never gets TAKE).
+    // The launcher writes none. 0: her drops are props as before. Default 1: hidden run 20261211-200053-two-games-cargo-give
+    // passed (her ladder made in his world and his morphine moved to her proxy's place; his pad pick-ups; her copies gone).
+    bool cargo_give = true;
     // Round 43 (M9 G69, docs/coop-session.md "Hand-over"; a host or guest with host_save=1 and world_cargo=1, set on both games):
     // handover=1 (default): a piece of the host's order cargo lying on the ground can be granted to the guest (her pick-up request,
     // world_cargo's table): his piece stays where it lies in his world (never deleted, moved or made by the mod), her sandbox gets a
@@ -831,6 +856,23 @@ struct Config {
     // surplus consumables removed through its DeleteBaggage (guest_kit.cpp). 2: the difference is logged only (the control).
     // 0: off. Never on the host or a real save (logged once).
     int guest_kit = 1;
+    // GitHub issue #37 ("Story mission cargo duplicated to both players"; docs/coop-session.md "Order cargo exists once"), the
+    // guest of a host_save=1 session: order_cargo_once=1: the order cargo exists once, on whoever picked it up. (1) her game's
+    // start of ANY order the host has in progress (his ORD1; main, sub or standard) is refused in the guest lock's start detour
+    // (before, only main orders' starts were, so she could accept his sub / standard order again and get its cargo twice);
+    // (2) between loads, a piece of an order the host has in progress that shows up on her Sam and is not her proxy (G69) is
+    // deleted after 5 s with the game's own DeleteBaggage (cargo_strip.cpp; a delete that breaks her copy of the order locks it,
+    // as G50's strip). Needs the guest lock's detours (story_guest_lock on). The launcher writes none. 0: as before. Default 1:
+    // hidden run 20261211-195859-two-games-order-once passed (her copy of his morphine deleted, her start of his Order 3 refused).
+    bool order_cargo_once = true;
+    // GitHub issue #37 (docs/coop-session.md "Her own pack across loads"), the guest of a host_save=1 session with guest_kit=1:
+    // follow_keep_pack=1: her pack (her own non-order cargo and materials: kitrules::InPack) is snapshotted with her kit and,
+    // after each load of the host's save (a story follow, a down-rejoin), put back: the missing pieces added (the game's
+    // CreateAndAddBaggageToPlayer), the host's pack pieces she never carried removed (DeleteBaggage). Before, such a load left
+    // her with a copy of his pack (the #37 report: "after the reload Fragile's cargo was exactly Sam's"). A material piece's
+    // amount is not kept. The launcher writes none. 0: as before (only her kit comes back). Default 1: hidden run
+    // 20261211-195859-two-games-order-once passed (her case and metals back after his follow save, his case and ceramics removed).
+    bool follow_keep_pack = true;
     // GitHub issue #29 (docs/coop-session.md "Her own cosmetics across loads"; a host_save=1 guest only): guest_cosmetics=1:
     // her look (glasses and cap colours, the suit colour unless Fragile's suit colour pick keeps it, the glasses / Bridges cap /
     // Santa hat / headcrab / hair ornament / cyphead worn) is snapshotted while her world is steady, at the wardrobe's close and
@@ -995,6 +1037,15 @@ struct Config {
     // Default 1 since run 20261209-182507-two-games-net-probe (PASS: byte checks on both games, the login 1/2/5 -> 7 with the
     // icon ON 0.4 s during the attempt and OFF after, no still-on warning).
     bool net_probe = true;
+    // login_ticket_guard=0/1 (round 12, GitHub #32: the cause of the stuck 'connecting' icon; docs/world-sync.md "The
+    // connecting icon (#32)"): the game's Steam login manager takes a Steam ticket answer only for its own ticket while it
+    // waits for it (wrules::TicketCheck, a detour on its callback 0x1434714A0). Two games on one Steam account (the Local
+    // test, hidden runs) see each other's answers; the other game's answer turned this game's login state 7 into 3, and the
+    // next login attempt (Sam entering another region: a teleport, leaving a shelter, driving) then never ended. Every role.
+    // Default 1 since run 20261211-184405-two-games-login-ticket (PASS: the guest's answer ignored on the host, his login
+    // state stays 7, no attempt after his region change, the icon off on both; the same steps with the guard off,
+    // 20261211-184017-two-games-login-stuck, reproduce the stuck icon: login state 3 / task 3, still ON after 60 s).
+    bool login_ticket_guard = true;
     // Riding together (design M3; docs/real-partner-body.md section 24), with vehicle_sync=5: hold X (pad) / F (keyboard) 0.6 s
     // beside the partner's vehicle to ride as its passenger (the trike: a pillion). Default on; 0 = off on this game (its
     // driver's game denies requests, nothing is offered).
@@ -1139,6 +1190,14 @@ struct Config {
     // (RisePhase). The launcher writes neither.
     int enemy_pause_keep_s = 120;
     bool enemy_camp_alert = true;
+    // Round 49 (r12-health, docs/enemy-sync.md "Round 49: shared MULE vitals"): enemy_vitals=0|1 (default 1 since hidden run
+    // 20261211-205606-two-games-enemy-vitals passed: her owned MULE's stamina on the host's follower, kept through the forced
+    // handover, the host's health 600 on her mirror, his KO on her mirror; on the defaults again in 20261211-210503): the game that runs an enemy (the host for his, the guest for the ones she owns) sends that MULE's health, stamina and
+    // sleep gauge (SCB1 type 16 VITALS, on a change of 5 or more, at most 5 a second per enemy, every 2 s while below full) to a
+    // partner whose CAPS3 say kCap3EnemyVitals; the other game writes them into its frozen copy's own DSMuleDamageComponent (the
+    // fields the game's revive writes, byte-checked; never on a warrior's component; never to 0: a down stays the OUTCOME's), so a
+    // camp handed over in either direction keeps its damage. The launcher writes none.
+    bool enemy_vitals = true;
     // Enemy sync P2 (round 17, docs/enemy-sync.md 9; enemy_combat.hpp): her hits on the enemies the host owns, applied there with the
     // game's own damage path, and the outcomes (faint, sleep, restrained, dead) back on her mirrors. enemy_hits: default on with
     // enemy_sync (enemy_hits_set: the key was given; both games need it: SEH1 parts bit1). enemy_hit_owner: whose attack the host
@@ -1419,6 +1478,13 @@ struct Config {
     // own rain-gone kill, no stats), only under the apply rules (a guest on a sandboxed save; the host only from a host-save guest
     // with the same records) and never in a load, menu, cutscene, with Sam carried, or within 15 m of this game's player.
     int bt_kill = 2;
+    // bt_hp=0|1 (default 1 since hidden run 20261211-205812-two-games-bt-hp passed: a hurt gazer lowered on the other game in both
+    // directions and kept there; on the defaults again in 20261211-210653; round 49, r12-health, docs/enemy-sync.md "Round 49: gazer health"): a gazer that loses at least 2 %
+    // of its health here without dying (+0x180, a 5 Hz scan of the census's locators) is told to the partner (BTS1 type 19 BTHP, to
+    // a partner whose CAPS3 say kCap3BtHealth); the partner lowers its own copy of that gazer to the same health under bt_kill's apply
+    // rules (a sandboxed guest; the host only from a sandboxed guest with the same BT records), never raises it, never to 0 (a death
+    // stays KILL's). Needs bt_sync and bt_kill 2.
+    int bt_hp = 1;
     // Round 31 BT (bt_rules.hpp; each 0 = off; a malformed / negative value 0, a larger one the key's most):
     // bt_weather=0|1|2 (default 2): 1 = the host's forecast schedule sent and compared only (WXROW / WXBEAT); 2 = also applied on a
     //   sandboxed guest (never on a real-save guest, never in a load or EmergencyStop; restored when a rule stops holding).

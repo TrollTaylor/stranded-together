@@ -13,6 +13,8 @@
 #include "coop_session.hpp"
 #include "handover.hpp"
 #include "log.hpp"
+#include "order_relay.hpp"
+#include "order_rules.hpp"
 #include "partner_source.hpp"
 #include "story_state.hpp"
 
@@ -398,6 +400,175 @@ void OrderCheck(double now) {
     }
 }
 
+// ---------------------------------------------------------------- GitHub issue #37 (order_cargo_once): between loads
+// A piece of an order the host has in progress that shows up on her Sam (not her proxy) is deleted after R::kOnceGraceMs, its
+// order's state read 3 s later (a delete that took her copy of the order out of progress locks that order, as G50's strip).
+bool g_once = false;
+double g_once_next = 0;
+struct OnceSeen {
+    std::uint32_t idx = 0, code = 0;
+    double since = 0;
+    bool told = false, lock_told = false;
+};
+constexpr int kOnceSeen = 32;
+OnceSeen g_once_seen[kOnceSeen];
+int g_once_n = 0;
+unsigned g_once_deleted = 0, g_once_locked = 0, g_once_faults = 0;
+struct OnceCheck {
+    std::uint32_t order = 0;
+    std::uint16_t before = 0;
+    bool before_read = false;
+    double at = 0, t0 = 0;
+};
+OnceCheck g_once_chk[kMaxOrders];
+// Review fix (round 12): the orders she accepted before the host did (their cargo on her Sam for R::kOnceFirstMs while his fresh
+// ORD1 did not have them): their cargo stays hers when he accepts the same order later. Cleared at each load of hers.
+struct OnceFirst {
+    std::uint32_t order = 0;
+    double since = 0;
+    bool confirmed = false;
+};
+constexpr int kOnceFirst = 16;
+OnceFirst g_once_first[kOnceFirst];
+std::uint32_t g_once_first_serial = 0;
+OnceFirst* FirstOf(std::uint32_t order, bool make, double now) {
+    for (OnceFirst& f : g_once_first)
+        if (f.order == order) return &f;
+    if (!make) return nullptr;
+    for (OnceFirst& f : g_once_first)
+        if (!f.order) return &(f = OnceFirst{order, now, false});
+    return nullptr;
+}
+
+void OnceTick(double now) {
+    if (!g_once || now < g_once_next) return;
+    g_once_next = now + 1000;
+    for (OnceCheck& c : g_once_chk) {  // the order checks due
+        if (!c.order || now < c.at) continue;
+        story::InfoView iv;
+        const bool rd = story::MissionInfoOf(c.order, &iv);
+        if (rd && c.before_read && R::StripBroke(c.before, iv.state)) {
+            if (!Broken(c.order) && g_n_broken < kMaxBroken) g_broken[g_n_broken++] = c.order;
+            Log("[cargo] guest: order cargo once: her order id %u after the delete (+%.0f s): state %u -> %u: the delete BROKE her copy of the order; its "
+                "cargo is locked, not deleted, for the rest of the session",
+                c.order, (now - c.t0) / 1000.0, c.before, iv.state);
+        } else {
+            Log("[cargo] guest: order cargo once: her order id %u after the delete (+%.0f s): state %s%u -> %u", c.order, (now - c.t0) / 1000.0,
+                c.before_read ? "" : "(before: not read) ", c.before, rd ? iv.state : 0);
+        }
+        c = OnceCheck{};
+    }
+    const std::uint32_t serial = coop::LocalWorldSerial();
+    if (serial != g_once_first_serial) {  // her world was loaded again: her accepts went with it
+        for (OnceFirst& f : g_once_first) f = OnceFirst{};
+        g_once_first_serial = serial;
+    }
+    if (!coop::Active() || !coop::WorldReady(nullptr) || !PassSettled(serial)) {
+        g_once_n = 0;
+        return;
+    }
+    orderrules::Msg h;
+    double age = 0;
+    if (!orders::HostOrders(now, &h, &age)) {  // no fresh ORD1 of the host's: nothing is decided
+        g_once_n = 0;
+        for (OnceFirst& f : g_once_first)  // review fix: "first" needs his fresh ORD1 the whole time
+            if (!f.confirmed) f = OnceFirst{};
+        return;
+    }
+    Check();
+    if (!g_bag_ok) return;
+    Scan s;
+    ReadHeld(s);
+    if (!s.read) return;
+    OnceSeen next[kOnceSeen];
+    int nn = 0;
+    int deleted = 0;
+    for (int i = 0; i < s.n; ++i) {
+        const Piece& p = s.p[i];
+        const R::Verdict v = VerdictOf(p);
+        if (v != R::Verdict::order || !p.order) continue;
+        bool host_has = false;
+        for (int k = 0; k < h.n_orders && k < orderrules::kMaxOrders && !host_has; ++k) {
+            if (h.orders[k].id != p.order) continue;
+            bool done = false;
+            for (int j = 0; j < h.n_done && j < orderrules::kMaxDone && !done; ++j) done = h.done[j] == p.order;
+            host_has = !done;
+        }
+        const bool proxy = handover::IsProxy(p.idx, p.code);
+        bool hers_first = false;  // review fix (round 12): she accepted this order before the host did
+        if (!proxy) {
+            if (!host_has) {
+                if (OnceFirst* f = FirstOf(p.order, true, now))
+                    if (!f->confirmed && R::OnceHersFirst(false, f->since, now)) {
+                        f->confirmed = true;
+                        Log("[cargo] guest: order cargo once: her order id %u: its cargo on her Sam for %.0f s while the host's orders did not have it: she accepted it "
+                            "first, its cargo stays hers if he accepts it too",
+                            p.order, (now - f->since) / 1000.0);
+                    }
+            } else if (OnceFirst* f = FirstOf(p.order, false, now)) {
+                if (f->confirmed) hers_first = true;
+                else *f = OnceFirst{};  // he had it within kOnceFirstMs (his start mirrored into her world): not hers first
+            }
+        }
+        OnceSeen seen;
+        seen.idx = p.idx, seen.code = p.code, seen.since = now;
+        for (int k = 0; k < g_once_n; ++k)
+            if (g_once_seen[k].idx == p.idx && g_once_seen[k].code == p.code) seen = g_once_seen[k];
+        const char* why = nullptr;
+        const R::OnceAct a = R::OnceDecide(v, p.order, proxy, host_has, Broken(p.order), g_del_ok, p.use, now - seen.since, &why, hers_first);
+        if (a == R::OnceAct::keep) {
+            if (hers_first && !seen.told) {  // logged once per piece
+                seen.told = true;
+                LogPiece("guest: order cargo once: on her Sam:", p, v, R::Act::keep, why);
+            }
+            if (hers_first && nn < kOnceSeen) next[nn++] = seen;
+            continue;
+        }
+        if (a == R::OnceAct::wait) {
+            if (!seen.told) {
+                seen.told = true;
+                LogPiece("guest: order cargo once: on her Sam:", p, v, R::Act::keep, "the host has its order in progress: deleted in 5 s unless it becomes her proxy");
+            }
+            if (nn < kOnceSeen) next[nn++] = seen;
+            continue;
+        }
+        if (a == R::OnceAct::locked) {
+            if (!seen.lock_told) {  // logged once
+                seen.lock_told = true;
+                ++g_once_locked;
+                LogPiece("guest: order cargo once:", p, v, R::Act::lock, why);
+            }
+            if (nn < kOnceSeen) next[nn++] = seen;
+            continue;
+        }
+        // remove: its order's state first, then the game's own DeleteBaggage
+        story::InfoView iv;
+        const bool before_read = story::MissionInfoOf(p.order, &iv);
+        if (!CallDelete(p.idx)) {
+            ++g_once_faults;
+            Log("[cargo] guest: order cargo once:   #%u: DeleteBaggage FAULTED (kept on her Sam)", p.idx);
+            if (nn < kOnceSeen) next[nn++] = seen;
+            continue;
+        }
+        ++g_once_deleted, ++deleted;
+        LogPiece("guest: order cargo once: her second copy:", p, v, R::Act::strip, "the host has its order in progress: its cargo exists once, his");
+        bool queued = false;
+        for (OnceCheck& c : g_once_chk)
+            if (!queued && (!c.order || c.order == p.order)) {
+                c.order = p.order, c.before = before_read ? iv.state : 0, c.before_read = before_read, c.at = now + kOrderMs1, c.t0 = now;
+                queued = true;
+            }
+    }
+    for (int k = 0; k < nn; ++k) g_once_seen[k] = next[k];
+    g_once_n = nn;
+    if (deleted) {  // her game's own info log, the G50 notice chain ("<host> carries the order cargo")
+        g_note_stripped.store(deleted);
+        g_note_locked.store(0);
+        g_note_serial.fetch_add(1);
+        g_note_until.store(GetTickCount64() + 8000ull);
+    }
+}
+
 }  // namespace
 
 void Install(const Config& cfg) noexcept {
@@ -410,6 +581,12 @@ void Install(const Config& cfg) noexcept {
     else if (!g_on) Log("[cargo] guest (host_save=0): her own save, her own cargo: nothing is stripped");
     else Log("[cargo] guest: her copy of the host's order cargo after each load of his save: %s (strip_order_cargo=%d)", R::StripModeName(g_mode),
              cfg.strip_order_cargo);
+    // GitHub issue #37: between loads too (order_cargo_once)
+    g_once = g_on && cfg.order_cargo_once;
+    if (g_role == 2 && g_on)
+        Log("[cargo] guest: order cargo once (issue #37, order_cargo_once=%d): %s", cfg.order_cargo_once ? 1 : 0,
+            g_once ? "on: a piece of an order the host has in progress that shows up on her Sam between loads (not her proxy) is deleted after 5 s"
+                   : "off: only the after-load pass");
 }
 
 void Tick(double now_ms) noexcept {
@@ -421,6 +598,7 @@ void Tick(double now_ms) noexcept {
     if (!ready) return;
     if (g_pend.verify && now_ms >= g_pend.verify_at) Verify(now_ms);
     if (g_pend.order_at > 0 && now_ms >= g_pend.order_at) OrderCheck(now_ms);
+    OnceTick(now_ms);  // GitHub issue #37
 }
 
 bool CurrentNote(const char* host, char* out, std::size_t cap, unsigned* serial) noexcept {

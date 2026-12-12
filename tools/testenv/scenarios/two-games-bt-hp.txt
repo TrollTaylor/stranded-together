@@ -1,0 +1,67 @@
+# Round 49 (r12-health, docs/enemy-sync.md "Round 49: gazer health"): a gazer hurt in one game (health +0x180 lower, still above
+# 0) is lowered to the same health in the other game's copy of that locator (BTS1 type 19 BTHP, to a partner whose scene CAPS3 say
+# kCap3BtHealth); never raised, never to 0 (a death stays KILL's); the kill's role / save / world / records rules.
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-bt-hp -SeedSaves complete-100 -GuestSeed profile-only -Id r12-health
+# Spots as in two-games-bt-kill: the host at bt-field-mknot-s (59 m from gazer 40AB1A93), the guest at -1046 36 0. Leg 1: the
+# host's test hurt (bt_sync 14: that gazer here to half its health), his BTHP, her copy lowered and read back 1.5 s later. Leg 2:
+# the guest at -978 58 0 hurts her nearest live gazer, the host lowers his (a sandboxed guest, the same world, equal records).
+# Launcher Local test files plus bt_sync=2 as two-games-bt-kill (bt_hp on by its default since run 20261211-205812, which pinned it).
+# covers: bt-hp bt-sync
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini bt_sync=2
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] bt_hp=1
+@guest waitlog 5 \[config\] bt_hp=1
+waitlog 60 \[bt\] sync: partner hello: bt_sync 2, role guest
+@guest waitlog 60 \[bt\] sync: partner hello: bt_sync 2, role host
+waitlog 30 \[bt\] gazer health on
+@guest waitlog 30 \[bt\] gazer health on
+@both action dev_god 2
+@both action dev_weather 1
+wait 3000
+goto bt-field-mknot-s
+@guest goto -1046 36 0
+wait 15000
+waitlog 20 \[bt\] field compare #[0-9]+: records equal .*bt211_01 35/35 print equal
+@guest waitlog 20 \[bt\] field compare #[0-9]+: records equal .*bt211_01 35/35 print equal
+# ---- leg 1: the host hurts gazer 40AB1A93; the guest lowers her copy
+action bt_sync 14 0x40AB 0x1A93
+waitlog 5 \[bt\] test hurt loc 40AB1A93 .*health [0-9.]+ -> [0-9.]+ here
+waitlog 5 \[bt\] BTHP sent #[0-9]+: loc 40AB1A93 \(field 390B7DE4 bt211_01\) health
+@guest waitlog 5 \[bt\] BTHP received #[0-9]+: loc 40AB1A93 .*sandboxed
+@guest waitlog 10 \[bt\] partner BTHP applied loc 40AB1A93 \(id [0-9A-F]+\): health [0-9.]+ -> [0-9.]+ \(the host's\)
+@guest waitlog 5 \[bt\] partner BTHP readback loc 40AB1A93: health [0-9.]+ 1\.5 s after the write of [0-9.]+ \(kept\)
+wait 2000
+# ---- leg 2: the guest into the field hurts her nearest live gazer; the host lowers his
+@guest goto -978 58 0
+wait 6000
+@guest action bt_sync 14 0 0
+@guest waitlog 5 \[bt\] test hurt loc [0-9A-F]{8} .*health [0-9.]+ -> [0-9.]+ here
+@guest waitlog 5 \[bt\] BTHP sent #[0-9]+: loc [0-9A-F]{8} \(field 390B7DE4 bt211_01\) health .*sandboxed
+waitlog 5 \[bt\] BTHP received #[0-9]+: loc [0-9A-F]{8} .*sandboxed
+waitlog 10 \[bt\] partner BTHP applied loc [0-9A-F]{8} \(id [0-9A-F]+\): health [0-9.]+ -> [0-9.]+ \(the guest's\)
+waitlog 5 \[bt\] partner BTHP readback loc [0-9A-F]{8}: health [0-9.]+ 1\.5 s after the write of [0-9.]+ \(kept\)
+@guest goto -1046 36 0
+wait 3000
+# ---- the counters on both
+@both action bt_sync 0
+waitlog 5 \[bt\] hp status \(action\): bt_hp 1 \(on\); sent [1-9][0-9]* \(not sent 0\), got [1-9][0-9]* \(written [1-9][0-9]*, refused [0-9]+, faults 0
+@guest waitlog 5 \[bt\] hp status \(action\): bt_hp 1 \(on\); sent [1-9][0-9]* \(not sent 0\), got [1-9][0-9]* \(written [1-9][0-9]*, refused [0-9]+, faults 0
+nolog \[bt\] byte check FAILED
+@guest nolog \[bt\] byte check FAILED
+nolog \[bt\] world byte check FAILED
+@guest nolog \[bt\] world byte check FAILED
+nolog \[bt\] sync: a bad BTS1
+@guest nolog \[bt\] sync: a bad BTS1
+nolog FAULTED
+@guest nolog FAULTED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

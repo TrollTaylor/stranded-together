@@ -90,6 +90,8 @@ area bt-catcher          : round 31 stage 7 CS: the partner's catcher state and 
 area bt-extra            : round 31 stage 8: the kill look, RESPAWN, SKY (bt_extra; gates two-games-bt-kill-look, two-games-bt-kill-respawn*, bt-sky-sun)
 area bt-sense            : round 46 M12 G103 / G104: this game's gazers sense the partner's body (bt_sense, fed into bt_mirror), HGZ (BTS1 type 17, scene CAPS kCap2BtSense), the guest's host-only gazers as one native user marker; round 47 M13 D3: the host's real hunt start from her body (FUN_1429B8D60, HGZ kHfHunt, scene CAPS kCap2BtHunt, bt_sense_hunt); round 48: the hunt hold (crowd target comp+0x140, bt_sense_hunt_hold) (gates two-games-bt-sense, two-games-bt-sense-hunt)
 area bt-clock            : round 48 M14 G115: the host's clock of day followed by a sandboxed guest (bt_clock: WXCLK, BTS1 type 18, scene CAPS kCap2Time, time_sync; the guest's step forward through SetTimeOfDay, back by the hours write; the F9 time rows off on the guest; gates two-games-time-sync)
+area enemy-vitals        : round 49 (r12-health): shared MULE vitals (enemy_vitals: SCB1 type 16 VITALS, CAPS3 kCap3EnemyVitals; the owner's health / stamina / sleep written into the partner's frozen copy; enemy_vitals_test; gate two-games-enemy-vitals)
+area bt-hp               : round 49 (r12-health): gazer health (bt_hp: BTS1 type 19 BTHP, CAPS3 kCap3BtHealth; a hurt gazer lowered in the partner's copy; bt_sync 14; gate two-games-bt-hp)
 area bt-catlink          : round 46 M12 G105: an open-world catcher fight shared by life (bt_catlink: PairCatchers by class and place, her paired catcher's life follows his, her hits measured in a detour on the apply 0x142A68DA0 and relayed as BHT1 catcher / quad with kBhtMeasured, the host's direct apply (boss_hits_lethal=0: never below the floor; =1, round 47 D2: down to 0.01, then the game's own hematic hit through OnHit finishes it), the single-target retreat; scene CAPS kCap2CatcherLink; catcher_link=1 default (2026-12-06); gates boss-probe-catcher, two-games-catcher-link, two-games-catcher-finish, boss-catcher-finish)
 area shots                 : the players' shots on the other screen (docs/enemy-sync.md P3a): capture, SFX1, the CreateBullet replay, its damage dropped
 area story                 : story tools, story loads
@@ -953,3 +955,17 @@ native/mod/sandbox.*        ~instance|MutexSuffix                               
 native/mod/exo_parts.hpp    ~[Hh]ood                                                          hood
 native/mod/player_sync.*    ~vehicle                                                          vehicle-share
 native/mod/sandbox.*        ~host_save|refuse                                                 host-save
+# round 49 (r12-health): shared MULE vitals and gazer health
+native/mod/enemy_combat.*   ~[Vv]itals|g_vit_|g_vin|kGVitals|VitIn|VitWho                    enemy-vitals
+native/mod/enemy_rules.hpp  ~[Vv]itals                                                       enemy-vitals
+native/mod/enemy_wire.*     ~[Vv]itals|kScbVitals|kVit                                       enemy-vitals
+native/mod/enemy_sync.*     ~OwnedCopies                                                     enemy-vitals
+native/mod/scene_sync.*     ~kCap3EnemyVitals|PeerTakesEnemyVitals|TakesVitals               enemy-vitals
+native/mod/scene_rules.hpp  ~kCap3EnemyVitals                                                enemy-vitals
+native/mod/config.*         ~enemy_vitals                                                    enemy-vitals
+native/mod/debug_actions.*  ~enemy_vitals_test|VitalsTest                                    enemy-vitals
+native/mod/bt_sync.*        ~BTHP|[Hh]p(Tick|Send|Takes|Status|Track|Pend|Apply|Read)|g_hp|OnHp|OpTestHp|kBtsHp  bt-hp
+native/mod/bt_rules.hpp     ~BtsHp|kBtsHp|EncodeHp|DecodeHp|HpObserve|HpApply|HpStep|HpTrack|HpNoteWritten|SyncOp  bt-hp
+native/mod/scene_sync.*     ~kCap3BtHealth|PeerTakesBtHealth|HpTakes                         bt-hp
+native/mod/scene_rules.hpp  ~kCap3BtHealth                                                   bt-hp
+native/mod/config.*         ~bt_hp                                                           bt-hp

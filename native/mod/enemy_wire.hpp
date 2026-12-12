@@ -152,15 +152,25 @@ std::size_t EncodeEnemyPose(const EnemyPose& p, std::uint8_t* out, std::size_t c
 // whose scene CAPS say kCap2EnemyAlert (an older peer refuses type 15: a bad message).
 //   type 15 ALERT, n 1..16, 8 B each: u32 key (a member's enemy id: her frozen mirror of the host's) | u8 phase (her camp's phase,
 //      3 Caution .. 5 Alert) | u8 flags (kAlertTest: a hidden-run test) | u16 0.
+// Round 49 (r12-health, docs/enemy-sync.md "Round 49: shared MULE vitals"): the running game's MULE vitals, either direction (the
+// host for his enemies, the guest for the ones she owns), sent only to a partner whose scene CAPS3 say kCap3EnemyVitals (an older
+// decoder refuses type 16).
+//   type 16 VITALS, n 1..32, 20 B each: u32 key | f32 health (DSMuleDamageComponent +0x1EC) | f32 stamina (+0x1F0) | f32 sleep gauge
+//      (+0x1F4) | u8 flags (kVitFromGuest: the sender is the guest; kVitTest: a hidden-run test write) | u8 0 | u16 0. Each value
+//      finite and within 0..kVitalsMaxValue.
 inline constexpr std::size_t kScbHeader = 16, kHitSize = 80, kHitResSize = 12, kOutcomeSize = 24, kOwnSize = 40, kOwnResetSize = 4, kPlaceSize = 24,
-                             kPhitSize = 40, kIdmpFixed = 16, kIdmpPairSize = 20, kCorpseSize = 24, kAlertSize = 8;
-inline constexpr unsigned kHitMax = 12, kHitResMax = 64, kOutcomeMax = 32, kOwnMax = 16, kIdmpMax = 48, kIdmpTotalMax = 512, kCorpseMax = 32, kAlertMax = 16;
+                             kPhitSize = 40, kIdmpFixed = 16, kIdmpPairSize = 20, kCorpseSize = 24, kAlertSize = 8, kVitalsSize = 20;
+inline constexpr unsigned kHitMax = 12, kHitResMax = 64, kOutcomeMax = 32, kOwnMax = 16, kIdmpMax = 48, kIdmpTotalMax = 512, kCorpseMax = 32, kAlertMax = 16,
+                          kVitalsMax = 32;
+inline constexpr float kVitalsMaxValue = 100000.0f;
 inline constexpr std::size_t kScbMaxSize = kScbHeader + kHitMax * kHitSize;  // 976 B
 inline constexpr std::size_t kIdmpMaxSize = kScbHeader + kIdmpFixed + kIdmpMax * kIdmpPairSize;  // 992 B
 enum ScbType : std::uint8_t {
     kScbOwn = 3, kScbHit = 4, kScbHitRes = 5, kScbOutcome = 6, kScbPhase = 7, kScbResync = 8, kScbOwnAck = 9, kScbOwnReset = 10, kScbPlace = 11, kScbPhit = 12,
-    kScbIdMap = 13, kScbCorpse = 14, kScbAlert = 15
+    kScbIdMap = 13, kScbCorpse = 14, kScbAlert = 15, kScbVitals = 16
 };
+enum VitalsFlag : std::uint8_t { kVitFromGuest = 1, kVitTest = 2 };
+inline constexpr std::uint8_t kVitalsFlagsKnown = 0x03;
 enum AlertFlag : std::uint8_t { kAlertTest = 1 };
 inline constexpr std::uint8_t kAlertFlagsKnown = 0x01, kAlertPhaseMin = 3, kAlertPhaseMax = 5;
 // CORPSE flags: the host's actor +0x88 bit 0 (hidden) and bit 1 (asleep), realized there, a hidden-run test state (enemy_sync 11 /
@@ -262,6 +272,16 @@ struct Alert {
     std::uint32_t key = 0;
     std::uint8_t phase = kAlertPhaseMin, flags = 0;
 };
+// Round 49 (r12-health): one MULE's vitals (type 16).
+struct Vitals {
+    std::uint32_t key = 0;
+    float health = 0, stamina = 0, sleep = 0;
+    std::uint8_t flags = 0;
+};
+// 0 when it does not encode (n outside 1..32, not an enemy id, a value not finite or outside 0..kVitalsMaxValue, an unknown flag).
+// Strict decode: the same rules and the pad bytes zero.
+std::size_t EncodeVitals(const ScbHeader& h, const Vitals* v, unsigned n, std::uint8_t* out, std::size_t cap) noexcept;
+bool DecodeVitals(const std::uint8_t* d, std::size_t n, ScbHeader& h, Vitals (&out)[kVitalsMax]) noexcept;
 // 0 when it does not encode (n outside 1..16, not an enemy id, a phase outside 3..5, an unknown flag). Strict decode: the same rules
 // and the pad zero.
 std::size_t EncodeAlerts(const ScbHeader& h, const Alert* a, unsigned n, std::uint8_t* out, std::size_t cap) noexcept;
@@ -280,7 +300,7 @@ std::size_t EncodeOwns(const ScbHeader& h, std::uint8_t type, const Own* o, unsi
 std::size_t EncodeOwnReset(const ScbHeader& h, std::uint32_t gen, std::uint8_t* out, std::size_t cap) noexcept;
 // 0 when it does not encode (not an enemy id, a code outside 1..9, a place not finite or beyond kMaxCoordM, a yaw not finite).
 std::size_t EncodePlace(const ScbHeader& h, const Place& p, std::uint8_t* out, std::size_t cap) noexcept;
-// Strict: the magic, a known type (3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15), the version, n in its bounds, byte 7 zero, the exact size. `type`, `n`, the
+// Strict: the magic, a known type (3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16), the version, n in its bounds, byte 7 zero, the exact size. `type`, `n`, the
 // fingerprint and seq into h.
 bool DecodeScbHeader(const std::uint8_t* d, std::size_t n, ScbHeader& h) noexcept;
 // Strict per entry (an enemy key, AttackOk, a known kind, finite values, |point| <= 8 m, the reserved bytes zero, a known result /

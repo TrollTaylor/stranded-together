@@ -26,6 +26,9 @@ void Install(const Config& cfg) noexcept;
 bool Active() noexcept;            // the detours are in (guest, host_save=1, story_guest_lock != 0)
 int Bits() noexcept;               // story_guest_lock's bits while Active (0 otherwise)
 unsigned RefusedCount() noexcept;  // order starts / completions refused so far (any thread)
+// GitHub issue #37 (order_cargo_once): her start of an order the host has in progress is refused (any thread).
+bool OnceOn() noexcept;
+unsigned OnceRefusedCount() noexcept;
 // The guest's lock banner now (8 s after a refusal or her terminal's opening), none otherwise (any thread).
 storyrules::LockNote CurrentNote() noexcept;
 // Game thread, every tick (player_sync.cpp, after orders::Tick): the refusals' relay lines and checks, the terminal note.

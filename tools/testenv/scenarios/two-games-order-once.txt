@@ -1,0 +1,118 @@
+# GitHub issue #37 ("Story mission cargo duplicated to both players"; docs/coop-session.md "Order cargo exists once", "Her own
+# pack across loads", "Order changes and the host's follow save"): the order cargo exists once, a follow load keeps HER pack,
+# and the host's order start alone never makes her load. Hidden, on the launcher's own Local test files (host_save=1,
+# dev_tools=1; both games sandboxed):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-order-once -SeedSaves story-pack -GuestSeed profile-only
+# Story point 11: the host carries Order 2's morphine (NameCode 709475486 = 0x2A49BC9E, order 20, in progress on his side).
+# A. Her join load gives her Sam a copy of it. G50 is off here (@guest strip_order_cargo=0: the duplicate stays after the load,
+#    as on a build without G50 or for an order G50 locks), so the between-loads guard (order_cargo_once) finds it: the host has
+#    Order 2 in progress, it is not her proxy: deleted after 5 s (the game's DeleteBaggage); her Order 2 still runs.
+# B. Her pack: she gets a Normal M case (dev_cargo 1 1, no order link) and a metals piece (dev_cargo 11 2); the host gets
+#    other pieces (dev_cargo 1 7, ceramics dev_cargo 11 3). He completes Order 2 (lab) and saves (story_follow_quicksave=0 here:
+#    his story_save 1 is the follow save): her follow load gives her a copy of HIS pack; follow_keep_pack puts hers back (her
+#    case and metals added, his case and ceramics removed).
+# C. He starts Order 3 (id 30): follow_skip_order_start: no story follow for an order start alone. Her start of Order 3 (the
+#    stand-in for her terminal's accept: story_order 1 3, the game's own order start through the lock's detour) is refused:
+#    the host has it in progress, its cargo is his (order_cargo_once). @guest story_guest_order_mirror=0: the D2 mirror (which
+#    starts his main order in her world on purpose, and deletes its cargo copy) stays out of this run.
+# Pass: every step; no NOT / FAULT lines; the run's own checks (saves unchanged, 0 game-server writes).
+# covers: story-follow orders host-save
+role host
+graphics low
+timeout 600
+launcherini local-test
+ini story_follow_quicksave=0
+ini follow_skip_order_start=1
+@guest ini strip_order_cargo=0
+@guest ini order_cargo_once=1
+@guest ini follow_keep_pack=1
+@guest ini story_guest_order_mirror=0
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 10 \[config\] order_cargo_once=[01] follow_keep_pack=[01] follow_skip_order_start=1
+@guest waitlog 30 \[config\] order_cargo_once=1 follow_keep_pack=1 follow_skip_order_start=[01]
+@guest waitlog 30 \[story\] order cargo once \(issue #37, order_cargo_once=1\): on
+@guest waitlog 30 \[cargo\] guest: order cargo once \(issue #37, order_cargo_once=1\): on
+@guest waitlog 30 \[kit\] guest: her own pack across loads \(issue #37, follow_keep_pack=1\): on
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 10 \[orders\] host: .*Order 2 \(main, id 20\)
+@guest waitlog 20 \[story\] order cargo once: the host's orders in progress: [1-9][0-9]*: .*Order 2 \(main, id 20\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+# ---- A. her join load's copy of his order cargo: deleted by the guard
+log A: HER COPY OF HIS ORDER CARGO
+@guest log A: HER COPY OF HIS ORDER CARGO
+@guest waitlog 60 \[cargo\] guest: load #[0-9]+: 1 order piece\(s\) LEFT on her Sam \(strip_order_cargo=0
+@guest waitlog 30 \[cargo\] guest: order cargo once: on her Sam:   #[0-9]+: 0x2A49BC9E .*order 20 .*the host has its order in progress: deleted in 5 s
+@guest waitlog 20 \[cargo\] guest: order cargo once: her second copy:   #[0-9]+: 0x2A49BC9E .*order 20 .*-> stripped \(the host has its order in progress: its cargo exists once, his\)
+@guest waitlog 10 \[cargo\] guest: order cargo once: her order id 20 after the delete \(\+[0-9]+ s\): state (4|2048) -> (4|2048)
+@guest action handover 1 709475486
+@guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 0 piece\(s\)
+action handover 1 709475486
+waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(1 on Sam, 0 on the ground, 0 elsewhere\)
+# ---- B. her pack across his follow save
+log B: HER PACK, HIS PACK, HIS FOLLOW SAVE
+@guest log B: HER PACK, HIS PACK, HIS FOLLOW SAVE
+@guest action dev_cargo 1 1
+@guest waitnew 20 \[dev\] cargo .*: 1/1 arrived
+@guest action dev_cargo 11 2 1
+@guest waitlog 20 \[dev\] give metals 1 of .*: 1/1 arrived
+action dev_cargo 1 7
+waitnew 20 \[dev\] cargo .*: 1/1 arrived
+action dev_cargo 11 3 1
+waitlog 20 \[dev\] give ceramics 1 of .*: 1/1 arrived
+@guest wait 3000
+@guest action guest_kit 0
+@guest waitnew 10 \[kit\] census: her pack [1-9][0-9]* piece\(s\)
+@guest screenshot B1-guest-her-pack
+action story_order 0 2
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok
+until 90 5000 \[story\] order 2: id 20 .*attempt 0x2C=4 .*; start gate free => action story_order 0 2
+action story_order 2 2
+waitlog 20 \[story\] order 2 completed by request after
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #[0-9]+, world #1
+@guest waitlog 60 \[kit\] guest: her pack snapshot before the load \(story_follow\) \(load #[0-9]+\)
+@guest waitlog 120 \[coop\] guest: story follow verified
+@guest waitlog 60 \[kit\] guest: load #[0-9]+: her pack \(follow_keep_pack=1\): her snapshot has [0-9]+ piece\(s\), her Sam [0-9]+ now: [1-9][0-9]* to add \(.*\), [1-9][0-9]* of the host's to remove
+@guest waitlog 30 \[kit\] guest: after the restore \(load #[0-9]+, \+[0-9.]+ s\): her pack [0-9]+ piece\(s\): .*; hers again \(ok\)
+@guest action guest_kit 0
+@guest waitnew 10 \[kit\] census: her pack [1-9][0-9]* piece\(s\)
+@guest waitplayer 60
+@guest screenshot B2-guest-her-pack-back
+# ---- C. his order start alone: no follow; her start of his order refused
+log C: HE STARTS ORDER 3; HER START OF IT
+@guest log C: HE STARTS ORDER 3; HER START OF IT
+until 60 5000 \[story\] order 3: id 30 .*; start gate free => action story_order 0 3
+action story_order 1 3
+waitlog 10 \[story\] order 3 start requested
+waitlog 40 \[story\] order 3 started: attempt 4 after
+waitlog 15 \[coop\] host: Order 3 \(main, id 30\) started .*: no story follow for an order start alone \(follow_skip_order_start=1
+@guest waitlog 20 \[story\] order cargo once: the host's orders in progress: [1-9][0-9]*: .*Order 3 \(main, id 30\)
+@guest action story_order 0 3
+@guest waitnew 10 \[story\] order 3: id 30 main
+@guest until 30 5000 \[story\] order 3 start: refused by order cargo once \(id 30\) => action story_order 1 3
+@guest waitlog 5 \[story\] order cargo once: the game's start of main Order 3 \(id 30\) refused: the host has it in progress: its cargo is his
+@guest action story_order 0 3
+@guest waitlog 10 \[story\] order 3: id 30 main .*attempt 0x2C=1 flags
+wait 1500
+screenshot C1-host-order3
+@guest screenshot C1-guest-refused
+nolog \[coop\] host: Order 3 \(main, id 30\) started .*story follow armed
+@guest nolog \[cargo\] .*FAULTED
+@guest nolog \[cargo\] .*BROKE
+@guest nolog \[kit\] .*FAULTED
+@guest nolog \[kit\] .*NOT restored
+@guest nolog \[kit\] .*NOT added
+@guest nolog \[kit\] guest:   #[0-9]+ .*: not removed
+@guest nolog \[coop\] guest: story follow MISMATCH
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

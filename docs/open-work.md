@@ -1,32 +1,75 @@
-# Open work after v1.0.7
+# Open work after v1.0.8
 
-What v1.0.7 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
-(v1.0.7: GitHub #33, #34, #35, the cargo pick-up fix, the #27 follow-ups, three players (presence first), friendly visits,
+What v1.0.8 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(v1.0.8, round 12: GitHub #32 (the stuck "connecting" icon), #36 (the host picks up the guest's drops), #37 (order cargo once,
+her pack across loads, no reload on his order start), shared MULE and BT health, and the round 12 review fixes; final
+regressions of 2026-12-11 in docs/hidden-testing.md "Round 12 review fixes and final regressions".
+v1.0.7: GitHub #33, #34, #35, the cargo pick-up fix, the #27 follow-ups, three players (presence first), friendly visits,
 and the round 11 review fixes; final regressions of 2026-12-10 in docs/hidden-testing.md "Round 11 final regressions".)
 The research notes and run ids behind them are in the session notes; the run directories are under `build-testenv/runs/`.
 
-## GitHub #32: the host's "connecting" icon stays on (open, diagnosis only)
+## GitHub #32: the host's "connecting" icon stays on (round 12: cause found and fixed; one case still open)
 
-- **What the icon is.** It is the HUD's save/load icon of type NETWORK_CONNECTING (EDSUISaveLoadIconType 2), confirmed in Ghidra and in game.
-  - It shows while bit 2 of the SaveLoadIconHUD mask (`[0x147C00128]+0xC8`, mask at `+0x20`) is set.
-  - Its only writer is `0x1430AC3E0`, called every frame by the HUD manager update `0x14300F640`. It sets the bit while either:
-    - a DSNetLoginManager login attempt runs (`[0x147C16740]+0x309`, not on HUD page 0x15), or
-    - the online-inventory counter `**([0x147C0AFF8]+0x58)` is above 0 and one of the construction manager's facility slots (`+0x56A6A0`, 11 x 0x18) is set (`0x142C52FE0`).
-- **What v1.0.6 ships.**
-  - The read-only probe `net_probe=1` logs `[gate] net: ... icon ON / still ON` with which of the two inputs holds it.
-  - A safety fix: the thread-local ScopeMirroring flag can no longer leak through an `__except`.
+- **Fixed in round 12** (`login_ticket_guard=1`, default; docs/world-sync.md "The connecting icon (#32)", round 12).
+  - The cause: the game's Steam login manager sets its login state 3 on any Steam ticket answer. Its callback 0x1434714A0
+    checks neither the handle nor that it waits for one.
+  - Two games on one Steam account see each other's answers. So the guest's login turned the host's state 7 (online) into 3
+    while his login task was already done.
+  - The next login retry then started an attempt that never ran: +0x309 stayed 1 and the icon stayed on. The retry comes
+    when Sam enters another region (a teleport, leaving a shelter, driving), once the game's retry delay has passed.
+  - The guard lets the handler run only for the game's own ticket while it waits for it.
+  - Runs: `20261211-184017-two-games-login-stuck` (guard off) reproduces the user's stuck icon of 2026-12-10 15:41 (login
+    state 3, login task 3, still ON after 60 s, gate dropped 0). `20261211-184405-two-games-login-ticket` (guard on): the
+    guest's answer is ignored on the host, his login stays 7 and the icon stays off on both games. Saves unchanged and 0
+    game-server writes in both. Final regression: `20261211-220143-two-games-login-ticket` PASS.
+  - The gate's `gate dropped 1` in the user's log was a ladder's RegisterNew 86 s earlier, unrelated.
+- **Still open.**
+  - The original Discord reporter played on two machines and two accounts (as far as we know); their log was never seen.
+    - The fix covers the case we reproduced: two games on one account, as in the Local Test.
+    - A game alone on its account gets a stray ticket answer only if something else in that process asks Steam for a ticket.
+      This was not observed.
+    - If a reporter's log still shows `still ON` with `ticket answers ignored 0`, it is another cause; the probe line names
+      the input and the login task state.
+  - An attempt that is already stuck is not cleared (no recovery path was added; the guard stops the stray state 3 that
+    causes it).
   - `gate_host_vanilla` is built but stays 0, because no run drives a structure call inside a mod scope on the host.
-- **Not fixed.** The structure-call drops cannot hold the icon on (see docs/world-sync.md), so the cause is one of the two inputs above. Hidden runs cannot reproduce it:
-  - they cannot walk out of a real safe house, and
-  - the shared test account takes the host offline.
-- **The user's v1.0.6 Local Tests (2026-12-10 01:55-02:08 UTC, three sessions; read 2026-12-10).** Each host log has the
-  `[gate] net:` lines, and each shows the same normal pattern only: the login attempt at 23-26 s (login state 0 -> 2 -> 5),
-  the icon ON for 0.4 s (`a login attempt is running ... facility slot -1`), OFF at login state 7 (online), then state 3
-  (not online). The icon never stuck in those sessions, so they do not name a cause; nothing was changed.
-- **Next step.** Still a host log from the reporter with the `[gate] net:` lines around the moment the icon sticks (a session where it sticks). Then target the input it names: a facility slot left set after a safe house, or a login retry that never ends.
-- **Also open.**
   - The generic-send backstop still only logs and drops; it does not give the task the game's own failure path.
   - HUD page 0x15 is not identified.
+
+## GitHub #36: the host picks up the guest's drops (round 12: fixed, `cargo_give=1`)
+
+- Proven: a drop of her kit item (made in his world) and of his handed-over piece (his real piece moved), each picked up
+  with his pad, her copy gone (`20261211-200053-two-games-cargo-give`; again after the review fixes in
+  `20261211-215159-two-games-cargo-give`, which also shows a case of hers that is not gear staying a prop).
+- Round 12 review fixes (docs/coop-session.md "Her drop, a real piece for the host"): a piece is made only for gear from her
+  kit, once per piece of hers (`GivenSet`); a piece naming one of his pieces is never made; his piece taken onto another
+  carrier sends TAKE too; a link drop keeps the gives; her reload leaves a made piece in his world (never deleted then); her
+  kit / pack snapshot forgets a piece he took. Unit-tested; only the "not gear" refusal and the snapshot line were seen in a run.
+- Open:
+  - Throws, vehicle and cart cargo, drops outside the census radius (still props); a real two-PC session.
+  - Her cargo that is not gear (materials, a case she picked up in her copy of his world) stays a prop for him even near
+    him, unless it names one of his pieces (then his piece is moved). Moving his piece from where she picked hers up (her
+    pick-up place sent with the census) would close this; not built.
+  - A piece he never picks up stays in his world (accepted game state), also after her reload or a link drop.
+  - Whether his game later uploads a made piece lying in his world as lost / wasted cargo (`otgc_put_wasted_baggages`) is not
+    known: no run reached such a write and the request's builder was not traced (Ghidra: the request type registers at
+    0x1432B5040; its callers 0x142DECAE0 / 0x142DD9680 / 0x14348BEF0 are generic). A made piece carries no mark.
+  - A pack piece she picked up in her copy of the save comes back after a load although her new world has it lying too.
+
+## GitHub #37: order cargo once, her pack across loads (round 12: fixed, three keys default 1)
+
+- Proven (`20261211-195859-two-games-order-once`): her load copy of his order cargo deleted; her start of his Order 3 refused;
+  her pack back after his follow save, his extras removed; his order start makes no follow save.
+- Open:
+  - Her real terminal's accept was not driven (the run calls the game's own order start, which her terminal uses).
+  - Sub / standard orders were not run (same id list).
+  - A material piece's amount and a piece's wear are not kept (a piece comes back new).
+  - The user's 15:36 rollback was a down-rejoin load (his pack copied): covered by the same pass, not run as a down-rejoin.
+  - An order start no longer syncs her story at once: her game gets his order with the next follow save another change arms
+    (his next completion, fail, section or world progress; not a plain save of his). The D2 mirror covers main orders; a
+    sub / standard order has **no native order-list entry, map marker or compass destination** in her game until then.
+  - She accepted an order before the host did: its cargo stays hers when he accepts it too (round 12 review fix, `OnceHersFirst`,
+    10 s on her Sam while his ORD1 lacked it); both then carry that order's cargo. Unit-tested only.
 
 ## GitHub #27 follow-ups (teleports)
 
@@ -77,6 +120,19 @@ The research notes and run ids behind them are in the session notes; the run dir
   - a Sam guest
   - a real two-PC session
 - A guest with no remembered file keeps her first world's look (the host's) until she changes it.
+
+## MULE and BT health sync (round 12, r12-health)
+
+- **Fixed in round 12:**
+  - MULE health, stamina and sleep are mirrored by the game that runs the MULE (`enemy_vitals=1`, default).
+  - A hurt gazer is lowered in the other game (`bt_hp=1`, default).
+  - Details in docs/enemy-sync.md section 41. Runs `20261211-205606` / `-210503` (MULEs) and `20261211-205812` /
+    `-210653` (BTs); final regressions `20261211-220516-two-games-enemy-vitals`, `20261211-220705-two-games-bt-hp`,
+    `20261211-221349-two-games-enemy-hit` (enemy_vitals=0 pinned) and `20261211-221055-two-games-bt-kill`, all PASS.
+- Not seen by a person in a real two-PC fight.
+- Not tested with real weapons: the runs use test hits and test writes, not a rifle burst, a blood grenade or a hematic round.
+- WW1 soldiers: their vitals are read only and never written.
+- A guest on her own real save gets no gazer health, the same as kills.
 
 ## GitHub #30 follow-ups (guest melee)
 
@@ -139,6 +195,13 @@ The research notes and run ids behind them are in the session notes; the run dir
 - Route L (a follow-load of the host's in-room save) is the known working way in, if it is ever wanted again.
 
 ## Friendly fire
+
+- **Gunfire hits on the partner no longer land in hidden runs (found 2026-12-11, open).** `two-games-ff-shots` and
+  `two-games-ff-off` fail: the guest's 10 replayed rounds reach the host's game (`replayed 10`) but none is seen at his
+  Sam (`seen 0`), so friendly fire by gun does no damage. The v1.0.7 build fails the same way (run
+  20261211-224505, a v1.0.7 build; this build: 20261211-223805), so round 12 did not cause it; the last passes were 2026-12-08. One change
+  since then: the bodies each game draws for the other (host sees 'porter', guest sees 'fragile_suit', before 'fragile_suit'
+  and 'sam'). Melee friendly fire is not affected by this finding (not rerun).
 
 - Proven in runs: punches and bullets.
 - Not run with real input:

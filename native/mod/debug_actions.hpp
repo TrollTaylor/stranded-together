@@ -338,6 +338,9 @@ enum class Action : std::uint8_t {
     // Friendly visits (visit.cpp, steam_lobby.cpp; docs/debug-actions.md "Visit selftest"): v[0] = op: 0 the visit status and the
     // selftest's last verdict; 1 the one-PC Steam lobby proof on its own thread (hidden runs, or dev tools on a sandboxed save)
     visit_selftest,
+    // Round 49 (r12-health; enemy_combat.hpp; docs/debug-actions.md "Enemy vitals test"), hidden runs, the owner game: v[0] = id (0:
+    // the look's / the nearest), v[1] = health, v[2] = stamina (negative: unchanged) written into its own MULE's component
+    enemy_vitals_test,
     count
 
 };

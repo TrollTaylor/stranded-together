@@ -443,6 +443,10 @@ constexpr std::size_t kBtsHgzBase = 32, kBtsHgzEntry = 24;
 constexpr unsigned kBtsHgzMax = 8;
 // Round 48 (M14 G115, bt_clock_rules.hpp): WXCLK, the host's clock of day to a guest whose scene CAPS carry kCap2Time, 40 B.
 constexpr std::size_t kBtsClockSize = 40;
+// Round 49 (r12-health, bt_sync.cpp "BTHP"): one gazer's lowered health, either direction, to a partner whose scene CAPS3 say
+// kCap3BtHealth, 40 B: u32 field | u32 loc | u32 world | f32 health (+0x180, above 0) | f32 full (the most seen, 0 unknown) |
+// u8 flags (kKf*: sandboxed, test) | u8 0 | u16 0 | u32 sender ms.
+constexpr std::size_t kBtsHpSize = 40;
 constexpr unsigned kBtsFieldMax = 6, kBtsGzstMax = 8, kBtsWxRowMax = 25, kBtsGzst2Max = 6, kBtsCatchMax = 4;
 // The biggest BTS1 message: a full GZST, 240 B (a full FIELD is 132 B, a full WXROW 236 B, a full GZST2 232 B); link.cpp's BTS1
 // slot (kBtMax) is 256 B.
@@ -454,6 +458,7 @@ static_assert(kBtsWxRowBase + kBtsWxRowMax * kBtsWxRowEntry <= kBtsMaxSize && kB
               "round 31 BTS1 sizes");
 static_assert(kBtsHgzBase + kBtsHgzMax * kBtsHgzEntry <= kBtsMaxSize, "round 46 HGZ size");
 static_assert(kBtsClockSize <= kBtsMaxSize, "round 48 WXCLK size");
+static_assert(kBtsHpSize <= kBtsMaxSize, "round 49 BTHP size");
 enum BtsType : std::uint8_t {
     kBtsHello = 1, kBtsField = 2, kBtsReset = 3, kBtsNoticed = 4, kBtsVoid = 5, kBtsTrouble = 6, kBtsGzst = 7, kBtsKill = 8,
     kBtsWxRow = 9, kBtsWxBeat = 10, kBtsHunt = 11, kBtsGzst2 = 12, kBtsVoid2 = 13, kBtsCatch = 14, kBtsReward = 15, kBtsRespawn = 16,  // round 31
@@ -462,7 +467,10 @@ enum BtsType : std::uint8_t {
     kBtsHgz = 17,
     // Round 48 (M14 G115, bt_clock.cpp): WXCLK, the host -> a guest whose scene CAPS carry kCap2Time, sent with the WX beat (every 5 s
     // and at once on a jump of his clock). An older guest's DecodeBtsHeader refuses the type, so nothing is sent to it.
-    kBtsClock = 18
+    kBtsClock = 18,
+    // Round 49 (r12-health, bt_sync.cpp): BTHP, either direction, to a partner whose scene CAPS3 say kCap3BtHealth. An older
+    // partner's DecodeBtsHeader refuses the type, so nothing is sent to it.
+    kBtsHp = 19
 };
 // Round 31 fills the u16: every bit is now taken. A later feature needs a HELLO v2 (DecodeHello refuses a non-zero pad, so the
 // caps cannot be widened in place).
@@ -598,6 +606,7 @@ inline bool DecodeBtsHeader(const std::uint8_t* d, std::size_t size, BtsHeader& 
         case kBtsRespawn: return h.n == 0 && size == kBtsRespawnSize;
         case kBtsHgz: return h.n <= kBtsHgzMax && size == kBtsHgzBase + h.n * kBtsHgzEntry;  // round 46
         case kBtsClock: return h.n == 0 && size == kBtsClockSize;  // round 48
+        case kBtsHp: return h.n == 0 && size == kBtsHpSize;        // round 49
     }
     return false;
 }
@@ -1257,6 +1266,109 @@ inline KillVerdict KillApplyGate(const KillApplyIn& in) {
     return KillVerdict{KillCall::apply, nullptr};
 }
 
+// ---------------------------------------------------------------- round 49 (r12-health): BTHP, a gazer's lowered health
+// A gazer hurt in one game (health +0x180 lower, still above 0) is lowered to the same health in the other game's copy of that
+// locator; its death stays KILL's (a value at or below 0 is never sent or written). Never raised: each game's own recovery runs.
+struct BtsHp {
+    std::uint32_t field = 0, loc = 0, world = 0;
+    float health = 0, full = 0;
+    std::uint8_t flags = 0;
+    std::uint32_t sender_ms = 0;
+};
+inline std::size_t EncodeHp(std::uint32_t seq, const BtsHp& m, std::uint8_t* out, std::size_t cap) {
+    if (!out || cap < kBtsHpSize || m.loc == 0 || !detail::FiniteF(m.health) || !(m.health > 0) || !detail::FiniteF(m.full) || m.full < 0 ||
+        (m.flags & ~0x81u) != 0)
+        return 0;
+    std::size_t at = detail::Head(out, kBtsHp, 0, seq);
+    detail::P32(out, at, m.field);
+    detail::P32(out, at, m.loc);
+    detail::P32(out, at, m.world);
+    detail::PF(out, at, m.health);
+    detail::PF(out, at, m.full);
+    detail::P8(out, at, m.flags);
+    detail::P8(out, at, 0);
+    detail::P16(out, at, 0);
+    detail::P32(out, at, m.sender_ms);
+    return at;
+}
+inline bool DecodeHp(const std::uint8_t* d, std::size_t size, BtsHp& m) {
+    BtsHeader h;
+    if (!DecodeBtsHeader(d, size, h) || h.type != kBtsHp) return false;
+    std::size_t at = kBtsHeader;
+    m.field = detail::G32(d, at);
+    m.loc = detail::G32(d, at);
+    m.world = detail::G32(d, at);
+    bool ok = detail::GF(d, at, m.health);
+    ok &= detail::GF(d, at, m.full);
+    m.flags = detail::G8(d, at);
+    ok &= detail::G8(d, at) == 0;
+    ok &= detail::G16(d, at) == 0;
+    m.sender_ms = detail::G32(d, at);
+    return ok && m.loc != 0 && m.health > 0 && m.full >= 0 && (m.flags & ~0x81u) == 0;
+}
+// The sender's step: a drop of at least 2 % of the most health seen for that gazer (at least 0.001) is sent, at most every
+// kHpGapMs per gazer; a rise (its own recovery) only moves the baseline.
+constexpr double kHpGapMs = 200.0;
+inline float HpStep(float full) { return full > 0 ? (full * 0.02f > 0.001f ? full * 0.02f : 0.001f) : 0.001f; }
+struct HpTrack {
+    float full = 0, base = 0;  // the most seen; the baseline (the last sent, written or risen-to value)
+    double sent_ms = -1e18;
+    bool have = false;
+};
+// One observation of this game's own copy: true = send `health` now (and the baseline moves to it). Not above 0 or not finite:
+// never (KILL's). The first observation only sets the baseline.
+inline bool HpObserve(HpTrack& t, float health, double now_ms) {
+    if (!std::isfinite(health) || !(health > 0)) return false;
+    if (!t.have) {
+        t.have = true, t.full = health, t.base = health;
+        return false;
+    }
+    if (health > t.full) t.full = health;
+    if (health > t.base) {
+        t.base = health;  // its own recovery
+        return false;
+    }
+    if (t.base - health < HpStep(t.full)) return false;
+    if (now_ms - t.sent_ms < kHpGapMs && now_ms >= t.sent_ms) return false;
+    t.base = health, t.sent_ms = now_ms;
+    return true;
+}
+// After a partner's value was written here: the baseline is it (the write is not sent back).
+inline void HpNoteWritten(HpTrack& t, float health) {
+    t.have = true, t.base = health;
+    if (health > t.full) t.full = health;
+}
+// The receiver's gate: nullptr = write `want` into this game's copy, else why not. The role / save / world / records rules are
+// the kill's (KillApplyGate); no distance rule (nothing appears or vanishes). guard: KillGuard on this game's copy.
+struct HpApplyIn {
+    int bt_hp = 0;                     // this game's bt_hp
+    int role = 0;
+    bool sandboxed = false, sender_sandboxed = false, world_equal = false, records_equal = false;
+    const char* not_playing = nullptr;
+    bool streamed = false;
+    int guard = kKillOk;
+    float here = 0, want = 0;
+};
+inline const char* HpApplyGate(const HpApplyIn& in) {
+    if (in.bt_hp < 1) return "bt_hp=0 here";
+    if (in.role == 2) {
+        if (!in.sandboxed) return "this game plays on its own real save (host_save=0)";
+    } else if (in.role == 1) {
+        if (!in.sender_sandboxed) return "the guest plays on her own real save: her BTs stay in her world";
+        if (!in.world_equal) return "another world (the enemy GUID prints differ or are unknown)";
+        if (!in.records_equal) return "the BT records differ (FIELD compare)";
+    } else {
+        return "not a two-game role";
+    }
+    if (in.not_playing) return in.not_playing;
+    if (!in.streamed) return "the gazer is not streamed in here";
+    if (in.guard == kKillFlags || in.guard == kKillHealth) return "it already ended here";
+    if (in.guard == kKillState) return "the gazer is not active here (state not 0)";
+    if (!std::isfinite(in.want) || !(in.want > 0)) return "not above 0 (a death is KILL's)";
+    if (!std::isfinite(in.here) || !(in.want < in.here - 0.0005f)) return "not lower than here (never raised)";
+    return nullptr;
+}
+
 // The receiver's echo ring: locators killed from the partner within kKillEchoMs (a death edge of the same gazer here is not sent).
 struct EchoRing {
     std::uint32_t loc[16] = {};
@@ -1278,9 +1390,10 @@ struct EchoRing {
 // bt_sync's op (the action's v0): 0 status, 1 FIELD now, 3 test VOID, 4 test NOTICED, 5 test TROUBLE sequence, 6 test GZST,
 // 7 a real local kill (hi16 lo16, as bt_probe 10); round 31 (the feature modules): 8 test HUNT / PULLED (bt_hunt), 9 test voidout
 // (bt_void), 10 test catcher (bt_catcher), 11 bt_extra's test (RESPAWN, the sky, the real-save stand-in), 12 test tar HUNT
-// (bt_tar), 13 test mirror turn-only (bt_mirror). -1 anything else.
+// (bt_tar), 13 test mirror turn-only (bt_mirror); round 49 (r12-health): 14 <hi16> <lo16> a test hurt (that gazer here lowered to
+// half, its BTHP sent; 0 0 = the nearest). -1 anything else.
 inline int SyncOp(double v) {
-    if (!std::isfinite(v) || v < 0 || v > 13 || v != std::floor(v)) return -1;
+    if (!std::isfinite(v) || v < 0 || v > 14 || v != std::floor(v)) return -1;
     const int op = static_cast<int>(v);
     return op == 2 ? -1 : op;
 }

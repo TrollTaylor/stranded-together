@@ -61,6 +61,7 @@
 #include "player_sync.hpp"
 #include "real_body.hpp"
 #include "ride_together.hpp"
+#include "scene_sync.hpp"
 #include "shot_sync.hpp"
 
 namespace st::bt {
@@ -1034,6 +1035,10 @@ void GzstCensus(double now_ms, const Census& c);
 void OnTrouble(double now_ms, const std::uint8_t* b, std::size_t n);
 void OnGzst(double now_ms, const std::uint8_t* b, std::size_t n);
 void OnKill(double now_ms, const std::uint8_t* b, std::size_t n);
+void OnHp(double now_ms, const std::uint8_t* b, std::size_t n);  // round 49 (r12-health)
+void HpTick(double now_ms);
+void HpStatus(const char* why);
+extern int g_hp_level;
 void InstallKillHook(const char* why);
 void S12Session();
 void S12Tick(double now_ms);
@@ -1568,6 +1573,7 @@ void SyncDrain(double now_ms) {
             case R::kBtsTrouble: OnTrouble(now_ms, buf, n); break;
             case R::kBtsGzst: OnGzst(now_ms, buf, n); break;
             case R::kBtsKill: OnKill(now_ms, buf, n); break;
+            case R::kBtsHp: OnHp(now_ms, buf, n); break;  // round 49 (r12-health)
             case R::kBtsWxRow:  // round 31: types 9..16 go to their feature modules
             case R::kBtsWxBeat:
             case R::kBtsHunt:
@@ -1612,6 +1618,7 @@ void SyncStatus(const char* why) {
         g_s.tx_void, g_s.tx_reset, g_s.rx_hello, g_s.rx_field, g_s.rx_noticed, g_s.rx_void, g_s.rx_reset, g_s.applied, g_s.refused, g_s.compares,
         g_s.resets_here, g_void_calls.load(), g_void_lost.load(), g_s.bad, g_s.stale, g_s.unsent, g_s2.tx_trouble, g_s2.rx_trouble, g_s2.tx_gzst,
         g_s2.rx_gzst, g_s2.tx_kill, g_s2.unsent_kill, g_s2.rx_kill, g_s2.kill_applied, g_s2.kill_refused, PendingKills(), g_s2.events_lost);
+    HpStatus(why);              // round 49 (r12-health)
     FeatureStatus(why, false);  // round 31: the feature modules' lines
 }
 
@@ -1631,6 +1638,7 @@ void SyncTick(double now_ms) {
     if (g_s_peer) SampleDown(now_ms);
     if (g_s_pend_n) ResolveVoids(now_ms);
     S12Tick(now_ms);  // round 30 S1 / S2: the trouble view's expiry, the test sequence, the partner kills (4 Hz)
+    HpTick(now_ms);   // round 49 (r12-health): BTHP (5 Hz)
     if (now_ms < g_s_next_ms) return;
     g_s_next_ms = now_ms + 1000.0;
     if (link::GetInfo().connected) {
@@ -2844,6 +2852,198 @@ bool OpTestKill(const double (&v)[3], char* msg, std::size_t cap) {
     return Put(msg, cap, "bt sync: test kill armed for loc %08X (log)", z->loc_hash), true;
 }
 
+// ---------------------------------------------------------------- round 49 (r12-health): BTHP, a gazer's lowered health
+// Either game: a gazer of a shared locator whose health (+0x180, the update's own field: kBitKill) drops by 2 % of the most seen
+// while it stays above 0 goes to the partner as BTHP (5 Hz scan of the census's locators); the partner lowers its copy of that
+// locator to the same health (never raises it, never to 0: a death stays KILL's), under the kill's role / save / world / records
+// rules. A value written here moves this game's baseline, so it is not sent back.
+int g_hp_level = 0;  // bt_hp (with bt_sync and bt_kill 2)
+bool g_hp_on_prev = false;
+double g_hp_next_ms = 0;
+std::map<std::uint32_t, R::HpTrack> g_hp_track;  // locator -> this game's copy's track
+struct HpPend {
+    R::BtsHp m;
+    double rx_ms = 0;
+};
+std::map<std::uint32_t, HpPend> g_hp_pend;  // locator -> the partner's newest BTHP not yet written
+struct HpCounts {
+    unsigned tx = 0, unsent = 0, rx = 0, applied = 0, refused = 0, faults = 0, test = 0;
+} g_hp;
+constexpr double kHpHoldMs = 10000.0;
+struct HpReadback {
+    bool on = false;
+    std::uint32_t loc = 0, id = 0;
+    float wrote = 0;
+    double at_ms = 0;
+} g_hp_rb;  // the newest write here, read back 1.5 s later (logged: the game kept it, or put back what)
+
+bool HpTakesHere() { return g_sync && g_hp_level >= 1 && g_kill_level >= 2 && (btworld::Check() & btworld::kBitKill) != 0 && (Check() & kActor) != 0; }
+int SehWriteGzHealth(std::uintptr_t actor, float h) noexcept {
+    __try {
+        *reinterpret_cast<volatile float*>(actor + kGzHealth) = h;
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+bool HpRead(std::uintptr_t actor, std::int32_t* state, float* h, float* prev, std::uint32_t* flags) {
+    return mem::Rd(actor + kActState, *state) && mem::Rd(actor + kGzHealth, *h) && mem::Rd(actor + kGzPrevHealth, *prev) && mem::Rd(actor + kActFlags, *flags);
+}
+bool HpSend(double now_ms, std::uint32_t loc, std::uint32_t field, float health, float full, bool test) {
+    R::BtsHp m;
+    m.field = field, m.loc = loc, m.world = esync::Gate().guids, m.health = health, m.full = full;
+    m.flags = static_cast<std::uint8_t>((SandboxedHere() ? R::kKfSandboxed : 0) | (test ? R::kKfTest : 0));
+    m.sender_ms = static_cast<std::uint32_t>(link::NowMs());
+    std::uint8_t b[R::kBtsHpSize];
+    const std::uint32_t seq = g_s_seq;
+    if (!Send(b, R::EncodeHp(seq, m, b, sizeof(b)))) {
+        ++g_hp.unsent;
+        return false;
+    }
+    ++g_hp.tx;
+    if (test || g_hp.tx <= 20 || g_hp.tx % 20 == 0)
+        Log("[bt] BTHP sent%s #%u: loc %08X (field %08X %s) health %.3f of %.3f (world %08X%s) (seq %u)", test ? " (test)" : "", g_hp.tx, loc, field,
+            R::FieldName(field), static_cast<double>(health), static_cast<double>(full), m.world, (m.flags & R::kKfSandboxed) ? ", sandboxed" : ", real save", seq);
+    (void)now_ms;
+    return true;
+}
+void OnHp(double now_ms, const std::uint8_t* b, std::size_t n) {
+    R::BtsHp m;
+    if (!R::DecodeHp(b, n, m)) {
+        ++g_s.bad;
+        return;
+    }
+    ++g_hp.rx;
+    if (g_hp.rx <= 20 || g_hp.rx % 20 == 0)
+        Log("[bt] BTHP received #%u: loc %08X (field %08X %s) health %.3f of %.3f%s%s, world %08X, from the %s", g_hp.rx, m.loc, m.field, R::FieldName(m.field),
+            static_cast<double>(m.health), static_cast<double>(m.full), (m.flags & R::kKfTest) ? ", test" : "", (m.flags & R::kKfSandboxed) ? ", sandboxed" : ", real save",
+            m.world, RoleText(g_s_peer_role));
+    HpPend& p = g_hp_pend[m.loc];
+    p.m = m, p.rx_ms = now_ms;
+}
+// One pending BTHP: true when finished (written or refused for good).
+bool HpApplyOne(double now_ms, HpPend& p, const char* not_playing, bool records, std::uint32_t world) {
+    R::HpApplyIn in;
+    in.bt_hp = HpTakesHere() ? g_hp_level : 0;
+    in.role = g_role;
+    in.sandboxed = SandboxedHere();
+    in.sender_sandboxed = (p.m.flags & R::kKfSandboxed) != 0;
+    in.world_equal = world && p.m.world && world == p.m.world;
+    in.records_equal = records;
+    in.not_playing = not_playing;
+    in.want = p.m.health;
+    std::uintptr_t actor = 0;
+    std::uint32_t id = 0;
+    const auto it = g_s_locs.find(p.m.loc);
+    if (it != g_s_locs.end()) id = it->second.id, actor = Resolve(id);
+    std::int32_t state = -1;
+    float h = 0, prev = 0;
+    std::uint32_t flags = 0;
+    in.streamed = actor && HpRead(actor, &state, &h, &prev, &flags);
+    if (in.streamed) in.guard = R::KillGuard(state, h, prev, flags, extra::KillLookOn()), in.here = h;
+    const char* why = R::HpApplyGate(in);
+    const bool held = why && (why == in.not_playing || !in.streamed) && now_ms - p.rx_ms < kHpHoldMs;
+    if (held) return false;
+    if (why) {
+        ++g_hp.refused;
+        if (g_hp.refused <= 20 || g_hp.refused % 20 == 0 || (p.m.flags & R::kKfTest))
+            Log("[bt] partner BTHP loc %08X: not written (health %.3f, here %.3f): %s", p.m.loc, static_cast<double>(p.m.health), static_cast<double>(h), why);
+        return true;
+    }
+    if (SehWriteGzHealth(actor, p.m.health) < 0) {
+        ++g_hp.faults;
+        Log("[bt] partner BTHP loc %08X: the write FAULTED (actor %p)", p.m.loc, reinterpret_cast<void*>(actor));
+        return true;
+    }
+    R::HpNoteWritten(g_hp_track[p.m.loc], p.m.health);
+    g_hp_rb = HpReadback{true, p.m.loc, id, p.m.health, now_ms + 1500.0};
+    ++g_hp.applied;
+    if (g_hp.applied <= 20 || g_hp.applied % 20 == 0 || (p.m.flags & R::kKfTest))
+        Log("[bt] partner BTHP applied loc %08X (id %05X): health %.3f -> %.3f (the %s's%s)", p.m.loc, id, static_cast<double>(h), static_cast<double>(p.m.health),
+            RoleText(g_s_peer_role), (p.m.flags & R::kKfTest) ? ", a test" : "");
+    return true;
+}
+void HpTick(double now_ms) {
+    const bool on = HpTakesHere() && g_s_peer && scene::PeerTakesBtHealth();
+    if (on != g_hp_on_prev) {
+        g_hp_on_prev = on;
+        Log("[bt] gazer health %s", on ? "on: a hurt gazer's health goes to the partner (BTHP), the partner's lowers our copy"
+                                    : g_hp_level < 1     ? "off (bt_hp=0)"
+                                    : g_kill_level < 2   ? "off (needs bt_kill 2)"
+                                    : !HpTakesHere()     ? "off (the gazer byte checks failed)"
+                                    : !g_s_peer          ? "off (no partner hello)"
+                                                         : "off (the partner's CAPS3 lack kCap3BtHealth: its bt_hp=0, an older build, or the link is down)");
+        if (!on) g_hp_track.clear(), g_hp_pend.clear();
+    }
+    if (!on || now_ms < g_hp_next_ms) return;
+    g_hp_next_ms = now_ms + 200.0;
+    if (g_hp_rb.on && now_ms >= g_hp_rb.at_ms) {
+        g_hp_rb.on = false;
+        const std::uintptr_t a = Resolve(g_hp_rb.id);
+        float h = 0;
+        if (a && mem::Rd(a + kGzHealth, h))
+            Log("[bt] partner BTHP readback loc %08X: health %.3f 1.5 s after the write of %.3f (%s)", g_hp_rb.loc, static_cast<double>(h),
+                static_cast<double>(g_hp_rb.wrote), h <= g_hp_rb.wrote + 0.0005f ? "kept" : "raised again by this game");
+        else
+            Log("[bt] partner BTHP readback loc %08X: the gazer is gone or unreadable", g_hp_rb.loc);
+    }
+    if (LoadingNow()) {
+        g_hp_track.clear();  // a load frees the gazers: every baseline starts again
+        return;
+    }
+    // this game's copies: a drop goes as BTHP
+    for (auto it = g_hp_track.begin(); it != g_hp_track.end();) it = g_s_locs.count(it->first) ? std::next(it) : g_hp_track.erase(it);
+    for (const auto& kv : g_s_locs) {
+        const std::uintptr_t actor = Resolve(kv.second.id);
+        std::int32_t state = -1;
+        float h = 0, prev = 0;
+        std::uint32_t flags = 0;
+        if (!actor || !HpRead(actor, &state, &h, &prev, &flags) || (flags & 8u)) continue;
+        R::HpTrack& t = g_hp_track[kv.first];
+        if (R::HpObserve(t, h, now_ms)) HpSend(now_ms, kv.first, kv.second.field, h, t.full, false);
+    }
+    // the partner's
+    if (g_hp_pend.empty()) return;
+    const char* not_playing = LoadingNow() ? "loading (no live player, or a load in progress)" : PlayingWhy();
+    const bool records = g_s_have_here && g_s_have_there && R::CompareFields(g_s_here, g_s_there).records;
+    const std::uint32_t world = esync::Gate().guids;
+    for (auto it = g_hp_pend.begin(); it != g_hp_pend.end();) it = HpApplyOne(now_ms, it->second, not_playing, records, world) ? g_hp_pend.erase(it) : std::next(it);
+}
+void HpStatus(const char* why) {
+    Log("[bt] hp status (%s): bt_hp %d (%s); sent %u (not sent %u), got %u (written %u, refused %u, faults %u, pending %zu), tracked %zu, tests %u", why, g_hp_level,
+        g_hp_on_prev ? "on" : "off", g_hp.tx, g_hp.unsent, g_hp.rx, g_hp.applied, g_hp.refused, g_hp.faults, g_hp_pend.size(), g_hp_track.size(), g_hp.test);
+}
+// bt_sync 14 <hi16> <lo16> (hidden runs, a sandboxed save): that gazer here lowered to half its health; the scan sends it.
+bool OpTestHp(const double (&v)[3], char* msg, std::size_t cap) {
+    if (!automation::Enabled()) return Put(msg, cap, "bt sync: the test hurt is for hidden runs only"), false;
+    if (!automation::SavesRedirected()) return Put(msg, cap, "bt sync: the test hurt only on a sandboxed save"), false;
+    if (!g_hp_on_prev) return Put(msg, cap, "bt sync: gazer health is off here (log: \"[bt] gazer health\")"), false;
+    std::uint32_t loc = 0;
+    if (!R::LocArg(v[1], v[2], &loc)) return Put(msg, cap, "bt sync: 14 <locator hi16> <lo16> (0 0 = the nearest live gazer)"), false;
+    double me[3];
+    if (!LocalPos(me)) return Put(msg, cap, "bt sync: no local player (not in a world)"), false;
+    Census c;
+    TakeCensus(g_now_ms, c);
+    const Gazer* z = PickGazer(c, loc, me, true);
+    if (!z) return Put(msg, cap, "bt sync: no live gazer %s", loc ? "with that locator" : "here"), false;
+    if (!g_s_locs.count(z->loc_hash)) return Put(msg, cap, "bt sync: loc %08X is not in the census yet", z->loc_hash), false;
+    std::int32_t state = -1;
+    float h = 0, prev = 0;
+    std::uint32_t flags = 0;
+    if (!HpRead(z->actor, &state, &h, &prev, &flags)) return Put(msg, cap, "bt sync: the gazer is unreadable"), false;
+    const int g = R::KillGuard(state, h, prev, flags);
+    if (g != R::kKillOk) return Put(msg, cap, "bt sync: test hurt refused: %s", R::KillGuardText(g)), false;
+    R::HpTrack& t = g_hp_track[z->loc_hash];
+    if (!t.have) R::HpObserve(t, h, g_now_ms);  // the baseline before the write
+    const float to = h * 0.5f;
+    if (!(to > 0) || SehWriteGzHealth(z->actor, to) < 0) return Put(msg, cap, "bt sync: test hurt not written"), false;
+    ++g_hp.test;
+    g_hp_next_ms = 0;
+    Log("[bt] test hurt loc %08X (id %05X, field %08X %s): health %.3f -> %.3f here, %.1f m from me (the scan sends it as BTHP)", z->loc_hash, z->id, z->field,
+        R::FieldName(z->field), static_cast<double>(h), static_cast<double>(to), z->pos_ok ? R::Dist3(z->pos, me) : -1.0);
+    return Put(msg, cap, "bt sync: test hurt loc %08X %.3f -> %.3f (log)", z->loc_hash, static_cast<double>(h), static_cast<double>(to)), true;
+}
+
 // ================================================================ round 31: the seven BT feature modules (bt_feature.hpp)
 // bt_wx (stage 2), bt_hunt (3), bt_tar (4), bt_mirror (5), bt_void (6, st::bt::voidout), bt_catcher (7), bt_extra (8). This file
 // only routes: their caps into the hello, types 9..16 to their OnMsg, the edges to OnWorldEvent, the TickCtx to Tick, the
@@ -3149,6 +3349,7 @@ void Install(const Config& config) noexcept {
             // round 30 S1 / S2
             g_trouble_on = config.bt_trouble;
             g_kill_level = std::min(R::SyncLevel(static_cast<double>(config.bt_kill)), g_sync);
+            g_hp_level = config.bt_hp >= 1 ? 1 : 0;  // round 49 (r12-health)
             btmarks::Init(config);
             Log("[bt] sync: TROUBLE / GZST %s; KILL %s%s", g_trouble_on ? "on (the partner's trouble as markers here)" : "off (bt_trouble=0)",
                 g_kill_level >= 2 ? "on (partner kills applied here)" : g_kill_level == 1 ? "relayed, not applied (bt_kill=1 or bt_sync=1)" : "off (bt_kill=0)",
@@ -3282,10 +3483,13 @@ bool SyncCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     if (op == 5) return OpTestTrouble(msg, cap);
     if (op == 6) return OpTestGzst(msg, cap);
     if (op == 7) return OpTestKill(v, msg, cap);
+    if (op == 14) return OpTestHp(v, msg, cap);  // round 49 (r12-health)
     return Put(msg, cap, "bt sync: v[0] 0 status, 1 FIELD now, 3 test VOID, 4 test NOTICED, 5 test TROUBLE, 6 test GZST, 7 <hi16> <lo16> a kill here, "
-                         "8 test HUNT, 9 test voidout, 10 test catcher, 11 test RESPAWN"),
+                         "8 test HUNT, 9 test voidout, 10 test catcher, 11 test RESPAWN, 14 <hi16> <lo16> a test hurt"),
            false;
 }
+
+bool HpTakes() noexcept { return HpTakesHere(); }
 
 int HunterAreaUp() noexcept {
     if (!(Check() & kHunter)) return -1;

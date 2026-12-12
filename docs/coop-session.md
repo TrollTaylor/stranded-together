@@ -613,6 +613,20 @@ at the host's next save of his own (often minutes later). Now:
   ended) (K in progress now, episode E, C completed): story follow armed|story follow armed already|coalesced with the armed
   story follow; <what happens next>`; a set back to the partner's: `...: the story is back to the partner's: nothing to
   follow`.
+* **An order start alone no longer makes her load** (GitHub issue #37; `follow_skip_order_start`, the host's, default 1; the
+  launcher writes none): a probe edge that is only a start (`rules::StorySkipOrderStart`: the trigger armed by this edge alone,
+  one change, no section arm, no road edge pending) disarms the trigger and moves its baseline: no follow save, nothing offered.
+  Her load of that follow save was the report's black screen and rollback. She keeps playing; the next follow save another edge
+  arms brings the order (a completion, a fail or cancel, a section, world progress, a road; NOT a plain save of his, and
+  another start alone is skipped too). The D2 mirror starts his main order in her world meanwhile; **a sub or standard order is
+  not in her world until then: no native order-list entry, map marker or compass destination for it in her game** (she gets
+  the ORD1 `Order undertaken` info line only; order_track_mirror has nothing to drive). Round 12 review fix: his cancel of a
+  skipped order (his story back at her real one) arms nothing (`StoryTrigger::have_skip`). Line: `[coop] host: Order N (main,
+  id I) started (...): no story follow for an order start alone (follow_skip_order_start=1: the guest keeps playing; her game
+  gets it with your next follow save from a completion or a fail; a sub or standard order has no marker or order-list entry
+  in her game until then)`. Proof:
+  `20261211-195859-two-games-order-once` (his Order 3 start: that line, no `story follow armed`). `two-games-follow-save` and
+  `two-games-follow-save-net` pin `follow_skip_order_start=0` (they test the follow save from an order start).
 * **The follow save** (the user's decision (a); `story_follow_quicksave`, default 1, host only; the launcher's Debug option
   "Save after an order changes so your partner follows", settings key `follow_quicksave`, written as
   `story_follow_quicksave=0|1` into every host_save host's file): an order edge with a partner linked starts a wait
@@ -3204,6 +3218,68 @@ load (guest_kit.cpp; pure part kit_rules.hpp, `st_kit_rules_tests`).
   (non-allow-listed) cargo; her kit across sessions (no kit file: the coop-guest folder is fresh each session). Not run in a
   hidden run: a late join or rejoin load, her Game Over's reload, the guest_kit=2 control, a real two-PC session.
 
+### Order cargo exists once (GitHub issue #37)
+
+The report: an order the host accepted gave its cargo to both players. Two paths gave her a second copy: her own terminal
+could start his sub / standard order again (the guest lock refused only main orders' starts), and a copy of his carried order
+cargo could stay on her Sam between loads (G50 strips only at a load; the D2 mirror deletes the copy only for Order 3).
+`order_cargo_once` (session.ini, the guest's; default 1; the launcher writes none) closes both:
+
+* **Her start of his order is refused** (story_lock.cpp `RefuseHostOrder`, in the lock's start detour on `0x1433B80A0`, after
+  the D2 mirror's own pass and before the lock's bits): any order the host has in progress (his ORD1: main, sub or standard;
+  `OnceTick` refreshes the list every 250 ms from `orders::HostOrders`) is refused in her game. The native lock note: `<host> has
+  that order: its cargo is <host>'s`. Log: `[story] order cargo once: the game's start of <kind> Order N (id I) refused: the host
+  has it in progress: its cargo is his (order_cargo_once=1; he can hand it over)`; the list: `[story] order cargo once: the host's
+  orders in progress: K: Order X (main|sub/standard, id ...)...`.
+* **A second copy on her Sam is deleted** (cargo_strip.cpp `OnceTick`, 1 Hz, after G50's pass has settled): a piece of an order
+  the host has in progress (`cargorules::OnceDecide`: order verdict, not her proxy (G69 hand-over: a piece he handed her stays),
+  not of an order a delete broke, the delete path byte-checked, state 1/2) is deleted after 5 s (`kOnceGraceMs`, room for a
+  grant) with the game's own DeleteBaggage; 3 s later her order's state is read (a delete that takes her copy of the order out
+  of progress locks it for the session, as G50's strip). The native notice is G50's `<host> carries the order cargo`. Logs:
+  `[cargo] guest: order cargo once: on her Sam: ... deleted in 5 s unless it becomes her proxy`, `... her second copy: ... ->
+  stripped (the host has its order in progress: its cargo exists once, his)`, `... her order id N after the delete (+3 s): state
+  a -> b`.
+* **She accepted it first** (round 12 review fix): an order whose cargo was on her Sam for 10 s (`kOnceFirstMs`) while the host's
+  fresh ORD1 did not have that order is hers first (`cargorules::OnceHersFirst`): when he accepts the same order later its cargo
+  stays on her Sam (`OnceDecide` keep: `she accepted this order before the host did: her cargo stays hers`), because deleting it
+  could break her copy of the order. Both worlds then carry that order's cargo (each player's own accept). Cleared at each load
+  of hers. Log: `[cargo] guest: order cargo once: her order id N: its cargo on her Sam for 10 s while the host's orders did not
+  have it: she accepted it first ...`. Not run (unit-tested only).
+* **Proof:** `20261211-195859-two-games-order-once` PASS (point 11; G50 off in that run so the duplicate survives the load: her
+  copy of his morphine `0x2A49BC9E` deleted at +5 s, her Order 2 still running (state 4 -> 4), counts host 1 / guest 0; his
+  Order 3 start: her `story_order 1 3` refused by the hook). Saves unchanged, 0 game-server writes. Again after the round 12
+  review fixes: `20261211-215420-two-games-order-once` PASS (no false `accepted it first`).
+* **Not proven:** her real terminal's accept (the run uses the game's own start call, the function her terminal calls); a sub or
+  standard order (only main Order 3 was refused in a run; the check is the same id list); the cargo of an order the mirror keeps
+  "DUPLICATE" (the guard would delete it from her Sam; not run); a real two-PC session.
+
+### Her own pack across loads (GitHub issue #37)
+
+The report: after a black screen and a rollback her cargo was exactly Sam's. Every load of the host's save (a story follow, a
+down-rejoin, a late join) gives her Sam a copy of HIS pack; G62 brought back only her allow-listed kit. `follow_keep_pack`
+(session.ini, the guest's; default 1; needs guest_kit; the launcher writes none) snapshots her pack with her kit (every 2 s and
+right before the load) and puts it back in the same after-load pass:
+
+* **Her pack** (`kitrules::InPack`): the pieces on her Sam that are not her kit (not on dev give's allow list), not the host's
+  (order cargo, body bags, bombs: G50 and the order guard), not personal gear, not in a gear case, not her proxy of his piece.
+* **After the load** (`kitrules::ComputePack`): the missing pieces are added (CreateAndAddBaggageToPlayer, as her kit) and every
+  surplus pack piece (his cargo and materials she never carried) is deleted (DeleteBaggage, the newest of each NameCode). The
+  check 3 s later: `[kit] guest: after the restore (load #N, +3.0 s): her pack k piece(s): 0x... xn, ...; hers again (ok)` or
+  `NOT restored` with what is missing and what of his is left.
+* **Logs:** `[kit] guest: her pack snapshot before the load (<reason>) (load #N): k piece(s): ...`, `[kit] guest: load #N: her
+  pack (follow_keep_pack=1): her snapshot has k piece(s), her Sam m now: a to add (...), r of the host's to remove (...)`,
+  `[kit] guest:   #idx 0x... (the host's pack piece): DeleteBaggage requested`; the census (`guest_kit 0`) adds `her pack ...`.
+* **Proof:** `20261211-195859-two-games-order-once` PASS: her Normal M case and a metals piece, his Normal L case and a ceramics
+  piece; after his story save and her follow load she had his two; the pass added hers and deleted his; +3 s: hers again (ok).
+  `20261211-200527-two-games-guest-kit` PASS with the new default (her kit unchanged; pack 0 pieces, ok).
+* **Given away** (round 12 review fix): a pack piece her game deleted on the host's TAKE (#36: he picked up the real piece for
+  her drop) comes out of a pack snapshot that still counts it (`guestkit::GivenAway`), so the next load never gives it back.
+* **Not kept:** a material piece's amount, a piece's wear and contents (a piece comes back new); her pack across sessions.
+  **Known gap:** a pack piece she picked up from the ground in her copy of his save comes back after a load even though her new
+  world (his save) has that piece lying where it lay too (two of it in her sandbox); since the review fixes such a piece is
+  never made in his world when she drops it (`not gear`).
+  Not run: a down-rejoin or late-join load (the pass is the same after every load of his save), a real two-PC session.
+
 ### Her own cosmetics across loads (GitHub issue #29)
 
 The user's report (#29, "Loading into other player's game forcing cosmetics"): whenever the guest was pulled into the host's save
@@ -3618,6 +3694,67 @@ session 3 of the report her real pick-up of a moved copy was granted.
   went (session 1's exact path is unit-tested, the run's piece is one he carried in), non-order cargo (her pick-up of a made
   copy of material or lost cargo is hers; the host's table refuses a grant, so it is a free copy in her sandbox), a world
   reload or link drop while a copy is being made, two PCs.
+
+### Her drop, a real piece for the host (GitHub issue #36)
+
+The report: the host could not pick up cargo the guest dropped (her drops were props in his world, or nothing). `cargo_give`
+(session.ini, both games; default 1; the launcher writes none; only toward a guest that sends the GIVE hello, BAG1 type 12, so an
+older guest never gets TAKE) makes every piece she drops pickable by him with the game's own pick-up, once:
+
+* **The decision** (`wcargorules::GiveDecide`, host, from her 1 Hz census): a piece on the ground within the census radius, not
+  held, from her Sam (`kFromSam`), with no twin of his already there and no failed tries left. **One of HIS pieces** (her proxy
+  or her copy of his, bound by the census sid): his real piece is moved to her drop place with the game's baggage setter
+  (`kSetXf` 0x142CB2E00, byte-checked by `CheckFollowSites`), only while it lies on the ground in his world (on his Sam or held:
+  left alone). **Gear from her kit** (a NameCode on dev give's allow list: a ladder, an anchor, a weapon) that names none of
+  his pieces: a real piece is made there (CreateBaggage, the thunk 0x142CD1450, byte-checked by `CheckSpawnSites`; inside the
+  mirroring scope), **once per piece of hers** this session (`wcargorules::GivenSet`). Never made (round 12 review fixes): an
+  unbound piece of an order; a piece that carries a session id his table cannot resolve to a piece lying on his ground (his
+  piece held, in his truck, delivered, his world loaded again: `it names one of his pieces that is not on his ground now`);
+  anything that is not gear (materials, a case or other cargo she picked up in her copy of his save, a pack piece re-added
+  after a load: his world may still have that piece elsewhere, `not gear from her kit ... stays a prop`); a piece a piece was
+  already made for (`a piece was made for it once already this session`).
+* **His pick-up removes hers** (`GiveOnHostPick` on his picked_host event): TAKE (BAG1 type 10: her slot, NameCode, sid,
+  position) to her; her game deletes her piece (`cargostrip::ProxyDelete`, the game's DeleteBaggage) or, for her proxy, leaves it
+  to the G69 hand-over's revoke, and answers TAKEN (type 11: deleted / her proxy / not there / refused / failed). Resent every
+  2 s, 5 tries. His made or moved piece that was seen lying and is then anywhere else his game controls (a floating carrier,
+  another holder, no entity) also sends TAKE. Her piece taken back by her, or gone: his made piece is deleted (only while it
+  still lies there; the given mark goes), a moved piece of his stays where it is. Never two pickable copies: a piece he just
+  ended is not made again for 4 s (her census lags), and a piece of hers a piece was made for stays marked given until her
+  answer says her piece is gone (deleted / not there / her proxy) or she took it back and his made piece was deleted: a TAKE
+  refused (her piece in her vehicle, moved more than 5 m), failed or unanswered never leads to a second piece.
+* **Link drop and her loads** (round 12 review fixes): a link drop keeps every give (a TAKE not answered goes again from its
+  first try when the link is back). Her world loaded again (another world serial in her census, also seen across a link drop):
+  every give ends, the given marks are cleared, and a made piece still lying STAYS in his world (her piece went with her old
+  world, or her new world has it from his save: it is a piece of his world either way). Before, both deleted it, which could
+  delete the only copy after his save had kept it. Line: `the piece made for her piece #N ... stays in his world: her world was
+  loaded again`.
+* **Her kit snapshot** (round 12 review fix): when her game deletes her piece on a TAKE, guest_kit is told
+  (`guestkit::GivenAway`): if her kit or pack snapshot still counts more of that NameCode than her Sam holds (the drop guard kept
+  an old snapshot because she put her last 3+ kit pieces down), one comes out, so the next load never gives it back to her.
+  `[kit] guest: NameCode 0x... went to the host (he picked up the real piece for her drop): one out of her kit snapshot | her
+  snapshot already follows her drop`.
+* **Lines** (host): `[wcargo] host: give: her piece #N NameCode 0x... put down at (...), d m from his Sam: HIS piece #M moved
+  there with the game's baggage setter` / `... a real piece made in his world at her piece's place: his slot #M`, `give: the host
+  picked up his made|moved piece #M ...: TAKE #id asks her game to delete hers`, `give: the guest's answer to TAKE #id (...):
+  her piece deleted from her world | her proxy ...`; status (`world_cargo 0`): `give (issue #36): on; her GIVE hello fresh; ... N made, N moved,
+  ... N taken by him, N TAKE(s) sent, N answered, ...`. Guest: `TAKE(s) from the host: N (n deleted, n her proxy left to the
+  hand-over, ...)`. Dev: `world_cargo 6 [code]` (the host to his lying give piece).
+* **Proof:** `20261211-200053-two-games-cargo-give` PASS: her kit ladder (`dev_give`, dropped) made in his world 0.7 m from his
+  Sam, his pad Y pick-up, her ladder deleted (host 1 on Sam, guest 0); his morphine handed to her as her proxy, her drop: his
+  real morphine moved to her place, his pad pick-up, her grant revoked and her proxy removed (host 1 on Sam, guest 0); status 1
+  made, 1 moved, 2 taken by him, 2 answered, 0 made deleted. Saves unchanged, 0 game-server writes.
+  `20261211-200707-two-games-handover` PASS with the new default. After the round 12 review fixes:
+  `20261211-215159-two-games-cargo-give` PASS (the same, plus her `went to the host` kit line and a step A3: her Normal M case
+  put down near him stays a prop, `not gear from her kit`; status `1 made, 1 moved ... 0 piece(s) of hers marked given`).
+* **Accepted:** a piece made or moved in his world is game state his game may save later (as her structures). Not proven: a
+  throw (only drops were run), a vehicle's or a cart's cargo, a piece she drops far from him (outside the census radius: a prop
+  as before), a real two-PC session. Not run (round 12 review fixes, unit-tested only): the carrier pick-up TAKE, a refused /
+  failed / unanswered TAKE, a link drop with a give open, her reload with a made piece lying, the drop guard's snapshot fix.
+  **Not proven either way:** whether his game later uploads a made piece that lies in his world as lost / wasted cargo
+  (`otgc_put_wasted_baggages`; no run reached such a write; a made piece carries no mark the way structures carry the offline
+  bit). Since the review fixes only gear from her kit is ever made, the same kind of piece his own fabrication makes.
+* **Still open:** a piece of the save she picked up far from him (no session id) stays a prop for him even though his world has
+  the same piece where it lay (a move of his piece from its pick-up place is not done); her cargo (not gear) is never made.
 
 ### Hand-over (round 43, M9 G69)
 

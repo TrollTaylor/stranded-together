@@ -6,8 +6,9 @@
 # reads it and its inputs every 200 ms (read only) and logs the login state's changes and the icon's ON / OFF / still-ON.
 # A. Both games: the probe's byte checks pass ("net probe ON"), the gate is on, the login state is logged once read.
 # Story point 14 (manualsave14, postgame Episode 15: the open world with its structures; the prologue's latest save walks
-# into a cutscene, run 20261209-182316). Note: both test games share one account, so the guest's login ends the host's
-# session (his login state 7 -> 3 when she joins, no attempt, the icon stays off: runs 20261209-182130 / -182316).
+# into a cutscene, run 20261209-182316). Note: both test games share one account; before round 12 the guest's login turned
+# the host's login state 7 -> 3 (runs 20261209-182130 / -182316). That was the cause of #32 (two-games-login-stuck); with
+# login_ticket_guard=1 (default since round 12) his state stays 7.
 # B. The host walks about 12 s and back, then teleports to the guest (a stream-in; optional: refused in a cutscene) and both
 #    stand 20 s: world sync on, his census and her mirrors run, the mod's own calls (ScopeMirroring) come and go.
 # C. world_sync 13 on both: the gate's counts with "mirroring leaks 0" and the probe's line: the icon OFF on the host.

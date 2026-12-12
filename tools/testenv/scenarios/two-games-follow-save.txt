@@ -17,6 +17,8 @@ role host
 graphics low
 timeout 360
 launcherini local-test
+# GitHub issue #37: this run's follow save is armed by an order start (follow_skip_order_start=0)
+ini follow_skip_order_start=0
 start story 13 control 200
 waitlog 60 \[coop\] host: the title load returned 1
 waitlog 10 \[config\] story_follow=1 story_follow_wait_s=[0-9]+ story_guest_lock=[0-9] story_warn=[01] story_follow_quicksave=1

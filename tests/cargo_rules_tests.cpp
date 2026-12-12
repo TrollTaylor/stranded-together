@@ -425,6 +425,27 @@ void TestChunkedCount() {
     CHECK(ChunkedCount(0, 0, 2) == -1);
     CHECK(ChunkedCount(0, 0, 0) == -1);
 }
+// GitHub issue #37 (order_cargo_once): a second copy of the host's order cargo on her Sam between loads.
+void TestOnce() {
+    const char* why = nullptr;
+    CHECK(OnceDecide(Verdict::order, 20, false, true, false, true, 2, kOnceGraceMs) == OnceAct::remove);
+    CHECK(OnceDecide(Verdict::order, 20, false, true, false, true, 2, kOnceGraceMs - 1) == OnceAct::wait);  // a grant may still come
+    CHECK(OnceDecide(Verdict::order, 20, true, true, false, true, 2, 99999, &why) == OnceAct::keep && why && std::strstr(why, "proxy"));
+    CHECK(OnceDecide(Verdict::order, 20, false, false, false, true, 2, 99999) == OnceAct::keep);  // not an order the host has
+    CHECK(OnceDecide(Verdict::no_order, 0, false, true, false, true, 2, 99999) == OnceAct::keep);
+    CHECK(OnceDecide(Verdict::gear, 20, false, true, false, true, 2, 99999) == OnceAct::keep);
+    CHECK(OnceDecide(Verdict::order, 0, false, true, false, true, 2, 99999) == OnceAct::keep);
+    CHECK(OnceDecide(Verdict::order, 20, false, true, true, true, 2, 99999, &why) == OnceAct::locked && std::strstr(why, "broke"));
+    CHECK(OnceDecide(Verdict::order, 20, false, true, false, false, 2, 99999, &why) == OnceAct::locked && std::strstr(why, "byte checks"));
+    CHECK(OnceDecide(Verdict::order, 20, false, true, false, true, 5, 99999, &why) == OnceAct::locked && std::strstr(why, "state"));
+    // review fix (round 12): she accepted the order first: its cargo stays hers when the host accepts it later
+    CHECK(OnceDecide(Verdict::order, 20, false, true, false, true, 2, 99999, &why, true) == OnceAct::keep && why && std::strstr(why, "before the host"));
+    CHECK(OnceDecide(Verdict::order, 20, false, true, false, true, 2, 99999, &why, false) == OnceAct::remove);
+    CHECK(OnceHersFirst(false, 1000, 1000 + kOnceFirstMs) && !OnceHersFirst(false, 1000, 1000 + kOnceFirstMs - 1));
+    CHECK(!OnceHersFirst(true, 0, 1e9));  // the host has it: never hers first
+    CHECK(std::strcmp(OnceActName(OnceAct::remove), "deleted (DeleteBaggage)") == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -438,6 +459,7 @@ int main() {
     TestStrip();
     TestCond();
     TestChunkedCount();
+    TestOnce();
     std::printf("cargo_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

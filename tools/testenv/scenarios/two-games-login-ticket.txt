@@ -1,0 +1,66 @@
+# GitHub issue #32 ("Connecting message stuck on host"), round 12: the FIX (login_ticket_guard=1), hidden, on the
+# launcher's own Local test files (docs/world-sync.md "The connecting icon (#32)"); the same steps as the reproduction
+# two-games-login-stuck (guard off: the host's login state 7 -> 3 at the guest's login, the icon stuck after his teleport):
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-login-ticket -SeedSaves story-pack -GuestSeed profile-only -Id r12-net -Title "#32 login ticket guard"
+# The guard: the game's Steam login manager takes a Steam ticket answer (its callback 0x1434714A0) only for its own ticket
+# while it waits for it (wrules::TicketCheck); the other game's answer is ignored and logged.
+# A. Both games: the guard's byte checks pass ("login ticket guard ON") and both log in (login state -> 7).
+#    The guest's login hands its ticket answer to the host's game too: ignored there ("[gate] login: ignored ..."), and the
+#    host's login state stays 7 (no "7 -> 3").
+# B. The host teleports to the nearest delivery base and then to the second nearest (dev_place, as the user did; a load).
+# C. Pass: no 'connecting' icon stuck: no "still ON" on either game, the host's icon off and his login state still 7 after
+#    the teleports; every login attempt that does start ends (the icon OFF); 0 OTGC writes; saves unchanged, 0 game-server
+#    writes (the run's own checks).
+# covers: gate
+role host
+graphics low
+timeout 540
+launcherini local-test
+ini net_probe=1
+ini login_ticket_guard=1
+start story 14 control 200
+waitlog 30 \[gate\] login ticket guard ON \(host\)
+@guest waitlog 30 \[gate\] login ticket guard ON \(guest\)
+waitlog 30 \[gate\] net probe ON \(host\)
+@guest waitlog 30 \[gate\] net probe ON \(guest\)
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 90 \[coop\] guest: in the world after
+# ---- A. both online; the guest's ticket answer ignored on the host
+log A: THE GUEST'S LOGIN
+waitlog 60 \[gate\] login: a Steam ticket answer taken \(this game's own ticket
+@guest waitlog 60 \[gate\] login: a Steam ticket answer taken \(this game's own ticket
+@guest waitlog 30 \[gate\] net: login state [0-9]+ -> 7
+waitlog 90 \[gate\] login: ignored a Steam ticket answer \(this game is not waiting for a ticket: .* login state 7 stays
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+# past the game's login retry delay (see two-games-login-stuck): a region change could start an attempt now
+wait 100000
+nolog \[gate\] net: login state 7 -> 3
+# ---- B. the host's teleports (a load, another region)
+log B: HOST TELEPORTS
+action dev_place 1 -1
+waitworld 60 goto
+wait 8000
+screenshot B1-host-at-base
+?action dev_place 0 -1
+?waitworld 60 goto
+wait 20000
+screenshot B2-host-at-base2
+# ---- C. no stuck icon
+log C: THE ICON
+action world_sync 13
+waitnew 10 \[gate\] net probe gate \(host\): icon off .*login state 7, .*ticket guard on
+@guest action world_sync 13
+@guest waitnew 10 \[gate\] net probe gate \(guest\): icon off .*ticket guard on
+nolog \[gate\] net: login state 7 -> 3
+@guest nolog \[gate\] net: login state 7 -> 3
+nolog \[gate\] net: the game's 'connecting' icon still ON
+@guest nolog \[gate\] net: the game's 'connecting' icon still ON
+nolog \[gate\] login ticket guard OFF
+@guest nolog \[gate\] login ticket guard OFF
+nolog \[gate\] net probe OFF
+@guest nolog \[gate\] net probe OFF
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

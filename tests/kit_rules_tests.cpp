@@ -90,6 +90,23 @@ void TestKit() {
     CHECK(SnapshotPlausible(two, true, empty));  // under the guard
 }
 
+// Review fix (round 12, issue #36 cargo_give): a piece given to the host comes out of a snapshot the drop guard kept.
+void TestForgetGiven() {
+    Kit k = Make({{kSticky, 1}, {kHematic1, 2}});
+    CHECK(Remove(k, kHematic1) && CountOf(k, kHematic1) == 1 && k.pieces == 2 && k.codes == 2);
+    CHECK(Remove(k, kSticky) && CountOf(k, kSticky) == 0 && k.codes == 1 && k.pieces == 1 && CountOf(k, kHematic1) == 1);
+    CHECK(!Remove(k, kBlood) && k.pieces == 1);
+    // the drop guard kept 3 pieces, her Sam holds none: one out per given piece
+    Kit snap = Make({{kSticky, 3}});
+    Kit none;
+    none.read = true;
+    CHECK(ForgetGiven(snap, none, kSticky) && CountOf(snap, kSticky) == 2);
+    // a snapshot that already follows her drop (she holds as many as it counts): left as it is
+    Kit have = Make({{kSticky, 2}});
+    CHECK(!ForgetGiven(snap, have, kSticky) && CountOf(snap, kSticky) == 2);
+    CHECK(!ForgetGiven(snap, none, kBlood));
+}
+
 void TestDiff() {
     // the G62 proof: she had a sticky gun and 2 hematic grenades, the host's copy has none of them but 2 more blood bags
     const Kit want = Make({{kHandgun2, 1}, {kSticky, 1}, {kHematic1, 2}, {kBlood, 1}});
@@ -136,6 +153,36 @@ void TestSummary() {
     CHECK(std::strstr(small, "...") != nullptr && std::strlen(small) < sizeof(small));
     CHECK(std::strcmp(NameOf(kBlood), "Blood Bag") == 0 && std::strcmp(NameOf(1u), "?") == 0);
 }
+// GitHub issue #37 (follow_keep_pack): her pack across loads.
+void TestPack() {
+    // her own non-order cargo / materials: not on the allow list, attribute 0, no order, not a gear case
+    CHECK(InPack(true, 0x11112222u, 0, 0, 0, 0));
+    CHECK(!InPack(false, 0x11112222u, 0, 0, 0, 0));
+    CHECK(!InPack(true, 1458972140u, 0, 12, 0, 0));  // a ladder: her kit
+    CHECK(!InPack(true, 0x11112222u, 0, 0, 20, 0));  // order cargo: the host's
+    CHECK(!InPack(true, 0x11112222u, 1, 0, 0, 0));   // personal gear: left alone
+    CHECK(!InPack(true, 0x11112222u, 0, 4, 0, 0));   // a gear case
+    CHECK(!InPack(true, 0x11112222u, 0, 6, 0, 0));   // a body bag without an order: the host's
+    Kit want, have;
+    want.read = have.read = true;
+    Add(want, 0xAAAA0001u), Add(want, 0xAAAA0001u), Add(want, 0xBBBB0002u);
+    Add(have, 0xAAAA0001u), Add(have, 0xCCCC0003u), Add(have, 0xCCCC0003u);
+    const Diff d = ComputePack(want, have);
+    CHECK(d.add_pieces == 2 && d.n_add == 2 && d.add[0].code == 0xAAAA0001u && d.add[0].n == 1 && d.add[1].code == 0xBBBB0002u);
+    CHECK(d.remove_pieces == 2 && d.n_remove == 1 && d.remove[0].code == 0xCCCC0003u && d.remove[0].n == 2);  // every surplus, not only consumables
+    CHECK(!PackRestored(want, have) && PackRestored(want, want));
+    const Diff cut = ComputePack(want, have, 1, 1);
+    CHECK(cut.add_pieces == 1 && cut.add_cut == 1 && cut.remove_pieces == 1 && cut.remove_cut == 1);
+    char s[64];
+    PackSummary(want, s, sizeof(s));
+    CHECK(std::strcmp(s, "0xAAAA0001 x2, 0xBBBB0002 x1") == 0);
+    PackSummary(nullptr, 0, s, sizeof(s));
+    CHECK(std::strcmp(s, "-") == 0);
+    char tiny[24];
+    PackSummary(want, tiny, sizeof(tiny));
+    CHECK(std::strstr(tiny, "...") != nullptr);
+}
+
 }  // namespace
 
 int main() {
@@ -143,8 +190,10 @@ int main() {
     TestGate();
     TestWhatCounts();
     TestKit();
+    TestForgetGiven();
     TestDiff();
     TestSummary();
+    TestPack();
     std::printf("kit_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

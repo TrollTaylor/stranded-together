@@ -642,7 +642,7 @@ inline const char* LockBitsText(int bits) noexcept {
     }
 }
 // The guest's banner after a refusal, and when she opens a terminal while her deliveries are locked (8 s each).
-enum class LockNote : std::uint8_t { none, start, delivery, terminal };
+enum class LockNote : std::uint8_t { none, start, delivery, terminal, host_has };
 inline std::size_t LockBanner(LockNote n, const char* host, char* out, std::size_t cap) noexcept {
     if (!out || !cap) return 0;
     out[0] = 0;
@@ -651,12 +651,18 @@ inline std::size_t LockBanner(LockNote n, const char* host, char* out, std::size
         case LockNote::start: std::snprintf(out, cap, "Orders start in %s's game: %s leads the story", h, h); break;
         case LockNote::delivery: std::snprintf(out, cap, "Deliveries count on %s's game; relay comes later", h); break;
         case LockNote::terminal: std::snprintf(out, cap, "Your deliveries here count on %s's game; relay comes later", h); break;
+        case LockNote::host_has: std::snprintf(out, cap, "%s has that order: its cargo is %s's", h, h); break;  // GitHub issue #37
         default: break;
     }
     return std::strlen(out);
 }
 // The banner a refusal brings: a success is a delivery, a start an order start.
 inline LockNote LockNoteOf(bool success) noexcept { return success ? LockNote::delivery : LockNote::start; }
+// GitHub issue #37 (session.ini order_cargo_once, the guest of a host_save=1 session with the guest lock's detours): her game's
+// start of ANY order (main, sub, standard) the host has in progress (his ORD1, fresh: `listed`) is refused, whatever the lock's
+// bits: its cargo exists once, his (she can be handed it). Before, the lock refused only main orders' starts, so she could
+// accept his sub or standard order again and get its cargo a second time. Her own New Game opening is never refused.
+inline bool OnceRefusesStart(bool on, bool listed, bool co_started) noexcept { return on && listed && !co_started; }
 // Round 39 (M5 G47, cut_diff.cpp): after a followed cutscene the lock is "wide" for cut_diff_lock_s: every order's start and
 // success is refused (main and sub whatever the bits, a sub start, a standard order, a mission without an Order No.): her
 // copy of the mission graph must not go on past the host's scene alone.

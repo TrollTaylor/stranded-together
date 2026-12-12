@@ -32,6 +32,9 @@ ini enemy_take_face=0
 # the host-owned mirrors this scenario tests need P1c's camp ownership off (on by default since round 21: the guest near
 # the camp would take it); two-games-enemy-camp covers ownership on
 ini enemy_owner=0
+# round 49 (r12-health): the vitals pinned off: this scenario proves her copy untouched ("her copy: .. stamina 1000.0"); with
+# enemy_vitals on her copy follows the host's (two-games-enemy-vitals)
+ini enemy_vitals=0
 start control 200
 waitlog 60 \[vshare\] host: world ready
 @guest waitlog 60 \[vshare\] guest: world ready

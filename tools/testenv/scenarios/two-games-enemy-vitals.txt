@@ -1,0 +1,107 @@
+# Round 49 (r12-health, docs/enemy-sync.md "Round 49: shared MULE vitals"): the game that runs a MULE sends its health / stamina /
+# sleep gauge (SCB1 type 16 VITALS, to a partner whose scene CAPS3 say kCap3EnemyVitals); the other game writes them into its
+# frozen copy's own damage component (the revive's plain fields, byte-checked; never below 1: a down stays the OUTCOME's).
+# Launcher Local test files as the launcher writes them (enemy_owner and enemy_vitals on by their defaults: her camp is hers;
+# enemy_vitals default 1 since run 20261211-205606, which pinned it with an ini line).
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-vitals -SeedSaves complete-100 -GuestSeed profile-only -Id r12-health
+# Steps: both at the MULE Camp Southwest of Lake Knot City, every MULE resurrected, both Sams invulnerable.
+# G her owned camp (the proximity take, as two-games-enemy-camp A): two test hits on her nearest owned MULE in her own game (its
+#   stamina falls there), her VITALS to the host, the host's frozen follower written (`VITALS applied .. (from the guest)`), the
+#   host's copy read back equal to hers (enemy_sync 4: `copy: health h stamina s .. the owner's h / s`).
+# H the handover: the host 6 m from his follower, a forced back (enemy_own -5 1): the host runs it with her values; a test write
+#   on the host's own copy (health 600, enemy_vitals_test), his VITALS, her mirror written and read back at health 600.
+# K the host's test hits until his copy faints: his OUTCOME faints her mirror (the vitals never wake or down a copy).
+# The counters on both (sent, written), no fault, no refusal, no OTGC write.
+# covers: enemy-vitals enemy-hits enemy-own
+role host
+graphics low
+timeout 420
+launcherini local-test
+# round 26 (docs/enemy-sync.md 14.19): the round-25 keys pinned off as in two-games-enemy-camp
+ini enemy_m2_probes=0
+ini enemy_take_know=0
+ini enemy_take_camp=0
+ini enemy_ticket_return=0
+ini enemy_single_hold_vehicle=0
+ini enemy_single_rule=0
+ini enemy_take_role=0
+ini enemy_take_face=0
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] enemy_vitals=1
+@guest waitlog 5 \[config\] enemy_vitals=1
+waitlog 30 \[enemy\] hits: vitals checks ok
+@guest waitlog 30 \[enemy\] hits: vitals checks ok
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+wait 4000
+?@both action dev_god 2
+@both action dev_enemies 1
+waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+waitlog 40 \[enemy\] sync on \(host\).*\(equal
+@guest waitlog 40 \[enemy\] sync on \(guest\).*\(equal
+waitlog 30 \[enemy\] hits on \(host\)
+@guest waitlog 30 \[enemy\] hits on \(guest\)
+waitlog 30 \[enemy\] own on \(
+@guest waitlog 30 \[enemy\] own on \(
+waitlog 30 \[enemy\] vitals on
+@guest waitlog 30 \[enemy\] vitals on
+@guest waitlog 30 \[enemy\] mirror on id=
+wait 4000
+# ---- G, her owned camp: the proximity take (15 m from her nearest frozen mirror), two test hits on her nearest owned MULE
+@guest action enemy_look 0 15
+waitlog 20 \[enemy\] camp (cp|loose) [0-9A-F]+ -> guest \(proximity: n=[1-9]
+@guest waitlog 10 \[enemy\] OWN id=[0-9A-F]+ taken here
+wait 1500
+@guest action enemy_look -7 8
+wait 1000
+@guest action enemy_hit 0x47 2 0
+@guest waitnew 10 \[enemy\] VITALS sent #[0-9]+: [0-9]+ enemy\(ies\) to the host
+waitlog 10 \[enemy\] VITALS applied id=[0-9A-F]{5} \(from the guest\)
+# the host's follower reads what her copy reads (retried: the next VITALS may be on its way)
+until 12 1000 \[enemy\] vitals id=[0-9A-F]{5} copy: health ([0-9.]+) stamina ([0-9.]+) sleep [0-9.]+; the owner's \1 / \2 => action enemy_sync 4
+screenshot 01-host-follower
+@guest screenshot 01-guest-owned
+# ---- H, the handover: the host 6 m from his follower of her nearest owned MULE (so no proximity take after the back), forced back
+action enemy_look -7 6
+wait 1500
+action enemy_own -5 1
+waitlog 10 \[enemy\] camp (cp|loose) [0-9A-F]+ -> host \(forced: n=[1-9]
+@guest waitlog 10 \[enemy\] OWN id=[0-9A-F]+ given back here
+wait 2000
+action enemy_vitals_test 0 600 -1
+waitnew 5 \[enemy\] vitals test id=[0-9A-F]{5}: health [0-9.]+ -> 600\.0
+@guest waitlog 10 \[enemy\] VITALS applied id=[0-9A-F]{5} \(from the host\): health [0-9.]+ -> 600\.0
+@guest until 12 1000 \[enemy\] vitals id=[0-9A-F]{5} copy: health 600\.0 stamina ([0-9.]+) sleep [0-9.]+; the owner's 600\.0 / \1 => action enemy_sync 4
+# ---- K, the host's test hits until his copy faints: his OUTCOME faints her mirror
+until 60 3000 \[enemy\] OUTCOME id=[0-9A-F]{5} none -> faint => action enemy_hit 0x47 6 0
+@guest waitlog 15 \[enemy\] OUTCOME id=[0-9A-F]{5} (none|[a-z]+) -> faint
+wait 2000
+action enemy_look -5 5 0.3
+@guest action enemy_look -8 5 0.3
+wait 1500
+screenshot 02-host-fainted
+@guest screenshot 02-guest-fainted
+# ---- the counters
+action enemy_sync 0
+waitnew 5 \[enemy\] vitals \(round 49\): on \(enemy_vitals=1\); sent [1-9][0-9]* .*written [1-9][0-9]* \(faults 0
+@guest action enemy_sync 0
+@guest waitnew 5 \[enemy\] vitals \(round 49\): on \(enemy_vitals=1\); sent [1-9][0-9]* .*written [1-9][0-9]* \(faults 0
+nolog \[enemy\] VITALS refused
+@guest nolog \[enemy\] VITALS refused
+nolog \[enemy\] VITALS write FAULTED
+@guest nolog \[enemy\] VITALS write FAULTED
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog \[enemy\] hits FAULT
+@guest nolog \[enemy\] hits FAULT
+nolog byte check FAILED
+@guest nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+?@both action dev_god 0
+@guest quit
+wait 3000
+quit

@@ -36,6 +36,8 @@
 #include "bt_catlink.hpp"
 #include "bt_sense.hpp"
 #include "bt_clock.hpp"
+#include "bt_sync.hpp"
+#include "enemy_combat.hpp"
 #include "like_relay.hpp"
 #include "partner_look.hpp"
 #include "settings_match.hpp"
@@ -748,6 +750,8 @@ void SendHello(double now) {
                                 (moviefollow::Takes() ? R::kCap3MovieFollow : 0) |                                         // extra D3
                                 (carshare::TakesRide() ? R::kCap3CarrierRide : 0) |                                        // carrier ride
                                 (likes::TakesVisitThanks() ? R::kCap3VisitLike : 0) |                                      // friendly visits
+                                (ecombat::TakesVitals() ? R::kCap3EnemyVitals : 0) |                                       // round 49 (r12-health)
+                                (bt::HpTakes() ? R::kCap3BtHealth : 0) |                                                   // round 49 (r12-health)
                                 ff::Caps3();  // friendly fire: the Rule bit (both), the On bit (the host's friendly_fire=1)
     std::uint8_t c3[R::kScnCaps3Size];
     if (!Send(c3, R::EncodeCaps3(g_ln.seq, caps3, c3, sizeof(c3)))) return;
@@ -4158,6 +4162,13 @@ bool PeerTakesCarriers() noexcept { return g_carriers_peer.load(); }
 // Carrier ride: CAR1 SEAT and the ranked holds, only with a partner whose CAPS3 say kCap3CarrierRide (carrier_share.cpp).
 bool PeerTakesCarrierRide() noexcept {
     return g_carriers_peer.load() && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3CarrierRide) != 0;
+}
+// Round 49 (r12-health): VITALS / BTHP only to a partner whose CAPS3 say kCap3EnemyVitals / kCap3BtHealth (game thread).
+bool PeerTakesEnemyVitals() noexcept {
+    return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3EnemyVitals) != 0;
+}
+bool PeerTakesBtHealth() noexcept {
+    return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3BtHealth) != 0;
 }
 bool PeerTakesVehicleBattery() noexcept { return g_vbat_peer.load(); }
 bool PeerTakesGarage() noexcept { return g_garage_peer.load(); }

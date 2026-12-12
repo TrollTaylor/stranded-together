@@ -348,6 +348,43 @@ inline const char* ActName(Act a) noexcept {
 inline bool OrderRunning(std::uint16_t state) noexcept { return state == 4 || state == 0x800; }
 inline bool StripBroke(std::uint16_t before, std::uint16_t now) noexcept { return OrderRunning(before) && !OrderRunning(now); }
 
+// GitHub issue #37 (session.ini order_cargo_once, a host_save=1 guest): the order cargo exists once, on whoever picked it up.
+// Between loads (G50 runs after each load) a piece of an order the HOST has in progress (his ORD1: in progress, not done) that
+// shows up on her Sam (her own accept of that order, his main order's start mirrored into her world, a copy she picked up and
+// the host did not grant) is her world's second copy: after kOnceGraceMs on her Sam (a pick-up's grant comes well before:
+// then it is her proxy, kept) it is deleted with the game's own DeleteBaggage. A proxy (G69) is hers while the grant lasts;
+// an order whose strip broke her copy of it is locked (kept, logged). Review fix (round 12): an order she accepted FIRST (its cargo
+// on her Sam for kOnceFirstMs while the host's fresh ORD1 did not have that order; `hers_first`) keeps its cargo when he accepts
+// the same order later: the earlier accept is never undone (her copy of the order would break). Pure.
+inline constexpr double kOnceGraceMs = 5000;
+inline constexpr double kOnceFirstMs = 10000;  // her cargo of an order on her Sam this long while the host did not have that order: hers first
+// Her cargo of `order` on her Sam since `since_ms` with the host's fresh ORD1 never listing that order: she accepted it first.
+inline bool OnceHersFirst(bool host_has, double since_ms, double now_ms) noexcept { return !host_has && now_ms - since_ms >= kOnceFirstMs; }
+enum class OnceAct : std::uint8_t { keep = 0, wait, remove, locked };
+inline const char* OnceActName(OnceAct a) noexcept {
+    switch (a) {
+        case OnceAct::keep: return "kept";
+        case OnceAct::wait: return "waits (a grant may still come)";
+        case OnceAct::remove: return "deleted (DeleteBaggage)";
+        case OnceAct::locked: return "locked (kept)";
+    }
+    return "?";
+}
+// `host_has`: its order is in the host's ORD1 (fresh) in progress and not done. `on_ms`: how long it is on her Sam.
+inline OnceAct OnceDecide(Verdict v, std::uint32_t order, bool proxy, bool host_has, bool broken, bool delete_ok, std::uint8_t use, double on_ms,
+                          const char** why = nullptr, bool hers_first = false) noexcept {
+    const char* w = nullptr;
+    OnceAct a = OnceAct::remove;
+    if (v != Verdict::order || !order || proxy || !host_has) a = OnceAct::keep, w = proxy ? "her proxy of the host's piece (G69)" : nullptr;
+    else if (hers_first) a = OnceAct::keep, w = "she accepted this order before the host did: her cargo stays hers";
+    else if (on_ms < kOnceGraceMs) a = OnceAct::wait;
+    else if (broken) a = OnceAct::locked, w = "a strip broke her copy of this order before";
+    else if (!delete_ok) a = OnceAct::locked, w = "the delete path's byte checks failed";
+    else if (!DeleteTakesState(use)) a = OnceAct::locked, w = "the piece's state (+0x21) is not one the delete request takes";
+    if (why) *why = w;
+    return a;
+}
+
 // When the after-load pass runs: once per load of the host's save (coop::LocalWorldSerial changes), `settle_ms` after her
 // world is ready (coop::WorldReady) and stays ready (a load in between restarts the wait). Game thread.
 struct LoadWatch {

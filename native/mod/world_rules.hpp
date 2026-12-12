@@ -340,7 +340,37 @@ struct NetSample {
     int login_busy = -1;    // +0x309 (1 = a login attempt is running), -1 unreadable
     int pending = -1;       // the online-inventory counter, -1 unreadable
     int slot = -1;          // the first facility slot set (0..10), -1 none / unreadable
+    int login_task = -1;    // round 12: the login manager's task state +8 (2 = running: only then its update steps the
+                            // login; 3 = done), -1 unreadable
 };
+// Round 12 (GitHub #32, the cause): the Steam login manager (vtable 0x143EDE370) registers a GetAuthSessionTicketResponse_t
+// callback (0xA3) whose handler 0x1434714A0 sets the login state to 3 ("ticket ready") on ANY successful answer: it checks
+// neither the ticket handle (its own is at +0x764) nor that it is waiting for one (state 2). Steam hands that answer to every
+// game process signed in to the same account, so with two games on one account (the Local test, every hidden run) the other
+// game's login turns this game's login state 7 (online) into 3 while its login task is already done (+8 == 3). The next
+// login attempt (after a load: a teleport, leaving a shelter) sets +0x309 but the task never runs again, so the attempt never
+// ends and the HUD's 'connecting' icon stays on. login_ticket_guard=1 lets the handler run only for this game's own answer
+// while it waits for it (TicketCheck); any other answer is ignored, exactly as a game alone on its account would see it.
+struct TicketIn {
+    bool guard = false;        // login_ticket_guard=1 and its byte checks passed
+    int login = -1;            // the login state +0x38 when the answer arrives, -1 unreadable
+    std::uint32_t handle = 0;  // the answer's m_hAuthTicket
+    std::uint32_t own = 0;     // the handle the manager's own request got (+0x764)
+};
+enum class TicketVerdict : std::uint8_t { pass, not_waiting, foreign };
+inline TicketVerdict TicketCheck(const TicketIn& t) noexcept {
+    if (!t.guard || t.login < 0) return TicketVerdict::pass;  // off, or the manager unreadable: the game's own handler
+    if (t.login != 2) return TicketVerdict::not_waiting;       // not asking for a ticket now (7 online, 8 failed, ...)
+    if (t.handle != t.own) return TicketVerdict::foreign;      // waiting, but for another ticket
+    return TicketVerdict::pass;
+}
+inline const char* TicketVerdictName(TicketVerdict v) noexcept {
+    switch (v) {
+        case TicketVerdict::not_waiting: return "this game is not waiting for a ticket";
+        case TicketVerdict::foreign: return "not this game's ticket";
+        default: return "this game's own ticket";
+    }
+}
 enum class NetCause : std::uint8_t { none, login, facility, other };
 inline NetCause NetCauseOf(const NetSample& s) noexcept {
     if (!s.icon) return NetCause::none;

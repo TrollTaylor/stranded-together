@@ -251,6 +251,18 @@ Config LoadConfig(const std::wstring& dir) {
             c.story_follow_quicksave = ParseBool(v);
             continue;
         }
+        if (k == "follow_skip_order_start") {  // GitHub issue #37: coop_session.cpp HostOrderEdge (an order start alone: no follow)
+            c.follow_skip_order_start = ParseBool(v);
+            continue;
+        }
+        if (k == "order_cargo_once") {  // GitHub issue #37: story_lock.cpp + cargo_strip.cpp (the host's order cargo exists once)
+            c.order_cargo_once = ParseBool(v);
+            continue;
+        }
+        if (k == "follow_keep_pack") {  // GitHub issue #37: guest_kit.cpp (her own pack across loads of the host's save)
+            c.follow_keep_pack = ParseBool(v);
+            continue;
+        }
         if (k == "story_progress_gap_s") {  // round 39 G44: the world progress's low-priority story follow (0 off)
             const int s = std::atoi(v.c_str());
             if (s != 0 && (s < 30 || s > 3600)) Log("[config] story_progress_gap_s=%s is not 0 or 30..3600: %d", v.c_str(), c.story_progress_gap_s);
@@ -323,6 +335,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.enemy_camp_alert = ParseBool(v);
             continue;
         }
+        if (k == "enemy_vitals") {  // round 49 (r12-health): the owner's MULE vitals mirrored onto the other game's frozen copy (VITALS)
+            c.enemy_vitals = ParseBool(v);
+            continue;
+        }
         if (k == "story_guest_lock") {  // round 39 G41: bits 1 main, 2 sub (storyrules::ParseLockBits)
             const int b = storyrules::ParseLockBits(v.c_str());
             if (b < 0) Log("[config] story_guest_lock=%s is not 0..3: %d", v.c_str(), c.story_guest_lock);
@@ -361,6 +377,10 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "net_probe") {  // GitHub #32: online_gate.cpp, the game's 'connecting' icon probe (read only)
             c.net_probe = ParseBool(v);
+            continue;
+        }
+        if (k == "login_ticket_guard") {  // round 12 (GitHub #32): online_gate.cpp, the login manager takes only its own ticket answer
+            c.login_ticket_guard = ParseBool(v);
             continue;
         }
         if (k == "guest_stats") {  // M1 G03: steam_stats.cpp (a host-held save guest; hidden runs always block)
@@ -615,6 +635,10 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "cargo_spawn") {  // v1.0.6 Local test report: world_cargo.cpp (a piece of his with no copy of hers made in her sandbox)
             c.cargo_spawn = ParseBool(v);
+            continue;
+        }
+        if (k == "cargo_give") {  // GitHub issue #36: world_cargo.cpp (her drop a real piece for the host; his pick-up deletes hers)
+            c.cargo_give = ParseBool(v);
             continue;
         }
         if (k == "handover") {  // round 43 (M9 G69): handover.cpp (one of the host's pieces carried by the guest as a proxy)
@@ -991,6 +1015,7 @@ Config LoadConfig(const std::wstring& dir) {
                     {"bt_gazer_mirror", &Config::bt_gazer_mirror, 1}, {"bt_void", &Config::bt_void, 2}, {"bt_catcher", &Config::bt_catcher, 1},
                     {"bt_crystals", &Config::bt_crystals, 1}, {"bt_respawn", &Config::bt_respawn, 1}, {"bt_sky", &Config::bt_sky, 1},
                     {"bt_kill_look", &Config::bt_kill_look, 1},
+                    {"bt_hp", &Config::bt_hp, 1},                                                  // round 49 (r12-health)
                     {"bt_sense", &Config::bt_sense, 1}, {"bt_sense_marker", &Config::bt_sense_marker, 1},  // round 46 M12 G103 / G104
                     {"bt_sense_hunt", &Config::bt_sense_hunt, 1},                                  // round 47 M13 D3
                     {"bt_sense_hunt_hold", &Config::bt_sense_hunt_hold, 1},                        // round 48 (M13 D3 carry-over)
@@ -1467,6 +1492,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] world_cargo=%d", c.world_cargo ? 1 : 0);
     Log("[config] cargo_follow=%d", c.cargo_follow ? 1 : 0);
     Log("[config] cargo_spawn=%d", c.cargo_spawn ? 1 : 0);
+    Log("[config] cargo_give=%d", c.cargo_give ? 1 : 0);
     Log("[config] handover=%d", c.handover ? 1 : 0);
     Log("[config] delivery=%d", c.delivery ? 1 : 0);
     Log("[config] store_guard=%d", c.store_guard ? 1 : 0);
@@ -1481,6 +1507,8 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] order_relay=%d order_track_mirror=%d", c.order_relay ? 1 : 0, c.order_track_mirror ? 1 : 0);
     Log("[config] strip_order_cargo=%d", c.strip_order_cargo);
     Log("[config] guest_kit=%d", c.guest_kit);
+    Log("[config] order_cargo_once=%d follow_keep_pack=%d follow_skip_order_start=%d", c.order_cargo_once ? 1 : 0, c.follow_keep_pack ? 1 : 0,
+        c.follow_skip_order_start ? 1 : 0);  // GitHub issue #37
     Log("[config] guest_cosmetics=%d", c.guest_cosmetics);
     Log("[config] resource_ledger=%d", c.resource_ledger);
     Log("[config] bb_state=%d", c.bb_state);
@@ -1515,6 +1543,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] enemy_tie_keep=%d enemy_carry=%d", c.enemy_tie_keep, c.enemy_carry ? 1 : 0);
     Log("[config] enemy_pause_keep_s=%d enemy_camp_alert=%d shots_replay_noise=%d", c.enemy_pause_keep_s, c.enemy_camp_alert ? 1 : 0,
         c.shots_replay_noise ? 1 : 0);
+    Log("[config] enemy_vitals=%d", c.enemy_vitals ? 1 : 0);  // round 49 (r12-health)
     Log("[config] enemy_hits=%d%s owner=%s path=%s lethal=%d rate=%d", c.enemy_hits ? 1 : 0, c.enemy_hits_set ? "" : " (default: on with enemy_sync)",
         cfgval::HitOwnerName(c.enemy_hit_owner), c.enemy_hit_path == 1 ? "query" : "direct", c.enemy_hits_lethal ? 1 : 0, c.enemy_hit_rate);
     Log("[config] enemy_owner=%d%s outcomes=%d hits=%d follow_guard=%d attack_registry=%d", c.enemy_owner ? 1 : 0,
@@ -1593,6 +1622,7 @@ Config LoadConfig(const std::wstring& dir) {
             c.bt_void_flash_m, c.bt_test_real_save ? 1 : 0, c.bt_test_real_save ? " (a hidden-run guest counts as on her own real save)" : "");
     if (c.bt_sync) Log("[config] bt_sense=%d bt_sense_marker=%d bt_sense_hunt=%d catcher_link=%d", c.bt_sense, c.bt_sense_marker, c.bt_sense_hunt, c.catcher_link);  // round 46 (M12 G103-G105)
     if (c.bt_sync) Log("[config] time_sync=%d", c.time_sync);  // round 48 (M14 G115)
+    if (c.bt_sync) Log("[config] bt_hp=%d", c.bt_hp);            // round 49 (r12-health)
     if (c.bt_sync) {  // round 47 (M13 G106 / G107)
         char ty[64];
         btrules::catlink::TypesText(c.catcher_link_types, ty, sizeof(ty));

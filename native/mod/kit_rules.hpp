@@ -115,6 +115,25 @@ inline int CountOf(const Kit& k, std::uint32_t code) noexcept {
         if (k.c[i].code == code) return k.c[i].n;
     return 0;
 }
+// One piece of `code` out of a snapshot (false: none in it).
+inline bool Remove(Kit& k, std::uint32_t code) noexcept {
+    for (int i = 0; i < k.codes; ++i)
+        if (k.c[i].code == code && k.c[i].n > 0) {
+            --k.c[i].n;
+            --k.pieces;
+            if (k.c[i].n == 0) k.c[i] = k.c[k.codes - 1], k.c[k.codes - 1] = Count{}, --k.codes;
+            return true;
+        }
+    return false;
+}
+// Review fix (round 12, GitHub issue #36 cargo_give): a piece she put down went to the host (his pick-up of the real piece made
+// or moved for it; her game deleted hers). When her snapshot still counts more of that NameCode than her Sam holds now (the drop
+// guard kept an old snapshot: she put her last kit pieces down), one comes out of it, so the next load's restore never gives it
+// back to her (and she could give it again). A snapshot that already followed her drop is left as it is. Pure.
+inline bool ForgetGiven(Kit& snap, const Kit& have, std::uint32_t code) noexcept {
+    if (CountOf(snap, code) <= CountOf(have, code)) return false;
+    return Remove(snap, code);
+}
 inline bool Same(const Kit& a, const Kit& b) noexcept {
     if (a.pieces != b.pieces || a.codes != b.codes) return false;
     for (int i = 0; i < a.codes; ++i)
@@ -184,6 +203,75 @@ inline Diff Compute(const Kit& want, const Kit& have, bool remove_ok, int max_ad
 inline bool Restored(const Kit& want, const Kit& have) noexcept {
     const Diff d = Compute(want, have, true, 1 << 20, 1 << 20);
     return d.add_pieces == 0 && d.remove_pieces == 0;
+}
+
+// ---------------------------------------------------------------- GitHub issue #37: her pack (session.ini follow_keep_pack)
+// A load of the host's save (a story follow, a down-rejoin, a late join) gave her Sam a copy of HIS pack: her own carried cargo
+// (her lost cargo, her non-order cargo, her materials) was gone and his was hers. With follow_keep_pack=1 her pack is
+// snapshotted with her kit and, after the load, put back like her kit: the missing pieces added (CreateAndAddBaggageToPlayer),
+// and every surplus pack piece (his cargo and materials she never carried) removed (DeleteBaggage). Her pack: the pieces she
+// holds that are NOT on dev give's allow list (that is her kit), not the host's (order cargo, body bags, bombs: G50 and the
+// order guard), not personal gear (attribute not 0) and not in a gear case: cargorules::Verdict::no_order. A proxy of his piece
+// is never part of it (the caller). A material piece's amount is not kept (a piece of that NameCode comes back as the game
+// makes it).
+inline bool InPack(bool item_ok, std::uint32_t code, std::uint8_t attr, std::uint8_t kase, std::uint64_t mission_raw,
+                   std::uint8_t contents) noexcept {
+    if (!item_ok || giverules::Find(code)) return false;
+    return cargorules::Classify(attr, kase, mission_raw, contents) == cargorules::Verdict::no_order;
+}
+// Her pack before the load (`want`) against her Sam after it (`have`): every missing piece added, every surplus removed.
+inline Diff ComputePack(const Kit& want, const Kit& have, int max_add = kMaxAdd, int max_remove = kMaxRemove) noexcept {
+    Diff d;
+    for (int i = 0; i < want.codes; ++i) {
+        const int miss = want.c[i].n - CountOf(have, want.c[i].code);
+        if (miss <= 0) continue;
+        const int room = max_add - d.add_pieces;
+        const int take = miss < room ? miss : (room > 0 ? room : 0);
+        d.add_cut += miss - take;
+        if (take <= 0) continue;
+        d.add[d.n_add++] = Step{want.c[i].code, take};
+        d.add_pieces += take;
+    }
+    for (int i = 0; i < have.codes; ++i) {
+        const int over = have.c[i].n - CountOf(want, have.c[i].code);
+        if (over <= 0) continue;
+        const int room = max_remove - d.remove_pieces;
+        const int take = over < room ? over : (room > 0 ? room : 0);
+        d.remove_cut += over - take;
+        if (take <= 0) continue;
+        d.remove[d.n_remove++] = Step{have.c[i].code, take};
+        d.remove_pieces += take;
+    }
+    return d;
+}
+inline bool PackRestored(const Kit& want, const Kit& have) noexcept {
+    const Diff d = ComputePack(want, have, 1 << 20, 1 << 20);
+    return d.add_pieces == 0 && d.remove_pieces == 0;
+}
+// "0x5A2B1C3D x2, 0x00001234 x1" ("-" when empty): pack pieces are not on the allow list (no names).
+inline void PackSummary(const Step* s, int n, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return;
+    out[0] = 0;
+    if (n <= 0) {
+        std::snprintf(out, cap, "-");
+        return;
+    }
+    std::size_t at = 0;
+    for (int i = 0; i < n; ++i) {
+        char one[40];
+        const int len = std::snprintf(one, sizeof(one), "%s0x%08X x%d", i ? ", " : "", static_cast<unsigned>(s[i].code), s[i].n);
+        if (len < 0 || at + static_cast<std::size_t>(len) + 6 >= cap) {
+            std::snprintf(out + at, cap - at, ", ...");
+            return;
+        }
+        std::snprintf(out + at, cap - at, "%s", one);
+        at += static_cast<std::size_t>(len);
+    }
+}
+inline void PackSummary(const Kit& k, char* out, std::size_t cap) noexcept {
+    Step s[kMaxCodes];
+    for (int i = 0; i < k.codes; ++i) s[i] = Step{k.c[i].code, k.c[i].n};
+    PackSummary(s, k.codes, out, cap);
 }
 
 // ---------------------------------------------------------------- log text

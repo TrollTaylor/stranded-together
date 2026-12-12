@@ -112,6 +112,22 @@ constexpr Site kProbeSites[] = {
     {0x1430A1477, "48 8D 05 ?? ?? ?? ?? C7 43 20 00 00 00 00 48 89 03", "SaveLoadIconHUD state: its vtable and mask +0x20"},
     {0x1430AC55C, "49 8B 85 80 00 00 00 40 0F B6 D5 8B 48 20 0F A3 D1", "SaveLoadIcon logic: the mask's bit test"},
     {0x1430125B9, "48 8B 05 ?? ?? ?? ?? 48 85 C0", "HUD manager getter: its global"},
+    {0x14346F782, "83 79 08 02 48 8B D9 0F 85", "login manager update: the task state +8 (2 = running)"},
+};
+// Round 12 (GitHub #32, the cause; wrules::TicketCheck): the Steam login manager (FUN_143471680, 0x778 bytes, vtable
+// 0x143EDE370) registers its GetAuthSessionTicketResponse_t callback (SteamAPI_RegisterCallback(mgr+0x338, 0xA3), callback
+// vtable 0x143EDE350, Run = slot 1). Its state 1 (vt+0x50, 0x143471590) sets the login state 2 and stores the handle of
+// its GetAuthSessionTicket at +0x764; the handler (rcx = mgr+0x338, rdx = the answer {u32 handle, i32 result}) sets 3 on
+// any answer with result 1, then the state 3 step (0x14346FCF0) sends the login. Checked at Install when
+// login_ticket_guard=1; a miss turns only the guard off.
+constexpr std::uintptr_t kTicketRun = 0x1434714A0, kTicketCbOff = 0x338, kTicketOwn = 0x764;
+constexpr std::uintptr_t kSteamLoginVt = 0x143EDE370, kTicketCbVt = 0x143EDE350, kLoginTicketAsk = 0x143471590;
+constexpr Site kTicketSites[] = {
+    {kTicketRun,  "40 53 48 83 EC 20 83 7A 04 01 48 8D 99 C8 FC FF FF 0F 85", "Steam login: the ticket answer's handler (result 1, mgr = rcx - 0x338)"},
+    {0x143471534, "C6 43 38 03", "Steam login: the handler's login state 3"},
+    {0x1434715D4, "C6 46 38 02", "Steam login: the ticket request's login state 2"},
+    {0x14347161A, "89 86 64 07 00 00", "Steam login: the request's ticket handle +0x764"},
+    {0x14346F680, "80 79 38 07 0F 94 C0 C3", "login manager: logged in (+0x38 == 7)"},
 };
 struct Rip {
     std::uintptr_t insn;
@@ -153,6 +169,13 @@ double g_probe_next = 0;
 int g_probe_login = -2;  // the last login state logged (-2: none yet)
 wrules::NetSample g_probe_last;
 wrules::NetIconWatch g_icon;
+
+// round 12 (GitHub #32): the login ticket guard
+bool g_ticket_on = false;
+char g_ticket_off[160] = "login_ticket_guard=0";
+std::atomic<std::uint32_t> c_ticket_pass{0}, c_ticket_drop{0};
+using FnTicket = void (*)(std::uintptr_t, const void*);
+FnTicket o_ticket = nullptr;
 
 thread_local int t_in_send = 0;  // inside H_send's pass-through (the generic send below it is the same request)
 
@@ -480,6 +503,8 @@ wrules::NetSample ProbeSample() noexcept {
     std::uint8_t b = 0;
     if (lm && mem::Rd(lm + kLoginState, b)) s.login = b;
     if (lm && mem::Rd(lm + kLoginBusy, b)) s.login_busy = b;
+    std::int32_t task = 0;
+    if (lm && mem::Rd(lm + 8, task)) s.login_task = task;
     const std::uintptr_t inv = Ptr(A(kInvMgr));
     const std::uintptr_t q = inv ? Ptr(inv + kInvPending) : 0;
     const std::uintptr_t c = q ? Ptr(q) : 0;
@@ -529,24 +554,25 @@ void ProbeTick(double now) noexcept {
             Log("[gate] net: login state (first read) %d (%s; a login attempt running: %d)", s.login, s.login == 7 ? "online" : s.login < 0 ? "unreadable" : "not online",
                 s.login_busy);
         else
-            Log("[gate] net: login state %d -> %d (%s; a login attempt running: %d)", g_probe_login, s.login,
-                s.login == 7 ? "online" : s.login < 0 ? "unreadable" : "not online", s.login_busy);
+            Log("[gate] net: login state %d -> %d (%s; a login attempt running: %d; login task %d)", g_probe_login, s.login,
+                s.login == 7 ? "online" : s.login < 0 ? "unreadable" : "not online", s.login_busy, s.login_task);
         g_probe_login = s.login;
     }
     const wrules::NetCause why = wrules::NetCauseOf(s);
     switch (g_icon.Step(s.icon, now)) {
         case wrules::NetIconWatch::Ev::on:
-            Log("[gate] net: the game's 'connecting' icon ON (%s): %s; login state %d, attempt %d, pending %d, facility slot %d; mirroring leaks %u", RoleName(),
-                wrules::NetCauseName(why), s.login, s.login_busy, s.pending, s.slot, c_mirror_leak.load());
+            Log("[gate] net: the game's 'connecting' icon ON (%s): %s; login state %d, attempt %d, login task %d, pending %d, facility slot %d; mirroring leaks %u",
+                RoleName(), wrules::NetCauseName(why), s.login, s.login_busy, s.login_task, s.pending, s.slot, c_mirror_leak.load());
             break;
         case wrules::NetIconWatch::Ev::off:
             Log("[gate] net: the game's 'connecting' icon OFF after %.1f s (%s; login state %d, pending %d, facility slot %d)", g_icon.last_ms / 1000.0, RoleName(),
                 s.login, s.pending, s.slot);
             break;
         case wrules::NetIconWatch::Ev::still:
-            Log("[gate] net: the game's 'connecting' icon still ON after %.0f s (%s): %s; login state %d, attempt %d, pending %d, facility slot %d; gate dropped %u, "
-                "mirroring leaks %u",
-                g_icon.OnFor(now) / 1000.0, RoleName(), wrules::NetCauseName(why), s.login, s.login_busy, s.pending, s.slot, DroppedTotal(), c_mirror_leak.load());
+            Log("[gate] net: the game's 'connecting' icon still ON after %.0f s (%s): %s; login state %d, attempt %d, login task %d, pending %d, facility slot %d; "
+                "gate dropped %u, ticket answers ignored %u, mirroring leaks %u",
+                g_icon.OnFor(now) / 1000.0, RoleName(), wrules::NetCauseName(why), s.login, s.login_busy, s.login_task, s.pending, s.slot, DroppedTotal(),
+                c_ticket_drop.load(), c_mirror_leak.load());
             break;
         default: break;
     }
@@ -560,13 +586,73 @@ bool Hook(std::uintptr_t va, void* det, void** orig, const char* name) {
     return s == MH_OK;
 }
 
+// ---- Round 12 (GitHub #32): the login ticket guard (wrules::TicketCheck). Runs on the thread that pumps the Steam
+// callbacks; reads with mem::Rd only. Anything unreadable, or a manager that is not the Steam one: the game's own handler.
+void H_ticket(std::uintptr_t cb, const void* answer) {
+    wrules::TicketIn t;
+    t.guard = g_ticket_on;
+    const std::uintptr_t mgr = cb - kTicketCbOff;
+    std::uint8_t st = 0;
+    std::uint32_t h = 0, own = 0;
+    if (t.guard && cb > kTicketCbOff && Ptr(mgr) == A(kSteamLoginVt) && mem::Rd(mgr + kLoginState, st) &&
+        mem::Rd(reinterpret_cast<std::uintptr_t>(answer), h) && mem::Rd(mgr + kTicketOwn, own)) {
+        t.login = st, t.handle = h, t.own = own;
+    }
+    const wrules::TicketVerdict v = wrules::TicketCheck(t);
+    if (v == wrules::TicketVerdict::pass) {
+        if (t.guard && c_ticket_pass.fetch_add(1) < 8)
+            Log("[gate] login: a Steam ticket answer taken (%s: handle %u, login state %d)", wrules::TicketVerdictName(v), h, t.login);
+        o_ticket(cb, answer);
+        return;
+    }
+    const std::uint32_t n = c_ticket_drop.fetch_add(1) + 1;
+    if (n <= 16 || n % 100 == 0)
+        Log("[gate] login: ignored a Steam ticket answer (%s: handle %u, ours %u, login state %d stays; another game on this Steam account "
+            "asked for it) #%u",
+            wrules::TicketVerdictName(v), h, own, t.login, n);
+}
+void TicketInstall(const Config& config) noexcept {
+    if (!config.login_ticket_guard) return;
+    for (const Site& s : kTicketSites)
+        if (!mem::CodeMatches(A(s.va), s.sig)) {
+            Log("[world] byte check FAILED: %s at 0x%llX", s.name, static_cast<unsigned long long>(s.va));
+            std::snprintf(g_ticket_off, sizeof(g_ticket_off), "this game build differs (%s)", s.name);
+            Log("[gate] login ticket guard OFF: %s", g_ticket_off);
+            return;
+        }
+    if (mem::Q(A(kTicketCbVt) + 8) != A(kTicketRun) || mem::Q(A(kSteamLoginVt) + 0x50) != A(kLoginTicketAsk)) {
+        std::snprintf(g_ticket_off, sizeof(g_ticket_off), "this game build differs (the Steam login manager's vtables)");
+        Log("[world] byte check FAILED: the Steam login vtables 0x%llX / 0x%llX", static_cast<unsigned long long>(kTicketCbVt),
+            static_cast<unsigned long long>(kSteamLoginVt));
+        Log("[gate] login ticket guard OFF: %s", g_ticket_off);
+        return;
+    }
+    const MH_STATUS init = MH_Initialize();
+    if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED) {
+        std::snprintf(g_ticket_off, sizeof(g_ticket_off), "MinHook init failed");
+        Log("[gate] login ticket guard OFF: %s", g_ticket_off);
+        return;
+    }
+    if (!Hook(kTicketRun, reinterpret_cast<void*>(&H_ticket), reinterpret_cast<void**>(&o_ticket), "Steam login ticket answer")) {
+        std::snprintf(g_ticket_off, sizeof(g_ticket_off), "the detour could not be installed");
+        Log("[gate] login ticket guard OFF: %s", g_ticket_off);
+        return;
+    }
+    g_ticket_off[0] = 0;
+    g_ticket_on = true;
+    Log("[gate] login ticket guard ON (%s): the game's Steam login takes a ticket answer only for its own ticket while it waits for it "
+        "(another game on this Steam account no longer turns its login state 7 into 3)",
+        RoleName());
+}
+
 }  // namespace
 
 void Install(const Config& config, bool sync_wanted) noexcept {
     g_automation = automation::Enabled();
     g_role = config.role == Role::host ? 1 : config.role == Role::guest ? 2 : 0;
     g_host_vanilla = config.gate_host_vanilla;
-    ProbeInstall(config);  // GitHub #32: read only, world sync on or off
+    ProbeInstall(config);   // GitHub #32: read only, world sync on or off
+    TicketInstall(config);  // round 12 (GitHub #32, the cause): every role, world sync on or off
     // M1 G02 (round 36): every host_save guest gets the gate, world sync or not (her world is a copy of the host's save)
     if (!wrules::GateNeeded(g_automation, sync_wanted, g_role, config.host_save)) {
         std::snprintf(g_off, sizeof(g_off), "not needed (world_sync off, not a host_save guest, not a hidden run)");
@@ -672,9 +758,10 @@ void LogNetProbe(const char* when) noexcept {
     }
     const wrules::NetSample s = ProbeSample();
     Log("[gate] net probe %s (%s): icon %s (%s); ON %u time(s), %.1f s in all, longest %.1f s, still-on warnings %u; login state %d, attempt %d, "
-        "pending %d, facility slot %d; mirroring leaks %u",
+        "login task %d, pending %d, facility slot %d; ticket guard %s (taken %u, ignored %u); mirroring leaks %u",
         when ? when : "now", RoleName(), s.icon ? "ON" : "off", wrules::NetCauseName(wrules::NetCauseOf(s)), g_icon.ons, g_icon.total_ms / 1000.0,
-        g_icon.longest_ms / 1000.0, g_icon.stills, s.login, s.login_busy, s.pending, s.slot, c_mirror_leak.load());
+        g_icon.longest_ms / 1000.0, g_icon.stills, s.login, s.login_busy, s.login_task, s.pending, s.slot, g_ticket_on ? "on" : g_ticket_off,
+        c_ticket_pass.load(), c_ticket_drop.load(), c_mirror_leak.load());
 }
 
 void NoteModCp(std::uintptr_t cp) noexcept {

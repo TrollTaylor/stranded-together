@@ -535,3 +535,29 @@
 20261210-040914-two-games-body-load-time # PASS: final regression GitHub #33 (Prepper 0.48 s, Higgs 0.48 s after the load's end)
 20261210-041030-two-games-hood-suit      # PASS: final regression GitHub #34 (complete-100 seed; Mama no hood, Fragile hooded)
 20261210-041256-two-games-guest-title-early  # PASS: final regression GitHub #35 (page #1's first update already the waiting title)
+20261211-184017-two-games-login-stuck    # PASS (repro, login_ticket_guard=0): round 12 GitHub #32: host login 7 -> 3 at the guest's login (task 3), the region-change attempt stuck in state 3, still ON after 60 s
+20261211-184405-two-games-login-ticket   # PASS: round 12 GitHub #32 fix (login_ticket_guard=1): the guest's ticket answer ignored on the host, his login stays 7, no stuck icon; default flipped to 1
+# r12-cargo (2026-12-11): GitHub #36 (cargo_give) and #37 (order_cargo_once, follow_keep_pack, follow_skip_order_start)
+20261211-200053-two-games-cargo-give     # PASS: #36: her ladder made in his world, his morphine moved to her proxy's place; his pad pick-ups; her copies gone (1 deleted, 1 proxy by the hand-over); 0 made deleted; cargo_give default 1
+20261211-195859-two-games-order-once     # PASS: #37: her load copy of his morphine deleted by the guard; her pack back after his follow save (his removed); his Order 3 start: no follow; her start of it refused; defaults 1
+20261211-200527-two-games-guest-kit      # PASS: regression with follow_keep_pack=1 default (kit restore unchanged, pack 0 pieces ok)
+20261211-200707-two-games-handover       # PASS: regression with cargo_give=1 default (hand-over unchanged)
+# r12-health (2026-12-11): shared MULE vitals (enemy_vitals, SCB1 VITALS) and gazer health (bt_hp, BTS1 BTHP)
+20261211-205606-two-games-enemy-vitals   # PASS: enemy_vitals=1 pinned: her owned MULE's stamina on the host's follower (read back equal), kept through the forced handover, host health 600 on her mirror, his KO on her mirror; default flipped to 1
+20261211-205812-two-games-bt-hp          # PASS: bt_hp=1 pinned: gazer 40AB1A93 hurt on the host lowered on the guest (kept 1.5 s later), and back the other way; no echo; default flipped to 1
+20261211-210503-two-games-enemy-vitals   # PASS: the same on the launcher's defaults (enemy_vitals default 1), final build
+20261211-210653-two-games-bt-hp          # PASS: the same on the defaults (bt_hp default 1), final build
+# r12-fixer (2026-12-11): the round 12 review fixes (cargo_give: make only her kit gear, once per piece; sid never made; carrier pick-up TAKEs; gives kept across a link drop, made pieces kept at her reload; guest_kit forgets given pieces; #37 hers-first, skip wording) and the final regressions under the final defaults (one each)
+20261211-215159-two-games-cargo-give     # PASS: review fixes: her ladder made + taken (kit snapshot told: 'went to the host'), her Normal M case NOT made ('not gear from her kit'), his morphine moved + taken; status 1 made, 1 moved, 0 marked given
+20261211-215420-two-games-order-once     # PASS: review fixes: #37 guard, pack restore, his Order 3 start skipped (new wording), her start refused; no false 'accepted it first'
+20261211-215648-two-games-story-follow   # PASS: final regression
+20261211-215818-two-games-cargo-spawn    # PASS: final regression
+20261211-220000-two-games-handover       # PASS: final regression
+20261211-220143-two-games-login-ticket   # PASS: final regression GitHub #32 (login_ticket_guard)
+20261211-220516-two-games-enemy-vitals   # PASS: final regression (MULE vitals, defaults)
+20261211-220705-two-games-bt-hp          # PASS: final regression (BT health, defaults)
+20261211-221349-two-games-enemy-hit      # PASS: final regression enemy sync (enemy_vitals=0 pinned; enemy-hits.py PASS); the run before (220858) failed only because the main session stopped both games by mistake (exit -1, no crash report)
+20261211-221055-two-games-bt-kill        # PASS: final regression BT sync
+20261211-222739-two-games-follow-save     # PASS: rerun before v1.0.8 after the follow_skip_order_start=0 pin
+20261211-222906-two-games-follow-save-net # PASS: rerun before v1.0.8 after the follow_skip_order_start=0 pin
+20261211-224816-two-games-ff-melee        # PASS: friendly-fire punches before v1.0.8 (gunfire hits open, see docs/open-work.md)

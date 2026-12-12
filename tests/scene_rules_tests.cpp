@@ -3319,8 +3319,9 @@ void TestResyncWire() {
     std::uint32_t c2 = 0;
     CHECK(!DecodeCaps(b, n, c2));  // a CAPS3 is no CAPS
     CHECK(EncodeCaps3(1, 0, b, kScnCaps3Size - 1) == 0);
-    static_assert(kCap3Known == 0xFF && kCap3FactMirror == 1 && kCap3Resync == 2 && kCap3Force == 4 && kCap3MovieFollow == 8 &&
-                      kCap3FriendlyFireRule == 0x10 && kCap3FriendlyFireOn == 0x20 && kCap3CarrierRide == 0x40 && kCap3VisitLike == 0x80,
+    static_assert(kCap3Known == 0x3FF && kCap3FactMirror == 1 && kCap3Resync == 2 && kCap3Force == 4 && kCap3MovieFollow == 8 &&
+                      kCap3FriendlyFireRule == 0x10 && kCap3FriendlyFireOn == 0x20 && kCap3CarrierRide == 0x40 && kCap3VisitLike == 0x80 &&
+                      kCap3EnemyVitals == 0x100 && kCap3BtHealth == 0x200,
                   "the caps3 bits");
     // RESYNC
     ResyncMsg m;

@@ -992,6 +992,58 @@ void TestIdmpCollect() {
     CHECK(c.Pairs() == 512 && c.Data()[511].id == (0x2000u | 512u));
 }
 
+// Round 49 (r12-health): SCB1 type 16 (VITALS): the owner's MULE vitals, either direction
+void TestScbVitals() {
+    ewire::ScbHeader hd;
+    hd.guids_fp = 0x55AD7620u, hd.seq = 91;
+    ewire::Vitals v[3];
+    for (unsigned i = 0; i < 3; ++i)
+        v[i].key = 0x2000u | (0x47 + i), v[i].health = 1000.0f - 250.0f * i, v[i].stamina = 640.5f, v[i].sleep = 12.25f * i,
+        v[i].flags = i == 2 ? static_cast<std::uint8_t>(ewire::kVitFromGuest | ewire::kVitTest) : 0;
+    std::uint8_t buf[ewire::kScbHeader + ewire::kVitalsMax * ewire::kVitalsSize];
+    const std::size_t size = ewire::EncodeVitals(hd, v, 3, buf, sizeof(buf));
+    CHECK(size == ewire::kScbHeader + 3 * ewire::kVitalsSize && buf[4] == ewire::kScbVitals && buf[4] == 16 && buf[6] == 3);
+    ewire::ScbHeader g;
+    static ewire::Vitals o[ewire::kVitalsMax];
+    CHECK(ewire::DecodeScbHeader(buf, size, g) && g.type == ewire::kScbVitals && g.n == 3 && g.guids_fp == 0x55AD7620u && g.seq == 91);
+    CHECK(ewire::DecodeVitals(buf, size, g, o));
+    for (unsigned i = 0; i < 3; ++i)
+        CHECK(o[i].key == v[i].key && o[i].health == v[i].health && o[i].stamina == v[i].stamina && o[i].sleep == v[i].sleep && o[i].flags == v[i].flags);
+    {
+        ewire::Vitals m[ewire::kVitalsMax + 1];
+        for (unsigned i = 0; i <= ewire::kVitalsMax; ++i) m[i] = v[0], m[i].key = 0x2000u | (i + 1);
+        const std::size_t s = ewire::EncodeVitals(hd, m, ewire::kVitalsMax, buf, sizeof(buf));
+        CHECK(s == ewire::kScbHeader + ewire::kVitalsMax * ewire::kVitalsSize && s <= 1024 && ewire::DecodeVitals(buf, s, g, o) && g.n == ewire::kVitalsMax);
+        CHECK(ewire::EncodeVitals(hd, m, ewire::kVitalsMax + 1, buf, sizeof(buf)) == 0);  // n 33
+    }
+    CHECK(ewire::EncodeVitals(hd, v, 0, buf, sizeof(buf)) == 0);                                        // n 0
+    CHECK(ewire::EncodeVitals(hd, v, 1, buf, ewire::kScbHeader + ewire::kVitalsSize - 1) == 0);         // cap
+    auto enc_bad = [&](void (*f)(ewire::Vitals&)) {
+        ewire::Vitals x = v[0];
+        f(x);
+        return ewire::EncodeVitals(hd, &x, 1, buf, sizeof(buf)) == 0;
+    };
+    CHECK(enc_bad([](ewire::Vitals& x) { x.key = 0x4000u | 5; }));  // not an enemy
+    CHECK(enc_bad([](ewire::Vitals& x) { x.health = -1.0f; }));
+    CHECK(enc_bad([](ewire::Vitals& x) { x.stamina = std::numeric_limits<float>::quiet_NaN(); }));
+    CHECK(enc_bad([](ewire::Vitals& x) { x.sleep = std::numeric_limits<float>::infinity(); }));
+    CHECK(enc_bad([](ewire::Vitals& x) { x.health = ewire::kVitalsMaxValue * 2; }));
+    CHECK(enc_bad([](ewire::Vitals& x) { x.flags = 4; }));
+    CHECK(!enc_bad([](ewire::Vitals& x) { x.health = 0; }));
+    const std::size_t ok = ewire::EncodeVitals(hd, v, 3, buf, sizeof(buf));
+    auto bad = [&](std::size_t at, std::uint8_t val) {
+        std::uint8_t d[ewire::kScbHeader + 3 * ewire::kVitalsSize];
+        std::memcpy(d, buf, ok);
+        d[at] = val;
+        ewire::ScbHeader gg;
+        return !ewire::DecodeVitals(d, ok, gg, o);
+    };
+    CHECK(bad(ewire::kScbHeader + 17, 1) && bad(ewire::kScbHeader + 18, 1) && bad(ewire::kScbHeader + 16, 8));  // pads, an unknown flag
+    CHECK(bad(ewire::kScbHeader + 7, 0xFF));                                                                    // a negative health
+    static ewire::Alert ao[ewire::kAlertMax];
+    CHECK(!ewire::DecodeVitals(buf, ok - 1, g, o) && !ewire::DecodeAlerts(buf, ok, g, ao));
+}
+
 // Round 45 (M11 G95): SCB1 type 15 (ALERT): her camp alert on a camp the host owns
 void TestScbAlert() {
     ewire::ScbHeader hd;
@@ -1124,6 +1176,7 @@ void TestScbCorpse() {
 int main() {
     TestScbCorpse();
     TestScbAlert();
+    TestScbVitals();
     TestSpv();
     TestScbRestrain();
     TestScbOwn();

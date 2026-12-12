@@ -415,8 +415,8 @@ ini <key>=<value>            an extra session.ini line, for every game of the ru
                              the guest's waiting title only from the coop tick, GitHub issue #35)
                              and the BT keys bt_probe, bt_sync, bt_trouble, bt_markers, bt_kill,
                              bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m,
-                             bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_test_real_save,
-                             the cutscene keys cutscene_sync, cutscene_hold, cutscene_hold_max_s (round 38), cutscene_pause_sync,
+                             bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_hp (round 49),
+                             bt_test_real_save, enemy_vitals (round 49), the cutscene keys cutscene_sync, cutscene_hold, cutscene_hold_max_s (round 38), cutscene_pause_sync,
                              cutscene_guest_skip, the story follow keys story_follow, story_follow_wait_s,
                              story_guest_lock, story_warn (round 32 D), the section keys section_follow,
                              section_hold (round 32 E), section_follow_area (round 33 S2), cut_follow (round 33 S3),
@@ -5091,6 +5091,29 @@ Sam by id (`dev_cargo 3 1`), drawn as 31 DeadBodyBag, disposed (D1-D3). The bomb
   scriptable) and a vanilla structure call inside a mod scope (`gate_host_vanilla`: ctest only, so it stays default 0).
   This run proves the probe, not a fix: #32 is instrumented (the probe names the cause in a user's log), not fixed.
 
+## GitHub issue #32, round 12: the login ticket guard (`two-games-login-stuck`, `two-games-login-ticket`; [world-sync.md](world-sync.md) "The connecting icon (#32)")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-login-stuck|two-games-login-ticket -SeedSaves
+  story-pack -GuestSeed profile-only -Id <id>` (two games, `launcherini local-test`, `ini net_probe=1`, `ini login_ticket_guard=0`
+  (the reproduction) or `=1` (the fix), `start story 14 control 200`; `# covers: gate`).
+* Steps: both games in the world; the host's login state 7 -> 3 at the guest's login (reproduction), or the guest's ticket
+  answer ignored on the host (`[gate] login: ignored a Steam ticket answer (this game is not waiting for a ticket: ... login
+  state 7 stays`), with each game's own answer taken; a 100 s wait (the game's login retry delay since the last attempt;
+  `20261211-183008` teleported 31 s after the login and started no attempt); the host's `dev_place 1 -1` (1878 m to the
+  Distribution Center North of Mountain Knot City: a load and another region) and `?dev_place 0 -1`; then the icon.
+* `20261211-184017-two-games-login-stuck` PASS (35 steps, 212 s; guard off): host login 0 -> 2 -> 5 -> 6 -> 7 (task 3) at 15.2 s,
+  7 -> 3 at 24.0 s (the guest's login, task still 3); the region change at 134.8 s started an attempt at 136.5 s that hung:
+  `icon ON ... login state 3, attempt 1, login task 3`, `still ON after 60 s ... gate dropped 0, ticket answers ignored 0`
+  (the user's 2026-12-10 15:41 pattern); the guest stayed 7, icon off. Saves unchanged, 0 game-server writes.
+  `20261211-183008-two-games-login-stuck` FAIL (the 31 s teleport above: no attempt, so no icon; it showed the 7 -> 3 with task 3).
+* `20261211-184405-two-games-login-ticket` PASS (43 steps, 187 s; guard on): both `login ticket guard ON`; host takes his own
+  answer (handle 6, state 2), the guest hers (handle 7); at 22.4 s the host ignored handle 7 (ours 6, login state 7 stays);
+  after the same teleports no attempt, `net probe gate (host): icon off ... login state 7 ... ticket guard on (taken 1,
+  ignored 1)`, the guest's icon off (ignored 0: the host's answer came before she started). No 7 -> 3, no still-on, no
+  guard OFF, no OTGC write; saves unchanged, 0 game-server writes. The key's default flipped to 1 on this run.
+* Not covered: a game alone on its Steam account (the Discord report, two PCs), and the guest receiving the host's answer
+  (the host always logged in first here; the same guard runs on her game). An already stuck attempt is not cleared.
+
 ## GitHub issue #31: her copy follows his piece (`two-games-cargo-follow`; [coop-session.md](coop-session.md) "Her copy follows his piece")
 
 * Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-follow -SeedSaves complete-100 -GuestSeed
@@ -6104,3 +6127,46 @@ complete-100`), `two-games-guest-title-early` 20261210-041256 (#35), `two-games-
 `two-games-visit-rules` 20261210-035521. All: saves unchanged, 0 game-server writes, 0 Steam Cloud uploads, games exit 0.
 All are in tools/testenv/protected-runs.txt.
 
+## Round 12 cargo: GitHub #36 and #37 (`two-games-cargo-give`, `two-games-order-once`; devdash `r12-cargo`)
+
+* **`two-games-cargo-give`** (#36; [coop-session.md](coop-session.md) "Her drop, a real piece for the host"): point 11, both
+  games `cargo_give=1`, the guest `cargo_spawn=1`. Part A: her `dev_give` ladder (`0x56F625EC`) dropped; the host's game makes a
+  real ladder there; `world_cargo 6` takes the host next to it; his pad Y pick-up; TAKE answered "her piece deleted"; counts host
+  1 on Sam, guest 0. Part B: his morphine (`0x2A49BC9E`) dropped by him, picked up by her (her proxy), dropped by her; his real
+  morphine moved to her place; his pad Y pick-up revokes her grant, her proxy removed; counts host 1, guest 0. Status: 1 made, 1
+  moved, 2 taken by him, 2 answered, 0 made deleted. **`20261211-200053-two-games-cargo-give` PASS** (129 steps, 100 s).
+  Earlier runs of the day: `-192058` refused (the key not in the scenario allow list), `-192156` wrong ladder hex in the
+  scenario, `-192323` `waitnew` missed a guest line (now `waitlog`), the next one a second ladder made from her stale census
+  after the TAKE and deleted again (fixed: a piece he just ended is not made again for 4 s, `kGiveQuietMs`).
+* **`two-games-order-once`** (#37; [coop-session.md](coop-session.md) "Order cargo exists once", "Her own pack across loads",
+  "Order changes and the host's follow save"): point 11, the guest `strip_order_cargo=0` (so the duplicate survives her load),
+  `order_cargo_once=1`, `follow_keep_pack=1`, `story_guest_order_mirror=0`; the host `story_follow_quicksave=0` (his
+  `story_save 1` is the follow save), `follow_skip_order_start=1`. A: her copy of his morphine deleted by the guard at +5 s, her
+  Order 2 still running, counts host 1 / guest 0. B: her Normal M case and metals, his Normal L case and ceramics; he completes
+  Order 2 and saves; after her follow load: 2 of hers added, 2 of his deleted, `hers again (ok)`. C: his Order 3 start: `no story
+  follow for an order start alone`; her `story_order 1 3` refused by the hook (`order cargo once: the game's start of main Order 3
+  (id 30) refused`), her Order 3 not started. **`20261211-195859-two-games-order-once` PASS** (87 steps, 106 s). Earlier runs:
+  scenario fixes only (regexes, `[dev] give` for materials) and one code fix (her once-test start passes the guest's gate as the
+  lab tier, as `story_order 2`'s lock test).
+* **With the new defaults (all 1):** `20261211-200527-two-games-guest-kit` PASS, `20261211-200707-two-games-handover` PASS.
+* All: saves unchanged, 0 game-server writes. In tools/testenv/protected-runs.txt.
+
+## Round 12 review fixes and final regressions (2026-12-11, devdash `r12-fixer`; the final defaults, one run each)
+
+* **`two-games-cargo-give`** gained step A3 (round 12 review fixes, #36): after the ladder's TAKE her guest_kit logs `[kit] guest:
+  NameCode 0x56F625EC went to the host`, then she gets a Normal M case (`dev_cargo 1 1`, not gear) and puts it down near him:
+  the host logs `no real piece in his world: not gear from her kit`, and the status still says `1 made, 1 moved`.
+  `20261211-215001` FAIL (scenario: `dev_cargo 11` materials are not a `dev_cargo` given piece, so `dev_cargo 2` refused; A3
+  now uses `dev_cargo 1 1`); **`20261211-215159-two-games-cargo-give` PASS** (138 steps).
+* **`two-games-order-once`** after the #37 review fixes (hers-first tracking, the new skip wording, the cancel fix):
+  **`20261211-215420-two-games-order-once` PASS** (no false `accepted it first`; the new log line matched).
+* **Final regressions, all PASS:** `20261211-215648-two-games-story-follow`, `20261211-215818-two-games-cargo-spawn`,
+  `20261211-220000-two-games-handover`, `20261211-220143-two-games-login-ticket` (#32), `20261211-220516-two-games-enemy-vitals`,
+  `20261211-220705-two-games-bt-hp` (complete-100), `20261211-221349-two-games-enemy-hit` (enemy sync, `enemy_vitals=0` pinned;
+  `enemy-hits.py` PASS), `20261211-221055-two-games-bt-kill` (BT sync). The enemy-hit run before it, `20261211-220858`, lost
+  both games at once at a screenshot step (both exit -1, no crash report, no mod fault line, the guest's GPU memory gone a moment
+  later; first such exit in 536 runs); the rerun passed. The cause was not found.
+* Not run (unit-tested only): the carrier pick-up TAKE, a refused / failed / unanswered TAKE with the given mark, a link drop
+  with a give open, her reload with a made piece lying, the drop guard's snapshot fix with 3+ kit pieces, hers-first order
+  cargo, his cancel of a skipped order start.
+* All: saves unchanged, 0 game-server writes. In tools/testenv/protected-runs.txt.

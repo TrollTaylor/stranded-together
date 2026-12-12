@@ -1135,4 +1135,358 @@ inline int PickHerCopy(const HerCand* c, unsigned n, std::uint32_t code, const f
     return best;
 }
 
+// ---------------------------------------------------------------- GitHub issue #36: her drop is a real piece for the host
+// (session.ini cargo_give, both games; docs/coop-session.md "Her drop, a real piece for the host"). Before, a piece the guest put
+// down (a drop, a throw) was only a collision-off prop on the host's screen: he could see it, not take it. Now his game gets a REAL
+// piece there, and the piece exists once:
+//  * one of HIS pieces (her proxy of it, or her copy of it that followed his piece; her census names it with his session id): his
+//    real piece is moved to her piece's place with the game's own baggage transform setter (the follow in reverse): the same piece;
+//  * gear from her kit (a ladder, an anchor, a weapon: dev give's allow list) that names none of his pieces: a real piece of that
+//    NameCode is made at her piece's place in his world (the game's CreateBaggage, as cargo_spawn does on her side), once per piece
+//    of hers this session (GivenSet). Review fix (round 12): any other piece without a session id (materials, cargo she picked up
+//    in her copy of the save, a pack piece re-added after a load) may still lie elsewhere in his world: it stays a prop; a piece
+//    that names one of his pieces is only ever moved, never made.
+// When he picks it up (the game's own pick-up), her piece goes: BAG1 TAKE (type 10) asks her game to delete it (the game's
+// DeleteBaggage; her proxy is left to the hand-over, whose revoke removes it). When she takes hers back first (or it leaves her
+// world), a piece made for it goes from his world; a piece of his that was moved stays where it lies (it is his). Order cargo
+// with no piece of his named is never made in his world (it exists once). Review fix (round 12): the link going keeps every give
+// (a TAKE not answered goes again when the link is back); her world loaded again ends the gives and a made piece still lying stays
+// in his world (her piece went with her old world, or her new world has it from his save: his is a piece of his world either
+// way), it is never deleted then. Pure part; world_cargo.cpp does the game side.
+inline constexpr unsigned kGiveMax = 24;
+inline constexpr double kGiveM = kCensusRadiusM;    // only a piece of hers this close to his Sam gets a real piece in his world
+inline constexpr double kGiveWaitMs = 6000;         // a made piece must be in his baggage array within this
+inline constexpr unsigned kGiveFailMax = 3;         // makes / moves that failed for one piece of hers (then it stays a prop)
+inline constexpr double kGiveMoveM = 0.3;           // her piece moved this far from where his was put: his is put there again
+inline constexpr double kTakeRetryMs = 2000;        // an unanswered TAKE goes again (the same id)
+inline constexpr unsigned kTakeTries = 5;
+inline constexpr double kTakeNearM = 5.0;           // her piece must lie this close to the place named in the TAKE (or be on her Sam)
+inline constexpr double kGiveHelloMs = 5000;        // her GIVE hello (type 12): she takes TAKE
+inline constexpr double kGiveHelloStaleMs = 15000;  // no hello for this long: she does not take TAKE (an older build, the link)
+inline constexpr double kGiveQuietMs = 4000;        // a give that ended: no new one for that piece of hers this long (her 1 Hz census may still list
+                                                    // a piece her game already deleted on a TAKE: never a second piece made for it)
+
+enum class GiveDo : std::uint8_t { none = 0, move, make };
+enum class GiveWhy : std::uint8_t { ok = 0, no_peer, held, not_hers, twin, distant, his_held, his_unknown, order, failed, his_named, not_gear, given };
+inline const char* GiveWhyText(GiveWhy w) noexcept {
+    switch (w) {
+        case GiveWhy::ok: return "ok";
+        case GiveWhy::no_peer: return "her build does not take TAKE (no GIVE hello)";
+        case GiveWhy::held: return "on her Sam";
+        case GiveWhy::not_hers: return "not put down by her this session (a piece of the save both worlds have, or of her world only)";
+        case GiveWhy::twin: return "a piece of that NameCode lies there in his world already (the same piece)";
+        case GiveWhy::distant: return "too far from his Sam";
+        case GiveWhy::his_held: return "his piece is on his Sam or in his vehicle: never a second one";
+        case GiveWhy::his_unknown: return "his piece could not be read";
+        case GiveWhy::order: return "order cargo with no piece of his named: never made in his world (it exists once)";
+        case GiveWhy::failed: return "it failed too often";
+        case GiveWhy::his_named: return "it names one of his pieces that is not on his ground now (held, delivered, or his world loaded again): never a second one";
+        case GiveWhy::not_gear: return "not gear from her kit (a piece of the save his world may still have elsewhere): stays a prop";
+        case GiveWhy::given: return "a piece was made for it once already this session: never a second one";
+    }
+    return "?";
+}
+struct GiveIn {
+    bool peer_takes = false;  // her GIVE hello is fresh (her game deletes her piece when he takes his)
+    std::uint8_t flags = 0;   // her census piece's flags (kHeld, kOrder, kFromSam)
+    bool twin = false;        // a piece of that NameCode lies within kTwinM of it in his world
+    double dist = -1;         // from his Sam (< 0 unknown: no)
+    bool bound = false;       // her piece names one of his pieces (a session id with the same NameCode, his slot known)
+    Where his = Where::unknown;  // that piece of his, read now
+    unsigned fails = 0;
+    // Review fixes (round 12): a make only for her own gear, once.
+    bool names_his = false;   // her piece carries a session id at all (his world has a counterpart, bound or not)
+    bool gear = false;        // its NameCode is gear from her kit (dev give's allow list: weapons, tools, equipment)
+    bool given = false;       // a piece was made in his world for this piece of hers already this session (GivenSet)
+};
+// What his game does for one piece of hers lying on the ground (no give for it yet). Pure.
+inline GiveDo GiveDecide(const GiveIn& in, GiveWhy* why) noexcept {
+    GiveWhy w = GiveWhy::ok;
+    GiveDo d = GiveDo::none;
+    if (!in.peer_takes) w = GiveWhy::no_peer;
+    else if (in.flags & kHeld) w = GiveWhy::held;
+    else if (!(in.flags & kFromSam)) w = GiveWhy::not_hers;
+    else if (in.twin) w = GiveWhy::twin;
+    else if (!(in.dist >= 0 && in.dist <= kGiveM)) w = GiveWhy::distant;
+    else if (in.fails >= kGiveFailMax) w = GiveWhy::failed;
+    else if (in.bound) {
+        if (in.his == Where::ground) d = GiveDo::move;
+        else w = in.his == Where::unknown ? GiveWhy::his_unknown : GiveWhy::his_held;
+    } else if (in.names_his) w = GiveWhy::his_named;  // a session id proves his counterpart: never made (review fix)
+    else if (in.flags & kOrder) w = GiveWhy::order;
+    else if (!in.gear) w = GiveWhy::not_gear;          // a piece of the save: his world may still have it elsewhere (review fix)
+    else if (in.given) w = GiveWhy::given;             // made once already: never twice (review fix)
+    else d = GiveDo::make;
+    if (why) *why = w;
+    return d;
+}
+
+enum class GiveSt : std::uint8_t {
+    making = 0,  // a piece of that NameCode asked at her piece's place in his world (its slot not known yet)
+    lying,       // his real piece lies at her piece's place (moved or made)
+    taken,       // he picked it up: her piece is asked to go (TAKE), until her game answers
+    ended,       // nothing more to do (kept for the counts until the slot is reused)
+};
+inline const char* GiveStText(GiveSt s) noexcept {
+    switch (s) {
+        case GiveSt::making: return "being made in his world";
+        case GiveSt::lying: return "his piece at her piece's place";
+        case GiveSt::taken: return "taken by him (her piece asked to go)";
+        case GiveSt::ended: return "ended";
+    }
+    return "?";
+}
+struct Give {
+    bool used = false;
+    std::uint16_t her_idx = 0;  // her piece: her slot and NameCode (her census' idx and code)
+    std::uint32_t code = 0;
+    std::uint16_t sid = 0;      // the moved piece's session id (0: a made piece)
+    bool made = false;          // his piece was made for it (CreateBaggage), not moved
+    GiveSt st = GiveSt::making;
+    int host_idx = -1;          // his piece's slot (-1: not known yet)
+    float at[3] = {};           // where his piece was put (her piece's place)
+    double ask_ms = 0;          // making: asked then
+    unsigned fails = 0, moves = 0;
+    std::uint32_t take_id = 0;  // taken: the TAKE's id, when it went, how often
+    double take_ms = 0;
+    unsigned take_tries = 0;
+    double end_ms = 0;  // ended then
+    bool seen_ground = false;  // his piece was read lying on his ground (with an entity) at least once while lying
+};
+inline void GiveEnd(Give& g, double now_ms) noexcept { g.st = GiveSt::ended, g.end_ms = now_ms; }
+// Where her piece is now, from her newest census: `q` her piece by slot and NameCode (nullptr: not in it). Her piece lying where his
+// was put; moved (lying elsewhere); taken (on her Sam again); gone (her complete census does not have it although its place lies
+// well inside it); unknown (no news: out of her census' reach).
+enum class HerSide : std::uint8_t { lying = 0, moved, taken, gone, unknown };
+inline HerSide GiveHerSide(const Give& g, const Piece* q, bool complete, const float sam[3], double radius) noexcept {
+    if (q) {
+        if (q->flags & kHeld) return HerSide::taken;
+        return Dist(q->pos, g.at) > kGiveMoveM ? HerSide::moved : HerSide::lying;
+    }
+    if (complete && sam && Dist(g.at, sam) <= radius - kGoneMarginM) return HerSide::gone;
+    return HerSide::unknown;
+}
+enum class GiveStep : std::uint8_t {
+    none = 0,
+    take,    // he picked his piece up (on his Sam, or into his shared vehicle): TAKE her piece (st -> taken)
+    unmake,  // she took hers back or it left her world: the piece made for it deleted from his world (st -> ended)
+    leave,   // she took hers back or it left her world: his moved piece stays where it lies, it is his (st -> ended)
+    again,   // her piece moved on (rolled, picked up and put down again): his is put at her place again
+    end,     // his piece is not readable any more (its slot gone): nothing more (st -> ended); a made piece stays given (GivenSet)
+};
+inline const char* GiveStepText(GiveStep s) noexcept {
+    switch (s) {
+        case GiveStep::none: return "none";
+        case GiveStep::take: return "take";
+        case GiveStep::unmake: return "unmake";
+        case GiveStep::leave: return "leave";
+        case GiveStep::again: return "again";
+        case GiveStep::end: return "end";
+    }
+    return "?";
+}
+// One step of a lying give. `his`: his piece read now (LiveWhere); `her`: GiveHerSide. His pick-up wins over hers (the host's world
+// decides): a piece on his Sam is taken even when her census says she took hers too (her game deletes it from her Sam).
+// Review fix (round 12): a piece that lay on his ground and is now anywhere else his game controls (another carrier, a floating
+// carrier, no entity) is taken too: her piece goes, his stays (never two). Before it was read lying once, `other` waits (a made
+// piece can be in the array before its entity is).
+inline GiveStep GiveHostStep(const Give& g, Where his, HerSide her) noexcept {
+    if (!g.used || g.st != GiveSt::lying) return GiveStep::none;
+    if (his == Where::on_sam || his == Where::shared_vehicle) return GiveStep::take;
+    if (his == Where::other) return g.seen_ground ? GiveStep::take : GiveStep::none;
+    if (his == Where::unknown) return GiveStep::end;
+    if (her == HerSide::taken || her == HerSide::gone) return g.made ? GiveStep::unmake : GiveStep::leave;
+    if (her == HerSide::moved) return GiveStep::again;
+    return GiveStep::none;
+}
+struct Gives {
+    Give g[kGiveMax];
+    Give* Find(std::uint16_t her_idx, std::uint32_t code) noexcept {
+        for (Give& x : g)
+            if (x.used && x.st != GiveSt::ended && x.her_idx == her_idx && x.code == code) return &x;
+        return nullptr;
+    }
+    // The give whose piece of his is at slot host_idx (a made or moved piece; the host's census leaves nothing out for it).
+    Give* ByHost(int host_idx, std::uint32_t code) noexcept {
+        for (Give& x : g)
+            if (x.used && x.st != GiveSt::ended && x.host_idx == host_idx && host_idx >= 0 && x.code == code) return &x;
+        return nullptr;
+    }
+    // A free entry (an ended one is reused, oldest first by slot order); nullptr when every one is busy.
+    Give* New() noexcept {
+        for (Give& x : g)
+            if (!x.used) return &(x = Give{});
+        for (Give& x : g)
+            if (x.st == GiveSt::ended) return &(x = Give{});
+        return nullptr;
+    }
+    unsigned Count(GiveSt s) const noexcept {
+        unsigned n = 0;
+        for (const Give& x : g) n += (x.used && x.st == s) ? 1u : 0u;
+        return n;
+    }
+    // A give of her piece ended less than kGiveQuietMs ago (no new one yet).
+    bool Quiet(std::uint16_t her_idx, std::uint32_t code, double now_ms) const noexcept {
+        for (const Give& x : g)
+            if (x.used && x.st == GiveSt::ended && x.her_idx == her_idx && x.code == code && now_ms - x.end_ms < kGiveQuietMs) return true;
+        return false;
+    }
+    // Failed makes / moves remembered for her piece (an ended give of it).
+    unsigned FailsOf(std::uint16_t her_idx, std::uint32_t code) const noexcept {
+        unsigned f = 0;
+        for (const Give& x : g)
+            if (x.used && x.her_idx == her_idx && x.code == code && x.fails > f) f = x.fails;
+        return f;
+    }
+    void Clear() noexcept {
+        for (Give& x : g) x = Give{};
+    }
+};
+// Review fix (round 12): the pieces of hers a piece was made for in his world this session (her slot and NameCode). A made piece
+// is never made twice for one piece of hers: a TAKE that failed, was refused or went unanswered, a give that ended with his piece
+// on a carrier, a link drop: her piece may still lie there, but his world has its piece already. Dropped only when her piece is
+// known gone (her answer deleted / not there / her proxy), when the piece made for it was deleted from his world again (she took
+// hers back) or never came (the create faulted); cleared when her world is loaded again (her slots are not valid then).
+inline constexpr unsigned kGivenMax = 48;
+struct GivenSet {
+    struct Key {
+        std::uint16_t idx = 0;
+        std::uint32_t code = 0;
+    };
+    Key k[kGivenMax];
+    unsigned n = 0;
+    bool Has(std::uint16_t idx, std::uint32_t code) const noexcept {
+        for (unsigned i = 0; i < n; ++i)
+            if (k[i].idx == idx && k[i].code == code) return true;
+        return false;
+    }
+    void Put(std::uint16_t idx, std::uint32_t code) noexcept {
+        if (Has(idx, code)) return;
+        if (n == kGivenMax) {  // the oldest goes
+            for (unsigned i = 1; i < kGivenMax; ++i) k[i - 1] = k[i];
+            --n;
+        }
+        k[n].idx = idx, k[n].code = code, ++n;
+    }
+    void Drop(std::uint16_t idx, std::uint32_t code) noexcept {
+        for (unsigned i = 0; i < n; ++i)
+            if (k[i].idx == idx && k[i].code == code) {
+                for (unsigned j = i + 1; j < n; ++j) k[j - 1] = k[j];
+                --n;
+                return;
+            }
+    }
+    void Clear() noexcept { n = 0; }
+};
+
+// The wire (BAG1, world cargo's link channel 6; only to a partner whose GIVE hello is fresh):
+//   take   (type 10, the host to the guest): 8 u32 take id, 12 u16 her slot, 14 u16 sid (his piece's, 0 a made one), 16 u32
+//          code, 20 f32 x3 where his piece was put (her piece's place).                                                 32 B
+//   taken  (type 11, the guest to the host; a = TakeResult): 8 u32 take id, 12 u16 her slot, 14 u16 0, 16 u32 code.    20 B
+//   hello  (type 12, the guest to the host; a = 1): 8 u32 her world serial.                                              12 B
+inline constexpr std::uint8_t kTypeTake = 10, kTypeTaken = 11, kTypeGiveHello = 12;
+inline constexpr std::size_t kTakeSize = 32, kTakenSize = 20, kGiveHelloSize = 12;
+enum class TakeResult : std::uint8_t {
+    deleted = 1,    // her piece deleted from her world (the game's DeleteBaggage)
+    proxy = 2,      // her proxy of his piece: left to the hand-over (his pick-up revokes her grant, the revoke removes it)
+    not_there = 3,  // the slot no longer holds that piece (she delivered it, it went with her world): nothing to do
+    refused = 4,    // not on the ground near that place nor on her Sam (in a vehicle, a locker): left as it is
+    failed = 5,     // the delete was refused or faulted
+};
+inline const char* TakeResultText(TakeResult r) noexcept {
+    switch (r) {
+        case TakeResult::deleted: return "her piece deleted from her world";
+        case TakeResult::proxy: return "her proxy of his piece: the hand-over removes it";
+        case TakeResult::not_there: return "her piece is not in her world any more";
+        case TakeResult::refused: return "her piece is not on the ground there nor on her Sam: left as it is";
+        case TakeResult::failed: return "her piece could NOT be deleted";
+    }
+    return "?";
+}
+struct Take {
+    std::uint32_t id = 0;
+    std::uint16_t her_idx = 0, sid = 0;
+    std::uint32_t code = 0;
+    float pos[3] = {};
+};
+inline std::size_t EncodeTake(const Take& t, std::uint8_t* out, std::size_t cap) noexcept {
+    if (!out || cap < kTakeSize || t.id == 0 || !Finite3(t.pos)) return 0;
+    using namespace detail;
+    std::size_t at = 0;
+    Head(out, at, static_cast<Type>(kTypeTake), 0, 0);
+    P32(out, at, t.id), P16(out, at, t.her_idx), P16(out, at, t.sid), P32(out, at, t.code);
+    for (float v : t.pos) PF(out, at, v);
+    return at;
+}
+inline bool DecodeTake(const std::uint8_t* d, std::size_t size, Take& t) noexcept {
+    if (TypeOf(d, size) != kTypeTake || size != kTakeSize) return false;
+    using namespace detail;
+    std::size_t at = 8;
+    Take x;
+    x.id = G32(d, at), x.her_idx = G16(d, at), x.sid = G16(d, at), x.code = G32(d, at);
+    for (float& v : x.pos) v = GF(d, at);
+    if (x.id == 0 || !Finite3(x.pos)) return false;
+    t = x;
+    return true;
+}
+struct Taken {
+    std::uint32_t id = 0;
+    TakeResult result = TakeResult::failed;
+    std::uint16_t her_idx = 0;
+    std::uint32_t code = 0;
+};
+inline std::size_t EncodeTaken(const Taken& t, std::uint8_t* out, std::size_t cap) noexcept {
+    const std::uint8_t r = static_cast<std::uint8_t>(t.result);
+    if (!out || cap < kTakenSize || t.id == 0 || r < 1 || r > 5) return 0;
+    using namespace detail;
+    std::size_t at = 0;
+    Head(out, at, static_cast<Type>(kTypeTaken), r, 0);
+    P32(out, at, t.id), P16(out, at, t.her_idx), P16(out, at, 0), P32(out, at, t.code);
+    return at;
+}
+inline bool DecodeTaken(const std::uint8_t* d, std::size_t size, Taken& t) noexcept {
+    if (TypeOf(d, size) != kTypeTaken || size != kTakenSize) return false;
+    using namespace detail;
+    std::size_t at = 6;
+    const std::uint8_t r = G8(d, at);
+    G8(d, at);
+    if (r < 1 || r > 5) return false;
+    Taken x;
+    x.result = static_cast<TakeResult>(r);
+    x.id = G32(d, at), x.her_idx = G16(d, at);
+    G16(d, at);
+    x.code = G32(d, at);
+    if (x.id == 0) return false;
+    t = x;
+    return true;
+}
+inline std::size_t EncodeGiveHello(std::uint32_t world, std::uint8_t* out, std::size_t cap) noexcept {
+    if (!out || cap < kGiveHelloSize) return 0;
+    using namespace detail;
+    std::size_t at = 0;
+    Head(out, at, static_cast<Type>(kTypeGiveHello), 1, 0);
+    P32(out, at, world);
+    return at;
+}
+inline bool DecodeGiveHello(const std::uint8_t* d, std::size_t size, std::uint32_t* world) noexcept {
+    if (TypeOf(d, size) != kTypeGiveHello || size != kGiveHelloSize || d[6] != 1) return false;
+    using namespace detail;
+    std::size_t at = 8;
+    const std::uint32_t w = G32(d, at);
+    if (world) *world = w;
+    return true;
+}
+// Her game's answer to a TAKE, from her piece read now: `known` the slot is in use with that NameCode; `proxy` it is her proxy of
+// one of his pieces (the hand-over's); `on_sam` held by her Sam; `on_ground` lying (no holder, not held); `dist` from the place
+// named in the TAKE. Pure: the caller deletes on `deleted` (and answers `failed` when the delete does not go).
+inline TakeResult TakeDecide(bool known, bool proxy, bool on_sam, bool on_ground, double dist) noexcept {
+    if (!known) return TakeResult::not_there;
+    if (proxy) return TakeResult::proxy;
+    if (on_sam) return TakeResult::deleted;
+    if (on_ground && dist >= 0 && dist <= kTakeNearM) return TakeResult::deleted;
+    return TakeResult::refused;
+}
+// Her answer to a TAKE says her piece is gone from her world (its slot free for another piece): the given mark can go.
+inline bool TakeLeftNoPiece(TakeResult r) noexcept { return r == TakeResult::deleted || r == TakeResult::not_there || r == TakeResult::proxy; }
+
 }  // namespace st::wcargorules

@@ -70,6 +70,10 @@ constexpr int kMaxHeld = 96;
 
 K::Kit g_snap;               // her kit: the newest plausible snapshot
 bool g_have_snap = false;
+// GitHub issue #37 (follow_keep_pack): her pack (K::InPack: her own non-order cargo and materials), snapshotted with her kit
+bool g_keep_pack = false;
+K::Kit g_pack_snap;
+unsigned g_pack_added = 0, g_pack_removed = 0;
 std::uint32_t g_snap_serial = 0;
 double g_snap_at = 0;
 bool g_snap_guard_told = false;
@@ -162,20 +166,25 @@ bool Known(std::uint32_t code) {
 }
 
 // Her kit as her Sam holds it now (and, optionally, the pieces).
-bool ReadKit(K::Kit* kit, cargostrip::HeldPiece* pieces, int* n_pieces, int* total) {
+bool ReadKit(K::Kit* kit, cargostrip::HeldPiece* pieces, int* n_pieces, int* total, K::Kit* pack = nullptr) {
     static cargostrip::HeldPiece buf[kMaxHeld];
     cargostrip::HeldPiece* p = pieces ? pieces : buf;
     int n = 0, t = 0;
     *kit = K::Kit{};
+    if (pack) *pack = K::Kit{};
     if (!cargostrip::ReadSamPieces(p, kMaxHeld, &n, &t)) return false;
     kit->read = true;
+    if (pack) pack->read = true;
     for (int i = 0; i < n; ++i) {
         if (handover::IsProxy(p[i].idx, p[i].code)) {  // round 43 (G69): a proxy of the host's piece is never her kit (never restored)
             ++kit->other;
             continue;
         }
         if (K::InKit(p[i].item_ok, p[i].code, p[i].attr, p[i].kase, p[i].mission, p[i].contents)) K::Add(*kit, p[i].code);
-        else ++kit->other;
+        else {
+            ++kit->other;
+            if (pack && K::InPack(p[i].item_ok, p[i].code, p[i].attr, p[i].kase, p[i].mission, p[i].contents)) K::Add(*pack, p[i].code);  // GitHub issue #37
+        }
     }
     kit->other += t - n;  // pieces past the read's cap
     if (n_pieces) *n_pieces = n;
@@ -189,8 +198,8 @@ bool Steady(std::uint32_t serial) {
 
 // Her kit now becomes her snapshot (when plausible). `why`: nullptr for the 2 s refresh (logged only when it changed).
 void Snapshot(double now, std::uint32_t serial, const char* why) {
-    K::Kit k;
-    if (!ReadKit(&k, nullptr, nullptr, nullptr)) {
+    K::Kit k, pk;
+    if (!ReadKit(&k, nullptr, nullptr, nullptr, &pk)) {
         if (why) Log("[kit] guest: snapshot (%s): her Sam's pieces not read; the snapshot from load #%u is kept", why, g_snap_serial);
         return;
     }
@@ -203,6 +212,14 @@ void Snapshot(double now, std::uint32_t serial, const char* why) {
     }
     g_snap_guard_told = false;
     const bool changed = !g_have_snap || !K::Same(k, g_snap);
+    if (g_keep_pack) {  // GitHub issue #37: her pack with her kit
+        if (why || !K::Same(pk, g_pack_snap)) {
+            char ps[400];
+            K::PackSummary(pk, ps, sizeof(ps));
+            Log("[kit] guest: her pack %s%s (load #%u): %d piece(s): %s", why ? "snapshot " : "changed", why ? why : "", serial, pk.pieces, ps);
+        }
+        g_pack_snap = pk;
+    }
     g_snap = k;
     g_have_snap = true;
     g_snap_serial = serial;
@@ -233,8 +250,8 @@ void Pass(double now, const char* why_now) {
     ++g_passes;
     static cargostrip::HeldPiece pieces[kMaxHeld];
     int n = 0, total = 0;
-    K::Kit have;
-    if (!ReadKit(&have, pieces, &n, &total)) {
+    K::Kit have, have_pack;
+    if (!ReadKit(&have, pieces, &n, &total, &have_pack)) {
         if (++g_pass_tries <= 5) {
             Log("[kit] guest: load #%u (%s): her Sam's pieces not read; again in 2 s (%d/5)", serial, why_now, g_pass_tries);
             g_pass_due = true;
@@ -248,6 +265,7 @@ void Pass(double now, const char* why_now) {
     g_pass_tries = 0;
     if (!g_have_snap) {
         g_snap = have;
+        if (g_keep_pack) g_pack_snap = have_pack;
         g_have_snap = true;
         g_snap_serial = serial;
         g_snap_at = now;
@@ -259,6 +277,17 @@ void Pass(double now, const char* why_now) {
     }
     const bool restore = g_mode == K::Mode::restore;
     const K::Diff d = K::Compute(g_snap, have, restore);
+    // GitHub issue #37 (follow_keep_pack): her pack against the copy of his the load gave her
+    const K::Diff pd = g_keep_pack ? K::ComputePack(g_pack_snap, have_pack) : K::Diff{};
+    if (g_keep_pack) {
+        char miss[400], over[400];
+        K::PackSummary(pd.add, pd.n_add, miss, sizeof(miss));
+        K::PackSummary(pd.remove, pd.n_remove, over, sizeof(over));
+        Log("[kit] guest: load #%u: her pack (follow_keep_pack=1): her snapshot has %d piece(s), her Sam %d now: %d to add (%s), %d of the host's to "
+            "remove (%s)%s",
+            serial, g_pack_snap.pieces, have_pack.pieces, pd.add_pieces, miss, pd.remove_pieces, over,
+            pd.add_cut || pd.remove_cut ? " (some over the cap: left for now)" : "");
+    }
     Log("[kit] guest: load #%u (%s): her Sam carries %d piece(s), %d of her kit list; her snapshot (load #%u, %.1f s before this pass) has %d: "
         "%d to add (%.1f kg), %d surplus consumable(s) to remove, %d surplus kept; guest_kit=%d (%s)",
         serial, why_now, total, have.pieces, g_snap_serial, (now - g_snap_at) / 1000.0, g_snap.pieces, d.add_pieces, d.add_kg, d.remove_pieces,
@@ -275,7 +304,7 @@ void Pass(double now, const char* why_now) {
         Log("[kit] guest: load #%u: logged only (guest_kit=2): nothing added or removed", serial);
         return;
     }
-    if (d.add_pieces == 0 && d.remove_pieces == 0) {
+    if (d.add_pieces == 0 && d.remove_pieces == 0 && pd.add_pieces == 0 && pd.remove_pieces == 0) {
         K::Summary(have, s, sizeof(s));
         Log("[kit] guest: load #%u: her kit is already hers (nothing to add or remove): %s", serial, s);
         return;
@@ -306,6 +335,38 @@ void Pass(double now, const char* why_now) {
             }
             --left;
         }
+    }
+    // GitHub issue #37: the pack's surplus (his pieces she never carried): the newest of each code, re-read right before its delete
+    for (int i = 0; i < pd.n_remove; ++i) {
+        int left = pd.remove[i].n;
+        while (left > 0) {
+            int best = -1;
+            for (int k = 0; k < n; ++k)
+                if (pieces[k].code == pd.remove[i].code && !handover::IsProxy(pieces[k].idx, pieces[k].code) &&
+                    K::InPack(pieces[k].item_ok, pieces[k].code, pieces[k].attr, pieces[k].kase, pieces[k].mission, pieces[k].contents) &&
+                    (best < 0 || pieces[k].idx > pieces[best].idx))
+                    best = k;
+            if (best < 0) break;
+            const char* why = nullptr;
+            const std::uint32_t idx = pieces[best].idx;
+            pieces[best].code = 0;  // taken
+            if (cargostrip::KitDelete(idx, pd.remove[i].code, &why)) {
+                ++j.deleted, ++g_pack_removed;
+                Log("[kit] guest:   #%u 0x%08X (the host's pack piece): DeleteBaggage requested", idx, pd.remove[i].code);
+            } else {
+                ++j.delete_failed;
+                Log("[kit] guest:   #%u 0x%08X (the host's pack piece): not removed (%s): kept", idx, pd.remove[i].code, why ? why : "?");
+                if (why && std::strstr(why, "faulted")) ++g_faults;
+            }
+            --left;
+        }
+    }
+    for (int i = 0; i < pd.n_add && g_give_ok; ++i) {
+        if (!Known(pd.add[i].code)) {
+            Log("[kit] guest:   0x%08X (her pack): not in the game's baggage list: not added", pd.add[i].code);
+            continue;
+        }
+        for (int k = 0; k < pd.add[i].n && j.n < K::kMaxAdd; ++k) j.codes[j.n++] = pd.add[i].code, ++g_pack_added;
     }
     // the adds: each code the game knows, queued (kPerTick a tick)
     int unknown = 0;
@@ -360,17 +421,29 @@ void JobTick(double now) {
 }
 
 void Verify(double now) {
-    K::Kit have;
+    K::Kit have, have_pack;
     int total = 0;
-    if (!ReadKit(&have, nullptr, nullptr, &total)) {
+    if (!ReadKit(&have, nullptr, nullptr, &total, &have_pack)) {
         Log("[kit] guest: after the restore (load #%u): her Sam's pieces not read", g_verify.serial);
         g_verify = VerifyState{};
         return;
     }
-    const bool ok = K::Restored(g_snap, have);
+    const bool kit_ok = K::Restored(g_snap, have);
+    const bool pack_ok = !g_keep_pack || K::PackRestored(g_pack_snap, have_pack);
+    const bool ok = kit_ok && pack_ok;
     const K::Diff d = K::Compute(g_snap, have, true, 1 << 20, 1 << 20);
     char s[400];
     K::Summary(have, s, sizeof(s));
+    if (g_keep_pack && (ok || g_verify.round != 1)) {  // GitHub issue #37
+        const K::Diff pd = K::ComputePack(g_pack_snap, have_pack, 1 << 20, 1 << 20);
+        char ps[400], miss[300], over[300];
+        K::PackSummary(have_pack, ps, sizeof(ps));
+        K::PackSummary(pd.add, pd.n_add, miss, sizeof(miss));
+        K::PackSummary(pd.remove, pd.n_remove, over, sizeof(over));
+        Log("[kit] guest: after the restore (load #%u, +%.1f s): her pack %d piece(s): %s; %s", g_verify.serial, (now - g_verify.t0) / 1000.0, have_pack.pieces, ps,
+            pack_ok ? "hers again (ok)" : "NOT restored");
+        if (!pack_ok) Log("[kit] guest:   her pack still missing %s; the host's still on her %s", miss, over);
+    }
     if (ok) {
         Log("[kit] guest: after the restore (load #%u, +%.1f s): her Sam carries %d piece(s); her kit %d piece(s): %s; %d surplus kept (ok)", g_verify.serial,
             (now - g_verify.t0) / 1000.0, total, have.pieces, s, d.extra_pieces);
@@ -403,6 +476,12 @@ void Install(const Config& cfg) noexcept {
     const char* off = K::Gate(g_role, cfg.host_save, true, g_mode);
     g_on = off == nullptr;
     if (g_on) Log("[kit] guest: her own kit across loads of the host's save: %s (guest_kit=%d)", K::ModeName(g_mode), cfg.guest_kit);
+    g_keep_pack = g_on && cfg.follow_keep_pack;  // GitHub issue #37
+    if (g_role == 2)
+        Log("[kit] guest: her own pack across loads (issue #37, follow_keep_pack=%d): %s", cfg.follow_keep_pack ? 1 : 0,
+            g_keep_pack ? "on (her own cargo and materials back after a load of the host's save, his removed)"
+            : !cfg.follow_keep_pack ? "off (the load's copy of his pack stays, as before)"
+                                    : "off (her kit is not kept: guest_kit)");
     else Log("[kit] %s: her kit is not kept across loads: %s", g_role == 1 ? "host" : "guest", off);
 }
 
@@ -465,6 +544,19 @@ void BeforeLoad(const char* why) noexcept {
     Snapshot(g_now, serial, w);
 }
 
+void GivenAway(std::uint32_t code) noexcept {
+    if (!g_on || !g_have_snap) return;
+    K::Kit have, have_pack;
+    if (!ReadKit(&have, nullptr, nullptr, nullptr, &have_pack)) {
+        Log("[kit] guest: NameCode 0x%08X went to the host: her Sam not read, her snapshot is left as it is", code);
+        return;
+    }
+    const bool kit = K::ForgetGiven(g_snap, have, code);
+    const bool pack = g_keep_pack && K::ForgetGiven(g_pack_snap, have_pack, code);
+    Log("[kit] guest: NameCode 0x%08X went to the host (he picked up the real piece for her drop): %s (snapshot now %d kit / %d pack piece(s))", code,
+        kit ? "one out of her kit snapshot" : pack ? "one out of her pack snapshot" : "her snapshot already follows her drop", g_snap.pieces, g_pack_snap.pieces);
+}
+
 bool GiveToSam(std::uint32_t code, const char** why) noexcept {
     if (why) *why = nullptr;
     Check();
@@ -504,6 +596,15 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             g_give_ok ? "ok" : "OFF", g_passes, g_added, g_removed, g_kept, g_faults, g_have_snap ? "taken" : "none", g_snap_serial, g_snap.pieces, snap);
         if (!rd) return std::snprintf(msg, cap, "guest_kit: Sam's pieces not read"), true;
         Log("[kit] census: Sam carries %d piece(s); her kit %d piece(s): %s; other pieces %d", total, k.pieces, s, k.other);
+        if (g_keep_pack) {  // GitHub issue #37
+            K::Kit pk, kk;
+            char ps[400], snap_ps[400];
+            ReadKit(&kk, nullptr, nullptr, nullptr, &pk);
+            K::PackSummary(pk, ps, sizeof(ps));
+            K::PackSummary(g_pack_snap, snap_ps, sizeof(snap_ps));
+            Log("[kit] census: her pack %d piece(s): %s; pack snapshot %d piece(s): %s; %u added, %u removed so far", pk.pieces, ps, g_pack_snap.pieces, snap_ps,
+                g_pack_added, g_pack_removed);
+        }
         return std::snprintf(msg, cap, "guest_kit: Sam carries %d piece(s), kit %d", total, k.pieces), true;
     }
     if (op != 1 && op != 2) return std::snprintf(msg, cap, "guest_kit: 0 status + census; 1 snapshot now; 2 the after-load pass now (guest)"), false;

@@ -7181,3 +7181,86 @@ Runs (scenario `two-games-enemy-melee-diag`, `-SeedSaves complete-100 -GuestSeed
 **Open:** the before/after distance of her punches depends on where the host's MULE walks (it often walks off after the
 snap), so the A/B percentiles vary run to run; what the runs prove is that her Sam is no longer inside a mirror. Not seen by a
 person in a real fist fight yet.
+
+
+## 41. Round 49 (r12-health): shared MULE vitals and gazer health
+
+User report (2026-12-11): "issues with mules and bts health not being synced". What was not shared before this round:
+* **Her mirror's vitals never followed the host.** A HIT she sent was applied on the host's MULE; her frozen copy kept
+  1000 / 1000 (`two-games-enemy-hit` even checked that). OUTCOME carried health and stamina but only its defeat was applied.
+* **The host's follower never followed her camp.** P1c: when she owns a camp, his frozen copies showed her moves, not her
+  damage.
+* **A handover reset the damage.** OWN carries no health (`f32 health` = NaN, "health not carried"), and since round 21 a
+  damaged MULE can be handed over. A camp that changed owner came up at full health and stamina in the new owner's game.
+  Run `20261211-205606` shows it: her given-back mirror read stamina 1000.0 again the moment it froze.
+* **A gazer's partial damage stayed in one game.** Only a death went across (KILL, round 30). Catcher life (`catcher_link`)
+  and Cliff's boss life (`boss_share`) were already shared and are unchanged.
+
+### 41.1 MULE vitals (VITALS, `enemy_vitals`, default 1)
+
+* The game that runs a MULE owns its vitals: the host for his, the guest for the ones she owns (`esync::OwnedCopies`). At
+  10 Hz it reads health +0x1EC, stamina +0x1F0 and the sleep gauge +0x1F4 of its DSMuleDamageComponent (never a warrior's)
+  and sends SCB1 type 16 VITALS (n 1..32, 20 B each: key, health, stamina, sleep, flags kVitFromGuest / kVitTest).
+  `erules::VitalsSendDue`: never sent while at rest (full health and stamina, sleep 0); a step of 5 or more, at most every
+  200 ms; back at rest once with the exact values; off rest again every 2 s (a copy that came in late).
+  The host sends his 10 Hz class (`esync::NearEnemies`) minus his frozen followers.
+* Sent only to a partner whose scene CAPS3 say `kCap3EnemyVitals` (0x100): an older SCB1 decoder refuses type 16.
+* The other game writes them into its frozen copy's own component (`esync::FrozenCopies`: her mirrors, his followers) at
+  10 Hz, only fields more than 0.5 off (`erules::VitalsWriteFor`). These are plain float stores, as the game's own revive does
+  them (0x142B079C2: `mov eax,[rbx+1DC]; mov [rbx+1EC],eax; mov eax,[rbx+1E0]; mov [rbx+1F0],eax`; 0x142B079E8 clears
+  +0x1F4 / +0x1F8). Both sites are byte-checked as group kGVitals; a miss turns only VITALS off (`[enemy] hits: vitals
+  checks FAILED`).
+* Clamps: health and stamina within [1, their max (+0x1DC / +0x1E0)]; the sleep gauge within [0, its max (+0x1E4) - 1].
+  No write on a copy that is down or dead (MULE state 3 / 4 / 5), and none while the owner's health or stamina is at the floor.
+  A down stays the OUTCOME's: VITALS never knocks out, wakes or kills a copy.
+* Direction check: the host takes only entries flagged from the guest, the guest only the host's; another world (the guids
+  fingerprint) is refused. An entry is dropped when its id is no longer a frozen copy here, on a world reset, or after 30 s.
+* Because both copies now read alike all the time, a handover in either direction keeps the damage. OWN is unchanged.
+* Logs: `[enemy] vitals on|off (...)`, `[enemy] VITALS sent #n`, `[enemy] VITALS applied id=X (from the host|the guest):
+  health a -> b, stamina ..`, `enemy_sync 0` adds `[enemy] vitals (round 49): ..`, `enemy_sync 4` adds one
+  `[enemy] vitals id=X copy: health .. ; the owner's ..` line per frozen copy.
+* `enemy_vitals_test <id | 0> <health> <stamina>` (hidden runs, the owner game): writes its own MULE's component (negative:
+  unchanged) so the next VITALS carries it.
+* `two-games-enemy-hit` and `two-games-enemy-melee` prove "her copy untouched" and pin `enemy_vitals=0`.
+
+### 41.2 Gazer health (BTHP, `bt_hp`, default 1)
+
+* Either game, 5 Hz, for every locator of the last census (`g_s_locs`): reads the gazer's health +0x180. That is the update's
+  own field, covered by the world byte checks' kill group. A drop of at least 2 % of the most seen health, while it stays
+  above 0, is sent as BTS1 type 19 BTHP (40 B: field, loc, world, health, full, flags, sender ms). At most every 200 ms per
+  gazer (`btrules::HpObserve`). A rise is the gazer's own recovery: only the baseline moves.
+* Sent only to a partner whose scene CAPS3 say `kCap3BtHealth` (0x200): the BTS1 hello's caps are full, and an older BTS1
+  decoder refuses type 19. Needs bt_sync and bt_kill 2.
+* The receiver (`btrules::HpApplyGate`) follows the kill's rules: the guest only on a sandboxed save; the host only from a
+  sandboxed guest with the same world print and equal BT records; playing, streamed in, the gazer active (KillGuard). There is
+  no 15 m rule (nothing appears or vanishes). It only ever lowers, and never to 0: a death stays KILL's. Held up to 10 s
+  while loading or not streamed.
+* The write is one guarded float store to +0x180. The value moves this game's own baseline, so it is never sent back.
+  `[bt] partner BTHP readback` logs the health 1.5 s later.
+* `bt_sync 14 <hi16> <lo16>` (hidden runs, sandboxed): halves that gazer's health here; the scan sends it.
+* Logs: `[bt] gazer health on|off`, `[bt] BTHP sent|received #n`, `[bt] partner BTHP applied|not written`, `[bt] hp status`
+  (with `bt_sync 0`).
+
+### 41.3 Proof
+
+Seed complete-100, guest profile-only:
+* `20261211-205606-two-games-enemy-vitals` **PASS** (`enemy_vitals=1` pinned):
+  * G: her owned 02029 hit twice in her game (stamina 846.2, then 692.3). The host's follower was written to the same values
+    and read back equal.
+  * H: forced back. The host's own copy then ran with stamina 692.8 (her damage kept). Her new mirror froze at 1000 and was
+    written to 692.8 within 60 ms.
+  * The host's test write of health 600 reached her mirror (read back 600.0 / 693.2).
+  * K: his test hits fainted 02029 (OUTCOME none -> faint), and her mirror fainted. Down writes skipped: 67.
+* `20261211-205812-two-games-bt-hp` **PASS** (`bt_hp=1` pinned): gazer 40AB1A93 (health 2000) hurt to 1000 on the host was
+  lowered to 1000 on the guest and kept 1.5 s later. Her hurt to 500 was lowered on the host and kept. Each side sent 1 and
+  got 1: no echo.
+* The defaults were flipped on these runs. Both passed again on the defaults (no ini line), final build:
+  `20261211-210503-two-games-enemy-vitals`, `20261211-210653-two-games-bt-hp`.
+* Saves unchanged and 0 game-server writes in all four.
+
+**Open:**
+* Not seen by a person in a real two-PC fight.
+* The hidden runs use test hits (0x47) and the test writes, not a real rifle burst.
+* The gazer side is proven with `bt_sync 14`, not with a real blood grenade or hematic round.
+* Warrior (WW1) soldiers' vitals are read only and never written.
+* Gazer health is not shared with a guest on her own real save, as with kills.

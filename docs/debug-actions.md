@@ -3455,6 +3455,13 @@ Code: `native/mod/far_apart.{hpp,cpp}` (`farapart::Command`), the rules in `nati
 |---|---|---|
 | `far_apart` | `0` | Any role: `[far] status (guest\|host\|solo): <gate>; state in range\|far\|another region\|none (<why>); the host N m from her, his pose S s old, his area a, hers b; far beyond 350 m, back within 250 m; lines: far n, other region n, back n, quiet n; returns n`. Read only. |
 
+### Enemy vitals test and gazer hurt (`enemy_vitals_test`, `bt_sync 14`; round 49, r12-health)
+
+* **Enemy vitals test** (`enemy_vitals_test <id | 0> <health> <stamina>`, hidden runs, the owner game):
+  writes that MULE's own health / stamina (negative: unchanged) so the next VITALS carries them; refused on a frozen copy and,
+  on the guest, on an enemy she does not own. **Bt sync 14** (`bt_sync 14 <hi16> <lo16>`, hidden runs, sandboxed save): halves
+  that gazer's health here (0 0: the nearest live one); the 5 Hz scan sends it as BTHP. docs/enemy-sync.md section 41.
+
 ### Byte checks (`dev_tools.cpp kSites` + `vehicle_share.cpp kDevSites`)
 
 On the dev tools' first tick (`dev::Check`, which also runs `vshare::DevCheckResult`): `[dev] dev tools: 60/60 byte checks ok;

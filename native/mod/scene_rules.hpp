@@ -464,6 +464,11 @@ inline bool DecodeCaps(const std::uint8_t* d, std::size_t size, std::uint32_t& c
 // bits (ffrules::Effective); FHIT (type 22) goes only to a partner whose CAPS3 say kCap3FriendlyFireRule.
 // Carrier ride (docs/coop-session.md "Floating carriers"; carrier_rules.hpp): kCap3CarrierRide = carrier_ride=1 with the carriers
 // shared here; CAR1 SEAT (kind 7) goes only to a partner whose CAPS3 say it, and the ranked holds apply only when both games say it.
+// Round 49 (r12-health, docs/enemy-sync.md "Round 49"): kCap3EnemyVitals = this game takes VITALS (SCB1 type 16: the owner's MULE
+// health / stamina / sleep, written into its frozen copy; enemy_vitals=1 with the hits installed and the vitals sites checked);
+// neither game sends VITALS to a partner that does not say this (an older SCB1 decoder refuses type 16). kCap3BtHealth = this game
+// takes BTHP (BTS1 type 19: a gazer's lowered health; bt_hp=1 with bt_sync); neither game sends BTHP otherwise (an older BTS1
+// decoder refuses type 19).
 enum ScnCap3 : std::uint32_t {
     kCap3FactMirror = 1,
     kCap3Resync = 2,
@@ -473,9 +478,11 @@ enum ScnCap3 : std::uint32_t {
     kCap3FriendlyFireOn = 0x20,
     kCap3CarrierRide = 0x40,  // carrier ride (carrier_share.cpp, carrier_ride=1): this game ranks the holds and takes CAR1 SEAT (kind 7)
     kCap3VisitLike = 0x80,    // friendly visits: a visitor game (visit=1) shows the host's thank-you LIKE (type 12 host -> guest; like_relay.cpp)
+    kCap3EnemyVitals = 0x100, // round 49: this game takes VITALS (SCB1 type 16; enemy_combat.cpp)
+    kCap3BtHealth = 0x200,    // round 49: this game takes BTHP (BTS1 type 19; bt_sync.cpp)
 };
-inline constexpr std::uint32_t kCap3Known =
-    kCap3FactMirror | kCap3Resync | kCap3Force | kCap3MovieFollow | kCap3FriendlyFireRule | kCap3FriendlyFireOn | kCap3CarrierRide | kCap3VisitLike;
+inline constexpr std::uint32_t kCap3Known = kCap3FactMirror | kCap3Resync | kCap3Force | kCap3MovieFollow | kCap3FriendlyFireRule | kCap3FriendlyFireOn |
+                                            kCap3CarrierRide | kCap3VisitLike | kCap3EnemyVitals | kCap3BtHealth;
 inline std::size_t EncodeCaps3(std::uint16_t seq, std::uint32_t caps3, std::uint8_t* out, std::size_t cap) {
     if (!out || cap < kScnCaps3Size) return 0;
     std::size_t at = detail::Head(out, kScnCaps3, seq);

@@ -1,5 +1,6 @@
 // Enemy sync P1a (native/mod/enemy_rules.hpp): the schedule, the pose slots, the interpolation, the band, entry, the lease (and
 // the cutscene hold), the lock-free entity set, the enemy shots' gate, the damage policy and the fingerprint gate. No game.
+#include <limits>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -2452,6 +2453,47 @@ void TestHitSources() {
     CHECK(!FeedbackDue(true, 0, true, -1e18, 0.0) && FeedbackDue(true, 0, false, 5000.0, 100.0));  // a clock reset: due again
 }
 
+// Round 49 (r12-health): shared MULE vitals (VITALS): the owner's send decision and the copy's clamped write
+void TestVitals() {
+    const float max[3] = {1000, 1000, 100};
+    const float full[3] = {1000, 1000, 0};
+    VitalsSent s;
+    CHECK(VitalsAtRest(full, max) && !VitalsSendDue(s, full, max, 0.0));  // never sent and at rest: nothing
+    const float hurt[3] = {600, 1000, 0};
+    CHECK(!VitalsAtRest(hurt, max) && VitalsSendDue(s, hurt, max, 0.0));
+    VitalsNoteSent(s, hurt, 0.0);
+    CHECK(!VitalsSendDue(s, hurt, max, 100.0) && !VitalsSendDue(s, hurt, max, 1999.0));  // the same, before the refresh
+    CHECK(VitalsSendDue(s, hurt, max, kVitalsRefreshMs));                                // off its rest: again every 2 s
+    const float hurt2[3] = {590, 1000, 0};
+    CHECK(!VitalsSendDue(s, hurt2, max, 150.0) && VitalsSendDue(s, hurt2, max, 250.0));  // a 10 step: after the 200 ms gap
+    const float tiny[3] = {598, 1000, 0};
+    CHECK(!VitalsSendDue(s, tiny, max, 500.0));                                          // below the step, before the refresh
+    VitalsNoteSent(s, hurt2, 250.0);
+    const float back[3] = {1000, 1000, 0};
+    CHECK(VitalsSendDue(s, back, max, 600.0));  // back at rest: the exact values once
+    VitalsNoteSent(s, back, 600.0);
+    CHECK(!VitalsSendDue(s, back, max, 5000.0));  // at rest and sent: quiet
+    const float nan[3] = {std::numeric_limits<float>::quiet_NaN(), 1000, 0};
+    CHECK(!VitalsSendDue(VitalsSent{}, nan, max, 0.0));
+    const float unknown_max[3] = {0, 0, 0};
+    CHECK(VitalsAtRest(hurt, unknown_max));  // the maxima unknown: at rest by the sleep gauge alone
+    // the copy's write: clamped, only what differs
+    const float copy[3] = {1000, 1000, 0};
+    VitalsWrite w = VitalsWriteFor(copy, hurt, max);
+    CHECK(w.mask == 1u && w.v[0] == 600.0f);
+    const float down[3] = {0, 0, 150};
+    w = VitalsWriteFor(copy, down, max);
+    CHECK(w.mask == 7u && w.v[0] == kVitalsFloor && w.v[1] == kVitalsFloor && w.v[2] == 99.0f);  // never 0, the gauge below full
+    const float over[3] = {5000, 1000, 0};
+    w = VitalsWriteFor(hurt, over, max);
+    CHECK(w.mask == 1u && w.v[0] == 1000.0f);
+    w = VitalsWriteFor(copy, down, unknown_max);
+    CHECK(w.mask == 3u);  // the gauge's max unknown: never written
+    const float near[3] = {1000.3f, 999.8f, 0.2f};
+    CHECK(VitalsWriteFor(copy, near, max).mask == 0u);
+    CHECK(VitalsWriteFor(copy, nan, max).mask == 0u);
+}
+
 void TestIdtab() {
     Idtab t;
     IdPairT host[6], her[6];
@@ -2874,6 +2916,7 @@ void TestCampChangeWindow() {
 }
 
 int main() {
+    TestVitals();
     TestCampChangeWindow();
     TestTieKeep();
     TestDownCarry();

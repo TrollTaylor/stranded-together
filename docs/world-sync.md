@@ -190,9 +190,9 @@ is 0x1430AC3E0, called every frame by the HUD manager's update 0x14300F640:
     on = (DSNetLoginManager [0x147C16740] +0x309 && not on the HUD page 0x15)       a login attempt is running
          || (**([0x147C0AFF8] +0x58) > 0 && construction manager +0x56A6A0 slot set)  online-inventory operations pending
                                                                                       while Sam uses a facility
-* `+0x309` is set by the login starts 0x14346F380 / 0x14346F690 when the login state (+0x38, 7 = logged in) is not 7, and
-  back to 0 when the attempt ends (the runs: 1 from login state 0 / 1 / 2 / 5, 0 at 7). It is the game's own login: the mod
-  has no hook on it.
+* `+0x309` is set by the login starts 0x14346F380 / 0x14346F690 and the update's retry (0x14346FA98) when the login state
+  (+0x38, 7 = logged in) is not 7, and back to 0 when the attempt ends (the runs: 1 from login state 0 / 1 / 2 / 5, 0 at 7).
+  It is the game's own login. Since round 12 the mod hooks only the login's Steam ticket callback (see below).
 * The counter is the online inventory's (0x14347BFD0; the terminal's state 0x1B waits on it, error 0xC739 on failure). The
   facility slots are 11 weak references to construction points (0x142CADD20 / 0x142CADDE0 set one, e.g. slot 2 from the
   terminal state machine 0x14289C9D0; 0x1428BA490 clears one).
@@ -203,9 +203,9 @@ is 0x1430AC3E0, called every frame by the HUD manager's update 0x14300F640:
   failure path (FakeRespond). The generic-send backstop ("other send path: its task never completes") is a guest / hidden-run
   path only and was never seen in a run.
 
-**What this round did: diagnosis, not a fix.** Not reproduced: a hidden run cannot leave a real safe house, and both test
-games share one account (the guest's login ends the host's session: his login state 7 -> 3 when she joins, with no new
-attempt). By the analysis above, no change to the gate's structure drops can clear a stuck icon: the icon follows the game's
+**What v1.0.6 did: diagnosis, not a fix** (round 12 found and fixed the cause: see below). Not reproduced then: a hidden
+run cannot leave a real safe house, and both test games share one account (his login state 7 -> 3 when she joins; that
+7 -> 3 turned out to be the cause, see round 12). By the analysis above, no change to the gate's structure drops can clear a stuck icon: the icon follows the game's
 own login attempt and its pending online-inventory operations at a facility. So #32 is instrumented, not fixed: the net probe
 below names the input that holds the icon in a user's log, and the cause is fixed once a log names it. The two gate changes
 are robustness work that cannot cause the icon:
@@ -235,6 +235,51 @@ are robustness work that cannot cause the icon:
    (`[gate] net probe OFF: ...`).
 
 Run: `20261209-182507-two-games-net-probe` (PASS; docs/hidden-testing.md "GitHub issue #32").
+
+**Round 12: the cause, and the fix (`login_ticket_guard=1`, default).** The user's own Local Test (2026-12-10 15:41, host
+log) had the icon stuck from 214.97 s to the session's end: `a login attempt is running ...; login state 3, attempt 1`,
+`still ON after 60 s ... 481 s`. Its `gate dropped 1` was a ladder's `RegisterNew` at 128.6 s, 86 s earlier and unrelated
+(the gate has no hook on the login; the reproduction below has `gate dropped 0`). What the logs and Ghidra show:
+* **Who sets login state 3.** The host's login went 7 (online) -> 3 a few seconds after every login of his, in the user's
+  sessions and in every two-game hidden run, while the guest's stayed 7. The game's Steam login manager (`FUN_143471680`,
+  0x778 bytes, vtable 0x143EDE370; the base `DSNetLoginManager` is 0x338 bytes, vtable 0x143EDE250) registers a
+  `GetAuthSessionTicketResponse_t` callback (`SteamAPI_RegisterCallback(mgr+0x338, 0xA3)`). Its state 1 (vt+0x50, 0x143471590)
+  sets state 2 and calls `GetAuthSessionTicket`, keeping the handle at +0x764. The callback's handler 0x1434714A0 sets
+  state 3 ("ticket ready") on any answer with result OK. It checks neither the handle nor that the manager is in state 2.
+  Steam hands that answer to every game process signed in to the same account. So the guest's login (one Steam account
+  for both games in the Local Test and in hidden runs) turned the host's 7 into 3. The fix run logs it: the host ignored
+  `handle 7, ours 6`, and handle 7 was the guest's own ticket.
+* **Why the next attempt never ends.** The login steps (+0x38: 0 -> 1 -> 2 ticket -> 3 send (0x14346FCF0) -> 5 -> 6 -> 7, 8
+  failed) only run in the manager's update (0x14346F760) while its task state +8 is 2 (running). After a login the task is
+  done (3). In 3 the game counts as offline, so it asks for a login retry. It asks when Sam enters another region
+  (0x14349BF00), on a network change (0x1426877B0) or when the app resumes (0x14263CFE0); each one sets +0x310. Once the retry
+  delay since the last attempt has passed (+0x318 + +0x320; between 31 s and 89 s by the runs), the update starts an attempt:
+  +0x309 = 1 and the online system's start (0x14262A400). That start restarts the login task group only when the group is
+  idle (0) or failed (6). The group is done, so the task stays 3, the steps never run, and +0x309 is never cleared. It is
+  cleared only by a login that reaches 7 (0x14346F85D) or by the network-error handler (0x14346FBE0 from 0x14263AE30). The
+  icon follows +0x309, so it stays on for good. This matches the report: after leaving a safe house, or "randomly while
+  walking or driving" (a region change).
+* **The fix.** `login_ticket_guard=1` (online_gate.cpp, every role, world sync on or off) is a detour on the handler
+  0x1434714A0. It runs the game's handler only for this game's own ticket while the manager waits for it
+  (`wrules::TicketCheck`: state 2 and handle == +0x764). Any other answer is ignored and logged: `[gate] login: ignored a
+  Steam ticket answer (this game is not waiting for a ticket | not this game's ticket: handle h, ours o, login state s
+  stays; ...) #n`. The first answers it takes are logged too: `[gate] login: a Steam ticket answer taken (this game's own
+  ticket: ...)`. This is what each game would see if it were alone on its account. The login state stays 7, no retry
+  attempt starts, and the icon never comes on. It writes nothing: it ignores a callback, it does not touch the login's
+  fields. Byte-checked at install: the handler's prologue and its state-3 write, the request's state 2 and handle store,
+  logged-in == 7, the callback vtable slot 1 and the Steam vtable's +0x50. At run time it checks that the object is the
+  Steam manager (vtable). An unreadable manager runs the game's own handler. A miss turns only the guard off (`[gate] login
+  ticket guard OFF: ...`).
+* **The probe** now also logs the login task state (`login task n` on the login-state, icon ON / still ON and `world_sync 13`
+  lines; site 0x14346F782) and the guard's counts (`ticket guard on (taken n, ignored n)`, `ticket answers ignored n`).
+* **Not covered.** An attempt that is already stuck is not cleared. With the guard the only writer of the stray state 3
+  is gone, so the stuck state cannot form that way, but no recovery path was added. If a user's log still shows `still ON`
+  with `login task 3` and `ticket answers ignored 0`, the cause is another one. The original Discord report played on two
+  machines; its log was never seen. One process alone on its account gets this answer only if something else in that
+  process asks Steam for a ticket, and this was not observed.
+
+Runs: `20261211-184017-two-games-login-stuck` (PASS as the reproduction, guard off), `20261211-184405-two-games-login-ticket`
+(PASS, guard on); docs/hidden-testing.md "GitHub issue #32, round 12".
 
 ### Round 5: robustness of the session
 
@@ -732,6 +777,14 @@ What a build does to the game's "build X" orders in each world (`world_share.cpp
   world), `world_mirror_loaded=0`, the W1-W4 scenarios re-run with the new default (their regexes now expect `mode loaded`),
   ladders, ropes and ziplines created 'loaded' in a run (by RE a save-loaded one binds and links the same way), material
   drop-offs into a construction area (a host-side donation, M9 G67).
+
+## The guest's drops in the host's world (GitHub #36)
+
+Her dropped pieces became real pieces in his world (`cargo_give`, default 1): his piece moved with the baggage setter or a
+piece made with CreateBaggage, and his pick-up deletes hers (BAG1 types 10-12). Since the round 12 review fixes a piece is
+made only for gear from her kit and only once per piece of hers; a piece that names one of his is only ever moved; other
+pieces of hers stay props. This is game state his game may save later, as her structures are; the mod writes no save.
+Not proven: whether his game later uploads a made piece lying in his world as lost cargo (no run reached such a write). Details: [coop-session.md](coop-session.md) "Her drop, a real piece for the host".
 
 ## Not shared yet (after W4)
 

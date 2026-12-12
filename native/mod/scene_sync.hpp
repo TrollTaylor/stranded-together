@@ -181,6 +181,10 @@ bool PeerTakesTime() noexcept;
 // is linked (its HELLO and CAPS arrived). SendLike sends one of her likes (the guest only; false: not taken, the link, the encoder).
 bool PeerTakesLike() noexcept;
 bool SendLike(const scenerules::LikeMsg& m) noexcept;
+// Round 49 (r12-health; game thread): the partner takes VITALS (SCB1 type 16; its CAPS3 say kCap3EnemyVitals) / BTHP (BTS1 type 19;
+// its CAPS3 say kCap3BtHealth). Neither is sent otherwise.
+bool PeerTakesEnemyVitals() noexcept;
+bool PeerTakesBtHealth() noexcept;
 // Friendly visits (the host): the visitor takes the host's thank-you LIKE (her CAPS3 say kCap3VisitLike); the send (type 12, host -> guest).
 bool PeerTakesVisitLike() noexcept;
 bool SendVisitLike(const scenerules::LikeMsg& m) noexcept;
