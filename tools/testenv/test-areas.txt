@@ -288,6 +288,7 @@ native/mod/section_content.*            section-content story-follow
 native/mod/content_rules.hpp           section-content
 native/mod/world_cargo*                world-cargo handover
 native/mod/lost_take*                  world-cargo
+native/mod/cargo_drop_rules*           world-cargo
 native/mod/handover*                   handover world-cargo
 native/mod/delivery*                   delivery handover
 native/mod/store_guard*                store-guard
