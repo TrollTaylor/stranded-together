@@ -139,7 +139,7 @@ log D: RESEND AND COUNTS
 @guest log D: RESEND AND COUNTS
 @guest action delivery 4
 @guest waitnew 5 \[dlv\] guest: dev op: delivery #[0-9A-F]{8} \(piece sid [1-9][0-9]*\) sent again with the same id: sent
-waitnew 10 \[dlv\] host: delivery #[0-9A-F]{8} again \(her try 200\): answered from his ledger, NOT run again: completed
+waitlog 10 \[dlv\] host: delivery #[0-9A-F]{8} again \(her try 200\): answered from his ledger, NOT run again: completed
 @guest waitnew 10 \[dlv\] guest: the host's answer to delivery #[0-9A-F]{8} .*no delivery of hers waits for it
 action handover 1 1366003053
 waitnew 10 \[hand\] host: count: NameCode 1366003053 \(0x516B8D6D\) in this world: 0 piece\(s\)

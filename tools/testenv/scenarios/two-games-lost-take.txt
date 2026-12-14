@@ -1,0 +1,117 @@
+# Round 50 (r14, Discord "Guest picking up Lost Cargo is not synced on world pickup"; docs/coop-session.md "Lost cargo: her
+# pick-up holds his piece"): lost_take=1 on both games, on the launcher's own Local test files (host_save=1, dev_tools=1;
+# both games sandboxed):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-lost-take -SeedSaves complete-100 -GuestSeed profile-only
+# Two pieces lying in complete-100's world (so in both worlds: her sandbox is a copy of the host's save): a NormalSmall
+# (NameCode 0x1929C0AE = 422166702) at (-1290.43, 263.81, 364.25) and a NormalMiddle (0x07F1BC97 = 133282967) at
+# (-1278.43, 343.01, 349.87); neither is order cargo.
+# D. FAR: the host waits at mknot (about 190 m from both). She picks up the NormalSmall: his piece is outside his census, the
+#    far search finds it; HELD for her (hidden where it lies, owner the guest, nothing deleted). Her game logs the host's answer
+#    and her piece's order key (+0xB0) before her pick-up, at the answer and 5 s after (a dynamic lost-cargo mission would give
+#    it one in her sandbox).
+# A. NEAR: both go to the NormalMiddle; she picks it up: his piece (in his census) is held for her; no refusal line on her
+#    screen; his screenshot shows the place empty.
+# C. She walks to him and puts it down: HIS piece is moved there with the game's baggage setter and shown (from then on #36's
+#    moved piece); he is put next to it and picks it up with the pad (Y): TAKE deletes hers.
+# B. He is put next to his held NormalSmall (world_cargo 7: 1 piece of that NameCode still lies there) and presses Y: the
+#    game's can-move check refuses it (the host's detour on 0x142CD2390); still held, nothing taken.
+# Pass: every step; no FAILED / NOT held / NOT moved / "picked up his held piece" lines; the run's own checks (host saves
+# unchanged, 0 game-server writes, steam stats guard).
+# covers: world-cargo
+role host
+graphics low
+timeout 600
+launcherini local-test
+ini lost_take=1
+@guest ini lost_take=1
+ini cargo_give=1
+@guest ini cargo_give=1
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] lost_take=1
+@guest waitlog 5 \[config\] lost_take=1
+waitlog 5 \[wcargo\] host: lost take \(her pick-up of a piece both worlds have holds his piece for her, lost_take\): on \(his piece hidden where it lies
+@guest waitlog 5 \[wcargo\] guest: lost take \(her pick-up of a piece both worlds have holds his piece for her, lost_take\): on \(the host's answers
+waitlog 30 \[wcargo\] host: the guest takes BAG1
+@guest waitlog 30 \[wcargo\] guest: the host takes BAG1
+waitlog 60 \[wcargo\] host: give: the guest's game takes TAKE \(her GIVE hello\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+# ---- D. far: he waits at mknot; she picks up the NormalSmall
+log D: FAR PICK-UP
+@guest log D: FAR PICK-UP
+goto mknot
+@guest goto -1288.6 262.9
+wait 5000
+@guest action dev_cargo 10 422166702 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 422166702 = 0x1929C0AE, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x1929C0AE, her slot #[0-9]+\): HIS piece #[0-9]+ at \(-129[0-9]\.[0-9]+, 26[0-9]\.[0-9]+, [-0-9.]+\) \(outside his census: found by the far search\) HELD for her
+@guest waitlog 10 \[wcargo\] guest: lost take: the host's answer for her pick-up of her piece #[0-9]+ NameCode 0x1929C0AE \(sid [0-9]+\): his piece is hidden and held for her; her piece's order key
+@guest waitlog 10 \[wcargo\] guest: lost take: her piece #[0-9]+ NameCode 0x1929C0AE 5 s after her pick-up: order key
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 1 held now, 1 held, 1 far, 0 moved to her drop, 0 shown again, 0 taken by him
+# ---- A. near: both at the NormalMiddle; she picks it up
+log A: NEAR PICK-UP
+@guest log A: NEAR PICK-UP
+goto -1270.0 339.0
+@guest goto -1276.6 341.9
+wait 5000
+@guest action dev_cargo 10 133282967 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 133282967 = 0x07F1BC97, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x07F1BC97, her slot #[0-9]+\): HIS piece #[0-9]+ at \(-127[0-9]\.[0-9]+, 34[0-9]\.[0-9]+, [-0-9.]+\) HELD for her
+@guest waitlog 10 \[wcargo\] guest: lost take: the host's answer for her pick-up of her piece #[0-9]+ NameCode 0x07F1BC97 \(sid [0-9]+\): his piece is hidden and held for her; her piece's order key
+@guest waitlog 10 \[wcargo\] guest: lost take: her piece #[0-9]+ NameCode 0x07F1BC97 5 s after her pick-up: order key
+wait 1500
+screenshot A-host-held-piece-hidden
+@guest screenshot A-guest-carries-it
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 2 held now, 2 held, 1 far, 0 moved to her drop
+# ---- C. she puts it down by him: his piece moved there; his pad pick-up deletes hers
+log C: SHE PUTS IT DOWN BY HIM
+@guest log C: SHE PUTS IT DOWN BY HIM
+@guest goto -1266.0 341.5
+@guest wait 3000
+@guest action dev_cargo 10 133282967
+@guest waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 133282967
+@guest action dev_cargo 2
+@guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+waitlog 15 \[wcargo\] host: lost take: piece sid [0-9]+: she put hers down at \(-126[0-9]\.[0-9]+, 34[0-9]\.[0-9]+, [-0-9.]+\): HIS piece #[0-9]+ moved there with the game's baggage setter and shown \(read back [0-9.]+ m from hers\); from now on #36's moved piece
+@guest waitlog 10 \[wcargo\] guest: lost take: the host's answer for her piece #[0-9]+ NameCode 0x07F1BC97 \(sid [0-9]+\): the hold ended
+action world_cargo 6 133282967
+waitnew 5 \[wcargo\] host: to his moved piece \(slot #[0-9]+\) NameCode 0x07F1BC97 at her piece #[0-9]+'s place
+waitworld 45 goto
+wait 1000
+screenshot C-host-next-to-his-moved-piece
+until 20 1500 \[wcargo\] host: give: the host picked up his moved piece #[0-9]+ NameCode 0x07F1BC97 => pad Y 400
+waitlog 10 \[wcargo\] host: give: the guest's answer to TAKE #[0-9]+ \(her piece #[0-9]+ NameCode 0x07F1BC97\): her piece deleted from her world
+@guest waitlog 10 \[wcargo\] guest: give: the host's TAKE #[0-9]+ for her piece #[0-9]+ NameCode 0x07F1BC97 .*: her piece deleted from her world
+# ---- B. he is put next to his held NormalSmall and presses Y: the game's can-move check refuses it
+log B: HIS PICK-UP OF A HELD PIECE
+@guest log B: HIS PICK-UP OF A HELD PIECE
+action world_cargo 7 422166702
+waitnew 5 \[wcargo\] host: to his held piece \(slot #[0-9]+, sid [0-9]+\) NameCode 0x1929C0AE at .*pieces of that NameCode lying there now: 1:
+waitworld 45 goto
+wait 2500
+screenshot B-host-next-to-held-piece
+until 15 1500 \[wcargo\] host: lost take: (the game's can-move check refused [0-9]+ move\(s\) of a held piece \(NameCode 0x1929C0AE\)|piece sid [0-9]+: he picked up his held piece) => pad Y 400
+wait 2000
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 1 held now, 2 held, 1 far, 1 moved to her drop, 0 shown again, 0 taken by him, 0 not his, 0 refused, [1-9][0-9]* can-move refusal
+@guest action world_cargo 0
+@guest waitnew 5 \[wcargo\] status \(guest: on; .*lost take: on, 0 held now, 0 held, 0 far, 0 moved to her drop, 0 shown again, 0 taken by him, 0 not his, 0 refused, 0 can-move refusal\(s\), [2-9] answer\(s\) rx
+nolog \[wcargo\].*FAILED
+nolog \[wcargo\] host: lost take: .*NOT held
+nolog \[wcargo\] host: lost take: .*NOT moved
+nolog \[wcargo\] host: lost take: .*he picked up his held piece
+nolog \[wcargo\].*off for this game run
+@guest nolog \[wcargo\].*FAILED
+@guest nolog \[wcargo\].*off for this game run
+@guest nolog \[wcargo\] guest: native info log: ".*cannot be handed over yet"
+@guest quit
+wait 3000
+quit

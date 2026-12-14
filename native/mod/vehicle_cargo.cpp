@@ -26,6 +26,7 @@
 #include "scene_sync.hpp"
 #include "store_guard.hpp"
 #include "vehicle_cargo_rules.hpp"
+#include "vehicle_drive.hpp"
 #include "vehicle_share.hpp"
 #include "vehicle_sync.hpp"
 #include "world_cargo.hpp"
@@ -78,6 +79,9 @@ constexpr unsigned kUnits = 16;
 // ---------------------------------------------------------------- state
 int g_role = 0;  // 1 host, 2 guest
 R::Gate g_gate = R::Gate::off_solo;
+bool g_seat = false;  // round 50 (r14) vehicle_cargo_seat: slot type 69 is the driver's own pack, not vehicle cargo
+unsigned g_seat_skipped = 0, g_seat_last = 0, g_seat_her = 0, g_seat_leftover = 0;
+std::uint32_t g_seat_logged_vehicle = 0;  // the guest: her pack in slot 69 of this vehicle logged (0: none, while she drives)
 bool g_on = false, g_sites_ok = false, g_checked = false;
 bool g_peer = false, g_peer_said_no = false;
 double g_next_census = 0, g_peer_wait_since = 0;
@@ -176,6 +180,8 @@ void SkipSet(int idx) {
     if (idx >= 0 && static_cast<unsigned>(idx) < kBagMax) g_skip[idx >> 3] = static_cast<std::uint8_t>(g_skip[idx >> 3] | (1u << (idx & 7)));
 }
 bool SkipHas(unsigned idx) { return idx < kBagMax && (g_skip[idx >> 3] >> (idx & 7)) & 1u; }
+// round 50 (r14): world_cargo's LiveWhere asks whether a shared carrier's slot type is the driver's own pack
+bool SeatPack(std::uint8_t slot_type) noexcept { return R::SeatSlot(slot_type, g_seat); }
 
 R::Xf XfOf(const WorldTransform& w) {
     R::Xf x;
@@ -287,7 +293,7 @@ void HostCensus(double now) {
     R::Vcar m;
     m.world = coop::LocalWorldSerial();
     HostPiece now_hp[kCarPieces];
-    unsigned n_now = 0, unread = 0, left_out = 0;
+    unsigned n_now = 0, unread = 0, left_out = 0, seat = 0;
     std::uint32_t walked[kUnits] = {};
     unsigned n_walked = 0;
     for (std::size_t i = 0; i < nu; ++i) {
@@ -309,6 +315,10 @@ void HostCensus(double now) {
         }
         for (unsigned k = 0; k < n; ++k) {
             const CPiece& p = g_buf[k];
+            if (!R::HostLists(p.slot_type, g_seat)) {  // round 50 (r14): his own pack while he drives (slot type 69): not vehicle cargo
+                ++seat;  // no sid, no VCAR entry, not in the skip set (world_cargo's own on-Sam logic keeps it)
+                continue;
+            }
             SkipSet(p.idx);
             if (!p.item_ok || p.idx < 0 || !p.placed) {
                 ++unread;
@@ -356,10 +366,15 @@ void HostCensus(double now) {
     for (unsigned k = 0; k < kCarPieces; ++k) g_hp[k] = k < n_now ? now_hp[k] : HostPiece{};
     ++g_census;
     const bool changed = !g_have_sent || !R::SameCensus(m, g_sent);
+    const bool seat_changed = seat != g_seat_last;
+    g_seat_last = seat;
+    if (seat_changed && seat) ++g_seat_skipped;
     static unsigned logs = 0;
-    if (changed && ++logs <= 40) {
-        Log("[vcargo] host: census #%u: %u shared vehicle(s) read, %u with cargo, %u piece(s) listed (%u left out, %u unread)", g_census, n_walked, m.nv, m.np, left_out,
-            unread);
+    if ((changed || seat_changed) && ++logs <= 40) {
+        char seat_txt[96] = "";
+        if (g_seat) std::snprintf(seat_txt, sizeof(seat_txt), "; %u seat piece(s) left out (slot type 69: the driver's own pack)", seat);
+        Log("[vcargo] host: census #%u: %u shared vehicle(s) read, %u with cargo, %u piece(s) listed (%u left out, %u unread)%s", g_census, n_walked, m.nv, m.np,
+            left_out, unread, seat_txt);
         for (unsigned v = 0; v < m.nv; ++v) {
             const unsigned f = m.First(v);
             for (unsigned k = f; k < f + m.v[v].n; ++k) {
@@ -415,8 +430,13 @@ void GuestCensus() {
         unsigned seen = 0;
         const unsigned n = WalkCarrier(car, mgr, g_buf, kCarPieces, &seen);
         const bool first = !g_memo.Seen(hid);
+        // round 50 (r14): she drives this vehicle now (slot type 69 then holds her own pack)
+        vdrive::DrivenView dv;
+        const bool she_drives = g_seat && vdrive::LocalDriving(&dv) && (dv.entity == u.entity || dv.key.id == hid);
+        unsigned seat_n = 0;
+        for (unsigned k = 0; k < n; ++k) seat_n += R::SeatSlot(g_buf[k].slot_type, g_seat) ? 1u : 0u;
         if (first) {
-            unsigned added = 0, proxies = 0;
+            unsigned added = 0, proxies = 0, her_pack = 0, leftover = 0;
             for (unsigned k = 0; k < n; ++k) {
                 const CPiece& p = g_buf[k];
                 if (p.idx < 0 || !p.item_ok) continue;
@@ -424,16 +444,33 @@ void GuestCensus() {
                     ++proxies;
                     continue;
                 }
+                const R::FirstSight fs = R::FirstSightOf(p.slot_type, she_drives, g_seat);
+                if (fs == R::FirstSight::her_pack) {
+                    ++her_pack;
+                    continue;
+                }
+                if (fs == R::FirstSight::leftover) ++leftover;
                 if (g_memo.Add(hid, static_cast<std::uint16_t>(p.idx), p.code)) ++added;
             }
             g_memo.MarkSeen(hid);
+            g_seat_her += her_pack, g_seat_leftover += leftover;
             Log("[vcargo] guest: her copy of the host's %s 0x%X (carrier %p): %u piece(s) in it (%u read) when first seen bound in this world: %u came with his "
                 "save (the host's: cleared from her copy)%s",
                 KindName(u.key.kind), hid, reinterpret_cast<void*>(car), seen, n, added, proxies ? ", her proxies kept" : "");
+            if (her_pack) Log("[vcargo] guest: ... %u of them: %s", her_pack, R::FirstSightText(R::FirstSight::her_pack));
+            if (leftover) Log("[vcargo] guest: ... %u of them: %s", leftover, R::FirstSightText(R::FirstSight::leftover));
+        }
+        // round 50 (r14): her own pack in slot 69 of the vehicle she drives, logged once per drive (never memo'd, never cleared)
+        if (she_drives && seat_n && g_seat_logged_vehicle != hid) {
+            g_seat_logged_vehicle = hid;
+            Log("[vcargo] guest: she drives the host's %s 0x%X: %u piece(s) in its slot type 69 = her own backpack (not his vehicle cargo: never cleared)",
+                KindName(u.key.kind), hid, seat_n);
+        } else if (!she_drives && g_seat_logged_vehicle == hid) {
+            g_seat_logged_vehicle = 0;
         }
         for (unsigned k = 0; k < n; ++k) {
             const CPiece& p = g_buf[k];
-            SkipSet(p.idx);
+            if (!R::SeatSlot(p.slot_type, g_seat)) SkipSet(p.idx);  // round 50: a seat piece is a driver's pack (world_cargo's on-Sam logic)
             if (p.idx < 0 || !p.item_ok) continue;
             R::MemoEntry* e = g_memo.Find(static_cast<std::uint16_t>(p.idx), p.code);
             if (e && !e->cleared && g_n_her < kCarPieces) g_her[g_n_her++] = HerPiece{hid, static_cast<std::uint16_t>(p.idx), p.code};
@@ -669,8 +706,9 @@ void Check() {
     g_checked = true;
     g_sites_ok = true;
     for (const Site& s : kSites) {
-        // the guest's store guard detours the move (its own byte check passed before it hooked): the call goes through the detour
-        if (s.va == kMove && g_role == 2 && storeguard::On()) continue;
+        // the store guard detours the move (its own byte check passed before it hooked; r14 fixer: on the host too, for the ride
+        // guard): the call goes through the detour
+        if (s.va == kMove && storeguard::Hooked()) continue;
         if (mem::CodeMatches(A(s.va), s.sig)) continue;
         g_sites_ok = false;
         Log("[vcargo] %s: %s (0x%llX) byte check FAILED: the dev load is off", RoleName(), s.name, static_cast<unsigned long long>(s.va));
@@ -877,6 +915,8 @@ void Status(char* msg, std::size_t cap) {
         "removed%s; refused %u load(s), %u take(s); %u info-log line(s); %u unload request(s); %u dev load(s); %u left a carrier",
         RoleName(), g_on ? "on" : R::GateText(g_gate), g_peer ? "takes VCAR" : "does not take VCAR", g_census, g_sent_n, g_rx_n, g_rx_bad, g_memo.Count(false) + g_memo.Count(true),
         g_cleared, g_clear_failed, g_props_made, g_props_removed, g_props_off ? " (OFF)" : "", g_refused_load, g_refused_take, g_lines, g_requests, g_dev_loads, g_left);
+    Log("[vcargo] status (%s): seat slot (69) %s: %u census change(s) with seat pieces left out (now %u), her pack kept %u, leftover copies cleared %u", RoleName(),
+        g_seat ? "the driver's pack" : "vehicle cargo (vehicle_cargo_seat=0)", g_seat_skipped, g_seat_last, g_seat_her, g_seat_leftover);
     Put(msg, cap, "vehicle cargo: %s; %u cleared, %u props", g_on ? "on" : R::GateText(g_gate), g_cleared, g_props_made);
 }
 
@@ -887,11 +927,18 @@ void Install(const Config& cfg) noexcept {
     g_gate = R::GateOf(g_role, cfg.host_save, cfg.vehicle_cargo, wcargo::Takes());
     if (g_role == 0) return;
     g_on = g_gate == R::Gate::on;
+    g_seat = g_on && cfg.vehicle_cargo_seat;
     if (g_on) {
         wcargo::SetVehicleHandler(&OnBag);
         wcargo::SetCarrierSkipFn(&SkipInCensus);
         wcargo::SetSharedCarrierFn(&LiveSharedCarrier);
+        if (g_seat) wcargo::SetSeatPackFn(&SeatPack);
     }
+    if (g_on)
+        Log("[vcargo] %s: the vehicles' slot type 69 (PassengerSeat) %s", RoleName(),
+            g_seat ? "is the driver's own pack, not vehicle cargo (vehicle_cargo_seat=1: left out of the census, never a hand-over, never cleared from the guest's "
+                     "vehicle she drives)"
+                   : "is listed as vehicle cargo (vehicle_cargo_seat=0, as before)");
     Log("[vcargo] %s: vehicle cargo %s%s", RoleName(), R::GateText(g_gate),
         !g_on ? ""
         : g_role == 1 ? " (his shared vehicles' carriers read every second: his pieces there get session ids and go to the guest as VCAR; her unload request is a "

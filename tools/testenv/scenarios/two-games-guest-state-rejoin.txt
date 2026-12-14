@@ -1,0 +1,94 @@
+# Round 50 (r14, the user's request and the Discord "Backpack Customization Persistence"; docs/coop-session.md "The guest's
+# saved state"): the guest's state is kept on the HOST's machine and put back when she joins again in a NEW game process:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-state-rejoin -SeedSaves complete-100 -GuestSeed profile-only -Id <id>
+# The launcher's Local test files with guest_state=1 on both games and guest_state_pos=1 on hers. Both games in the world
+# (complete-100, Mountain Knot City). Her first world: nothing stored for her. She gives herself a sticky gun and 2 hematic
+# grenades (her own kit), sets her suit battery to 30 %, her BB stress to 40 %, her boots to 50 %, puts on glasses A (lens 5)
+# and walks ~120 m to the road rebuilder. The host stores her state (guest-state\<host>\<guest>.txt in his mod folder). She
+# quits her game and starts it again (@guest relaunch: a new process, nothing of the first one's memory); the host's late join
+# offers his save; after her load her kit pass gets the seed (the sticky gun and grenades back), then her battery, boots and BB
+# stress are put back and she is moved to her stored spot (the same story and area, within 2000 m of the host). The pack
+# customization block is logged before and after (read only). Saves unchanged, 0 game-server writes.
+# covers: guest-state guest-kit guest-cosmetics host-save
+role host
+graphics low
+timeout 900
+launcherini local-test
+ini guest_state=1
+@guest ini guest_state_pos=1
+start control 200
+waitlog 60 \[gstate\] host: guest_state on
+@guest waitlog 60 \[gstate\] guest: guest_state on
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+log A. HER FIRST GAME: NOTHING STORED FOR HER
+@guest waitlog 60 \[gstate\] guest: the host has no state stored for her
+@guest waitlog 90 \[gstate\] guest: world #[0-9]+ .*nothing stored for her on the host: her state starts here
+log B. HER OWN STATE (kit, battery, BB, boots, look, spot)
+@guest action dev_give 0 446870126 1
+@guest waitnew 20 \[dev\] give Sticky Gun: 1/1 arrived
+@guest action dev_give 0 1354087217 2
+@guest waitnew 20 \[dev\] give Hematic Grenade \(Lv\. 1\): 2/2 arrived
+@guest action look_sync 2 0.3
+@guest waitnew 10 \[plook\] guest: test: our suit battery
+@guest action bb_state 3 40
+@guest waitnew 10 \[bb\] guest: dev: stress set to 40
+@guest action dev_boots 1 50
+@guest waitnew 10 \[dev\] boots: set to 50%
+@guest action gear 14
+@guest action gear 23 0 5
+@guest waitnew 10 \[look\] TEST: our glasses A lens colour [0-9]+ -> 5
+@guest goto mknot-road
+@guest wait 8000
+@guest action guest_state 2
+@guest waitnew 10 \[gstate\] pack block \(read only\)
+@guest action guest_state 1
+waitnew 20 \[gstate\] host: stored guest 1's state rev [0-9]+
+@guest waitlog 15 \[gstate\] guest: her state rev [0-9]+ sent \(debug action; .*kit [0-9]+ piece.*battery 0\.[0-9]+.*BB [0-9]+, boots [0-9]+/0\.(4[5-9]|50).*spot yes
+log B2. A PERIODIC PUT STILL GOES OUT AFTER A FORCED ONE (r14 fixer: a forced send once stopped every later PUT)
+@guest action look_sync 2 0.35
+@guest waitnew 10 \[plook\] guest: test: our suit battery
+@guest waitlog 30 \[gstate\] guest: her state rev [0-9]+ sent \(changed, the first since a forced send; .*battery 0\.3[0-9]
+waitnew 30 \[gstate\] host: stored guest 1's state rev [0-9]+
+@guest action guest_kit 0
+@guest waitnew 10 \[kit\] census: Sam carries [0-9]+ piece\(s\); her kit [0-9]+ piece\(s\): .*Sticky Gun x1
+@guest action log_positions
+@guest screenshot 01-guest-before-quit
+log C. SHE QUITS HER GAME AND STARTS IT AGAIN (a cold start)
+@guest quit
+@guest relaunch
+@guest waitready 120
+@guest waitlog 60 \[gstate\] guest: guest_state on
+waitlog 120 \[coop\] host: (the partner is waiting while you are in the world: offering the newest save|offer #\d+ announced again)
+@guest waitlog 90 \[gstate\] guest: the host sent her stored state: rev [0-9]+ \(kit [0-9]+ piece
+waitlog 30 \[gstate\] host: guest 1 asked for her state .*: stored rev [0-9]+, [0-9]+ bytes, sent \(STORED\)
+@guest waitlog 240 \[coop\] guest: in the world after .* save #
+@guest waitplayer 60
+log D. HER STATE PUT BACK AFTER HER LOAD
+@guest waitlog 90 \[gstate\] guest: world #[0-9]+ .*her world part applies \(the loaded save is not earlier\)
+@guest waitlog 30 \[kit\] guest: seeded from her saved state on the host
+@guest waitlog 60 \[kit\] guest:   \+ Sticky Gun x1
+@guest waitlog 60 \[kit\] guest: after the restore \(load #[0-9]+, \+[0-9.]+ s\): her Sam carries [0-9]+ piece\(s\); her kit [0-9]+ piece\(s\): .*Sticky Gun x1.*\(ok\)
+@guest waitlog 60 \[gstate\] guest: world #[0-9]+: her vitals put back \(rev [0-9]+\): battery [-0-9.]+ -> 0\.[0-9]+; health [-0-9.]+ -> [0-9.]+; stamina [-0-9.]+ -> [0-9.]+; boots [-0-9.]+ -> 0\.(4[5-9]|50); BB stress [-0-9]+ -> [0-9]+ %
+@guest waitlog 30 \[gstate\] guest: world #[0-9]+: her stored spot put back: .*moved
+@guest wait 6000
+@guest action log_positions
+@guest action guest_state 0
+@guest waitnew 10 \[gstate\] guest: status: .*applied rev
+@guest action guest_state 2
+@guest waitnew 10 \[gstate\] pack block \(read only\)
+@guest action guest_kit 0
+@guest waitnew 10 \[kit\] census: Sam carries [0-9]+ piece\(s\); her kit [0-9]+ piece\(s\): .*Hematic Grenade \(Lv\. 1\) x[2-9].*Sticky Gun x1
+@guest action guest_cosmetics 0
+@guest screenshot 02-guest-after-rejoin
+action guest_state 0
+waitnew 10 \[gstate\] host: status: guest_state=1; guest 1: [1-9][0-9]* ask\(s\)
+@guest nolog \[gstate\] guest: byte check FAILED
+@guest nolog \[gstate\] .*NOT stored
+@guest nolog \[gstate\] .*FAILED
+nolog \[gstate\] .*NOT stored
+nolog \[gstate\] .*does not decode
+@guest quit
+wait 3000
+quit

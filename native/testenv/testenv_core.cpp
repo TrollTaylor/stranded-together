@@ -411,6 +411,9 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "story_follow_quicksave",  // issue #2 extra D2's run: the host's follow save off (her world stays hers)
                                            "friendly_fire", "ff_melee",  // friendly fire: the host's rule (the launcher writes friendly_fire=1 for a host only) and the FHIT relay
                                            "carrier_ride",  // carrier ride (carrier_share.cpp): one rides while the other pulls (default 0 until its run passes)
+                                           "carrier_guard", "carrier_copy", "carrier_spares",  // round 50 (r14): the carrier guard, the host's copy of hers, her spares
+                                           "vehicle_cargo_seat", "ride_pass_pack", "ride_cargo_guard", "odradek_scan_watch",  // round 50 (r14): vehpack / odradek runs
+                                           "delivery_likes_show", "delivery_likes_credit", "lost_take", "deliverable_notice", "guest_state", "guest_state_pos", "guest_state_pos_max_m", "guest_state_backpack",  // round 50 (r14): likes / lost cargo / prepper runs
                                            "cut_relay",  // issue #2 extra D4's run: her relay off (her set unheld: the kind 1 pull)
                                            // the character choice: the Local test's pickers live in the launcher's settings (test_save.host_character /
                                            // guest_character), which a hidden run only reads, so a scenario names the picks here (either game; the
@@ -442,7 +445,7 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "boots_own_porter", "held_items", "room_outfit", "fragile_hood", "hood_hair", "exo_carrier",
                                            "hood_colour", "hood_fold_hide", "shots_sync", "shots_muzzle", "shots_sound", "shots_friendly_fire",
                                            "visits", "visit", "visit_len_s", "visit_cooldown_s", "visit_ep_max", "visit_test_broker", "visit_blocked",  // friendly visits
-                                           "friendly_fire", "ff_melee", "cargo_follow", "cargo_spawn", "cargo_give", "order_cargo_once", "follow_keep_pack", "follow_skip_order_start", "carrier_ride", "shots_npc_drop", "shots_hit_drop", "shots_bt_drop", "shots_partner_aim", "enemy_sync", "enemy_freeze", "enemy_mirror_radius", "enemy_pose_count", "enemy_place_far", "enemy_shots", "enemy_shots_hurt", "enemy_shots_sound", "enemy_mirror_guard", "enemy_hits",
+                                           "friendly_fire", "ff_melee", "cargo_follow", "cargo_spawn", "cargo_give", "order_cargo_once", "follow_keep_pack", "follow_skip_order_start", "carrier_ride", "carrier_guard", "carrier_copy", "carrier_spares", "vehicle_cargo_seat", "ride_pass_pack", "ride_cargo_guard", "odradek_scan_watch", "delivery_likes_show", "delivery_likes_credit", "lost_take", "deliverable_notice", "guest_state", "guest_state_pos", "guest_state_pos_max_m", "guest_state_backpack", "shots_npc_drop", "shots_hit_drop", "shots_bt_drop", "shots_partner_aim", "enemy_sync", "enemy_freeze", "enemy_mirror_radius", "enemy_pose_count", "enemy_place_far", "enemy_shots", "enemy_shots_hurt", "enemy_shots_sound", "enemy_mirror_guard", "enemy_hits",
                                            "enemy_hit_owner", "enemy_hit_path", "enemy_hits_lethal", "enemy_hit_rate", "enemy_owner",
                                            "enemy_restrain_relay", "enemy_replay_flush", "enemy_mirror_hold_check", "enemy_mirror_vehicle",
                                            "enemy_down_hold", "enemy_down_hold_radius", "vehicle_mule_log", "vehicle_mule_hold",
@@ -746,6 +749,14 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
             Scenario one;
             std::string err;
             if (verb2 == "start") return fail("start takes no prefix (it is for every game)");
+            if (verb2 == "relaunch") {  // round 50 (r14): the guest's cold start (a new process)
+                if (st.target != 1) return fail("relaunch: only as '@guest relaunch'");
+                if (words2.size() != 1) return fail("@guest relaunch (no arguments)");
+                st.kind = StepKind::relaunch;
+                st.text = "relaunch";
+                out->steps.push_back(st);
+                continue;
+            }
             if (!ParseScenario(line, &one, &err, places) || one.steps.empty()) return fail(err.empty() ? "bad step after the prefix" : err);
             if (one.steps.size() > 1 && verb2 != "goto") return fail("bad step after the prefix");
             for (Step inner2 : one.steps) {
@@ -762,6 +773,7 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
             out->timeout_s = s;
             continue;
         }
+        if (verb == "relaunch") return fail("relaunch: only as '@guest relaunch'");
         if (verb == "waitready") {
             if (words.size() != 2 || !ParseU(words[1], 1, 360, &st.seconds)) return fail("waitready <s>");
             st.kind = StepKind::waitready;

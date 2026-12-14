@@ -44,6 +44,11 @@ bool Post(const char* utf8) noexcept;
 // Any thread: one of the game's own localized items (rules::kItems, each with one string argument, e.g.
 // rules::kItemOrderUndertaken 'Order undertaken: "{0}."'). false: off, not a known item, or the queue is full.
 bool PostLocalized(std::uint32_t item_hash, const char* arg_utf8) noexcept;
+// Round 50 (r14), the shared rate limit for the newer composed lines: one line of text as Post, but at most one per `source`
+// (a short fixed name, e.g. "ride-cargo") per 10 s whatever its text (native_ui_rules.hpp SourceLimiter). Any thread.
+enum class PostVerdict : std::uint8_t { queued = 0, limited, full, off };
+PostVerdict PostFrom(const char* source, const char* utf8) noexcept;
+const char* PostVerdictText(PostVerdict v) noexcept;
 
 // Game thread, every tick (player_sync.cpp): drains the queue through the limiter.
 void Tick(double now_ms) noexcept;

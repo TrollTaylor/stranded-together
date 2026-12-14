@@ -1,7 +1,12 @@
-# Open work after v1.0.9
+# Open work after v1.0.10
 
-What v1.0.9 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
-(v1.0.9, round 13: two Discord reports (the guest shown as the hologram or the marker on the host's screen; the guest's own
+What v1.0.10 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(v1.0.10, round 14 / round 50 r14: the Discord reports on carriers and sledding, the passenger's backpack, the guest's Odradek
+scan, the delivery's Likes, lost cargo, the prepper's deliverables, and the user's request for the guest's saved state, with the
+round 14 review fixes; final regressions of 2026-12-14 in docs/hidden-testing.md "Round 50 r14: the fixer's review runs and the
+final regressions". Keys off in v1.0.10: `carrier_ride`, `carrier_copy` (not built), `carrier_spares`, `lost_take`,
+`delivery_likes_credit` (not built), `guest_state_backpack` (reserved).
+v1.0.9, round 13: two Discord reports (the guest shown as the hologram or the marker on the host's screen; the guest's own
 character body throwing her Sam into the air), friendly-fire gunfire against a partner drawn as anyone but Sam
 (`shots_partner_aim`), and the round 13 review fixes; final regressions of 2026-12-12 in docs/hidden-testing.md "Round 13:
 the fixer's review runs".
@@ -274,19 +279,129 @@ The research notes and run ids behind them are in the session notes; the run dir
 
 ## Carrier riding (partial, off)
 
-- `carrier_ride` stays 0. No hidden run got Sam onto a carrier: the game's ride prompt never appeared beside a dev-placed or mirrored carrier.
-- 2026-12-10 (b-open): not run again in game. A hidden run has no carrier it can deploy: the 100% save's carriers are all
-  stored, Sam carries none, the dev give refuses the floating carrier (a "special" catalogue entry), and the terminal's
-  fabricate / take path is not scriptable. Read in Ghidra only: the ride action's candidate pass (`0x142823210`, which calls
-  the cart targeting `0x142794870`) builds its list from entities within 16 m with a clear ray from Sam; the vehicle list there
-  is the vehicle manager `[0x147BFECC0]` (as ride_together.cpp notes). Inferred, not proven: a stored carrier moved by the dev
-  deploy has no entity in the world, which is why it is never a candidate.
-- Next: a Local Test (a person at the keys) with a carrier deployed from a terminal / the cargo menu, in both directions. Then check:
-  - the SEAT message
-  - the partner body on the seat
-  - the detach after a ride
-  - the slide after a let-go on a slope
-- Then flip the default.
+- `carrier_ride` stays 0. Round 50 (r14): the game's own ride now runs in hidden runs: the dev realize (`carriers 11`, the game's
+  place mode setter, mode 1) puts a stored carrier into the world; the prompt shows only while Sam pulls; pad A is "Ride Carrier".
+  Run `20261213-174731` had the host sled 39.9 m with the guest seeing it and his body seated on her copy.
+- Open: once the partner body was seated on her copy (carrier ride's SEAT), no carrier slides under the guest any more, on the slope
+  or the flat, mirrored or her own, re-realized or not (runs `20261213-175456` .. `181534`); without the seat hers slides
+  (`20261213-180759`, `-182000`, `-182258`). Not known yet: what the seat placement (player_sync's realbody::Move onto the carrier
+  through `carshare::RiderTarget`) leaves behind. Ideas: the realbody standing in the cart's collision; the game counting the
+  partner body as a cart rider. Next: read the cart's ride / slide update for what a second character on the seat changes, or
+  seat the body with its collision off; then two-games-carrier-sled (it fails at D today) and flip the default.
+- Open: her ride on a copy his frames pose (one rides while the other drags, decision (d)) ended after 0.9 s (run
+  `20261213-174731`).
+- Open: carrier_copy (the host sees a carrier only she has out): not built. The guard only stops her frames from moving his
+  stored copy; a display copy would need a carrier actor spawned in his world (no safe spawn found this round).
+- Open (r14 review): **a carrier taken out during the session is not shown to the other player in either direction.** The mirror
+  needs the carrier deployed in BOTH worlds; one the host takes off his back, out of a garage or builds is still stored (or does
+  not exist) in her copy, the guard drops his frames for her stored copy, and spare adoption needs `carrier_spares` (0). So a
+  player sledding on a carrier just put down is seen sledding on nothing. Next: prove carrier_spares alone (her side), then
+  carrier_copy (his side).
+- Unit tests only: the guard's take-back after her frames stop, the apart deny, and (r14 fixer) the apart resume (her frames
+  after a stall over 3 s are posed again when she already owns the carrier). A leg that mutes her CAR1 (`carriers 14`) while she
+  pulls 20 m would prove it.
+- carrier_spares (her spares for his new carriers) is its own key now (default 0); regression `20261213-183455` PASS with it on.
+- The game's pad X attach on a carrier builds an OTGC `set_mission_progress` write (vanilla; the gate drops it in hidden runs, and
+  it fails a run's 0-writes check), so the scenarios use the dev pull. In real play it is the game's own request.
+
+## The passenger's backpack and cargo (round 50, Discord report: partly fixed, three keys default 1)
+
+- Fixed: the carried passenger's own pack is hidden on both screens (`ride_pass_pack`); the cargo menu refuses his moves to the
+  ground, onto the vehicle and off it (`ride_cargo_guard`); the driver's own pack in the vehicle's slot type 69 is no longer vehicle
+  cargo (`vehicle_cargo_seat`). Runs `20261213-191549` and `20261213-211035-two-games-ride-truck-pack` (defaults) PASS;
+  regression `20261214-010607` PASS. r14 fixer: the host's dev load (`vehicle_cargo 3`) skips its byte check of the menu move
+  when store_guard's detour is on it (`storeguard::Hooked`; seen in `20261214-010115`), dev and hidden runs only.
+- Open: the grab / throw / put-down actions outside the menu are not guarded. Reachable only with a pad the game reads itself
+  (DualSense, Steam Input, HID): the carry mask covers XInput, the keyboard and the mouse. Next: find the cargo actions' TryStart
+  through the action context's slots (0x1427A4970), as the ride action was found, and refuse them while carried; or zero the pad
+  state after the game's pad reader while carried (C2, keeping the Start tap and the X / B exit).
+- Open: the driver's own pack drawn in the passenger seat on the driver's screen (B2: needs a per-slot hide, not RE'd), the
+  passenger's screen drawing the driver's slot-69 cases as STM1 props (B3), the tumble spill of a carried passenger's cargo (never
+  reproduced).
+- Ask the reporter: the cargo menu or a button press in the seat; truck or roadster; who drove; keyboard or which pad; did cargo
+  land on the road, in both worlds or one; a Collect-logs bundle.
+
+## The guest's Odradek scan (round 50, Discord report: cause not found, watch on)
+
+- In hidden runs the guest's real RB scan works every time, as Fragile with the self view and as Sam (runs `20261213-192611`,
+  `20261213-192755`). `odradek_scan_watch` now ships on, so a tester's Collect-logs bundle shows each press (`R1 press #n: own scan
+  started` or `R1 pressed, no scan ...` with the native trigger's gates) and each scan's steps.
+- r14 fixer: a start the partner's scan made on her Odradek in the same tick is no longer counted or credited to an RB press
+  (run `20261214-010819`), so a bundle no longer shows a scan of hers that did not happen.
+- Seen, not proven harmful: the host's scan arriving while her marks are up restarts her wave and survey at his origin (`own marks:
+  the partner's scan ... was started over our own marks`). With both players at the same spot it looked the same. If a bundle shows
+  her marks vanish when his scan lands far away, the critique's fix is a key that makes a partner scan wait until her marks end.
+- Not testable here: a DualSense / Steam Input pad (the R1 probe reads XInput only), the keyboard scan key, the tester's story
+  state (a blacked-out BB pod disables the scanner).
+- Ask the tester: no arm animation at all, a pulse but no marks, or the host does not see it; did the host's scan work at the same
+  moment; pad or keyboard (which pad); which character; a Collect-logs bundle after a few presses.
+
+## The delivery's Likes (round 50, Discord report: case A fixed, `delivery_likes_show` default 1; case B not built)
+
+- Case A (her terminal delivers HIS order): his game always counted the Likes, silently (probe `20261213-213528`: 592). Now
+  shown on both games (run `20261213-214513`; regression `20261214-005652`). The result record his completion pushes stays in his results list until his
+  next result screen (the game's own; not cleared by the mod: watch a tester's bundle for a late result screen).
+- Case B (a standard order she accepts and completes in her own sandbox): nothing credits him. Planned: a guest detour on the
+  completion wrapper 0x143348EE0 (her counter before / after; never an order DLV1 touched, never his ORD1 orders), CRD1 on BAG1
+  type 16 with a ledger deduped across loads, his game adding them through 0x142E131E0 with the game's own info-log / pop
+  flags. Only the key `delivery_likes_credit` exists (a stub, default 0). A test needs a standard order she can start at story
+  13 (none proven in the story pack).
+- Ask the tester: was it his order she delivered at the terminal (case A, now shown), or an order she took herself (case B);
+  a Collect-logs bundle from both.
+
+## Lost cargo (round 50, Discord report: built, `lost_take` default 0, the user decides)
+
+- Cause: the table refused her claim for anything but his order cargo, so his copy stayed on his ground. `lost_take=1` holds
+  his piece for her (hidden, his pick-up refused, her drop moves it there): run `20261213-221453` PASS; regressions cargo-give
+  `221743` and cargo-follow `221953` pass.
+- Why default 0: it widens "only ORDER cargo is host-owned" to every world piece; his game still draws the held piece's floating
+  "Lost Cargo" label (the model is hidden, the label is a separate HUD element, not found); her copy gains an order key at her
+  pick-up (her game's dynamic lost-cargo order: cargo_strip / order_cargo_once may treat it as order cargo at her next load, not
+  run).
+- r14 fixer: the can-move detour reads the game's move list fault-free (mem::Rd / mem::Read) and stores the refusal with
+  WriteProcessMemory (run `20261214-005242`). The guest's saved pack leaves out a held piece only when her piece in that slot is
+  itself a pack piece (unit-tested; no run had a same-code pack piece).
+- Not built: her reload with a hold open (BAG1 type 15, the hold list), her pick-up from a MULE post / locker, deleting his
+  piece when hers is delivered (needs the user's yes and a measurement of `otgc_delete_wasted_baggages`), crediting her
+  dynamic lost-cargo order to him.
+- Two PCs: each game reads its own account's online lost cargo, so many of her pieces may not exist in his world (PICKED "not
+  his": nothing to sync). No hidden run can show it (both games share one account).
+- Ask the tester: which piece (a lost-cargo case, a material, his order cargo); was the host near; a Collect-logs bundle.
+
+## Deliverable highlight (round 50, Discord report: notices built, `deliverable_notice` default 1)
+
+- The game's outline is the carrier's (probe `20261213-222623`: a teleport into the destination's area raises it). The cargo
+  exists once, so the other player's game has nothing to outline. Now each game posts a native line when its Sam arrives at the
+  facility of an order the OTHER player carries cargo for (run `20261213-223857`). r14 fixer: a line the shared 10 s limit
+  refuses is tried again next tick while still there (run `20261214-005505`; two orders at one facility not run).
+- Needs the user's choice: mirroring his SUB / STANDARD order starts into her world so her proxy gets the game's own outline
+  (`order_mirror_subs`, `order_mirror_std`; sub orders can come with terminal cut-ins, which must stay per player; a standard
+  order start outside a terminal is unproven and stalled the D2 terminal flags before). Not built.
+- Ask the tester: which player lacked the highlight, and what that player carried (his order cargo, a proxy handed over, an
+  order of their own); a Collect-logs bundle.
+
+## The guest's saved state (round 50, user request + Discord report: built, `guest_state` and `guest_state_pos` default 1)
+
+- Built: coop-session.md "The guest's saved state" (her look, kit, pack, battery, health, stamina, BB, boots and spot kept on the
+  host's PC per host account and guest; put back after her first load in a new game process; an earlier save gets only what it
+  has unlocked). Runs `20261213-234412` (cold rejoin) and `20261213-235044` (earlier save).
+- r14 fixer (the review): the forced PUT before a load stopped every later PUT (a 1e18 clock); fixed and proven
+  (`20261214-004041`: a periodic PUT after the forced one). A host that cannot answer yet (account unknown, file locked) answers
+  RETRY, so a fresh state never replaces her stored one (unit-tested; not run). A rollback during her session now records that
+  world's play time (`20261214-004350`). A damaged file is kept as `.bad`; a newer build's file is never written over (unit-tested).
+- Open: the silver / gold suit colour lock on an earlier save does not work yet: guestcos restores her own look about 3 s after
+  the load, before guest_state's verdict (8 s or later) reads "the world's" colour, so nothing is skipped. Needs guestcos to keep
+  the world's look from before its restore and put the world's colour back; no run has a suit-colour leg.
+- Her spot comes back only with exactly the same story key (episode, main and sub orders done): one order completed while she
+  was away blocks it (by design; say so to testers).
+- Open: the pack's customization (colours, patches, the pack's own equipment, the cover). The block and its commit `0x142937010`
+  are found (`action guest_state 2` logs it); which field is which and the game's unlock checks are not. Needs a run that changes
+  the pack in the private room's menu (a person at a Local test, or the menu's setters `0x142936b50` / `0x14293d990` /
+  `0x142938c50` driven by a probe), then a write that leaves the rest of the block unchanged. `guest_state_backpack` stays 0.
+- Not proven: guest 2, two PCs, health below full, a New Game, the host restarting his game between her sessions, the RETRY
+  answer, a pack with pieces in it.
+- Ask the tester: which parts of the pack they changed (colour, patches, the cover, attachments) and on which character; a
+  Collect-logs bundle from a rejoin.
 
 ## More than two players (stages 0 and 1 done: the link, presence; the rest open)
 

@@ -5429,6 +5429,33 @@ Not done / not proven:
 - A ride after a link blackout did not board again in run `20261121-133024` (the guest's presses at the door were not
   taken); not looked into (riding, not the hide).
 
+#### 24.18.1 The carried passenger's own pack, and the cargo menu while carried (round 50, r14; `ride_pass_pack`, `ride_cargo_guard`, default 1)
+
+Discord: "When a guest drives a vehicle, the passenger backpack still shows cargo and can throw the stack out of the ride".
+On the truck and the roadster the passenger sits beside the driver with his own full pack drawn, and his cargo menu still
+moves pieces out of it (to the ground, onto the vehicle, from the vehicle).
+
+- **`ride_pass_pack=1`**: while our Sam is carried as the passenger (`ride::` state riding, not solo: every vehicle kind) his own
+  inventory gets the same HideBackpack / HideSpareShoes bits 0 / 1 as the trike driver's hide above (the same 7 byte checks,
+  the same "only our bits, only this inventory, released on every ride end" rule): `[ride] passenger: our Sam's backpack and
+  cargo hidden while carried on the <kind> (... #n)` / `... shown again (the ride is over) ... #n`. partner_gear's sender
+  already follows the game's hide, so the driver's screen draws no pack on him either. The trike pillion's driver hide
+  (`ride_hide_pack`) is unchanged and its lines now read `trike pillion: the driver's backpack and cargo ...`.
+- **`ride_cargo_guard=1`** (store_guard, either role, with `ride_together`): the cargo menu's move `0x142D1A590` (the store
+  guard's detour, now installed on the host too when this key is on) refuses with the game's own 3 every move by a carried
+  passenger that is not from our Sam to our Sam (`sgrules::RideMoveOf`: to the ground, onto another carrier (the vehicle),
+  from another carrier onto Sam): `[store] <role>: ride guard: refused <what> while carried as the passenger (...)` and one
+  line in the game's own info log ("Co-op: you cannot handle cargo while riding as a passenger. Nothing was moved."; at most
+  one per 10 s, the shared native_ui rate limit). A move inside his own pack is allowed. The detour reads the move (fault-free
+  `mem::Rd`) only while our Sam is carried.
+- Not built: guards on the grab / throw / put-down actions outside the cargo menu (their TryStart functions were not found in the
+  time this round had; the carry mask already keeps an XInput pad, the keyboard and the mouse from them, so only a pad the game
+  reads itself, DualSense / Steam Input / HID, can still reach them), the tumble spill of a carried passenger's cargo (never
+  reproduced), the driver's own pack drawn in the seat (B2: needs a per-slot hide, not RE'd), a device-neutral pad block (C2).
+- Proof: `two-games-ride-truck-pack` (docs/hidden-testing.md "The passenger's pack and the cargo menu while riding"):
+  `20261213-191549` PASS with the keys in the ini, then the defaults flipped to 1 and `20261213-211035` PASS with no key set
+  (the launcher's Local test files). The ride regression `20261213-192245-two-games-ride-truck` PASS.
+
 ### 24.19 Side riding on the MULE trucks: removed in round 31
 
 Round 30 (v0.43.0) let the passenger hang off a truck's side at the MULEs' places (side seats 3..6, the `HLP_Enemy*`

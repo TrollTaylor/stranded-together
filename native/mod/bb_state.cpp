@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "automation.hpp"
 #include "bb_rules.hpp"
 #include "dev_tools.hpp"
 #include "gear_look.hpp"
@@ -298,6 +299,29 @@ void WatchTick(double now) {
     if (g_watch.leg == 1 || g_watch.leg == 2) g_legs[g_watch.leg] = w, g_leg_have[g_watch.leg] = true;
 }
 
+}  // namespace
+
+// Round 50 (r14, guest_state.cpp): her own BB as last read (4 Hz), and her stress put back through the game's SetBBStressByRate.
+bool OwnStress(int* pct, bool* working) noexcept {
+    if (!g_own_have) return false;
+    if (working) *working = (g_own.flags & B::kFWorking) != 0;
+    if (pct) *pct = g_own.pct == B::kPctUnknown ? -1 : static_cast<int>(g_own.pct);
+    return true;
+}
+bool RestoreStress(float rate) noexcept {
+    if (g_role != 2 || !automation::SavesRedirected() || !(rate >= 0.0f && rate <= 1.0f)) return false;
+    Check();
+    if (!g_set_ok) return false;
+    bool ok = true;
+    __try {
+        reinterpret_cast<void (*)(float)>(A(kSetRate))(rate);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        ok = false;
+    }
+    return ok;
+}
+
+namespace {
 bool DevSet(double pct, char* msg, std::size_t cap) {
     const char* no = B::DevSetGate(g_role, dev::Enabled(), dev::RealSaveRefusal() == nullptr);
     if (no) {

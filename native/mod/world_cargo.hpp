@@ -28,6 +28,12 @@ void Install(const Config& cfg) noexcept;
 // Any thread: this game takes BAG1 (world_cargo=1, host_save=1, a co-op role, the byte checks passed): scene_sync's CAPS says
 // kCap2WorldCargo only then.
 bool Takes() noexcept;
+// Round 50 (r14; any thread): lost_take=1 here and its sites checked: the CAPS3 say kCap3LostTake.
+bool LostTakeOn() noexcept;
+// Round 50 (r14, guest_state.cpp; game thread, the guest): the NameCodes and slot indices of her pieces the host holds for her
+// (lost_take) that she still carries, at most `cap`; their count. Her saved pack leaves out those that are pack pieces (his
+// piece shows again when the link drops); r14 fixer: the caller checks the slot's piece is in her pack (gstaterules::HeldInPack).
+int HeldForHer(std::uint32_t* codes, std::uint32_t* idxs, int cap) noexcept;
 // Game thread, every tick (player_sync.cpp): the census out, the partner's in, the props, the table.
 void Tick(double now_ms) noexcept;
 // Debug action "World cargo" (debug_actions.cpp; game thread): 0 status; 1 the census in the log; 2 [sid] the guest's request
@@ -85,6 +91,10 @@ void SetCarrierSkipFn(SkipFn fn) noexcept;
 // units' carrier components). Used by LiveWhere; nullptr: no carrier is shared (no piece reads as in his shared vehicle).
 using CarrierFn = bool (*)(std::uintptr_t carrier) noexcept;
 void SetSharedCarrierFn(CarrierFn fn) noexcept;
+// Round 50 (r14, vehicle_cargo_seat=1): a slot type of a shared carrier holds the driver's own pack (slot type 69, PassengerSeat):
+// LiveWhere then counts a piece there as on his Sam, not in his shared vehicle. nullptr: none.
+using SeatFn = bool (*)(std::uint8_t slot_type) noexcept;
+void SetSeatPackFn(SeatFn fn) noexcept;
 // Game thread, round 43 review fix: where the piece at slot idx (NameCode code) of this world is, from a LIVE read (held, its
 // holder slot's carrier and type; Sam's carrier wins; byte-checked, fault-free reads), never from the 1 Hz census. The host's
 // grant decisions (the table's claim, the hand-over's grant) use it. unknown when world cargo is off or the read fails.

@@ -1,0 +1,95 @@
+# THE SAM LEG of two-games-odradek-guest-r1 (the guest as Sam, no self view: the A/B against the launcher default Fragile). Discord
+# "Guest's Odradek scan is not functional" (round 50, r14; docs/enemy-sync.md section 19, docs/hidden-testing.md "Odradek
+# guest R1"), hidden, on the launcher's own Local test files with only odradek_scan_watch=1 added (here the guest is Sam, picked
+# with my_character=sam and self_character=0; odradek_scan_sync is the shipped default 1, odradek_probe stays 0):
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-odradek-guest-r1-sam -SeedSaves complete-100 -GuestSeed profile-only -Id r14-vehodra
+# Every earlier guest scan in a hidden run was `odra 2` (the trigger's writes made directly, past the input path and the native
+# gates). Here the guest presses the real RB on the virtual XInput pad: the XInput hook, the game's input, the native trigger
+# 0x142805CE0 and its gates, the scan machine. The watch logs her own scan (started (native) / pulse / marks) and, for an RB press
+# with no scan, the trigger's gates ("R1 pressed, no scan").
+# A. She scans (RB): her own scan starts natively, pulses, is sent; the host shows it; her marks show.
+# B. The host scans (RB) while her marks are up: she shows his scan (a visual start over her marks is logged); then she scans again
+#    (RB): her own scan starts and is sent again.
+# C. She walks 15 m and scans again (a third press, after movement).
+# The Fragile leg: two-games-odradek-guest-r1 (the same steps, the launcher default).
+# Not here: a DualSense / Steam Input pad, the keyboard scan key, the tester's story state.
+# Pass: every step; no "R1 pressed, no scan", "own scan stalled", "not sent" or FAULT line; the screenshots (A1 / A2 her grid and
+# marks round her Sam; A2-host the grid round her on his screen); the run's own checks (saves unchanged, 0 game-server writes).
+# covers: odradek-scan
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini odradek_scan_watch=1
+@guest ini my_character=sam
+@guest ini self_character=0
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 10 \[config\] .*odradek_scan_watch=1
+@guest waitlog 10 \[config\] .*odradek_scan_watch=1
+waitlog 10 \[odra\] own scan watch on .*R1 probe on \(4/4 byte checks
+@guest waitlog 10 \[odra\] own scan watch on .*R1 probe on \(4/4 byte checks
+waitlog 10 \[odra\] detour installed .*scan sync on
+@guest waitlog 10 \[odra\] detour installed .*scan sync on
+waitlog 60 \[odra\] partner hello caps=0x01
+@guest waitlog 60 \[odra\] partner hello caps=0x01
+@both action dev_god 2
+wait 3000
+# ---- A. the guest scans with RB
+log A: GUEST RB
+@guest log A: GUEST RB
+@guest pad RB 150
+@guest waitnew 5 \[odra\] own scan started \(native\)
+@guest waitlog 5 \[odra\] R1 press #1: own scan started
+@guest waitlog 8 \[odra\] own scan pulse \(3 -> 4\)
+@guest waitlog 10 \[odra\] partner scan sent seq=
+waitlog 10 \[odra\] partner scan shown origin=
+wait 500
+@guest screenshot A1-guest-own-scan
+screenshot A1-host-sees-guest-scan
+@guest waitlog 10 \[odra\] own marks shown \(state 5\)
+wait 1000
+@guest screenshot A2-guest-own-marks
+screenshot A2-host-sees-guest-scan-late
+# ---- B. the host scans while her marks are up; she scans again
+log B: HOST RB, THEN GUEST RB AGAIN
+@guest log B: HOST RB, THEN GUEST RB AGAIN
+pad RB 150
+waitnew 5 \[odra\] own scan started \(native\)
+waitlog 10 \[odra\] partner scan sent seq=
+@guest waitlog 10 \[odra\] partner scan shown origin=
+@guest ?waitlog 3 \[odra\] own marks: the partner's scan seq=[0-9]+ was started over our own marks
+wait 500
+@guest screenshot B1-guest-sees-host-scan
+wait 6000
+@guest pad RB 150
+@guest waitnew 6 \[odra\] own scan started \(native\)
+@guest waitlog 10 \[odra\] partner scan sent seq=
+waitlog 10 \[odra\] partner scan shown origin=
+wait 500
+@guest screenshot B2-guest-second-scan
+# ---- C. she walks, then scans a third time
+log C: GUEST WALKS, RB
+@guest log C: GUEST WALKS, RB
+wait 5000
+@guest pad none 2500 ly=32767
+wait 1000
+@guest pad RB 150
+@guest waitnew 6 \[odra\] own scan started \(native\)
+@guest waitlog 10 \[odra\] partner scan sent seq=
+wait 500
+@guest screenshot C1-guest-third-scan
+wait 2000
+@both action odra 7
+@guest waitnew 5 \[odra\] own scan watch: [3-9] own scan\(s\) started; R1 presses [3-9]: [3-9] scanned, 0 without a scan
+@guest nolog \[odra\] R1 pressed, no scan
+@guest nolog \[odra\] own scan stalled
+@guest nolog \[odra\] partner scan not sent
+@guest nolog \[odra\].*FAULT
+nolog \[odra\].*FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

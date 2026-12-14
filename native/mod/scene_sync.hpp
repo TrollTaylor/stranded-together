@@ -128,6 +128,9 @@ bool PeerTakesCarriers() noexcept;
 // Carrier ride (game thread; carrier_share.cpp): the partner takes CAR1 and its CAPS3 say kCap3CarrierRide (carrier_ride=1 there):
 // SEAT goes to it and the ranked holds apply. Nothing is sent otherwise.
 bool PeerTakesCarrierRide() noexcept;
+// Round 50 (r14, game thread; carrier_share.cpp): the partner takes CAR1 and its CAPS3 say kCap3CarrierGuard (carrier_guard=1 there):
+// GONE (kind 8) goes to it. Nothing else changes for a partner without it.
+bool PeerTakesCarrierGuard() noexcept;
 bool PeerTakesVehicleBattery() noexcept;
 // Round 44 (M10 G82 / G85, game thread for the first, any thread for the second): the partner takes PARK, the host's parking census
 // (its scene CAPS has kCap2Garage; garage_sync=1 and host_save=1 there), and mirrors the host's online vehicles
@@ -188,6 +191,11 @@ bool PeerTakesBtHealth() noexcept;
 // Friendly visits (the host): the visitor takes the host's thank-you LIKE (her CAPS3 say kCap3VisitLike); the send (type 12, host -> guest).
 bool PeerTakesVisitLike() noexcept;
 bool SendVisitLike(const scenerules::LikeMsg& m) noexcept;
+// Round 50 (r14; game thread): the partner's CAPS3 carry `bit` on this link session (kCap3LostTake, kCap3DeliveryLikes ...).
+bool PeerCaps3(std::uint32_t bit) noexcept;
+// Round 50 (r14, the host): the guest takes the delivery receipt (her CAPS3 say kCap3DeliveryLikes); the send (LIKE, host -> guest).
+bool PeerTakesDeliveryLike() noexcept;
+bool SendDeliveryLike(const scenerules::LikeMsg& m) noexcept;
 // Round 48 (M14 G120 / G128, partner_look.hpp; game thread): the partner takes LOOK (its scene CAPS say kCap2Look). SendLook sends
 // our look (false: not taken, the link, the encoder).
 bool PeerTakesLook() noexcept;

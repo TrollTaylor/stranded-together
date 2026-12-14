@@ -33,6 +33,8 @@ void Install(const Config& cfg) noexcept;
 bool Takes() noexcept;
 // Any thread: carrier ride is on here (carrier_ride=1 and its byte checks; scene_sync's CAPS3 say kCap3CarrierRide only then).
 bool TakesRide() noexcept;
+// Round 50 (r14): any thread: the carrier guard is on here (carrier_guard=1; scene_sync's CAPS3 say kCap3CarrierGuard only then).
+bool TakesGuard() noexcept;
 // Game thread (player_sync.cpp, the partner body's target): the partner rides one of our carriers (its fresh SEAT on a copy here):
 // `target` = that carrier now (led one tick along its velocity) times the seat. False: no partner seat here.
 bool RiderTarget(game::WorldTransform* target) noexcept;
@@ -40,13 +42,19 @@ bool RiderTarget(game::WorldTransform* target) noexcept;
 void Tick(double now_ms) noexcept;
 // Debug action "Carriers" (debug_actions.cpp; game thread): 0 status; 1 [m] the carrier census (read only); 2 [m] (dev tools and
 // redirected saves only) "deploy": our nearest carrier placed 3 m beside our Sam (a stand-in for a fresh deploy, which would have
-// no copy in the partner's world); 3 <1|0> (dev) pull: the game's own cart attach 0x14265A260 (our Sam as the puller) on the
+// no copy in the partner's world; a third number 256 or more: only that id); 3 <1|0> (dev) pull: the game's own cart attach 0x14265A260 (our Sam as the puller) on the
 // deployed carrier, plus the dev tow (the carrier put 2.5 m behind Sam whenever it is over 4 m from him; counted apart from the
 // game's own pull) / 0 detach and tow off; 4 the place-error summary (v[1] = 1 resets it); 5 the deployed carrier's distance from
 // its home and from our Sam; 6 (host, dev) the stale-view tests; carrier ride: 7 [id] [m] (dev) our Sam placed beside a carrier
 // (the nearest one the partner's frames pose here, else the deployed one) facing it, for the game's own ride prompt; 8 <1|0> (dev)
 // the guest: the host's fresh carriers drawn with a spare even when her world has the same one / the host: the deployed carrier
-// marked new this session; 9 [1] the ride summary (1 resets the seat meters).
+// marked new this session; 9 [1] the ride summary (1 resets the seat meters); round 50 (r14, dev tools and redirected saves only):
+// 11 [id] [where] the realize: the game's place mode setter 0x14265A0B0 puts the carrier into the world (mode 1) at its place
+// (where 0; 1: 3 m beside our Sam; the guest with id 0: her stored copy of the carrier the host's frames name, at his place), then
+// the sleep set and cleared 1 s later (what a mirror's end does: run 20261209-110429 made a dev-placed carrier rideable that way);
+// 12 the put-away stand-in: the mode setter's mode 2 (stored as cargo: detached, its cargo object hidden) on the deployed carrier;
+// 13 <0|1> the jump tests: 0 our deployed carrier teleported 900 m, 1 one forged frame of it 900 m away (the receiver's filter);
+// 14 <s> our CAR1 muted for s seconds (the host's take-back after her frames stopped).
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 }  // namespace st::carshare

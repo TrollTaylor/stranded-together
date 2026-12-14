@@ -3397,6 +3397,88 @@ free refill, no guest wallet (res_ledger.cpp; pure part ledger_rules.hpp, `st_le
 * **Not proven in a game:** material pieces (the piece read, match and DeleteBaggage debit: unit tests and byte checks only;
   complete-100's terminal run pays crystals), a repair, a PCC build with guest_kit=0, a shortfall, an old peer, two PCs.
 
+### The guest's saved state (round 50, r14)
+
+The user's request ("keep a saved state for the guest over all in the host's save ... tied to each save ... guest cargo, guest
+position") and the Discord report "Backpack Customization Persistence" (keep the pack's configuration on a rejoin, hide what an
+earlier save has not unlocked, keep the battery charge, the pack cover, boots, stamina and the BB). Before: her kit and look
+lived only in her game's memory (guest_kit, guest_cosmetics), so a rejoin in a NEW game process gave her the host's copy of
+Sam again, and nothing else (battery, boots, BB, where she stood) survived at all. Now her state is kept on the HOST's machine,
+one file per host account and guest, and put back after her first load into his world (guest_state.cpp; the pure part
+guest_state_rules.hpp, `st_guest_state_rules_tests`).
+
+**Where it lives.** `<mod folder>\guest-state\<host>\<guest>.txt` on the host's PC (a hidden run: `automation\out\...`):
+`<host>` = 16 hex digits of SHA-256 of the host's Steam account, `<guest>` = the same of hers, so one file per host save
+identity (his Steam account's save folder) and guest. Never in the save tree (the path is refused if it names
+`KojimaProductions` or a `saves` folder), never a save file, never the game server. Each write goes to a `.tmp` beside it,
+flushed, then renamed over the old one (`MoveFileExW` replace + write-through): a crash leaves the old file or the new one. The
+host writes at most once per 10 s, and at once when her link drops. The text is `stguest v1`, `key value` lines and `end`; a
+cut file, a bad line or another major version is refused (a newer build's file is sent to her as it is and never overwritten).
+
+**What it holds** (every field):
+
+| Field | What | Put back |
+|---|---|---|
+| `rev` | her change counter | (bookkeeping) |
+| `host_pt` | the play time (s) of the host save her world came from (its header Title's " - H:MM:SS") | the gate below |
+| `story` | episode, main orders done, sub orders done when taken | the gate below |
+| `look` | the 6 outfit bytes (glasses lens and frame colours, cap colour, suit colour), the head cosmetics owned / worn, when it last changed | always; through guestcos (the newer of the host's file and her own `guest_cosmetics.txt` wins, so her old file migrates into the first save). Not effective yet (r14 fixer): the lock of the silver / gold suit colour (15 / 16) in an earlier save. guestcos restores her own PC's look about 3 s after the load and the check runs after the kit pass (8 s or later), so it reads her colour as the world's and skips nothing; no run has a suit-colour leg. She may wear silver or gold in a save that has not unlocked it (cosmetic only) |
+| `kit` | her kit pieces (guest_kit's list: weapons, tools, equipment, consumables) by NameCode and count | through guestkit's after-load pass (seeded); in an earlier save only pieces this world has unlocked |
+| `pack` | her pack pieces (not order cargo; never floating carriers or other unlock / vehicle codes; a piece the host holds for her through lost_take is left out only when the piece in that slot is itself a pack piece: r14 fixer, `gstaterules::HeldInPack`, because her copy gains an order key at the pick-up and is then not in her pack, and taking its NameCode off dropped an unrelated pack piece of hers with the same code) | through guestkit (follow_keep_pack=1), only when the gate passes |
+| `vit` | suit battery, health, stamina (fractions of their maximum), BB stress percent (only when her BB works) | after the kit pass, when the gate passes: battery and stamina written and read back (the fields the game's own refill writes), health through the game's health setter (never under 25 %), BB through SetBBStressByRate (only with her BB working now) |
+| `boots` | the worn boots' type and wear (fraction) | the game's SetShoesLifeByRate, only for the same type of boots |
+| `pos` | her spot (the game's safe ground within 30 m of her, else where she stood; only while on foot, no room, cutscene or load) and area | guest_state_pos=1: only with the same story key and area, within `guest_state_pos_max_m` (2000 m) of the host and no room, cutscene (either game), pull, terminal or load; a fade, then the move; the "Teleport to host" offer stays |
+
+**When it applies.** Her game asks once per game process (GST1 ASK on the link's save channel, only to a host whose SCN1 CAPS3
+say `kCap3GuestState` 0x2000); the host answers STORED (the file) or NONE. r14 fixer: NONE means "nothing stored" only when
+that is certain (`gstaterules::HostAnswer`). When the host cannot answer yet (his Steam account not known yet, or her file is
+there but does not read now: a lock, an I/O error) he answers RETRY (a NONE whose payload is `retry`); she asks again 5 s
+later and sends no PUT until a real answer came, and the host writes no PUT for a key he answered RETRY until he answered it
+properly. Before, any NONE let her fresh state (on a first world: the host's copy of Sam) replace her stored file. A file that
+reads but does not decode is kept aside as `<guest>.txt.bad` before the next write; a newer build's file is never written over
+(`gstaterules::HostOverwrite`). Her first world in that process waits for guest_kit's
+first after-load pass, then: the look and kit are seeded and guest_kit's pass runs again (the pieces added with the game's
+CreateAndAddBaggageToPlayer, surplus consumables deleted, as on every load), then the vitals and boots, then the spot. A Game Over
+reload or a story follow later in the same process does not apply it again (guest_kit / guestcos keep her state in memory as
+before). Her state is sent back while her world is steady (at most every 10 s when it changed, and right before each load).
+r14 fixer: the forced send before a load (and the debug action) passed 1e18 as its clock; the pace's stamp became 1e18 and no
+periodic PUT went out again in that game process, so after the first load in a session her stored state stayed at the one taken
+before that load. The pace (`gstaterules::PutPace`) now runs on the game clock and ignores an impossible stamp; the first
+periodic PUT after a forced one logs `sent (changed, the first since a forced send; ...)`. Only her newest PUT waits while the
+link is down (older pending ones are dropped, not sent stale on reconnect).
+
+**The earlier-save gate.** Her world part (kit in full, pack, vitals, boots, spot) applies only when the save she loaded is not
+earlier than the one her state was taken in: its play time at least the stored one and its story key (episode, main and sub
+orders done) not lower. Otherwise (the host went back to an earlier save, another playthrough, a New Game): only her look and the
+kit pieces that world can have are put back: a piece whose recipe needs no unlock (`give_rules.hpp` `late` false) or one the
+host's copy of Sam in that world already holds; the rest are logged "not unlocked in this world (earlier save)". Her stored world
+part is kept unchanged in the host's file while she plays such a world (her look still updates), and the first later load that
+passes the gate puts it back. So a rollback freezes her stored world part until the host's saves pass it again. Equal play time
+counts as not earlier (the host quitting without saving and loading the same save gives her what she had). A rollback DURING her
+session (the host loads an earlier save while she plays; she follows): her live state takes that load's own play time and story
+(r14 fixer, `gstaterules::LivePlaytime`: it was only ever raised, so the stored `host_pt` stayed the later save's and a cold rejoin
+into the rolled-back line found it "earlier" and held her world part); logged `the host loaded an earlier save (N s of play, was
+M s): her state is from this world now`.
+
+**Proven:** `two-games-guest-state-rejoin` (run 20261213-234412: a cold relaunch of her game with `@guest relaunch`; her
+sticky gun and grenades seeded and given back, battery 1.00 -> 0.30, boots 0.31 -> 0.50, BB 0 -> 40 %, her spot 118 m from the
+host put back) and `two-games-guest-state-earlier` (run 20261213-235044: the host on story point 11 after 14: 16 pieces put back,
+5 kept in the file including the Bola Gun Lv. 2, no vitals or spot; back on point 14 the world part applied); the kit
+regressions `two-games-order-once` and `two-games-cargo-give` with guest_state on. Saves unchanged, 0 game-server writes. The
+r14 fixer's reruns: `20261214-004041-two-games-guest-state-rejoin` (leg B2: a periodic PUT after the forced one) and
+`20261214-004350-two-games-guest-state-earlier` (leg E: a rollback during her session takes that world's play time). The RETRY
+answer, the `.bad` keep and the held-pack rule are unit-tested only.
+**Not proven:** a second guest (guest 2's slot answers the same way; no run), two PCs, health below full and stamina (written
+and read back in code, both were full in the runs), a rejoin after the host restarted his game, a New Game.
+
+**The pack's customization (colours, patches, the pack's own equipment, the cover): not kept yet.** The block is
+`[equipment +0x4CB8] +0x3E0` (30 entries of `0x120` bytes, then `+0x21C0` / `+0x21C4`, the cover at `+0x21C8` worn, `+0x21CC`
+level, `+0x21D0` durability), committed by `0x142937010` (it copies the requested block to `+0x21D8`, compares the entries and
+the cover and sets dirty bits at `+0x51F8`). `action guest_state 2` logs it read only (in run 20261213-234412 her block hashed
+the same before and after her rejoin: it came from the host's save copy both times). Missing before a write could ship: which
+entry field is a colour, a patch or an attachment, what the game checks before it accepts one (unlocks), and a run that
+changes it in the private room's pack menu; guest_state_backpack stays 0 (reserved).
+
 ### The partner's BB (round 42, M8 G64)
 
 Each game reads its own BB and the partner's game shows it **only as the partner body's pod look** (the pod prop's light):
@@ -3890,6 +3972,75 @@ failure: `[dlv] <role>: <name> (0x..) byte check FAILED: delivery OFF`.
   sandbox (refused by the guest lock for her main and sub orders); crediting the host for them, likes, grades and connection
   credit: needs the user's choice (HOST PAYS).
 
+### The delivery's Likes (round 50, r14; Discord "Host does not appear to get receipt for Likes received from a Guest delivery submission")
+
+When her terminal delivers his order cargo (above), his game completes the order in HIS world: the order completion
+0x143348F70 (wrapper 0x143348EE0) adds the Likes it computes (the evaluation's sum 0x1433AAF50 plus the bonus) through the like
+add 0x142E12C80 -> 0x142E131E0 with flags 0: **counted, but silently** (no info-log line, no like pop). The result record
+(0x1432684B0, 0x238 bytes: +0x80 the bonus, +0x88 the evaluation) is pushed to the results manager ([UISystem 0x147C00128]
++0x288, getter 0x143241290, push 0x143245CB0) and waits there for his next result screen. Probe
+`20261213-213528-two-games-delivery`: 592 Likes awarded (the record 592, bonus 64; his counter 1087 -> 1679).
+
+* **delivery_likes_show** (both games, default 1, run `20261213-214513-two-games-delivery-likes`): his game reads the counter and
+  the result list around the completion (both byte-checked: `[dlv] host: delivery #X: his game's completion awarded N like(s)
+  ...`), shows the count with the game's own like pop (like_relay's pop path) and puts it in the G74 line ("<guest> delivered the
+  cargo for <host>'s order: N Likes"). Her game gets a receipt: a LIKE (SCN1 type 12) with the delivery flag (4; up to 60000,
+  CAPS3 kCap3DeliveryLikes 0x1000), shown with her like pop and one native line through the shared limit ("<host>'s game
+  counted N Like(s) for your delivery"). Nothing is added to her counter (her sandbox).
+* **Not done**: case B, a standard order she accepts and completes in her own sandbox crediting the host
+  (`delivery_likes_credit`, CRD1 on BAG1 type 16): only the key exists (docs/open-work.md). The result record stays in his
+  results list until his next result screen (the game's own; not cleared by the mod).
+
+### Lost cargo: her pick-up holds his piece (round 50, r14; Discord "Guest picking up Lost Cargo is not synced on world pickup")
+
+Before: her pick-up of her copy of a piece both worlds have (lost cargo, a case, a material: a "twin") was a her-copy claim the
+table refused (the hand-over grants only his order cargo), so his piece stayed on his ground, visible and pickable: two players
+each had the piece. With **lost_take=1** (both games, CAPS3 kCap3LostTake 0x400, default 0: the user decides; run
+`20261213-221453-two-games-lost-take` PASS):
+
+* The host's table sees her pick-up (`her_copy_taken`). His piece: the table's slot, else a scan of his whole baggage array for
+  that NameCode at the place (her pick-up far from him: his census lists only the nearest 24 within 120 m). Not held: his order
+  cargo by HIS piece's order key (the hand-over's rules), a body bag, bomb or living cargo, his piece not on his ground.
+* Held: hidden where it lies (the follow's checked entity getter 0x142C55090 and SetVisible, again every 2 s), owner the guest
+  in the table, left out of his census (no prop of it for her), nothing deleted or moved. His detour on the baggage can-move
+  check 0x142CD2390 (mule_theft's checked site, installed on the host too) refuses any move list naming a held piece with the
+  game's own refusal (reason 3): the game asks it every frame while his Sam is near the piece, so no pick-up goes through.
+  r14 fixer: the detour reads the move list with fault-free mem::Rd / mem::Read and stores the reason with WriteProcessMemory
+  (the hard rule: DS's VEH crash reporter fires on a first-chance access violation even when SEH catches it).
+* Her answer: BAG1 type 14 PICKED (held, not his, refused, released); her game logs it and her piece's order key (+0xB0)
+  before her pick-up, at the answer and 5 s later. **Her copy gains an order key at the pick-up** (0x2000000000xxxxxx in the
+  run: her game's own dynamic lost-cargo order), which is why the decision reads HIS piece's key.
+* She puts it down: his piece is moved to her piece's place with the game's baggage setter and shown (read back 0.00 m); from
+  then on it is #36's moved piece (his pick-up of it asks her game to delete hers: TAKE). He picks it up anyway (the refusal
+  did not apply): the hold ends and TAKE deletes her copy. Her copy leaves her Sam some other way (delivered, stored): shown
+  again where it lay (deleting it from his world needs the user's yes). The link went or her world was loaded again: shown
+  again where it lay. His world loaded again: forgotten.
+* `world_cargo 7 [NameCode] [m]` (the host, dev tools): his Sam next to a held piece, facing it, with the count of pieces of
+  that NameCode lying there.
+* **Not done**: his game still draws the held piece's floating "Lost Cargo" label (the run's screenshot B); her reload with a
+  hold open (type 15, the hold list) and her pick-up from a MULE post or locker; online lost cargo on two accounts (each game
+  reads its own wasted cargo: many of her pieces may not exist in his world: PICKED "not his"); what her game's dynamic
+  lost-cargo order credits.
+
+### Deliverable notices (round 50, r14; Discord "Entering a Prepper's region should highlight available deliverables on both players")
+
+The game's own highlight is the carrier's: in the destination's area the cargo on Sam's back is outlined (probe
+`20261213-222623-probe-deliverable-hud`: a teleport into point 105's area raises it; at another facility nothing). The cargo
+exists once, so the partner's game has nothing to outline (her copies of his order cargo are stripped, G50). With
+**deliverable_notice=1** (both games, default 1, run `20261213-223857-two-games-deliverable`): each game, 1 Hz, takes the orders
+the OTHER player carries cargo for (the guest: the host's ORD1 piece list; the host: the holds whose proxy she carries), finds
+each order's delivery point in its own world (the resource's destination, a DSDeliveryPointInfoResource: +0x80 its place; a
+32-bit id is matched to a running order's full key, standard orders have bit 62 set) and, when its Sam arrives within 40 m (left
+beyond 60 m), posts one native info-log line through the shared limit: the guest "<host> carries cargo for this facility:
+<order> (N)", the host "<guest> carries your cargo for this facility: <order>". r14 fixer (`dlvrules::NoticeNotPosted`): a line
+the shared limit refuses (all orders share the source `dlv-notice`, one line per 10 s) is tried again on the next 1 Hz tick while
+this Sam is still within 40 m, so a second order for the same facility posts 10 s after the first instead of never (logged once
+per arrival).
+
+* **Not done**: starting his sub / standard orders in her world so her proxy gets the game's own outline (needs the user's
+  choice: docs/open-work.md); an order not running in this player's world gets no line; the radius is a plain distance, not the
+  game's terminal-area test.
+
 ### Vehicle cargo (round 43, M9 G71)
 
 A shared vehicle's cargo is the host's: his census of each shared vehicle's DSBaggage2 carrier is the truth, the guest's sandbox
@@ -3938,6 +4089,27 @@ cargo on (...)`). The launcher writes none. No custom UI: one line in her game's
   hidden run: the cargo menu's move `0x142D1A590` on a truck's Default slot (carrier type 3, slot 0) runs only the vehicle
   branch's capacity check `0x142CE30A0`, returns 0 and nothing moves; its PassengerSeat (69) refuses 3), so the props, the
   clearing and the unload grant from a vehicle are built, unit-tested, not seen in a game.
+
+#### The driver's own pack in the seat (round 50, r14: `vehicle_cargo_seat`, default 1)
+
+Discord: "When a guest drives a vehicle, the passenger backpack still shows cargo and can throw the stack out of the ride". When
+Sam drives a truck or a roadster the game moves his whole pack into the vehicle carrier's slot type 69 (PassengerSeat): before
+this round the host's census listed his own pack as vehicle cargo (session ids, VCAR to her), her first sight of a shared truck
+she drives memo'd her own pack in its seat as his copy (a DeleteBaggage candidate), and world_cargo's live read called a piece
+in that seat `shared_vehicle` (her "unload" of it a hand-over grant). With `vehicle_cargo_seat=1` (`vcargorules::SeatSlot` /
+`HostLists` / `FirstSightOf`, `st_vehicle_cargo_rules_tests`):
+* the host's census leaves slot type 69 out (`census #n: ...; n seat piece(s) left out (slot type 69: the driver's own pack)`):
+  no session id, no VCAR entry, no skip of the ground census;
+* her first sight of a shared vehicle she is driving keeps its slot 69 pieces as her own pack (`[vcargo] guest: she drives the
+  host's truck 0x..: n piece(s) in its slot type 69 = her own backpack (not his vehicle cargo: never cleared)`); slot 69 pieces
+  of a vehicle she is not driving (a leftover of his save) are still memo'd and cleared, so nothing is duplicated;
+* `wcargo::LiveWhere` reads a piece in a shared carrier's slot 69 as on Sam (`WhereIn::seat_pack`), so it is never granted as
+  vehicle cargo.
+Key 0 keeps the round 43 behaviour (`... is listed as vehicle cargo (vehicle_cargo_seat=0, as before)`). Default 1 since run
+`20261213-191549-two-games-ride-truck-pack` (the host census: `0 piece(s) listed ...; 5 seat piece(s) left out`), rerun on the
+defaults (no ini key, the launcher's Local test files) as `20261213-211035-two-games-ride-truck-pack`. The launcher writes none.
+The carried passenger's own pack and the cargo menu while carried (`ride_pass_pack`, `ride_cargo_guard`): real-partner-body.md
+24.18.1.
 
 ### Lockers, posts and recycling (round 43, M9 G70 + G72 phase 1)
 
@@ -4126,8 +4298,9 @@ take CAR1 (no kCap2Carriers ...): nothing sent`). No UI.
   state; the frame carries it). The world that holds it owns it.
 * **Ownership (the VOWN pattern, a host-validated request):** the host owns every carrier. The guest's CLAIM (her world holds one
   she does not own) is granted (`granted (epoch n)`) unless his own Sam / vehicle holds his copy (`DENIED (host holds)`; not
-  claimed again for 3 s); her RELEASE 2 s after her hold ends, at rest; his BACK when her frames stop. Nothing of his save changes
-  through it: his copy is only posed.
+  claimed again for 3 s); her RELEASE 2 s after her hold ends, at rest; his BACK when her frames stop. No save file is written
+  by it, but before round 50 it could change his world: her frames posed his copy even while it was stored as cargo on his side
+  (the Discord report of a carrier "stolen" and gone from his world once he attached it); the round 50 guard below stops that.
 * **Stale views (round 45, a review fix):** the host takes a carrier back when the partner leaves his world (a new link session
   forgets her world; her world load) and his world reload forgets every record (host, epoch 0), so her view could stay "hers at
   epoch N" for good: his drops of her frames, her RELEASE ignored, his epoch-0 frames dropped by her, no re-claim. Now (rules
@@ -4213,6 +4386,53 @@ target in `player_sync.cpp` (`carshare::RiderTarget` before the passenger / vehi
   runs `20261209-101215` .. `103339`). So SEAT, the partner body on the seat, the seat's drift, the stick fight, the detach after a
   ride and the slide after the let-go are untested in game. Next: a Local Test with a real carrier deployed from the cargo menu,
   the guest riding while the host pulls and the reverse, then the default flips.
+
+#### Round 50 (r14): the guard, the game's own ride, and what sledding does now
+
+The Discord reports: the host cannot see the guest deploy her carrier; the guest can use the host's carrier; a carrier the other
+player tries to use is "stolen" and gone from the host's world once he attaches it. The user wished for sledding by Christmas.
+
+* **RE (Ghidra, ds.exe):** the cart actor (DSCartGameActor) keeps a place mode at +0x108, written only by the mode setter
+  0x14265A0B0(actor, mode, xf): 1 (4 too) puts it into the world at xf (the transform setter, +0x10E = 1 realize pending, the cargo
+  object's +0x88 bit 1 cleared); 2 stores it as cargo (that bit set, the puller detached through the cart attach 0x14265A260, or
+  +0xC8 = 0x1FFFFF if unrealized). Every caller is cargo code (CartToBaggage, the garage store, a vehicle load, the cargo menu):
+  1 with a place or 2 with none. The teardown 0x14264CAC0 resets +0x108 to 0 and leaves the manager's list. The 100% save's 17
+  carriers are all 2. Byte-checked: the store site 0x14265A21B and the setter's prologue (`[carriers] .. 19/19 byte checks ok`).
+* **The guard (session.ini `carrier_guard`, default 1 since run `20261213-182720-two-games-carrier-guard`; CAPS3 0x800
+  kCap3CarrierGuard):** the owner sends CAR1 frames only while its copy is realized and deployed (place mode not 2). Its copy
+  leaving the world (stored, gone from the registry for 1 s, not realized for 1 s, or a jump over 20 m at over 60 m/s) sends GONE
+  (CAR1 kind 8; to a partner without the guard bit: her RELEASE or, from him, nothing): her mirror ends at his last good place,
+  awake; her own copy leaving her world gives it back at once (GONE, his BACK; his mirror ends). The receiver refuses a frame that
+  jumps against the last fresh one and ends the mirror there. A copy stored as cargo on the receiver's side is never posed nor put
+  to sleep (`our copy is stored as cargo here: not posed`), and the partner body is never seated on it (`the partner body is not
+  seated on it`). The host denies her claim of a carrier stored on his side (`DENIED (the host's copy is stored as cargo on his
+  side)`) and, on the first frame of hers that would start a mirror over 20 m from his copy, does not pose it. r14 fixer
+  (`carrules::ApartDrop` / `ResumesOwnership`): a frame that resumes an ownership she already holds (a frame of hers was posed
+  under the current epoch) is posed again after a stall; before, a gap of more than 3 s while she pulled it on dropped every
+  later frame (a dropped frame never refreshes the mirror) and the host never saw that carrier move again until she gave it up.
+  Unit tests only (no hidden-run leg mutes her CAR1 while she pulls 20 m). The host takes his carrier back when his Sam
+  holds his copy and her frames say nobody holds it and it rests for 2 s, or her frames stopped (unit-tested; not run).
+* **The game's own ride:** the ride prompt (ride action slot 1, icon 11) shows only while Sam pulls the carrier: X detaches, held X
+  opens the cargo menu, A is "Ride Carrier". The ride slides only downhill. In run `20261213-174731` the host sled 39.9 m down the
+  slope at Mountain Knot; the guest saw his carrier move (her copy mirrored by his frames) with his body seated on it.
+* **What sledding does now (carrier_ride stays 0):** each player can sled on a carrier in their own world as in the base game. With
+  carrier_sync on (the default) the partner sees a carrier the other rides move only when both worlds have it deployed (the
+  mirror; in practice a carrier already out in the loaded save, see below).
+  The partner body does not sit on it with carrier_ride=0. With carrier_ride=1 it sits on it, but then no carrier slides under the
+  player whose game seated it (runs `20261213-175456` .. `181534`; without the seat it slides: `20261213-180759`, `-182000`,
+  `-182258`). That is the open item, and carrier_ride stays 0 until two-games-carrier-sled passes.
+* **The host seeing the guest's own carrier (carrier_copy):** not built. A carrier she deploys that his world keeps stored is not
+  drawn for him; the guard only stops it from moving his stored copy. session.ini `carrier_copy=1` logs that it is not built.
+* **A carrier taken out during the session is not shown to the other player, in either direction** (r14 fixer review). The
+  mirror works only for a carrier deployed in BOTH worlds, in practice one that was already out in the save they loaded. A
+  carrier the host takes off his back, out of a garage or builds is still stored (or does not exist) in her copy of his world:
+  the guard drops his frames for her stored copy, and spare adoption needs `carrier_spares` (default 0). The same holds for
+  hers on his side (carrier_copy not built). So a player sledding on a carrier just put down is seen sledding on nothing.
+* **Spares (carrier_spares, default 0):** her spare drawing the host's carriers new this session, un-gated from carrier_ride; a
+  stored spare is put into the world with the place mode setter. Regression `20261213-183455-two-games-carrier-ride` PASS with
+  `carrier_spares=1`; not proven alone, so it stays 0.
+* **Dev ops (hidden runs only):** `carriers 11` the realize, `12` the put-away, `13 0|1` the jumps, `14 <s>` mute, `2 <r> <id>` the
+  deploy of one id; [debug-actions.md](debug-actions.md) "Carriers".
 
 ### Vehicle battery (round 44, M10 G83)
 

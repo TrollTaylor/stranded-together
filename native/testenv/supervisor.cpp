@@ -502,6 +502,7 @@ struct Guest {
     unsigned long exit_code = 0;
     // "guest unredirected": the guest must be refused in DllMain (exit 0x53540006 + sandbox-refused.txt).
     bool expect_refused = false, refused_ok = false;
+    std::string ini_text;  // round 50 (r14): its session.ini as deployed (the mod takes it once; "@guest relaunch" writes it again)
 };
 
 // Resource use of the game processes (two-game runs: what two low-settings games cost).
@@ -1011,6 +1012,56 @@ bool TexturesCommand(Run& r, const std::string& cmd, std::string* detail) {
     return w == WAIT_OBJECT_0 && code == 0;
 }
 
+bool WaitSavesEvidence(Run& r, std::string* detail, int target = 0);
+// Round 50 (r14, "@guest relaunch"): the guest's cold start. After her own quit ("@guest quit"): her exit (90 s at most, else
+// her process alone is ended), then her game again with the same folder, environment and automation channel (a new process:
+// nothing of the first one's memory), and its save redirect confirmed as at the run's start (else it is ended and the step fails).
+bool RelaunchGuest(Run& r, std::string* detail) {
+    if (!r.g.on || !r.g.process) return *detail = "no guest game in this run", false;
+    if (!r.g.quit_sent) return *detail = "send '@guest quit' first (a relaunch follows her own quit)", false;
+    const ULONGLONG t0 = GetTickCount64();
+    while (OneGuestAlive(r.g) && GetTickCount64() - t0 < 90000)
+        if (!Watch(r, 200)) return *detail = "the run ended while her game quit: " + r.end_reason, false;
+    bool ended = false;
+    if (OneGuestAlive(r.g)) {
+        TerminateProcess(r.g.process, 0x53540099u);
+        WaitForSingleObject(r.g.process, 10000);
+        ended = true;
+    }
+    DWORD code = 0;
+    GetExitCodeProcess(r.g.process, &code);
+    const double quit_s = static_cast<double>(GetTickCount64() - t0) / 1000.0;
+    CloseHandle(r.g.process);
+    r.g.process = nullptr;
+    r.g.pid = 0;
+    // the first process's markers: the new one writes its own
+    DeleteFileW((r.g.dir + L"\\automation\\saves-redirect.txt").c_str());
+    DeleteFileW((r.g.auto_out + L"\\ready.txt").c_str());
+    if (!Watch(r, 2000)) return *detail = "the run ended before her game started again: " + r.end_reason, false;
+    // her session.ini again (the mod takes it at its start: one_shot), as the run deployed it
+    if (r.g.ini_text.empty() || !te::WriteFileAtomic(r.g.dir + L"\\session.ini", r.g.ini_text))
+        return *detail = "her session.ini could not be written again", false;
+    if (!Launch(r.o, r.game + L"\\ds.exe", L"", r.game, true, r.args.game_stdout ? r.run + L"\\guest-stdout-2.txt" : std::wstring(),
+                {L"ST_INSTANCE_DIR=automation\\guest"}, &r.g.process, &r.g.pid)) {
+        r.g.quit_sent = true;  // no guest any more: the rest of the run fails on its own steps
+        return *detail = "her game could not be started again", false;
+    }
+    r.g.quit_sent = false;
+    std::string ev;
+    if (!WaitSavesEvidence(r, &ev, 1)) {
+        r.g.quit_sent = true;
+        TerminateProcess(r.g.process, 0x53540098u);
+        return *detail = "her new game's saves redirect NOT confirmed (ended): " + ev, false;
+    }
+    r.log_cur[1] = 0;  // her log started over (the first one is stranded_together.prev.log)
+    char head[200];
+    std::snprintf(head, sizeof(head), "her game %s (exit 0x%08lX after %.1f s) and started again (pid %lu): saves redirect CONFIRMED -- ",
+                  ended ? "did not quit in 90 s and was ended" : "quit", static_cast<unsigned long>(code), quit_s, static_cast<unsigned long>(r.g.pid));
+    *detail = head + ev;
+    Out("guest relaunch: %s", detail->c_str());
+    return !ended;
+}
+
 // Runs one step (recorded). Returns its ok.
 bool RunStep(Run& r, const te::Step& s) {
         // waitnew: the logs' sizes when the previous step started
@@ -1025,6 +1076,10 @@ bool RunStep(Run& r, const te::Step& s) {
             case te::StepKind::textures:
                 what = "textures " + s.text;
                 ok = TexturesCommand(r, s.text, &detail);
+                break;
+            case te::StepKind::relaunch:
+                what = "@guest relaunch";
+                ok = RelaunchGuest(r, &detail);
                 break;
             case te::StepKind::note:
                 what = "note " + s.text;
@@ -1329,7 +1384,7 @@ std::string JsonList(const std::vector<std::string>& v) {
 // The mod's DllMain marker (automation\saves-redirect.txt, written before ds.exe's own
 // code runs) within 10 s, then its "[auto] saves=redirected" log line within 30 s.
 // Anything else ends the run before a scenario step can make the game load a save.
-bool WaitSavesEvidence(Run& r, std::string* detail, int target = 0) {
+bool WaitSavesEvidence(Run& r, std::string* detail, int target) {
     const std::wstring& dir = target == 1 ? r.g.dir : target == 3 ? r.g2.dir : r.mod_dir;
     const bool sb = r.args.sandbox_session;
     const std::wstring active = sb ? dir + L"\\sandbox-active.txt" : dir + L"\\automation\\saves-redirect.txt";
@@ -1627,6 +1682,7 @@ int RunGame(Args& a) {
             }
         }
         deployed = guest_ok && te::EnsureDir(r.g.auto_in) && te::EnsureDir(r.g.auto_out) && te::WriteFileAtomic(r.g.dir + L"\\session.ini", guest_text);
+        r.g.ini_text = guest_text;
         if (deployed && r.g.expect_refused)
             Out("guest unredirected: the guest's session.ini is role=guest host_save=1 with NO save redirect; its mod must end it in DllMain");
         if (deployed && appdir) deployed = te::WriteFileAtomic(r.g.dir + L"\\automation\\settings.cfg", settings_text);

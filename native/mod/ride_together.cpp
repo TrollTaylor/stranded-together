@@ -331,6 +331,10 @@ std::atomic<std::int32_t> g_cart_icon{0};
 std::atomic<std::uint32_t> g_cart_id{0}, g_cart_crossed{0};
 std::atomic<unsigned> g_cart_calls{0};
 std::atomic<std::uintptr_t> g_cart_action{0};
+// Round 50 (r14, read only): the ride action's TryStart that started on a floating carrier (its target a cart id 0x12000..): which
+// press of a hidden run reaches the game's own cart ride (CartTryStarts).
+std::atomic<std::uint32_t> g_cart_try_id{0};
+std::atomic<unsigned> g_cart_try_n{0};
 
 void H_Icon(std::uintptr_t a, int slot, std::uint8_t* req) {
     const std::uint8_t latch = *reinterpret_cast<std::uint8_t*>(a + kAFlags) & 0x20;
@@ -381,6 +385,13 @@ bool H_TryStart(std::uintptr_t a) {
     const std::uint32_t t0 = *reinterpret_cast<std::uint32_t*>(a + kATarget);
     const std::uint16_t b0 = *reinterpret_cast<std::uint16_t*>(a + kAStart);
     const bool r = o_try(a);
+    if (r && *reinterpret_cast<std::uint64_t*>(a) == g_ride_vt) {
+        const std::uint32_t cid = *reinterpret_cast<std::uint32_t*>(a + kATarget);
+        if (cid != kNoActorId && (cid & 0x1FE000u) == 0x12000u) {  // round 50: a start on a floating carrier (read only)
+            g_cart_try_id.store(cid, std::memory_order_relaxed);
+            g_cart_try_n.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     if (!r || *reinterpret_cast<std::uint64_t*>(a) != g_ride_vt || !NativeActs()) return r;
     const std::uint32_t id = *reinterpret_cast<std::uint32_t*>(a + kATarget);
     if (id == 0 || id == kNoActorId) return r;
@@ -2350,7 +2361,8 @@ constexpr Site kPackSites[] = {
 };
 // clang-format on
 bool g_pack_cfg = true;                // session.ini ride_hide_pack
-bool g_pack_ok = false;                // its checks passed (and the flag on)
+bool g_pass_cfg = false;               // round 50 (r14) session.ini ride_pass_pack: the carried passenger's own pack hidden too
+bool g_pack_ok = false;                // its checks passed (and one of the flags on)
 int g_pack_test = -1;                  // ride_test 36 <1|0|-1>: hidden tests force it on / off; -1 follows the ride
 struct PackHide {
     std::uintptr_t sam = 0, inv = 0;   // held on this Sam's inventory
@@ -2359,9 +2371,12 @@ struct PackHide {
     bool foreign_logged = false;       // the game's own event held it when we wanted it (not ours: never cleared by us)
     double since = 0;
     unsigned reasserts = 0;            // the game cleared it while we held it (an event's end): set again
+    bool pass = false;                 // round 50: held for our Sam carried as the passenger (not the trike driver's back)
 };
 PackHide g_pack;
 unsigned g_pack_hides = 0, g_pack_releases = 0;
+unsigned g_pass_hides = 0, g_pass_releases = 0;  // round 50: the passenger's own (its own counters: the trike runs count #1 per role)
+const char* PackWho(bool pass) { return pass ? "passenger: our Sam's" : "trike pillion: the driver's"; }
 std::uintptr_t g_inv_sam = 0, g_inv_ok = 0;  // the last inventory checked (type name read once per Sam / inventory)
 
 // Our Sam's inventory component, checked (DSPlayerEntity, the component's owner, its RTTI type); 0 when it does not.
@@ -2393,14 +2408,14 @@ void PackRelease(std::uintptr_t sam, const char* why) {
     if (!g_pack.held) return;
     const std::uintptr_t inv = SamInventory(sam);
     if (sam != g_pack.sam || inv != g_pack.inv || !inv) {
-        Log("[ride] trike pillion: our Sam or his inventory changed (%s): the hide is forgotten (the new inventory starts clear)", why);
+        Log("[ride] %s: our Sam or his inventory changed (%s): the hide is forgotten (the new inventory starts clear)", g_pack.pass ? "passenger" : "trike pillion", why);
     } else {
         std::uint8_t b = 0;
         const bool ok = PackBit(inv, -1, &b, g_pack.ours);
-        ++g_pack_releases;
-        Log("[ride] trike pillion: the driver's backpack and cargo shown again (%s) after %.1f s%s (inventory +0x4C7C 0x%02X -> 0x%02X%s; #%u)", why,
+        const unsigned n = g_pack.pass ? ++g_pass_releases : ++g_pack_releases;
+        Log("[ride] %s backpack and cargo shown again (%s) after %.1f s%s (inventory +0x4C7C 0x%02X -> 0x%02X%s; #%u)", PackWho(g_pack.pass), why,
             (g_now - g_pack.since) / 1000.0, g_pack.reasserts ? ", the game cleared it meanwhile and it was set again" : "", b,
-            static_cast<unsigned>(b & ~g_pack.ours), ok ? "" : ", FAULTED", g_pack_releases);
+            static_cast<unsigned>(b & ~g_pack.ours), ok ? "" : ", FAULTED", n);
     }
     g_pack = PackHide{};
 }
@@ -2409,15 +2424,20 @@ void PackTick(const TickIn& in) {
     if (!g_pack_ok) return;
     const std::uintptr_t sam = reinterpret_cast<std::uintptr_t>(in.local);
     if (!sam || !in.local_ok) return;  // a load / no Sam this tick: the next tick decides (a new Sam forgets)
-    const bool ride = !g_stop.load() && g_on.load() && g_d.accepted && g_d.key.kind == 3 &&
+    const bool ride = g_pack_cfg && !g_stop.load() && g_on.load() && g_d.accepted && g_d.key.kind == 3 &&
                       rwire::DriverPlacesBody(true, g_now - g_d.accept_ms, g_now - g_d.last_bit_ms);
-    const bool want = !g_stop.load() && (g_pack_test >= 0 ? g_pack_test == 1 : ride);
+    // round 50 (r14, ride_pass_pack): our Sam carried as the passenger of any vehicle (not the solo seat test)
+    const bool pass = g_pass_cfg && !g_stop.load() && g_on.load() && g_p.st == PState::riding && !g_p.solo;
+    const bool want = !g_stop.load() && (g_pack_test >= 0 ? g_pack_test == 1 : ride || pass);
+    const bool want_pass = g_pack_test < 0 && pass && !ride;
     if (g_pack.held && sam != g_pack.sam) {
         PackRelease(sam, "a new Sam");
         if (!want) return;
     }
+    if (g_pack.held && want && g_pack.pass != want_pass) PackRelease(sam, "the role changed");  // never one hold for two reasons
     if (!want) {
-        if (g_pack.held) PackRelease(sam, g_pack_test == 0 ? "test" : g_d.accepted ? "the passenger's body is not seated" : "the ride is over");
+        if (g_pack.held)
+            PackRelease(sam, g_pack_test == 0 ? "test" : g_pack.pass ? "the ride is over" : g_d.accepted ? "the passenger's body is not seated" : "the ride is over");
         g_pack.foreign_logged = false;
         return;
     }
@@ -2448,6 +2468,14 @@ void PackTick(const TickIn& in) {
     g_pack.held = true;
     g_pack.ours = missing;
     g_pack.sam = sam, g_pack.inv = inv, g_pack.since = g_now, g_pack.reasserts = 0;
+    g_pack.pass = want_pass;
+    if (want_pass) {
+        ++g_pass_hides;
+        Log("[ride] passenger: our Sam's backpack and cargo hidden while carried on the %s (the game's HideBackpack + HideSpareShoes, inventory %p +0x4C7C 0x%02X -> "
+            "0x%02X; #%u)",
+            vwire::KindName(g_p.kind), reinterpret_cast<void*>(inv), b, static_cast<unsigned>(b | missing), g_pass_hides);
+        return;
+    }
     ++g_pack_hides;
     Log("[ride] trike pillion%s: the driver's backpack and cargo hidden (the game's HideBackpack + HideSpareShoes, inventory %p +0x4C7C 0x%02X -> "
         "0x%02X; #%u)",
@@ -2484,8 +2512,12 @@ void InstallPack(const Config& config) {
         Log("[ride] trike pillion: the driver's backpack stays shown with a passenger: this game build differs (%s; %u of %u checks failed)", first, bad, n);
         return;
     }
+    g_pass_cfg = config.ride_pass_pack;
+    Log("[ride] passenger: our Sam's own backpack and cargo %s", g_pass_cfg ? "are hidden while he is carried as the passenger (ride_pass_pack=1)"
+                                                                             : "stay shown while he is carried (ride_pass_pack=0)");
     if (!g_pack_cfg) {
         Log("[ride] trike pillion: the driver's backpack stays shown with a passenger (session.ini ride_hide_pack=0; %u byte checks ok)", n);
+        g_pack_ok = g_pass_cfg;
         return;
     }
     g_pack_ok = true;
@@ -3025,6 +3057,11 @@ bool CartPrompt(std::int32_t* icon, std::uint32_t* id, bool* crossed, unsigned* 
 
 std::uintptr_t CartAction() noexcept { return g_cart_action.load(std::memory_order_relaxed); }
 
+unsigned CartTryStarts(std::uint32_t* id) noexcept {
+    if (id) *id = g_cart_try_id.load(std::memory_order_relaxed);
+    return g_cart_try_n.load(std::memory_order_relaxed);
+}
+
 std::uintptr_t RideVehicle() noexcept {
     if (g_d.accepted) return g_d.entity;
     if (g_p.st == PState::riding) return g_p.entity;
@@ -3069,8 +3106,10 @@ bool StateCommand(char* msg, std::size_t cap) noexcept {
         std::uint8_t b = 0;
         const std::uintptr_t inv = SamInventory(reinterpret_cast<std::uintptr_t>(g_in.local));
         const bool have = inv && PackBit(inv, 0, &b);
-        Log("[ride] state: trike pillion hide %s, held %d (%u hide(s), %u release(s)), test %d, inventory +0x4C7C %s0x%02X", g_pack_ok ? "on" : "OFF",
-            g_pack.held ? 1 : 0, g_pack_hides, g_pack_releases, g_pack_test, have ? "" : "unread ", b);
+        Log("[ride] state: trike pillion hide %s, held %d (%u hide(s), %u release(s)), test %d, inventory +0x4C7C %s0x%02X; passenger pack hide %s (%u hide(s), %u "
+            "release(s)%s)",
+            g_pack_ok && g_pack_cfg ? "on" : "OFF", g_pack.held ? 1 : 0, g_pack_hides, g_pack_releases, g_pack_test, have ? "" : "unread ", b,
+            g_pack_ok && g_pass_cfg ? "on" : "off", g_pass_hides, g_pass_releases, g_pack.held && g_pack.pass ? ", held now" : "");
     }
     std::snprintf(msg, cap, "%s", full);
     return true;

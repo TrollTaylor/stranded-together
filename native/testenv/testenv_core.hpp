@@ -150,7 +150,9 @@ constexpr unsigned StepsSeconds(unsigned limit) {
 // A leading '?' makes a step optional: its failure is recorded, the run goes on.
 // Any other failed step ends the scenario (the supervisor still screenshots and quits).
 // nolog: fails when the log already has a matching line (a negative check, no waiting).
-enum class StepKind { mod, waitready, waitlog, nolog, until, sleep, note, waitnew, textures };
+// relaunch (round 50, r14; "@guest relaunch" only): after "@guest quit", waits for the guest's exit, starts her game again (a cold
+// start: a new process with the same folder and automation channel) and confirms its save redirect, as at the run's start.
+enum class StepKind { mod, waitready, waitlog, nolog, until, sleep, note, waitnew, textures, relaunch };
 struct Step {
     StepKind kind = StepKind::mod;
     int line = 0;

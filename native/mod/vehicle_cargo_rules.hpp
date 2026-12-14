@@ -255,6 +255,33 @@ inline const char* ClearWhyText(ClearWhy w) noexcept {
     return "?";
 }
 
+// ---------------------------------------------------------------- round 50 (r14): slot type 69, the driver's own pack
+// When Sam drives a truck or a roadster, the game moves his whole backpack into the vehicle carrier's slot type 69 (PassengerSeat,
+// 10 places, placed at the passenger seat; RE: the carrier builders 0x142F6D630 / 0x142F6D730; run 20261205-224132 listed the
+// host's own five pack pieces as "vehicle cargo" sids 19-23). With vehicle_cargo_seat=1 that slot is the driver's pack:
+inline constexpr std::uint8_t kSlotPassengerSeat = 69;
+inline bool SeatSlot(std::uint8_t slot_type, bool seat_key) noexcept { return seat_key && slot_type == kSlotPassengerSeat; }
+// The host's census lists a piece of his shared vehicle's carrier as vehicle cargo (a sid, a VCAR entry, the census skip set).
+inline bool HostLists(std::uint8_t slot_type, bool seat_key) noexcept { return !SeatSlot(slot_type, seat_key); }
+// The guest's first sight of her copy of a shared vehicle: what one piece in it is.
+//   memo      came with his save: cleared from her copy (as before);
+//   her_pack  slot 69 of the vehicle she drives now: her own backpack (never memo'd, never cleared);
+//   leftover  slot 69 while she does not drive it: a copy of the pack the host had on when his save was written, memo'd and
+//             cleared as before (keeping it would duplicate his pack in her world), and logged.
+enum class FirstSight : std::uint8_t { memo = 0, her_pack, leftover };
+inline FirstSight FirstSightOf(std::uint8_t slot_type, bool she_drives_it, bool seat_key) noexcept {
+    if (!SeatSlot(slot_type, seat_key)) return FirstSight::memo;
+    return she_drives_it ? FirstSight::her_pack : FirstSight::leftover;
+}
+inline const char* FirstSightText(FirstSight f) noexcept {
+    switch (f) {
+        case FirstSight::memo: return "came with his save";
+        case FirstSight::her_pack: return "her own backpack (slot type 69 of the vehicle she drives): kept";
+        case FirstSight::leftover: return "slot type 69 while nobody drives it here: a copy of the host's pack from his save, cleared";
+    }
+    return "?";
+}
+
 // ---------------------------------------------------------------- the guest: a prop per host piece
 struct PropIn {
     bool vehicle_here = false;  // his vehicle bound and live in her world

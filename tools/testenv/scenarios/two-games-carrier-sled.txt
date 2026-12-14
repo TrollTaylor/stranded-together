@@ -1,0 +1,138 @@
+# Sledding on a floating carrier (round 50, r14; docs/coop-session.md "Floating carriers", docs/hidden-testing.md "Carrier sled"),
+# carrier_ride=1 and carrier_guard=1 on both games, hidden, on the launcher's own Local test files:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-carrier-sled -SeedSaves complete-100 -GuestSeed profile-only -Id r14-carrier
+# The 100% save's carriers are all stored as cargo (place mode 2): the dev realize (carriers 11: the game's own place mode setter,
+# mode 1, then the sleep toggle a mirror's end makes) puts the nearest one into the world beside the host's Sam.
+# A. The census (the place modes); the host's realize; the game's own ride prompt targets it (icon 11).
+# B. The host pulls it (the dev pull's cart attach) and gets on with the game's own ride (pad A: the prompt's Ride Carrier): `our Sam rides carrier`; the guest's copy is stored, so the
+#    guard leaves it alone until her own realize (carriers 11 0: her stored copy at his frame's place); then his frames (ridden by
+#    Sam) pose her copy: her mirror; he rides down the road (the stick held): the carrier moves while he rides; she sees it move.
+# C. He gets off (pad A again); SEAT off; he is still its puller.
+# D. The guest sleds on a carrier of her own that his world keeps stored (0x012001): his guard denies her claim (stored on his side)
+#    and does not seat her body on his stored copy; she slides. (The host cannot see it: no display copy, carrier_copy.)
+# Not here (open, docs/open-work.md): her ride on a copy her game mirrored from his frames does not slide (runs 20261213-175456 to
+# 180450), and one rides while the other drags (decision (d)): her ride on a copy his frames pose ended after 0.9 s (run 20261213-174731).
+# Pass: every step; no FAULTED / FAILED line; no OTGC write; the run's own checks (saves unchanged, 0 game-server writes).
+# Today it FAILS at D's `moved .. since the mount` (run 20261213-181534): once his body was seated on her copy (carrier ride's SEAT),
+# no carrier slides under her; without that seat hers slides (runs 20261213-182000, -182258). carrier_ride stays 0 until it passes.
+# covers: carriers
+role host
+graphics low
+timeout 420
+launcherini local-test
+ini carrier_ride=1
+ini carrier_guard=1
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] carrier_sync=1 carrier_ride=1 carrier_guard=1
+@guest waitlog 5 \[config\] carrier_sync=1 carrier_ride=1 carrier_guard=1
+waitlog 5 \[carriers\] host: carrier guard on \(place mode read ok\)
+@guest waitlog 5 \[carriers\] guest: carrier guard on \(place mode read ok\)
+waitlog 30 \[scene\] partner caps3
+@guest waitlog 30 \[scene\] partner caps3
+goto mknot-road
+@guest goto -1213.21 291.45 0
+wait 6000
+@guest waitlog 30 \[carriers\] guest: the partner takes CAR1 in our world
+# ---- A. the census, the realize, the prompt
+log A: CENSUS AND REALIZE
+@guest log A: CENSUS AND REALIZE
+action carriers 1 0
+@guest action carriers 1 0
+action carriers 2 3000 73745
+waitnew 10 \[carriers\] host: dev deploy: carrier 0x[0-9A-F]+ .*placed 3 m beside our Sam ok
+wait 1500
+action carriers 11 0 0
+waitnew 5 \[carriers\] host: dev realize: carrier 0x[0-9A-F]+ at .*place mode setter \(mode 1\) ok
+waitlog 5 \[carriers\] host: dev realize: carrier 0x[0-9A-F]+ woken
+wait 2500
+action carriers 1 30
+action carriers 7 -1 1.6
+screenshot A-host-beside
+# the pull first: the ride prompt (slot 1, icon 11) shows only while Sam pulls (run 20261213-173225). The game's own pad X attach
+# builds an OTGC set_mission_progress write on the host (run 20261213-174414: vanilla, dropped by the gate, but it fails the run's
+# 0-writes check), so the dev pull's direct cart attach (carriers 3 1: no mission notify) stands in for it
+action carriers 3 1
+waitnew 5 \[carriers\] host: dev pull: the game's cart attach on carrier 0x[0-9A-F]+ .*\(our Sam pulls it\)
+waitlog 10 \[carriers\] host: the game's cart ride prompt \(ride action slot 1\): icon 11 target 0x[0-9A-F]+
+screenshot A-host-pulls-prompt
+# ---- B. the host rides; the guest's copy
+log B: HOST RIDES
+@guest log B: HOST RIDES
+# the game's prompt while Sam pulls: X Detach Carrier, (held X) Open Cargo Menu, A Ride Carrier (run 20261213-174122's screenshot)
+until 10 3000 \[carriers\] host: our Sam rides carrier 0x[0-9A-F]+ => pad A 150
+waitlog 3 \[carriers\] host: our Sam rides carrier 0x[0-9A-F]+
+@guest waitlog 15 \[carriers\] guest: the host's carrier 0x[0-9A-F]+ .*our copy is stored as cargo here: not posed
+@guest waitlog 10 \[carriers\] guest: the host rides carrier 0x[0-9A-F]+, but our copy is stored as cargo here: the partner body is not seated on it
+@guest action carriers 11 0 0
+@guest waitnew 5 \[carriers\] guest: dev realize: carrier 0x[0-9A-F]+ \(our stored copy of the host's carrier, at his frame's place\)
+@guest waitlog 15 \[carriers\] guest: mirror of carrier 0x[0-9A-F]+ started \(the host's frames: ridden by Sam
+@guest waitlog 10 \[carriers\] guest: the partner body sits on our carrier 0x[0-9A-F]+ at its seat
+@guest action carriers 7 0 4
+wait 2000
+screenshot B-host-riding
+@guest screenshot B-guest-sees-him-ride
+pad none 4000 ly=32767 keep
+screenshot B-host-sledding
+@guest screenshot B-guest-sees-sledding
+pad none 4000 ly=32767 lx=12000 keep
+pad none 0
+wait 1500
+waitlog 5 \[carriers\] host: ride: carrier 0x[0-9A-F]+ .*moved [1-9][0-9]*\.[0-9] m since the mount
+@guest action carriers 5
+action carriers 9
+# ---- C. he gets off
+log C: HOST GETS OFF
+@guest log C: HOST GETS OFF
+until 10 3000 \[carriers\] host: our Sam got off carrier 0x[0-9A-F]+ => pad A 150
+@guest waitlog 10 \[carriers\] guest: the host got off our carrier 0x[0-9A-F]+ \(SEAT off
+# ---- D. the guest sleds on a carrier of her own that his world keeps stored (round 50: a copy her game had mirrored from his
+# frames stood still under her in runs 20261213-175456 / 175839 / 180136 / 180450, an open item; one no mirror touched slides, run
+# 20261213-180759): his guard denies her claim (stored on his side) and does not seat her body on his stored copy
+log D: GUEST SLEDS HER OWN CARRIER
+@guest log D: GUEST SLEDS HER OWN CARRIER
+action carriers 3 0
+waitnew 5 \[carriers\] host: dev pull off: carrier 0x[0-9A-F]+
+# his place of leg A for her (the carrier set 3 m to her right along her facing: a carrier slides only downhill, and the same
+# carrier stood still at another spot of this slope in run 20261213-181248)
+goto -1180 290 0
+wait 3000
+@guest goto mknot-road
+wait 4000
+@guest action carriers 2 3000 73729
+@guest waitnew 10 \[carriers\] guest: dev deploy: carrier 0x012001 .*placed 3 m beside our Sam ok
+wait 1500
+@guest action carriers 11 73729
+@guest waitnew 5 \[carriers\] guest: dev realize: carrier 0x012001 at .*place mode setter \(mode 1\) ok
+@guest waitlog 5 \[carriers\] guest: dev realize: carrier 0x012001 woken
+wait 1500
+@guest action carriers 7 73729 1.6
+wait 1500
+@guest action carriers 3 1
+@guest waitnew 5 \[carriers\] guest: dev pull: the game's cart attach on carrier 0x012001
+@guest waitlog 10 \[carriers\] guest: the host DENIED carrier 0x012001 \(the host's copy is stored as cargo on his side\)
+waitlog 10 \[carriers\] host: the guest claims carrier 0x012001 .*DENIED \(the host's copy is stored as cargo on his side\)
+wait 1500
+@guest until 10 3000 \[carriers\] guest: our Sam rides carrier 0x012001 => pad A 150
+@guest waitlog 10 \[carriers\] guest: SEAT on carrier 0x012001 sent to the host
+waitlog 10 \[carriers\] host: the guest rides carrier 0x012001, but our copy is stored as cargo here: the partner body is not seated on it
+@guest screenshot D-guest-rides-her-own
+@guest pad none 4000 ly=32767 keep
+@guest pad none 0
+@guest screenshot D-guest-sledding
+@guest waitlog 5 \[carriers\] guest: ride: carrier 0x012001 .*moved [1-9][0-9]*\.[0-9] m since the mount
+@guest until 10 3000 \[carriers\] guest: our Sam got off carrier 0x012001 => pad A 150
+@guest waitlog 10 \[carriers\] guest: SEAT off on carrier 0x012001 sent
+@guest action carriers 3 0
+nolog \[carriers\] host: the partner body sits on our carrier 0x012001
+@both action carriers 0
+nolog \[carriers\].*FAULTED
+nolog \[carriers\].*FAILED
+@guest nolog \[carriers\].*FAULTED
+@guest nolog \[carriers\].*FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

@@ -11,6 +11,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 
 #include "scene_rules.hpp"
 
@@ -155,6 +156,7 @@ struct Rx {
     unsigned seen_n = 0, seen_at = 0;
     std::uint32_t gen = 0;
     unsigned pending = 0;
+    unsigned max = kRxMax;  // round 50: the delivery receipt's Rx takes more (scenerules::kDeliveryLikeMax)
     std::uint8_t flags = 0;
     double first_ms = -1;
     double last_pop_ms = -1e18, last_line_ms = -1e18;
@@ -182,7 +184,7 @@ inline Verdict Accept(Rx& r, const LikeMsg& m, std::uint32_t gen, double now) {
     r.seen[r.seen_at] = m.id;
     r.seen_at = (r.seen_at + 1) % kSeen;
     if (r.seen_n < kSeen) ++r.seen_n;
-    const unsigned room = r.pending >= kRxMax ? 0u : kRxMax - r.pending;
+    const unsigned room = r.pending >= r.max ? 0u : r.max - r.pending;
     r.pending += m.likes > room ? room : m.likes;
     r.flags = static_cast<std::uint8_t>(r.flags | m.flags);
     if (r.first_ms < 0) r.first_ms = now;
@@ -250,6 +252,11 @@ static_assert(offsetof(PopRecord, delta) == 0x08 && offsetof(PopRecord, merge) =
 inline constexpr std::uint32_t kHudQueueMax = 0x20;  // 0x143092810 drops a record when +0x420 is at 0x20
 // The counter the HUD shows: the likes manager's +0x18 and +0x20 (0x142E07580 adds the two).
 inline std::int64_t CounterOf(std::int64_t a18, std::int64_t a20) { return a18 + a20; }
+// Round 50 (r14): her receipt for a delivery the host's game completed (one native info-log line, the shared PostFrom limit).
+inline void DeliveryReceiptLine(const char* host, unsigned likes, char* out, std::size_t cap) {
+    if (!out || !cap) return;
+    std::snprintf(out, cap, "%s's game counted %u Like%s for your delivery", host && host[0] ? host : "The host", likes, likes == 1 ? "" : "s");
+}
 inline PopRecord MakePop(std::int64_t counter, unsigned likes, std::uint32_t shown) {
     PopRecord r;
     r.before = counter < 0 ? 0 : counter;

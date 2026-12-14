@@ -280,13 +280,85 @@ void TestLines() {
     CHECK(std::strcmp(b, "The guest delivered the cargo for the host's order") == 0);
     SentLine("Sam", b, sizeof(b));
     CHECK(std::strcmp(b, "Sam's game delivers this cargo") == 0);
+    DeliveredLine("Fragile", "Sam", b, sizeof(b), 12);  // round 50: the count his game's completion counted
+    CHECK(std::strcmp(b, "Fragile delivered the cargo for Sam's order: 12 Likes") == 0);
+    DeliveredLine("Fragile", "Sam", b, sizeof(b), 1);
+    CHECK(std::strcmp(b, "Fragile delivered the cargo for Sam's order: 1 Like") == 0);
+    DeliveredLine("Fragile", "Sam", b, sizeof(b), 0);
+    CHECK(std::strcmp(b, "Fragile delivered the cargo for Sam's order") == 0);
     RefusedLine(nullptr, b, sizeof(b));
     CHECK(std::strcmp(b, "The host's game did not take the delivery: you keep the cargo") == 0);
     CHECK(std::strcmp(WhyText(Why::not_terminal), "?") != 0 && std::strcmp(WhyText(Why::watch_timeout), "?") != 0 && std::strcmp(VerdictText(Verdict::failed), "?") != 0);
 }
 }  // namespace
 
+// Round 50 (r14): the Likes his game's completion counted: the record decides, the counter's growth checks.
+void TestAwardedLikes() {
+    const std::int32_t ev[12] = {5, 7, 0, 3, 1, 1, 1, 1, 1, 1, 99, 99};
+    CHECK(EvalLikes(ev, 4) == 15 && EvalLikes(ev, 12) == 21 && EvalLikes(nullptr, 3) == 0 && EvalLikes(ev, 0) == 0);  // at most kEvalMax entries
+    static_assert(kRecEval + kEvalCountAt == 0x1C8 && kEvalStride == 0x20 && kEvalLikesAt == 8, "the result record's evaluation copy");
+    LikesSeen s;
+    LikesFrom f = LikesFrom::record;
+    bool agree = false;
+    CHECK(AwardedLikes(s, &f, &agree) == 0 && f == LikesFrom::none && agree);
+    s.counter_ok = true, s.before = 1000, s.after = 1042;
+    CHECK(AwardedLikes(s, &f, &agree) == 42 && f == LikesFrom::counter && agree);
+    s.record_ok = true, s.record = 42;
+    CHECK(AwardedLikes(s, &f, &agree) == 42 && f == LikesFrom::record && agree);
+    s.after = 1050;  // a like of another source in the same frames: the record decides, the mismatch is reported
+    CHECK(AwardedLikes(s, &f, &agree) == 42 && f == LikesFrom::record && !agree);
+    s.record = -3;  // never a negative count shown
+    CHECK(AwardedLikes(s, &f, nullptr) == 0);
+    s.record_ok = false, s.after = 990;
+    CHECK(AwardedLikes(s, &f, nullptr) == 0 && f == LikesFrom::counter);
+    CHECK(std::strcmp(LikesFromText(LikesFrom::record), LikesFromText(LikesFrom::counter)) != 0);
+}
+
+// Round 50 (r14): deliverable_notice: one line per arrival and order; hysteresis; the slot table; the line.
+void TestNotices() {
+    Notices ns;
+    NoticeSlot* a = ns.Get(60);
+    CHECK(a && a->order == 60 && !a->inside);
+    CHECK(ns.Get(60) == a);  // the same order: the same slot
+    CHECK(!NoticeStep(*a, -1));            // the point not read: nothing
+    CHECK(!NoticeStep(*a, kNoticeInM + 1));  // not there yet
+    CHECK(NoticeStep(*a, kNoticeInM));     // arrived: post once
+    CHECK(!NoticeStep(*a, 1.0));           // still there: not again
+    CHECK(!NoticeStep(*a, kNoticeOutM));   // between in and out: still the same arrival
+    CHECK(a->inside);
+    CHECK(!NoticeStep(*a, kNoticeOutM + 1));  // left
+    CHECK(!a->inside);
+    CHECK(NoticeStep(*a, 5.0));            // the next arrival posts again
+    // r14 fixer: a line the shared limit refused is tried again on the next tick while still there
+    CHECK(NoticeNotPosted(*a));            // the first refusal of this arrival: logged
+    CHECK(!a->inside && a->waiting);
+    CHECK(NoticeStep(*a, 5.0));            // the next tick: posts again
+    CHECK(!NoticeNotPosted(*a));           // refused again: not logged again
+    CHECK(NoticeStep(*a, 5.0));
+    NoticePosted(*a);                      // queued this time
+    CHECK(a->inside && !a->waiting);
+    CHECK(!NoticeStep(*a, 5.0));           // posted once for this arrival
+    for (std::uint32_t o = 1; o < kNoticeMax; ++o) CHECK(ns.Get(100 + o) != nullptr);
+    CHECK(ns.Get(999) == nullptr);  // full
+    ns.Clear();
+    CHECK(ns.Get(999) != nullptr);
+    char line[200];
+    NoticeLine(false, "Taylor", "Rare Metal Delivery: Distribution Center West of Capital Knot City", 6, line, sizeof(line));
+    CHECK(std::strcmp(line, "Taylor carries cargo for this facility: Rare Metal Delivery: Distribution Center West of Capital Knot City (6)") == 0);
+    NoticeLine(true, "Sam", "Order", 1, line, sizeof(line));
+    CHECK(std::strcmp(line, "Sam carries your cargo for this facility: Order") == 0);
+    NoticeLine(true, "", nullptr, 1, line, sizeof(line));
+    CHECK(std::strcmp(line, "The guest carries your cargo for this facility: an order") == 0);
+    NoticeLine(false, nullptr, "X", 2, line, sizeof(line));
+    CHECK(std::strcmp(line, "The host carries cargo for this facility: X (2)") == 0);
+    char tiny[8];
+    NoticeLine(false, "Taylor", "X", 1, tiny, sizeof(tiny));
+    CHECK(std::strlen(tiny) == 7);  // cut, terminated
+}
+
 int main() {
+    TestNotices();
+    TestAwardedLikes();
     TestGate();
     TestWire();
     TestDecide();

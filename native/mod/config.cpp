@@ -645,6 +645,14 @@ Config LoadConfig(const std::wstring& dir) {
             c.cargo_give = ParseBool(v);
             continue;
         }
+        if (k == "lost_take") {  // round 50 (r14): world_cargo.cpp (her pick-up of a world piece holds and hides his)
+            c.lost_take = ParseBool(v);
+            continue;
+        }
+        if (k == "deliverable_notice") {  // round 50 (r14): delivery.cpp NoticeTick (the partner's deliverable cargo near a facility)
+            c.deliverable_notice = ParseBool(v);
+            continue;
+        }
         if (k == "handover") {  // round 43 (M9 G69): handover.cpp (one of the host's pieces carried by the guest as a proxy)
             c.handover = ParseBool(v);
             continue;
@@ -653,8 +661,28 @@ Config LoadConfig(const std::wstring& dir) {
             c.delivery = ParseBool(v);
             continue;
         }
+        if (k == "delivery_likes_show") {  // round 50 (r14): delivery.cpp + like_relay.cpp (the Likes his game counted, shown)
+            c.delivery_likes_show = ParseBool(v);
+            continue;
+        }
+        if (k == "delivery_likes_credit") {  // round 50 (r14): delivery.cpp (her own standard order's Likes credited to the host)
+            c.delivery_likes_credit = ParseBool(v);
+            continue;
+        }
         if (k == "vehicle_cargo") {  // round 43 (M9 G71): vehicle_cargo.cpp (the host's cargo in shared vehicles)
             c.vehicle_cargo = ParseBool(v);
+            continue;
+        }
+        if (k == "vehicle_cargo_seat") {  // round 50 (r14): vehicle_cargo.cpp (slot type 69 is the driver's pack, not vehicle cargo)
+            c.vehicle_cargo_seat = ParseBool(v);
+            continue;
+        }
+        if (k == "ride_pass_pack") {  // round 50 (r14): ride_together.cpp (the carried passenger's own pack hidden)
+            c.ride_pass_pack = ParseBool(v);
+            continue;
+        }
+        if (k == "ride_cargo_guard") {  // round 50 (r14): store_guard.cpp + ride_together.cpp (the carried passenger's menu moves refused)
+            c.ride_cargo_guard = ParseBool(v);
             continue;
         }
         if (k == "store_guard") {  // round 43 (M9 G70 + G72): store_guard.cpp (her lockers, posts and recycling refused)
@@ -679,6 +707,18 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "carrier_ride") {  // carrier ride: carrier_share.cpp (ranked holds, SEAT, the detach after a ride, her spare copies)
             c.carrier_ride = ParseBool(v);
+            continue;
+        }
+        if (k == "carrier_guard") {  // round 50 (r14): carrier_share.cpp (the owner's frames only while deployed, GONE, the jump filter)
+            c.carrier_guard = ParseBool(v);
+            continue;
+        }
+        if (k == "carrier_copy") {  // round 50 (r14): carrier_share.cpp (the host's drawn copy of the guest's own carrier)
+            c.carrier_copy = ParseBool(v);
+            continue;
+        }
+        if (k == "carrier_spares") {  // round 50 (r14): carrier_share.cpp (the guest draws the host's new carriers without carrier_ride)
+            c.carrier_spares = ParseBool(v);
             continue;
         }
         if (k == "vehicle_battery_sync") {  // round 44 (M10 G83): vehicle_battery.cpp (the VOWN owner's battery, VBT1)
@@ -806,6 +846,25 @@ Config LoadConfig(const std::wstring& dir) {
         if (k == "guest_cosmetics") {  // GitHub issue #29: guest_cosmetics.cpp (her own cosmetics across loads of the host's save)
             if (v == "0" || v == "1" || v == "2") c.guest_cosmetics = v[0] - '0';
             else Log("[config] guest_cosmetics=%s is not 0..2: %d", v.c_str(), c.guest_cosmetics);
+            continue;
+        }
+        if (k == "guest_state") {  // round 50 (r14): guest_state.cpp (the guest's saved state on the host's machine)
+            c.guest_state = ParseBool(v);
+            continue;
+        }
+        if (k == "guest_state_pos") {
+            c.guest_state_pos = ParseBool(v);
+            continue;
+        }
+        if (k == "guest_state_pos_max_m") {
+            const double m = std::atof(v.c_str());
+            if (m >= 50.0 && m <= 20000.0) c.guest_state_pos_max_m = m;
+            else Log("[config] guest_state_pos_max_m=%s is not 50..20000: %.0f", v.c_str(), c.guest_state_pos_max_m);
+            continue;
+        }
+        if (k == "guest_state_backpack") {
+            if (v == "0" || v == "1") c.guest_state_backpack = v[0] - '0';
+            else Log("[config] guest_state_backpack=%s is not 0..1: %d", v.c_str(), c.guest_state_backpack);
             continue;
         }
         if (k == "bb_state") {  // round 42 M8 G64: bb_state.cpp (the partner's BB on the partner body's pod)
@@ -1007,6 +1066,10 @@ Config LoadConfig(const std::wstring& dir) {
             }
             if (k == "odradek_scan_sync") {
                 c.odradek_scan_sync = ParseBool(v);
+                continue;
+            }
+            if (k == "odradek_scan_watch") {  // round 50 (r14): odradek_sync.cpp (own-scan lines and the R1 probe, log only)
+                c.odradek_scan_watch = ParseBool(v);
                 continue;
             }
             if (k == "bt_probe") {  // round 28 P3 (here: the else-if chain below is at the compiler's nesting limit)
@@ -1522,16 +1585,21 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] cargo_follow=%d", c.cargo_follow ? 1 : 0);
     Log("[config] cargo_spawn=%d", c.cargo_spawn ? 1 : 0);
     Log("[config] cargo_give=%d", c.cargo_give ? 1 : 0);
+    Log("[config] lost_take=%d deliverable_notice=%d", c.lost_take ? 1 : 0, c.deliverable_notice ? 1 : 0);  // round 50 (r14)
     Log("[config] handover=%d", c.handover ? 1 : 0);
     Log("[config] delivery=%d", c.delivery ? 1 : 0);
+    Log("[config] delivery_likes_show=%d delivery_likes_credit=%d", c.delivery_likes_show ? 1 : 0, c.delivery_likes_credit ? 1 : 0);  // round 50 (r14)
     Log("[config] store_guard=%d", c.store_guard ? 1 : 0);
     Log("[config] mule_theft=%d", c.mule_theft ? 1 : 0);
     Log("[config] mule_guard=%d", c.mule_guard ? 1 : 0);
     Log("[config] bot_sync=%d", c.bot_sync ? 1 : 0);
-    Log("[config] carrier_sync=%d carrier_ride=%d", c.carrier_sync ? 1 : 0, c.carrier_ride ? 1 : 0);
+    Log("[config] carrier_sync=%d carrier_ride=%d carrier_guard=%d carrier_copy=%d carrier_spares=%d", c.carrier_sync ? 1 : 0, c.carrier_ride ? 1 : 0,
+        c.carrier_guard ? 1 : 0, c.carrier_copy ? 1 : 0, c.carrier_spares ? 1 : 0);
     Log("[config] vehicle_battery_sync=%d vehicle_battery_guest_charge=%d", c.vehicle_battery_sync ? 1 : 0, c.vehicle_battery_guest_charge ? 1 : 0);
     Log("[config] garage_sync=%d garage_guard=%d vehicle_online_share=%d", c.garage_sync ? 1 : 0, c.garage_guard ? 1 : 0, c.vehicle_online_share ? 1 : 0);
     Log("[config] vehicle_cargo=%d", c.vehicle_cargo ? 1 : 0);
+    Log("[config] vehicle_cargo_seat=%d ride_pass_pack=%d ride_cargo_guard=%d odradek_scan_watch=%d", c.vehicle_cargo_seat ? 1 : 0, c.ride_pass_pack ? 1 : 0,
+        c.ride_cargo_guard ? 1 : 0, c.odradek_scan_watch ? 1 : 0);  // round 50 (r14)
     Log("[config] far_notice=%d", c.far_notice ? 1 : 0);
     Log("[config] order_relay=%d order_track_mirror=%d", c.order_relay ? 1 : 0, c.order_track_mirror ? 1 : 0);
     Log("[config] strip_order_cargo=%d", c.strip_order_cargo);
@@ -1539,6 +1607,8 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] order_cargo_once=%d follow_keep_pack=%d follow_skip_order_start=%d", c.order_cargo_once ? 1 : 0, c.follow_keep_pack ? 1 : 0,
         c.follow_skip_order_start ? 1 : 0);  // GitHub issue #37
     Log("[config] guest_cosmetics=%d", c.guest_cosmetics);
+    Log("[config] guest_state=%d guest_state_pos=%d guest_state_pos_max_m=%.0f guest_state_backpack=%d", c.guest_state ? 1 : 0,  // round 50 (r14)
+        c.guest_state_pos ? 1 : 0, c.guest_state_pos_max_m, c.guest_state_backpack);
     Log("[config] resource_ledger=%d", c.resource_ledger);
     Log("[config] bb_state=%d", c.bb_state);
     Log("[config] sub_relay=%d", c.sub_relay ? 1 : 0);

@@ -4,6 +4,7 @@
 
 #include <windows.h>
 
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -16,10 +17,14 @@
 #include "cut_diff.hpp"
 #include "delivery_rules.hpp"
 #include "dev_tools.hpp"
+#include "game_api.hpp"
 #include "handover.hpp"
+#include "like_relay.hpp"
 #include "link.hpp"
 #include "log.hpp"
 #include "native_ui.hpp"
+#include "order_relay.hpp"
+#include "order_rules.hpp"
 #include "partner_source.hpp"
 #include "scene_sync.hpp"
 #include "story_rules.hpp"
@@ -98,7 +103,16 @@ constexpr Site kSites[] = {
     {kDeleteTaken, "48 89 5C 24 10 48 89 6C 24 18 56 41 56 41 57 48 83 EC 20 48 63 81 40 15 08 00 45 33 FF 48 8B 99 48 15 08 00 48 8B E9",
      "the terminal's leave: the pieces taken deleted 0x1433B55E0"},
 };
-// clang-format on
+// Round 50 (r14, Discord "likes receipt"): the results manager the order's completion pushes its result record to (0x143348F70 ->
+// 0x143241290 = [UISystem + 0x288] -> 0x143245CB0; +0x48 the count, +0x50 the array), read only. UISystem: the global 0x147C00128
+// (read directly as native_ui does; its getter 0x1430125A0 raises the game's fatal error when it is null).
+constexpr std::uintptr_t kResultsGetter = 0x143241290, kResultsPush = 0x143245CB0, kUiGetter = 0x1430125A0, kUiGlobalLoad = 0x1430125B9,
+                         kUiGlobal = 0x147C00128;
+constexpr std::uintptr_t kUiResults = 0x288, kResultsN = 0x48, kResultsArr = 0x50;
+constexpr Site kResultSites[] = {
+    {kResultsGetter, "48 83 EC 28 E8 ?? ?? ?? ?? 48 8B 80 88 02 00 00 48 83 C4 28 C3", "the results manager getter 0x143241290 (UISystem + 0x288)"},
+    {kResultsPush, "48 89 74 24 18 57 48 83 EC 20 48 8B 02 48 8B F9 48 8B CA 48 8B F2 FF 50 10", "the results manager's push 0x143245CB0"},
+};
 
 using FnEval = void (*)(std::uintptr_t, std::uintptr_t, std::uint8_t);
 using FnBuild = void (*)(std::uintptr_t, std::int32_t, void*, std::int32_t, std::uintptr_t);
@@ -141,7 +155,14 @@ struct Job {
     double t_taken = 0;
     bool wait_logged = false, cleaned = false, clean_logged = false;
     std::uint64_t mission = 0;
+    // round 50 (r14): his likes counter and the results list before the delivery (the probe; delivery_likes_show)
+    bool likes_ok = false, res_ok = false;
+    std::int64_t likes_before = 0;
+    std::int32_t res_before = 0;
 };
+bool g_likes_show = false;  // round 50: delivery_likes_show=1 (session.ini)
+int g_res_sites = -1;       // the results manager's byte checks (-1 not checked)
+bool CreditTakes();         // round 50: the host takes CRD1 (below)
 Job g_job;
 unsigned g_completed = 0, g_delivered = 0, g_refused = 0, g_failed = 0;
 
@@ -195,12 +216,50 @@ int IndexOf(std::uintptr_t mgr, std::uintptr_t bag) {
     return static_cast<int>(off / kStride);
 }
 
+// Round 50 (r14): the results manager (byte-checked once: its getter, its push, the UISystem global), its count and newest entry.
+std::uintptr_t ResultsMgr() {
+    if (g_res_sites < 0) {
+        g_res_sites = 1;
+        for (const Site& s : kResultSites)
+            if (!mem::CodeMatches(A(s.va), s.sig)) g_res_sites = 0;
+        if (g_res_sites && (mem::RipTarget(A(kResultsGetter + 4), 1, 5) != A(kUiGetter) || mem::RipTarget(A(kUiGlobalLoad), 3, 7) != A(kUiGlobal))) g_res_sites = 0;
+        if (!g_res_sites) Log("[dlv] %s: the results manager's byte checks FAILED: the result record is not read (the likes counter still is)", RoleName());
+    }
+    if (g_res_sites != 1) return 0;
+    const std::uintptr_t ui = mem::Q(A(kUiGlobal));
+    return ui ? mem::Q(ui + kUiResults) : 0;
+}
+bool ReadResults(std::int32_t* n, std::uintptr_t* newest) {
+    const std::uintptr_t rm = ResultsMgr();
+    std::int32_t c = 0;
+    if (!rm || !mem::Rd(rm + kResultsN, c) || c < 0 || c > 4096) return false;
+    *n = c;
+    if (newest) {
+        const std::uintptr_t arr = mem::Q(rm + kResultsArr);
+        *newest = c > 0 && arr ? mem::Q(arr + 8ull * static_cast<unsigned>(c - 1)) : 0;
+    }
+    return true;
+}
+// A result record's likes: its bonus (+0x80) plus its evaluation copy's sum (0x1433AAF50's rule; delivery_rules.hpp EvalLikes).
+bool RecordLikes(std::uintptr_t rec, long long* likes, long long* bonus_out) {
+    std::int64_t bonus = 0;
+    std::uint8_t cnt = 0;
+    if (!rec || !mem::Rd(rec + D::kRecBonus, bonus) || !mem::Rd(rec + D::kRecEval + D::kEvalCountAt, cnt) || cnt > D::kEvalMax) return false;
+    std::int32_t ev[D::kEvalMax] = {};
+    for (unsigned i = 0; i < cnt; ++i)
+        if (!mem::Rd(rec + D::kRecEval + D::kEvalStride * i + D::kEvalLikesAt, ev[i])) return false;
+    *likes = D::EvalLikes(ev, cnt) + bonus;
+    if (bonus_out) *bonus_out = bonus;
+    return true;
+}
+
 // The order's delivery point (its resource's destination; the builder's own filter calls) and its state.
-bool CallDest(std::uintptr_t res, std::uint32_t* point) noexcept {
+bool CallDest(std::uintptr_t res, std::uint32_t* point, std::uintptr_t* obj_out = nullptr) noexcept {
     __try {
         const std::uintptr_t vt = *reinterpret_cast<std::uintptr_t*>(res);
         const std::uintptr_t obj = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(*reinterpret_cast<std::uintptr_t*>(vt + kVfDest))(res);
         if (!obj) return false;
+        if (obj_out) *obj_out = obj;
         const std::uintptr_t vt2 = *reinterpret_cast<std::uintptr_t*>(obj);
         *point = reinterpret_cast<std::uint32_t (*)(std::uintptr_t)>(*reinterpret_cast<std::uintptr_t*>(vt2 + kVfPoint))(obj);
         return true;
@@ -493,16 +552,48 @@ void SendAns(const D::Record& x) {
             x.why != D::Why::ok ? ": " : "", x.why != D::Why::ok ? D::WhyText(x.why) : "");
 }
 
-void G74(bool host_side) {
+void G74(bool host_side, long long likes = -1) {
     char peer[64];
     PeerName(peer, sizeof(peer));
     char line[200];
-    if (host_side) D::DeliveredLine(peer, g_local, line, sizeof(line));
+    if (host_side) D::DeliveredLine(peer, g_local, line, sizeof(line), likes);
     else D::DeliveredLine(g_local, peer, line, sizeof(line));
     PostLine(line);
 }
 
 // ---------------------------------------------------------------- the host
+// Round 50 (r14): the Likes his game's completion counted for delivery `x` (read only; logged always: the probe), then with
+// delivery_likes_show=1 shown: the game's own like-counter pop from the counter before, and her receipt (LIKE kLikeFlagDelivery).
+long long CompletionLikes(const D::Record& x) {
+    D::LikesSeen s;
+    std::int64_t after = 0;
+    s.counter_ok = g_job.likes_ok && likes::ReadCounter(&after);
+    s.before = g_job.likes_before, s.after = after;
+    std::int32_t res_after = 0;
+    std::uintptr_t newest = 0;
+    const bool res = g_job.res_ok && ReadResults(&res_after, &newest);
+    long long rec_likes = 0, bonus = 0;
+    s.record_ok = res && res_after == g_job.res_before + 1 && RecordLikes(newest, &rec_likes, &bonus);
+    s.record = rec_likes;
+    D::LikesFrom from = D::LikesFrom::none;
+    bool agree = true;
+    const long long n = D::AwardedLikes(s, &from, &agree);
+    char rec[96];
+    if (s.record_ok) std::snprintf(rec, sizeof(rec), "%lld (bonus %lld)", rec_likes, bonus);
+    else std::snprintf(rec, sizeof(rec), "not read");
+    Log("[dlv] host: delivery #%08X: his game's completion awarded %lld like(s) (from %s; the counter %s%lld -> %lld, the result record says %s; the results list "
+        "%s%d -> %d%s)%s", x.dlv, n, D::LikesFromText(from), s.counter_ok ? "" : "NOT read: ", static_cast<long long>(s.before), static_cast<long long>(s.after), rec,
+        res ? "" : "NOT read: ", static_cast<int>(g_job.res_before), static_cast<int>(res_after), res && res_after > g_job.res_before ? ", left for his next result screen" : "",
+        agree ? "" : " (the counter's growth differs: another like in the same frames?)");
+    if (!g_likes_show || n <= 0) return n;
+    char why[160];
+    likes::ShowCounted(static_cast<unsigned>(n > 0xFFFF ? 0xFFFF : n), s.counter_ok ? s.before : s.after - n, why, sizeof(why));
+    const char* no = nullptr;
+    if (!likes::SendDeliveryLikes(static_cast<unsigned>(n > 0xFFFF ? 0xFFFF : n), x.dlv, &no))
+        Log("[dlv] host: delivery #%08X: her receipt NOT sent: %s", x.dlv, no ? no : "?");
+    return n;
+}
+
 void Finish(D::Record& x, D::Verdict v, D::Why w, std::uint8_t ostate) {
     x.verdict = v, x.why = w, x.ostate = ostate;
     if (v == D::Verdict::completed) ++g_completed;
@@ -585,6 +676,9 @@ void RunJob(double now) {
     ExecOut e;
     ++g_exec;
     const int total = OrderPieces(p.mission);
+    // round 50 (r14): his likes counter and the results list before his game's completion (read only; logged at the completion)
+    g_job.likes_ok = likes::ReadCounter(&g_job.likes_before);
+    g_job.res_ok = ReadResults(&g_job.res_before, nullptr);
     const bool called = Exec(p.bag, o.point, p.mission, join, true, total, &e);
     if (e.fault) ++g_exec_fault;
     Piece after;
@@ -706,8 +800,11 @@ void WatchJob(double now) {
     story::MissionName(x->order, name, sizeof(name));
     Log("[dlv] host: delivery #%08X: his order %u (%s) %s %.1f s after his game took the piece (attempt %u, state %u)", x->dlv, x->order, name[0] ? name : "no name read",
         v == D::Verdict::completed ? "is COMPLETED in his world" : "did not report completed", (now - g_job.t_taken) / 1000.0, o.attempt, o.ostate);
+    // round 50 (r14, Discord "likes receipt"): what his game's completion counted (it adds the Likes silently: flags 0)
+    long long likes = -1;
+    if (v == D::Verdict::completed) likes = CompletionLikes(*x);
     Finish(*x, v, w, o.ostate);
-    G74(true);
+    G74(true, g_likes_show ? likes : -1);
 }
 
 void HostTick(double now) {
@@ -968,6 +1065,107 @@ bool Hook() {
     return true;
 }
 
+bool CreditTakes() { return false; }  // round 50: CRD1 (case B) not built yet
+
+// ---------------------------------------------------------------- round 50 (r14): deliverable_notice (delivery_rules.hpp)
+// Both games, 1 Hz: the orders the OTHER player carries cargo for (the guest: the host's ORD1 piece list; the host: the holds
+// whose proxy she carries), each order's delivery point in THIS world (its resource's destination, a DSDeliveryPointInfoResource:
+// +0x80 its place; the builder's own calls, byte-checked with the delivery), this Sam's distance to it: one native info-log line
+// per arrival and order.
+bool g_dn_on = false;
+D::Notices g_dn;
+double g_dn_next = 0;
+unsigned g_dn_posted = 0, g_dn_limited = 0, g_dn_unread = 0;
+// The full key of a running order in this world whose key's low 32 bits are `id` (the wire's ids are 32-bit: a standard order's
+// key has bit 62 set): the mission list the builder walks ([MS +0x66758], attempt 4).
+std::uint64_t FullKeyOf(std::uint32_t id) {
+    story::InfoView iv;
+    if (story::MissionInfoOf(id, &iv) && iv.res) return id;
+    const std::uintptr_t ms = mem::Q(A(kMissionSystem));
+    if (!ms) return 0;
+    for (unsigned i = 0; i < 2495; ++i) {
+        const std::uintptr_t info = mem::Q(ms + 0x66758 + 8ull * i);
+        std::uint16_t attempt = 0;
+        std::uint64_t key = 0;
+        if (info && mem::Rd(info + 0x2C, attempt) && attempt == 4 && mem::Rd(info + 0x38, key) && key && static_cast<std::uint32_t>(key) == id) return key;
+    }
+    return 0;
+}
+bool DestPos(std::uint64_t order, double pos[3]) {
+    story::InfoView iv;
+    std::uintptr_t obj = 0;
+    std::uint32_t pt = 0;
+    if (!SitesOk() || !story::MissionInfoOf(order, &iv) || !iv.res || !CallDest(iv.res, &pt, &obj) || !obj) return false;
+    const std::uintptr_t rt = mem::RttiOf(obj);
+    return rt && mem::DerivesFrom(rt, "DSDeliveryPointInfoResource") && mem::Read(obj + 0x80, pos, 3 * sizeof(double));
+}
+void NoticeTick(double now) {
+    if (!g_dn_on || now < g_dn_next) return;
+    g_dn_next = now + 1000;
+    if (!coop::WorldReady(nullptr)) return;
+    std::uint32_t orders[D::kNoticeMax] = {};
+    unsigned counts[D::kNoticeMax] = {}, n = 0;
+    auto add = [&](std::uint32_t o) {
+        if (!o) return;
+        for (unsigned i = 0; i < n; ++i)
+            if (orders[i] == o) return void(++counts[i]);
+        if (n < D::kNoticeMax) orders[n] = o, counts[n] = 1, ++n;
+    };
+    if (g_role == 2) {
+        orderrules::Msg m;
+        double age = 0;
+        if (orders::HostOrders(now, &m, &age))
+            for (int i = 0; i < m.n_pieces; ++i) add(m.pieces[i].mission);
+    } else {
+        handover::CarriedView cv[16];
+        const unsigned k = handover::CarriedNow(cv, 16);
+        for (unsigned i = 0; i < k; ++i) {
+            handover::HoldView h;
+            if (!cv[i].dropped && handover::HoldOf(cv[i].sid, &h)) add(h.order);
+        }
+    }
+    game::Entity* e = nullptr;
+    game::WorldTransform t{};
+    if (!game::TryGetLocalPlayer(&e) || !e || !game::TryGetTransform(e, &t)) return;
+    char partner[64] = {};
+    link::PeerName(partner, sizeof(partner), nullptr, nullptr);
+    for (unsigned i = 0; i < n; ++i) {
+        D::NoticeSlot* x = g_dn.Get(orders[i]);
+        if (!x) continue;
+        if (!x->key && now >= x->retry_ms) {
+            x->key = FullKeyOf(orders[i]);  // once per order (a miss: again in 10 s; the order is not running in this world)
+            if (!x->key) x->retry_ms = now + 10000;
+        }
+        double p[3] = {};
+        double dist = -1;
+        if (x->key && DestPos(x->key, p)) dist = std::sqrt((t.pos.x - p[0]) * (t.pos.x - p[0]) + (t.pos.y - p[1]) * (t.pos.y - p[1]) + (t.pos.z - p[2]) * (t.pos.z - p[2]));
+        else ++g_dn_unread;
+        if (!D::NoticeStep(*x, dist)) continue;
+        char name[96] = "";
+        story::MissionName(x->key, name, sizeof(name));
+        char line[200];
+        D::NoticeLine(g_role == 1, partner, name, counts[i], line, sizeof(line));
+        const nativeui::PostVerdict v = nativeui::PostFrom("dlv-notice", line);
+        if (v == nativeui::PostVerdict::queued) {
+            ++g_dn_posted;
+            D::NoticePosted(*x);
+        } else {
+            ++g_dn_limited;
+            if (!D::NoticeNotPosted(*x)) continue;  // r14 fixer: tried again next tick (logged once per arrival)
+        }
+        Log("[dlv] %s: deliverable notice: this Sam arrived %.1f m from the delivery point of order %u (%s) at (%.2f, %.2f, %.2f), the partner carries %u piece(s) of "
+            "it: native info log \"%s\": %s",
+            RoleName(), dist, orders[i], name[0] ? name : "no name read", p[0], p[1], p[2], counts[i], line, nativeui::PostVerdictText(v));
+    }
+    // orders no longer carried by the partner: forgotten (a later carry posts again on arrival)
+    for (D::NoticeSlot& x : g_dn.s) {
+        if (!x.used) continue;
+        bool still = false;
+        for (unsigned i = 0; i < n; ++i) still = still || orders[i] == x.order;
+        if (!still) x = D::NoticeSlot{};
+    }
+}
+
 }  // namespace
 
 void Install(const Config& cfg) noexcept {
@@ -975,6 +1173,8 @@ void Install(const Config& cfg) noexcept {
     g_gate = D::GateOf(g_role, cfg.host_save, cfg.delivery, handover::Takes());
     if (g_role == 0) return;
     std::snprintf(g_local, sizeof(g_local), "%s", cfg.player_name.c_str());
+    g_likes_show = cfg.delivery_likes_show;  // round 50 (r14)
+    g_dn_on = cfg.deliverable_notice;          // round 50 (r14): with the delivery on (its byte checks read the delivery point)
     if (g_gate == D::Gate::on) {
         g_sites_ok = true;
         for (const Site& s : kSites) {
@@ -996,12 +1196,19 @@ void Install(const Config& cfg) noexcept {
         : g_role == 1 ? " (10/10 byte checks ok: the guest's delivery of his piece is delivered through the game's own terminal path in his world, exactly once per "
                         "delivery id)"
                       : " (10/10 byte checks ok; the detour on the delivery evaluation 0x1433B28E0 keeps the host's pieces out of her deliveries: his game delivers them)");
+    if (!g_on) g_dn_on = false;
+    Log("[dlv] %s: deliverable notices (deliverable_notice): %s", RoleName(),
+        g_dn_on ? (g_role == 1 ? "on (arriving near the delivery point of an order whose cargo the guest carries for him: one native info-log line)"
+                               : "on (arriving near the delivery point of an order whose cargo the host carries: one native info-log line)")
+        : !cfg.deliverable_notice ? "off (deliverable_notice=0)" : "off (the delivery is off)");
 }
 
 bool Takes() noexcept { return g_on; }
+bool TakesCredit() noexcept { return CreditTakes(); }
 
 void Tick(double now_ms) noexcept {
     if (!g_on) return;
+    NoticeTick(now_ms);  // round 50 (r14): deliverable_notice
     if (g_role == 1) HostTick(now_ms);
     else GuestTick(now_ms);
 }
@@ -1043,6 +1250,24 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         Log("[dlv] %s: order %llu (%s): %s; attempt %u (%s), state %u (%s); resource kind %u; delivery point %d", RoleName(), static_cast<unsigned long long>(id),
             name[0] ? name : "no name read", o.read ? "read" : "NOT read", o.attempt, storyrules::AttemptRunning(o.attempt) ? "running" : "not running", o.ostate,
             o.ostate == D::kOrderCompleted ? "completed" : "not completed", o.kind, o.point_ok ? static_cast<int>(o.point) : -1);
+        // round 50 (r14, the prepper report's P0 probe): the destination object (its RTTI; a DSDeliveryPointInfoResource's +0x80
+        // transform) and Sam's distance to it: the place a deliverable notice would measure from
+        story::InfoView iv;
+        std::uintptr_t obj = 0;
+        std::uint32_t pt = 0;
+        if (SitesOk() && story::MissionInfoOf(id, &iv) && iv.res && CallDest(iv.res, &pt, &obj) && obj) {
+            const std::uintptr_t rt = mem::RttiOf(obj);
+            const char* rn = rt ? mem::RttiName(rt) : nullptr;
+            double p[3] = {};
+            const bool is_point = rt && mem::DerivesFrom(rt, "DSDeliveryPointInfoResource") && mem::Read(obj + 0x80, p, sizeof(p));
+            double sd = -1;
+            game::Entity* e = nullptr;
+            game::WorldTransform t{};
+            if (is_point && game::TryGetLocalPlayer(&e) && e && game::TryGetTransform(e, &t))
+                sd = std::sqrt((t.pos.x - p[0]) * (t.pos.x - p[0]) + (t.pos.y - p[1]) * (t.pos.y - p[1]) + (t.pos.z - p[2]) * (t.pos.z - p[2]));
+            Log("[dlv] %s: order %llu's destination object: %s (point %u)%s; at (%.2f, %.2f, %.2f), %.1f m from Sam", RoleName(), static_cast<unsigned long long>(id),
+                rn ? rn : "no RTTI name", pt, is_point ? ", a DSDeliveryPointInfoResource (+0x80 transform)" : ", NOT a delivery point resource", p[0], p[1], p[2], sd);
+        }
         Put(msg, cap, "order %llu: state %u, point %d", static_cast<unsigned long long>(id), o.ostate, o.point_ok ? static_cast<int>(o.point) : -1);
         return true;
     }

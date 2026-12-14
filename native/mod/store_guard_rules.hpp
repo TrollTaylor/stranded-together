@@ -151,4 +151,36 @@ inline std::uint32_t Fnv(std::uint32_t h, std::uint32_t v) noexcept {
 }
 inline constexpr std::uint32_t kFnvSeed = 2166136261u;
 
+// ---------------------------------------------------------------- round 50 (r14): the carried passenger's cargo menu moves
+// Discord "the passenger ... can throw the stack out of the ride": while our Sam rides as the carried passenger (ride_together),
+// the game's menu is open (the input block is lifted there) and its cargo screen can put his pieces on the road or swap them with
+// the vehicle's carrier. ride_cargo_guard=1 (both games: the host or the guest can be the passenger) refuses, with the menu's own
+// "refused" return, every move that is not inside his own carrier (carrier type kCarSam both ends): to the ground, onto the
+// vehicle (or any other carrier), from the vehicle (or any other carrier) onto him. Rearranging his own pack stays allowed.
+enum class RideMove : std::uint8_t { none = 0, to_ground, to_other, from_other };
+struct RideIn {
+    bool guard = false;    // ride_cargo_guard=1 and the hook installed
+    bool carried = false;  // our Sam is carried as the passenger now
+};
+// pieces: the slots the pieces lie in (unknown slots skipped); dst: the destination slot.
+inline RideMove RideMoveOf(const RideIn& in, const Loc* pieces, std::size_t n, Loc dst) noexcept {
+    if (!in.guard || !in.carried) return RideMove::none;
+    if (dst.carrier == kCarGround) return RideMove::to_ground;
+    if (dst.carrier != kCarSam) return RideMove::to_other;
+    for (std::size_t i = 0; i < n; ++i)
+        if (pieces[i].carrier != kCarSam) return RideMove::from_other;
+    return RideMove::none;
+}
+inline const char* RideMoveName(RideMove m) noexcept {
+    switch (m) {
+        case RideMove::none: return "allowed";
+        case RideMove::to_ground: return "a put-down to the ground";
+        case RideMove::to_other: return "a move off his Sam (onto the vehicle or another carrier)";
+        case RideMove::from_other: return "a take onto his Sam from the vehicle or another carrier";
+    }
+    return "?";
+}
+// The game's info log (native_ui PostFrom "ride-cargo": one line per 10 s).
+inline const char* RideMoveText() noexcept { return "Co-op: you cannot handle cargo while riding as a passenger. Nothing was moved."; }
+
 }  // namespace st::sgrules

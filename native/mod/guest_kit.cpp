@@ -77,6 +77,10 @@ unsigned g_pack_added = 0, g_pack_removed = 0;
 std::uint32_t g_snap_serial = 0;
 double g_snap_at = 0;
 bool g_snap_guard_told = false;
+// Round 50 (r14, guest_state.cpp): her saved state's kit seeded as her snapshot (Seed). g_pack_unset: the pack was not seeded
+// (an earlier save: her stored pack stays in the file), so this world's pass takes the pack her Sam has as hers (not removed).
+bool g_pack_unset = false;
+bool g_repass = false;  // a seed came while this world's pass ran: the pass again once it is over
 
 cargorules::LoadWatch g_watch;
 bool g_pass_due = false;
@@ -193,7 +197,7 @@ bool ReadKit(K::Kit* kit, cargostrip::HeldPiece* pieces, int* n_pieces, int* tot
 }
 
 bool Steady(std::uint32_t serial) {
-    return g_watch.any && g_watch.done == serial && !g_pass_due && !g_job.active && g_verify.at == 0;
+    return g_watch.any && g_watch.done == serial && !g_pass_due && !g_job.active && g_verify.at == 0 && !g_repass;
 }
 
 // Her kit now becomes her snapshot (when plausible). `why`: nullptr for the 2 s refresh (logged only when it changed).
@@ -263,6 +267,13 @@ void Pass(double now, const char* why_now) {
         return;
     }
     g_pass_tries = 0;
+    if (g_have_snap && g_pack_unset) {  // round 50 (r14): a seeded kit without its pack: this world's pack is hers
+        g_pack_unset = false;
+        if (g_keep_pack) g_pack_snap = have_pack;
+        char ps[400];
+        K::PackSummary(have_pack, ps, sizeof(ps));
+        Log("[kit] guest: load #%u: her pack is this world's (her saved pack was not put back here): %d piece(s): %s", serial, have_pack.pieces, ps);
+    }
     if (!g_have_snap) {
         g_snap = have;
         if (g_keep_pack) g_pack_snap = have_pack;
@@ -526,6 +537,11 @@ void Tick(double now_ms) noexcept {
         if (now_ms >= g_verify.at) Verify(now_ms);
         return;
     }
+    if (g_repass && g_watch.any && g_watch.done == serial) {  // round 50 (r14): a seed came during this world's pass
+        g_repass = false;
+        g_pass_due = true, g_pass_serial = serial, g_pass_since = now_ms, g_pass_tries = 0, g_pass_retry_at = 0;
+        return;
+    }
     if (Steady(serial) && now_ms >= g_next_snap) {
         g_next_snap = now_ms + kSnapEveryMs;
         Snapshot(now_ms, serial, nullptr);
@@ -542,6 +558,42 @@ void BeforeLoad(const char* why) noexcept {
         return;
     }
     Snapshot(g_now, serial, w);
+}
+
+bool Current(K::Kit* kit, K::Kit* pack, bool* steady) noexcept {
+    if (!g_on || !g_have_snap) return false;
+    if (kit) *kit = g_snap;
+    if (pack) *pack = g_pack_snap;
+    if (steady) *steady = AfterLoadDone(coop::LocalWorldSerial());
+    return true;
+}
+
+bool AfterLoadDone(std::uint32_t serial) noexcept {
+    return g_on && g_watch.any && g_watch.done == serial && !g_pass_due && !g_job.active && g_verify.at == 0 && !g_repass;
+}
+
+bool KeepsPack() noexcept { return g_keep_pack; }
+
+void Seed(const K::Kit& kit, const K::Kit* pack, const char* why) noexcept {
+    if (!g_on) return;
+    const std::uint32_t serial = coop::LocalWorldSerial();
+    g_snap = kit;
+    g_snap.read = true;
+    g_have_snap = true;
+    g_snap_serial = serial;
+    g_snap_at = g_now;
+    g_pack_unset = pack == nullptr;
+    if (pack && g_keep_pack) g_pack_snap = *pack;
+    char s[400], ps[400];
+    K::Summary(g_snap, s, sizeof(s));
+    K::PackSummary(pack ? *pack : K::Kit{}, ps, sizeof(ps));
+    const bool ran = g_watch.any && g_watch.done == serial;
+    const bool busy = g_pass_due || g_job.active || g_verify.at > 0;
+    Log("[kit] guest: seeded from %s (load #%u): her kit %d piece(s): %s; her pack %s%s; %s", why ? why : "?", serial, g_snap.pieces, s,
+        pack ? "" : "not seeded (this world's stays)", pack ? ps : "",
+        !ran ? "this world's after-load pass puts it back" : busy ? "this world's pass runs: again after it" : "the after-load pass runs again now");
+    if (ran && busy && !g_pass_due) g_repass = true;
+    else if (ran && !busy) g_pass_due = true, g_pass_serial = serial, g_pass_since = g_now, g_pass_tries = 0, g_pass_retry_at = 0;
 }
 
 void GivenAway(std::uint32_t code) noexcept {

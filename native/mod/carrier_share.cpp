@@ -54,8 +54,9 @@ constexpr std::uintptr_t kRootWalk = 0x14264EAD0, kSetPuller = 0x14265A3C9, kAtt
 // The registry (enemy::CensusRegistry): +0x440 group count, +0x448 groups; a group +0x40 count, +0x48 actors.
 constexpr std::uintptr_t kRegGroupCount = 0x440, kRegGroups = 0x448, kGrpCount = 0x40, kGrpActors = 0x48;
 // An actor: +0x08 id, +0x20 in use, +0x24 state (2 realized), +0x28 the transform, +0x68 the entity (+0x20), +0x88 flags.
+// Round 50: the head read reaches the cart actor's +0x108 (the place mode) and +0xF8 (its cargo object).
 constexpr std::uintptr_t kActId = 0x08, kActInUse = 0x20, kActState = 0x24, kActXf = 0x28, kActEnt = 0x68, kActFlags = 0x88;
-constexpr std::size_t kHead = 0x90;
+constexpr std::size_t kHead = 0x110;
 // The cart entity: +0x77C the puller's id, +0x774 the cart behind it. Every entity: +0x314 its actor id, +0x70 its parent.
 constexpr std::uintptr_t kEPuller = 0x77C, kEChild = 0x774, kEId = 0x314, kEParent = 0x70;
 // Carrier ride (RE'd this round): the cart entity's rider +0x770 (the actor id of who rides it; its getter 0x14264EC00 and the
@@ -67,6 +68,12 @@ constexpr std::uint32_t kBitAsleep = 2u;
 // Carrier ride, dev runs only (read only): the ride action's cart targeting 0x142794870 (its context = action +0x60): +0x2B8 the
 // candidates, +0x220 their entities, +0x238 their places (0x40 apart), +0x218 the pick, +0x2BC its index, +0x2D0 the reach bits.
 constexpr std::uintptr_t kTgtClear = 0x1427948C3, kTgtCount = 0x142794905;
+// Round 50 (r14), the guard: the cart actor's place mode +0x108 (1 in the world, 2 stored as cargo; carrier_rules.hpp "the guard"),
+// written only by the mode setter 0x14265A0B0 (actor, mode, xf): its tail (+0xC8 = none when unrealized, then the +0x108 store) is
+// byte-checked for the read; its entry for the dev ops' call (the realize / put-away stand-ins: hidden runs only). Its cargo object
+// +0xF8 (dereferenced by the setter without a check: the call needs it set and readable) and +0xD0 (read +0x34 when set).
+constexpr std::uintptr_t kPlaceStore = 0x14265A21B, kPlaceFn = 0x14265A0B0;
+constexpr std::uintptr_t kActPlace = 0x108, kActCargo = 0xF8, kActD0 = 0xD0;
 
 enum Group : unsigned {
     kRead = 1u,    // the classes and the fields: the census, the holds, the owner's frames
@@ -74,6 +81,8 @@ enum Group : unsigned {
     kAttachG = 4u, // the game's cart attach: the dev pull, the detach after a ride
     kRide = 8u,    // the rider / mode fields: carrier ride (carrier_ride=1)
     kTarget = 16u, // the ride action's cart targeting fields: the dev runs' 'cart targeting' line
+    kPlace = 32u,  // round 50: the place mode +0x108 read (the guard's "stored")
+    kPlaceCall = 64u,  // round 50: the mode setter's call (dev ops 11 / 12 only; her spares with carrier_spares=1)
 };
 struct Site {
     std::uintptr_t va;
@@ -95,6 +104,8 @@ constexpr Site kSites[] = {
     {kModeRead,  "8B 8B 98 06 00 00", "the cart mode update's read (+0x698)", kRide},
     {kTgtClear,  "48 89 B9 18 02 00 00 4C 8B FA 48 8B 05 ?? ?? ?? ?? 48 8B D9", "the cart targeting's pick (+0x218)", kTarget},
     {kTgtCount,  "39 B9 B8 02 00 00 0F 86", "the cart targeting's candidates (+0x2B8)", kTarget},
+    {kPlaceStore, "C7 83 C8 00 00 00 FF FF 1F 00 48 8D 4C 24 20 89 BB 08 01 00 00", "the cart place mode store (+0x108)", kPlace},
+    {kPlaceFn,   "48 89 5C 24 10 55 56 57 48 81 EC 90 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4", "the cart place mode setter", kPlaceCall},
 };
 struct VtEntry {
     unsigned off;
@@ -107,6 +118,7 @@ constexpr VtEntry kVtEntries[] = {{0x10, kVtSet, kPose}, {0x18, kVtXf, kRead}, {
 using FnBool = void (*)(std::uintptr_t actor, std::uint8_t on);
 using FnXf = void (*)(std::uintptr_t actor, const WorldTransform* xf);
 using FnAttach = void (*)(std::uintptr_t cart, std::uintptr_t puller, std::uint8_t flag);
+using FnPlace = void (*)(std::uintptr_t actor, std::int32_t mode, const WorldTransform* xf);
 
 // ---------------------------------------------------------------- state
 int g_role = 0;  // 1 host, 2 guest
@@ -161,7 +173,7 @@ struct Car {
     float cur_lrot[9] = {}, sent_lrot[9] = {};
     unsigned seats_tx = 0;
     // carrier ride, the puller's side (the partner's SEAT on our copy)
-    bool pseat_on = false, pseat_logged = false;
+    bool pseat_on = false, pseat_logged = false, seat_stored_logged = false;
     double pseat_rx = -1e18, pseat_lpos[3] = {};
     float pseat_lrot[9] = {};
     // carrier ride, copies of the host's new carriers: the host marks one new this session (fresh); the guest draws the host's
@@ -169,6 +181,20 @@ struct Car {
     bool fresh = false;
     std::uint32_t alias = 0;
     float alias_home[3] = {};
+    // round 50 (r14), the guard: the place mode (+0x108; R::kPlaceUnknown without its byte check), the cargo object (+0xF8); when
+    // last seen / realized; a jump of our own copy this walk; the last place it was deployed; GONE sent for this leave; frames
+    // went out since the last GONE; the partner's last good frame's sender clock; her last frame with a hold / a move (the
+    // take-back); the partner's frame dropped because our copy is stored here (for the dev realize of her copy)
+    std::int32_t place = R::kPlaceUnknown;
+    std::uintptr_t cargo = 0;
+    double seen_ms = -1e18, realized_ms = -1e18;
+    bool jumped = false, gone_sent = false, frames_out = false, stored_logged = false, apart_logged = false;
+    std::uint32_t posed_epoch = 0;  // r14 fixer (the host): the guest ownership epoch a frame of hers was posed under
+    double good[3] = {};
+    bool good_ok = false;
+    std::uint32_t frame_sender_ms = 0;
+    double active_rx_ms = -1e18;
+    double stored_rx = -1e18, stored_pos[3] = {};
 };
 std::map<std::uint32_t, Car> g_cars;
 std::map<std::uint32_t, std::uint32_t> g_alias;  // the guest: the host's carrier id -> our spare drawing it (this world load)
@@ -199,6 +225,13 @@ std::uint32_t g_deploy_id = 0, g_tow_id = 0;
 double g_tow_start[3] = {}, g_tow_max = 0, g_tow_game_m = 0, g_tow_last[3] = {};
 unsigned g_tow_assists = 0, g_tow_ticks = 0;
 bool g_tow_last_ok = false;
+// round 50 (r14): the guard (carrier_guard=1), her spares without carrier ride (carrier_spares=1), and their counters; the dev
+// realize's wake (carriers 11: the sleep set, then cleared 1 s later), the dev mute (carriers 14)
+bool g_guard_cfg = false, g_spares_cfg = false;
+unsigned g_gone_tx = 0, g_gone_rx = 0, g_jumps_refused = 0, g_stored_drops = 0, g_apart_drops = 0, g_guard_takebacks = 0, g_stored_denies = 0, g_seat_stored = 0;
+std::uint32_t g_wake_id = 0;
+std::uintptr_t g_wake_actor = 0;
+double g_wake_ms = -1e18, g_mute_until = -1e18;
 
 const char* RoleName() { return g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo"; }
 std::uint8_t WeAre() { return g_role == 1 ? R::kOwnerHost : R::kOwnerGuest; }
@@ -208,6 +241,13 @@ const char* PartnerName() { return g_role == 1 ? "guest" : "host"; }
 // Carrier ride is on: carrier_ride=1 and its fields' byte checks here, and the partner's CAPS3 say kCap3CarrierRide.
 bool RideHere() { return g_on && g_ride_cfg && (g_groups & kRide); }
 bool RideOn() { return RideHere() && scene::PeerTakesCarrierRide(); }
+// Round 50 (r14): the guard is on here (carrier_guard=1); GONE goes only to a partner whose CAPS3 say kCap3CarrierGuard.
+bool GuardHere() { return g_on && g_guard_cfg; }
+bool GuardPeer() { return GuardHere() && scene::PeerTakesCarrierGuard(); }
+// ... her spares for the host's new carriers (and his fresh flag for them): carrier_spares=1 on this side only (round 50: no longer
+// part of carrier ride, so carrier ride can be on while the spares stay off until their own run passes).
+bool SparesHere() { return g_on && g_spares_cfg; }
+bool Realized(const Car& c) { return c.entity && c.state == 2; }
 void Put(char* msg, std::size_t cap, const char* fmt, ...) {
     if (!msg || !cap) return;
     va_list ap;
@@ -241,6 +281,31 @@ bool CallAttach(std::uintptr_t cart, std::uintptr_t puller) noexcept {
     }
 }
 
+bool CallPlaceRaw(std::uintptr_t actor, std::int32_t mode, const WorldTransform* xf) noexcept {
+    __try {
+        reinterpret_cast<FnPlace>(A(kPlaceFn))(actor, mode, xf);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Round 50: the game's cart place mode setter (1 into the world at xf, 2 stored as cargo) on a cart actor, only when its byte check
+// passed and the pointers it dereferences without a check read (its cargo object +0xF8 and that object's +0x88; +0xD0's +0x34
+// when set). `why`: the refusal.
+bool CallPlace(std::uintptr_t actor, std::int32_t mode, const WorldTransform* xf, const char** why) noexcept {
+    *why = nullptr;
+    if (!(g_groups & kPlaceCall)) return *why = "the mode setter's byte check failed", false;
+    if (mode == 1 && !xf) return *why = "no place", false;
+    const std::uintptr_t cargo = mem::Q(actor + kActCargo);
+    std::uint8_t b = 0;
+    if (!cargo || !mem::Rd(cargo + 0x88, b)) return *why = "its cargo object is not readable", false;
+    const std::uintptr_t d0 = mem::Q(actor + kActD0);
+    float f = 0;
+    if (d0 && !mem::Rd(d0 + 0x34, f)) return *why = "its +0xD0 object is not readable", false;
+    if (!CallPlaceRaw(actor, mode, xf)) return *why = "the call FAULTED", false;
+    return true;
+}
+
 bool SamEntity(std::uintptr_t* e_out, WorldTransform* wt) {
     game::Entity* e = nullptr;
     if (!game::TryGetLocalPlayer(&e) || !e) return false;
@@ -269,6 +334,10 @@ bool ReadCar(std::uintptr_t o, Car& c) {
     std::memcpy(c.pos, head + kActXf, 24);
     std::memcpy(c.rot, head + kActXf + 0x18, 36);
     std::memcpy(&c.a88, head + kActFlags, 4);
+    // round 50: the place mode (1 the world, 2 stored as cargo) and the cargo object
+    c.place = R::kPlaceUnknown;
+    if (g_groups & kPlace) std::memcpy(&c.place, head + kActPlace, 4);
+    std::memcpy(&c.cargo, head + kActCargo, 8);
     std::uintptr_t ep = 0;
     std::memcpy(&ep, head + kActEnt, 8);
     c.entity = 0, c.puller = R::kNoId, c.child = R::kNoId;
@@ -335,16 +404,22 @@ void Walk() {
             }
             // carrier ride: a carrier first seen after this world load's first full census is new this session (a deploy)
             // (run 20261209-101819: a carrier of the save itself registered 15 s after the world load, 7 m from Sam's start place)
-            if (is_new && g_census_done && g_now - g_census_ms >= kFreshAfterMs && RideHere() && R::PosOk(tmp.pos) && SamNear(tmp.pos, kFreshNearM)) {
+            if (is_new && g_census_done && g_now - g_census_ms >= kFreshAfterMs && SparesHere() && R::PosOk(tmp.pos) && SamNear(tmp.pos, kFreshNearM)) {
                 c.fresh = true;
                 Log("[carriers] %s: carrier 0x%06X is new this session (a deploy) at (%.1f, %.1f, %.1f)%s", RoleName(), tmp.id, tmp.pos[0], tmp.pos[1], tmp.pos[2],
                     g_role == 1 ? ": the guest's game draws it with a spare carrier of her sandbox" : "");
             }
             c.actor = tmp.actor, c.id = tmp.id, c.state = tmp.state, c.a88 = tmp.a88, c.entity = tmp.entity, c.puller = tmp.puller, c.child = tmp.child;
             c.rider = tmp.rider, c.mode = tmp.mode;
+            if (c.place != tmp.place && c.seen_ms > -1e17 && (g_groups & kPlace) && (tmp.place == R::kPlaceStored || c.place == R::kPlaceStored))
+                Log("[carriers] %s: carrier 0x%06X %s (place mode %d -> %d) at (%.1f, %.1f, %.1f)", RoleName(), tmp.id,
+                    tmp.place == R::kPlaceStored ? "stored as cargo here (put away)" : "deployed in the world here", c.place, tmp.place, tmp.pos[0], tmp.pos[1], tmp.pos[2]);
+            c.place = tmp.place, c.cargo = tmp.cargo;
             std::memcpy(c.pos, tmp.pos, sizeof(c.pos));
             std::memcpy(c.rot, tmp.rot, sizeof(c.rot));
             c.seen = true;
+            c.seen_ms = g_now;
+            if (Realized(c)) c.realized_ms = g_now;
             if (!c.home_ok && R::PosOk(c.pos)) {
                 std::memcpy(c.home, c.pos, sizeof(c.home));
                 c.home_ok = true;
@@ -467,6 +542,11 @@ void Classify() {
                 Log("[carriers] %s: carrier 0x%06X: %s%s (root id 0x%06X)", RoleName(), c.id, R::HoldText(c.hold.hold), c.hold.ours ? " (this world holds it)" : "", in.root);
             if (c.hold.hold == R::Hold::vehicle) Log("[carriers] %s: carrier 0x%06X: hitched to the shared vehicle 0x%06X (the host's id)", RoleName(), c.id, c.hold.tow_host_id);
         }
+        // round 50, the guard: a jump of a copy we do not pose (a put-away's storage spot, a teleport) and the last place it was
+        // deployed (GONE's place)
+        c.jumped = GuardHere() && !c.mirrored && c.prev_ms > -1e17 && R::Jump(c.prev, c.prev_ms, c.pos, g_now);
+        if (c.jumped) Log("[carriers] %s: carrier 0x%06X jumped %.1f m in %.0f ms (not a carrier's move)", RoleName(), c.id, R::Dist(c.prev, c.pos), g_now - c.prev_ms);
+        if (!c.jumped && R::Deployed(Realized(c), c.place) && R::PosOk(c.pos)) std::memcpy(c.good, c.pos, sizeof(c.good)), c.good_ok = true;
         // velocity of our own carriers (the owner's frames)
         if (c.prev_ms > -1e17) R::Velocity(c.prev, c.prev_ms, c.pos, g_now, c.vel);
         std::memcpy(c.prev, c.pos, sizeof(c.prev));
@@ -492,6 +572,7 @@ R::Entry EntryOf(const Car& c) {
     return e;
 }
 bool Send(R::Msg& m) {
+    if (g_now < g_mute_until) return false;  // dev (carriers 14): our CAR1 muted (the take-back test)
     m.from = WeAre();
     m.world = OurWorld();
     m.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(g_now) & 0xFFFFFFFFu);
@@ -515,11 +596,72 @@ bool SendOne(R::Kind k, const Car& c, std::uint8_t reason = 0) {
 bool FrameFresh(const Car& c) { return c.have_frame && g_now - c.frame_rx <= R::kMirrorHoldMs; }
 int PartnerRank(const Car& c) { return FrameFresh(c) ? R::Rank(c.frame.hold) : 0; }
 
+// Round 50 (r14), the guard: the owner's copy left its world (stored as cargo, out of the registry or not realized for 1 s, a jump).
+// The guest gives it back at once (GONE to a guard partner, else her RELEASE now) and takes it as the host's at the next epoch; the
+// host tells her mirror to end (GONE) when he had sent frames of it. Once per leave (gone_sent; cleared when it is deployed again).
+void GuardGone(Car& c, bool peer) {
+    const bool ours = g_role == 2 ? c.own.owner == R::kOwnerGuest : c.own.owner == R::kOwnerHost;
+    if (!ours) return;
+    const R::Gone why = R::GoneOf(c.seen, g_now - c.seen_ms, Realized(c), g_now - c.realized_ms, c.place, c.jumped);
+    if (why == R::Gone::none) {
+        if (c.seen && R::Deployed(Realized(c), c.place)) c.gone_sent = false;
+        return;
+    }
+    if (c.gone_sent) return;
+    if (g_role == 1 && !c.frames_out) return;  // the host never sent frames of it: her game mirrors nothing
+    c.gone_sent = true;
+    c.frames_out = false;
+    R::Msg m;
+    m.n = 1;
+    m.e[0] = EntryOf(c);
+    m.e[0].flags = static_cast<std::uint8_t>(why);
+    if (c.good_ok)
+        for (int a = 0; a < 3; ++a) m.e[0].pos[a] = c.good[a];
+    bool sent = false;
+    const bool guard_peer = peer && GuardPeer();
+    if (guard_peer) {
+        m.kind = R::Kind::gone;
+        sent = Send(m);
+        if (sent) ++g_gone_tx;
+    } else if (g_role == 2 && peer) {
+        m.kind = R::Kind::release;  // an older host: her RELEASE now (he answers BACK)
+        sent = Send(m);
+        if (sent) ++g_releases;
+    }
+    if (g_role == 2) {
+        const std::uint32_t was = c.own.epoch;
+        c.own.owner = R::kOwnerHost, ++c.own.epoch, c.releases = 0;
+        Log("[carriers] guest: our copy of carrier 0x%06X left our world (%s) at (%.1f, %.1f, %.1f): %s %s; the host's again here (epoch %u -> %u)", c.id, R::GoneText(why),
+            m.e[0].pos[0], m.e[0].pos[1], m.e[0].pos[2], guard_peer ? "GONE" : "RELEASE", !peer ? "not sent (no partner)" : sent ? "sent" : "NOT sent", was, c.own.epoch);
+    } else {
+        Log("[carriers] host: our carrier 0x%06X left our world (%s) at (%.1f, %.1f, %.1f): %s", c.id, R::GoneText(why), m.e[0].pos[0], m.e[0].pos[1], m.e[0].pos[2],
+            !guard_peer ? "no GONE (the guest's CAPS3 lack the guard: her mirror ends 3 s after his last frame)" : sent ? "GONE sent (her mirror ends there)" : "GONE NOT sent");
+    }
+}
+
 void OwnSteps(bool peer) {
     const bool ranked = RideOn();
     for (auto& kv : g_cars) {
         Car& c = kv.second;
+        if (GuardHere()) GuardGone(c, peer);  // round 50: before the seen test (an owned copy that left the registry gives it back)
         if (!c.seen) continue;
+        // round 50, the guard (carrier_ride=0 too): the host takes his carrier back while his Sam / vehicle holds his copy once her
+        // frames say nobody holds it and it rests for 2 s, or her frames stopped
+        if (GuardHere() && g_role == 1 && peer && c.own.owner == R::kOwnerGuest && c.hold.ours) {
+            const double since_rx = c.have_frame ? g_now - c.frame_rx : g_now - c.held_ms;
+            const bool fresh = since_rx <= R::kMirrorHoldMs;
+            if (R::GuardTakeBack(true, true, fresh, c.frame.hold, (c.frame.flags & R::kFlagMoving) != 0, g_now - c.active_rx_ms)) {
+                const std::uint32_t was = c.own.epoch;
+                c.own.owner = R::kOwnerHost, ++c.own.epoch;
+                c.have_frame = false;  // her mirror ends here
+                ++g_guard_takebacks, ++g_backs;
+                c.answer_ms = g_now, c.back_due = false, c.host_conflict_logged = false;
+                const bool ok = SendOne(R::Kind::back, c);
+                Log("[carriers] host: takes carrier 0x%06X back from the guest (guard: his Sam: %s; %s; epoch %u -> %u): BACK %s", c.id, R::HoldText(c.hold.hold),
+                    fresh ? "her frames say nobody holds it, at rest for 2 s" : "her frames stopped", was, c.own.epoch, ok ? "sent" : "NOT sent");
+                continue;
+            }
+        }
         if (g_role == 2) {
             // carrier ride: no claim while the host's fresh frames carry a hold that ranks at least hers (she rides his pulled carrier)
             const bool may = !ranked || R::GuestMayClaim(R::Rank(c.hold.hold), PartnerRank(c), FrameFresh(c));
@@ -602,20 +744,22 @@ void SendFrames() {
     for (auto& kv : g_cars) {
         Car& c = kv.second;
         if (!c.seen || !WeOwn(c) || c.mirrored || m.n >= R::kMaxEntries) continue;
+        // round 50, the guard: frames only of a copy realized and deployed here (never a storage spot, never a jump)
+        if (GuardHere() && (!R::Deployed(Realized(c), c.place) || c.jumped || c.gone_sent)) continue;
         const bool active = c.moving || c.hold.ours;
         if (active && move_due) {
             m.e[m.n++] = EntryOf(c);
-            c.last_send = g_now;
+            c.last_send = g_now, c.frames_out = true;
             any_moving = true;
         } else if (!active && R::SendDue(false, g_now - c.last_send, c.rest_sent)) {
             m.e[m.n++] = EntryOf(c);
-            c.last_send = g_now;
+            c.last_send = g_now, c.frames_out = true;
             ++c.rest_sent;
-        } else if (!active && c.fresh && g_role == 1 && RideOn() && c.entity && c.state == 2 && g_now - c.last_send >= R::kFreshRestGapMs) {
+        } else if (!active && c.fresh && g_role == 1 && SparesHere() && c.entity && c.state == 2 && g_now - c.last_send >= R::kFreshRestGapMs) {
             // carrier ride: a carrier new this session (realized: near a Sam) keeps a rest frame every 2 s, so a guest with no copy
             // draws it with a spare of hers (and one who joins later sees it)
             m.e[m.n++] = EntryOf(c);
-            c.last_send = g_now;
+            c.last_send = g_now, c.frames_out = true;
         }
     }
     if (!m.n) return;
@@ -683,6 +827,17 @@ Car* Adopt(const R::Entry& e) {
     k.own = R::Own{R::kOwnerHost, e.epoch};
     g_alias[e.id] = k.id;
     ++g_adopts;
+    // round 50 (carrier_spares=1): a spare stored as cargo in her sandbox is drawn only once it is in the world: the game's own place
+    // mode setter puts it there at the host's carrier's place (her throwaway world only; the mirror then poses it)
+    if (g_spares_cfg && R::Stored(k.place)) {
+        WorldTransform xf{};
+        xf.pos.x = e.pos[0], xf.pos.y = e.pos[1], xf.pos.z = e.pos[2];
+        std::memcpy(&xf.rot, e.rot, sizeof(e.rot));
+        const char* why = nullptr;
+        const bool ok = CallPlace(k.actor, 1, &xf, &why);
+        Log("[carriers] guest: our spare carrier 0x%06X was stored as cargo in her sandbox: put into the world at the host's carrier's place %s%s", k.id, ok ? "ok" : "NOT done: ",
+            ok ? "" : why);
+    }
     Log("[carriers] guest: the host's carrier 0x%06X (new this session, at (%.1f, %.1f, %.1f)) has no copy here: drawn with our spare carrier 0x%06X (%s, %.0f m from "
         "our Sam; her sandbox only)%s",
         e.id, e.pos[0], e.pos[1], e.pos[2], k.id, spares[static_cast<std::size_t>(i)].realized ? "realized" : "not realized", spares[static_cast<std::size_t>(i)].dist,
@@ -695,7 +850,7 @@ void OnFrameEntry(const R::Msg& m, const R::Entry& e) {
     R::MatchHow how = c ? MatchOf(*c, e) : R::MatchHow::none;
     // hidden runs (carriers 8 1): the host's fresh carriers are drawn with a spare even when her world has the same one
     if (c && !c->alias && g_dev_adopt && g_role == 2 && (e.flags & R::kFlagFresh)) c = nullptr, how = R::MatchHow::none;
-    if (how == R::MatchHow::none && g_role == 2 && m.from == R::kOwnerHost && RideOn() && (e.flags & R::kFlagFresh) && (!Find(e.id) || g_dev_adopt)) {
+    if (how == R::MatchHow::none && g_role == 2 && m.from == R::kOwnerHost && SparesHere() && (e.flags & R::kFlagFresh) && (!Find(e.id) || g_dev_adopt)) {
         c = Adopt(e);
         if (c) how = R::MatchHow::adopt;
     }
@@ -734,6 +889,48 @@ void OnFrameEntry(const R::Msg& m, const R::Entry& e) {
             Log("[carriers] guest: the host's frame of carrier 0x%06X (epoch %u; hers was %u): the host's again", e.id, e.epoch, was.epoch);
         }
     }
+    // round 50, the guard: a copy stored as cargo here is never posed (posing it would take it out of storage: the "stolen" report);
+    // a frame that jumps from the last good one ends the mirror at the last good place (awake); the host's first frame of a mirror
+    // must be near his copy (her frames never teleport his carrier to hers). Our spare drawing the host's carrier (her sandbox) is
+    // not checked.
+    if (GuardHere() && !c->alias) {
+        if (R::Stored(c->place)) {
+            c->stored_rx = g_now;
+            std::memcpy(c->stored_pos, e.pos, sizeof(c->stored_pos));
+            ++g_stored_drops;
+            c->have_frame = false;  // ends a running mirror
+            if (!c->stored_logged) {
+                c->stored_logged = true;
+                Log("[carriers] %s: the %s's carrier 0x%06X (%s, at (%.1f, %.1f, %.1f)): our copy is stored as cargo here: not posed (it stays in storage)", RoleName(),
+                    OwnerName(m.from), e.id, R::HoldText(e.hold), e.pos[0], e.pos[1], e.pos[2]);
+            }
+            return;
+        }
+        c->stored_logged = false;
+        const bool fresh = FrameFresh(*c);
+        if (fresh && R::Jump(c->frame.pos, 0, e.pos, R::SenderGapMs(c->frame_sender_ms, m.sender_ms))) {
+            ++g_jumps_refused;
+            c->have_frame = false;
+            Log("[carriers] %s: the %s's frame of carrier 0x%06X jumps %.1f m in %.0f ms (to (%.1f, %.1f, %.1f)): refused; the mirror ends at the last good place (%.1f, "
+                "%.1f, %.1f), awake",
+                RoleName(), OwnerName(m.from), e.id, R::Dist(c->frame.pos, e.pos), R::SenderGapMs(c->frame_sender_ms, m.sender_ms), e.pos[0], e.pos[1], e.pos[2],
+                c->frame.pos[0], c->frame.pos[1], c->frame.pos[2]);
+            return;
+        }
+        if (R::ApartDrop(fresh, g_role == 1, R::PosOk(c->pos) && R::PosOk(e.pos), R::Dist(c->pos, e.pos), R::ResumesOwnership(c->own, c->posed_epoch))) {
+            ++g_apart_drops;
+            if (!c->apart_logged) {
+                c->apart_logged = true;
+                Log("[carriers] host: the guest's frame of carrier 0x%06X at (%.1f, %.1f, %.1f) is %.1f m from his copy: not posed (her copy is not where his is)", e.id, e.pos[0],
+                    e.pos[1], e.pos[2], R::Dist(c->pos, e.pos));
+            }
+            return;
+        }
+        c->apart_logged = false;
+    }
+    if (g_role == 1 && c->own.owner == R::kOwnerGuest) c->posed_epoch = c->own.epoch;
+    c->frame_sender_ms = m.sender_ms;
+    if (e.hold != R::Hold::none || (e.flags & R::kFlagMoving)) c->active_rx_ms = g_now;
     ++g_frames_rx;
     if (c->mirrored && R::PosOk(e.pos)) {
         Car now;
@@ -785,7 +982,7 @@ void OnSeat(const R::Entry& e, bool same_world) {
         std::memcpy(c->pseat_lpos, lp, sizeof(lp));
         std::memcpy(c->pseat_lrot, lr, sizeof(lr));
     } else {
-        c->pseat_logged = false;
+        c->pseat_logged = false, c->seat_stored_logged = false;
     }
 }
 // The rider's side: SEAT at the mount, then at most 5 a second while the seat changes, a keepalive once a second; SEAT off at the
@@ -891,8 +1088,14 @@ void OnMsg(std::uint8_t, const std::uint8_t* msg, std::size_t size, std::uint32_
             Car dummy;
             Car& t = c ? *c : dummy;
             // carrier ride: ranked (her pull beats his ride, his pull beats her ride; a tie is his)
-            const R::OwnStep st = RideOn() ? R::HostOnClaimRanked(t.own, known, same_world, known && t.hold.ours ? R::Rank(t.hold.hold) : 0, R::Rank(e.hold))
-                                           : R::HostOnClaim(t.own, known, same_world, known && t.hold.ours);
+            R::OwnStep st = RideOn() ? R::HostOnClaimRanked(t.own, known, same_world, known && t.hold.ours ? R::Rank(t.hold.hold) : 0, R::Rank(e.hold))
+                                     : R::HostOnClaim(t.own, known, same_world, known && t.hold.ours);
+            // round 50, the guard: never a claim of a carrier stored as cargo on his side, nor of one whose copy is not where hers is
+            if (GuardHere() && known && same_world) {
+                const bool apart = R::PosOk(e.pos) && R::PosOk(t.pos) && R::Dist(e.pos, t.pos) > R::kApartM;
+                const R::OwnStep g = R::HostOnClaimGuarded(t.own, known, same_world, false, R::Stored(t.place), apart);
+                if (!g.grant && (g.deny == R::kDenyStored || g.deny == R::kDenyApart)) st = g, ++g_stored_denies;
+            }
             if (st.grant) {
                 t.own = st.next;
                 ++g_grants;
@@ -907,8 +1110,24 @@ void OnMsg(std::uint8_t, const std::uint8_t* msg, std::size_t size, std::uint32_
                 d.e[0] = e;
                 d.e[0].epoch = t.own.epoch;
                 Send(d);
-                Log("[carriers] host: the guest claims carrier 0x%06X (%s): DENIED (%s)", e.id, R::HoldText(e.hold), R::DenyText(st.deny));
+                Log("[carriers] host: the guest claims carrier 0x%06X (%s): DENIED (%s)", e.id, R::HoldText(e.hold), R::GuardDenyText(st.deny));
             }
+        } else if (m.kind == R::Kind::gone && c) {
+            // round 50, the guard: her copy left her world (put away, gone, a jump): his again at once (BACK); his mirror ends at the
+            // last good place (awake), never at the storage spot
+            ++g_gone_rx;
+            const R::Gone why = static_cast<R::Gone>(e.flags <= 4 ? e.flags : 0);
+            const bool was_mirrored = c->mirrored;
+            c->have_frame = false;
+            const std::uint32_t was = c->own.epoch;
+            const bool hers = c->own.owner == R::kOwnerGuest;
+            if (hers) R::HostOnRelease(c->own);
+            c->answer_ms = g_now, c->back_due = false;
+            ++g_backs;
+            const bool ok = SendOne(R::Kind::back, *c);
+            Log("[carriers] host: the guest's copy of carrier 0x%06X left her world (%s; her last good place (%.1f, %.1f, %.1f)): %s (epoch %u -> %u), BACK %s; %s", e.id,
+                R::GoneText(why), e.pos[0], e.pos[1], e.pos[2], hers ? "the host's again" : "his already", was, c->own.epoch, ok ? "sent" : "NOT sent",
+                was_mirrored ? "his mirror ends where her last good frame put it" : "no mirror of it here");
         } else if (m.kind == R::Kind::release && c) {
             // hers (any epoch: she let go of it): his again at a new epoch; his already (a take-back she did not hear, or his world
             // reload): BACK with his epoch again, at most once a second
@@ -943,7 +1162,15 @@ void OnMsg(std::uint8_t, const std::uint8_t* msg, std::size_t size, std::uint32_
         }
     } else if (m.kind == R::Kind::deny) {
         c->deny_until = g_now + 3000;
-        Log("[carriers] guest: the host DENIED carrier 0x%06X (%s): not claimed again for 3 s", e.id, R::DenyText(static_cast<R::Deny>(m.reason)));
+        Log("[carriers] guest: the host DENIED carrier 0x%06X (%s): not claimed again for 3 s", e.id, R::GuardDenyText(static_cast<R::Deny>(m.reason)));
+    } else if (m.kind == R::Kind::gone) {
+        // round 50, the guard: the host's copy left his world (put away, a jump): her mirror ends at the last good place (awake)
+        ++g_gone_rx;
+        const bool was_mirrored = c->mirrored;
+        c->have_frame = false;
+        Log("[carriers] guest: the host's copy of carrier 0x%06X left his world (%s; his last good place (%.1f, %.1f, %.1f)): %s", e.id,
+            R::GoneText(static_cast<R::Gone>(e.flags <= 4 ? e.flags : 0)), e.pos[0], e.pos[1], e.pos[2],
+            was_mirrored ? "her mirror ends where his last good frame put it" : "no mirror of it here");
     } else if (m.kind == R::Kind::back) {
         R::GuestOnHost(c->own, R::Kind::back, e.epoch);
         c->releases = 0;
@@ -980,16 +1207,17 @@ void PoseMirrors() {
     }
     for (auto& kv : g_cars) {
         Car& c = kv.second;
-        const bool want = c.seen && c.have_frame && !WeOwn(c) && g_now - c.frame_rx <= R::kMirrorHoldMs && c.actor;
+        // round 50, the guard: never pose nor put to sleep a copy stored as cargo here (our spare drawing the host's carrier excepted)
+        const bool want = c.seen && c.have_frame && !WeOwn(c) && g_now - c.frame_rx <= R::kMirrorHoldMs && c.actor && !(GuardHere() && !c.alias && R::Stored(c.place));
         if (!want) {
             if (c.mirrored) {
                 c.mirrored = false;
                 SetAsleep(c, false);
                 double d = c.home_ok ? R::Dist(c.pos, c.home) : -1;
                 c.mirror_moved = R::Dist(c.pos, c.mirror_from);
-                Log("[carriers] %s: mirror of carrier 0x%06X ended (no frame for %.0f s): at (%.1f, %.1f, %.1f), moved %.1f m while mirrored, %.1f m from its home, %u pose(s); "
+                Log("[carriers] %s: mirror of carrier 0x%06X ended (%s): at (%.1f, %.1f, %.1f), moved %.1f m while mirrored, %.1f m from its home, %u pose(s); "
                     "place error p50 %.2f p95 %.2f max %.2f m (%llu)",
-                    RoleName(), c.id, R::kMirrorHoldMs / 1000.0, c.pos[0], c.pos[1], c.pos[2], c.mirror_moved, d, c.poses, R::Percentile(g_err.v, 0.5), R::Percentile(g_err.v, 0.95),
+                    RoleName(), c.id, c.have_frame ? (WeOwn(c) ? "ours now" : "no frame for 3 s") : R::Stored(c.place) ? "stored here" : "GONE, a take-back or a refused frame", c.pos[0], c.pos[1], c.pos[2], c.mirror_moved, d, c.poses, R::Percentile(g_err.v, 0.5), R::Percentile(g_err.v, 0.95),
                     static_cast<double>(g_err.max), static_cast<unsigned long long>(g_err.n));
             }
             continue;
@@ -1056,7 +1284,7 @@ void StatusLine(char* msg, std::size_t cap) {
         ++n;
         held += kv.second.hold.ours ? 1u : 0u, mirrored += kv.second.mirrored ? 1u : 0u, theirs += WeOwn(kv.second) ? 0u : 1u;
     }
-    char line[640];
+    char line[900];
     if (RideHere())
         Log("[carriers] %s: ride: %s; rides %u, SEAT sent %u received %u, take-overs %u, detaches %u, spares drawn %u; the partner body on its seat p50 %.2f p95 %.2f "
             "max %.2f m (%llu); our seat's drift p50 %.2f p95 %.2f max %.2f m (%llu)",
@@ -1066,10 +1294,12 @@ void StatusLine(char* msg, std::size_t cap) {
     std::snprintf(line, sizeof(line),
                   "[carriers] %s: status: %s; the partner takes CAR1 %d; carriers %u (held here %u, owned by the partner %u, mirrored %u); CAR1 sent %u (failed %u), received %u "
                   "(bad %u, other world %u; frames %u, dropped %u); claims %u, grants %u, denies %u, releases %u (given up %u), backs %u (again %u); mirrors %u, poses %u "
-                  "(faults %u, %u); place error p50 %.2f p95 %.2f max %.2f m (%llu)",
+                  "(faults %u, %u); place error p50 %.2f p95 %.2f max %.2f m (%llu); guard %s: GONE sent %u received %u, jumps refused %u, stored drops %u, apart drops %u, "
+                  "stored / apart denies %u, take-backs %u, seats refused %u",
                   RoleName(), g_on ? "on" : R::GateText(g_gate), scene::PeerTakesCarriers() ? 1 : 0, n, held, theirs, mirrored, g_tx, g_tx_fail, g_rx, g_rx_bad, g_rx_world,
                   g_frames_rx, g_frames_dropped, g_claims, g_grants, g_denies, g_releases, g_release_giveups, g_backs, g_backs_again, g_mirrors, g_poses, g_pose_fail, g_sleep_fail, R::Percentile(g_err.v, 0.5),
-                  R::Percentile(g_err.v, 0.95), static_cast<double>(g_err.max), static_cast<unsigned long long>(g_err.n));
+                  R::Percentile(g_err.v, 0.95), static_cast<double>(g_err.max), static_cast<unsigned long long>(g_err.n), !GuardHere() ? "off" : GuardPeer() ? "on" : "on here only",
+                  g_gone_tx, g_gone_rx, g_jumps_refused, g_stored_drops, g_apart_drops, g_stored_denies, g_guard_takebacks, g_seat_stored);
     Log("%s", line);
     Put(msg, cap, "%s", line + 11);
 }
@@ -1086,7 +1316,9 @@ void Install(const Config& cfg) noexcept {
         return;
     }
     g_ride_cfg = cfg.carrier_ride;
-    unsigned groups = kRead | kPose | kAttachG | kRide | kTarget;
+    g_guard_cfg = cfg.carrier_guard;
+    g_spares_cfg = cfg.carrier_spares;
+    unsigned groups = kRead | kPose | kAttachG | kRide | kTarget | kPlace | kPlaceCall;
     struct Cls {
         std::uintptr_t vt, getter, rtti;
         const char* name;
@@ -1132,6 +1364,16 @@ void Install(const Config& cfg) noexcept {
         "owner's CAR1 frames pose the other world's copy (actor id + home); mirrors %s; dev pull %s",
         RoleName(), g_on ? "on" : "OFF", g_checks_ok, g_checks_n, (groups & kPose) ? "on" : "OFF", (groups & kAttachG) ? "ok" : "OFF");
     if (!g_on) return;
+    // round 50 (r14): the guard and her spares
+    if (!g_guard_cfg)
+        Log("[carriers] %s: carrier guard off (session.ini carrier_guard=0): round 45's carriers (the match ignores storage, no GONE)", RoleName());
+    else
+        Log("[carriers] %s: carrier guard on (place mode read %s): frames only of a deployed copy, GONE when it leaves the world, jumps refused, a stored copy "
+            "never posed, no claim of one stored on the host's side, the host's take-back once she let go%s",
+            RoleName(), (groups & kPlace) ? "ok" : "OFF: realized alone counts", cfg.carrier_copy ? "; carrier_copy=1 is not built in this version: off" : "");
+    if (g_spares_cfg)
+        Log("[carriers] %s: carrier spares on (carrier_spares=1): %s", RoleName(),
+            g_role == 2 ? "the host's new carriers drawn with spares of her sandbox (a stored spare put into the world there)" : "his new carriers sent for her spares");
     if (!g_ride_cfg)
         Log("[carriers] %s: carrier ride off (session.ini carrier_ride=0): the host wins every tie, no SEAT", RoleName());
     else
@@ -1143,6 +1385,7 @@ void Install(const Config& cfg) noexcept {
 
 bool Takes() noexcept { return g_on; }
 bool TakesRide() noexcept { return RideHere(); }
+bool TakesGuard() noexcept { return GuardHere(); }
 
 bool RiderTarget(WorldTransform* target) noexcept {
     if (!target || !RideOn()) return false;
@@ -1151,6 +1394,17 @@ bool RiderTarget(WorldTransform* target) noexcept {
     for (auto& kv : g_cars) {
         Car& c = kv.second;
         if (c.seen && c.actor && c.pseat_on && now - c.pseat_rx <= R::kSeatFreshMs) {
+            // round 50, the guard: never seat the partner body on a copy stored as cargo here or not in the world (its actor is
+            // wherever the cargo keeps it: run 20261213-180759 seated her body on his stored copy of the carrier she rode)
+            if (GuardHere() && (R::Stored(c.place) || !Realized(c))) {
+                if (!c.seat_stored_logged) {
+                    c.seat_stored_logged = true;
+                    ++g_seat_stored;
+                    Log("[carriers] %s: the %s rides carrier 0x%06X, but our copy is %s: the partner body is not seated on it (it follows its own pose)",
+                        RoleName(), g_role == 1 ? "guest" : "host", c.id, R::Stored(c.place) ? "stored as cargo here" : "not in the world here");
+                }
+                continue;
+            }
             best = &c;
             break;
         }
@@ -1200,8 +1454,23 @@ void Tick(double now_ms) noexcept {
         g_load = lc;
         g_cars.clear(), g_cart_groups.clear(), g_unknown_logged.clear(), g_alias.clear();
         g_last_full = -1e18, g_deploy_id = 0, g_tow_id = 0, g_census_done = false, g_no_spare_logged = 0, g_fast = false;
+        g_wake_id = 0, g_wake_actor = 0;
     }
     if (!ready) return;
+    // round 50, dev (carriers 11): the realize's sleep cleared 1 s after it was set (the same toggle a mirror's end makes)
+    if (g_wake_id && g_now >= g_wake_ms) {
+        const std::uint32_t id = g_wake_id;
+        g_wake_id = 0;
+        Car now;
+        if (ReadCar(g_wake_actor, now) && now.id == id) {
+            const bool asleep = (now.a88 & kBitAsleep) != 0;
+            const bool ok = !asleep || CallBool(g_wake_actor, kVtSleep, 0);
+            Car after;
+            ReadCar(g_wake_actor, after);
+            Log("[carriers] %s: dev realize: carrier 0x%06X woken %s (state %d, place mode %d, entity %s)", RoleName(), id, !asleep ? "(it was awake)" : ok ? "ok" : "FAULTED",
+                after.state, after.place, after.entity ? "yes" : "no");
+        }
+    }
     const bool peer = scene::PeerTakesCarriers() && vshare::PeerInOurWorld();
     if (scene::PeerHelloKnown() && !scene::PeerTakesCarriers() && !g_peer_logged) {
         g_peer_logged = true;
@@ -1240,6 +1509,17 @@ void Tick(double now_ms) noexcept {
             const Car* c = R::IsCartId(id) ? Find(id) : nullptr;
             Log("[carriers] %s: the game's cart ride prompt (ride action slot 1): icon %d target 0x%06X%s (%s) (%u asks)", RoleName(), icon, id, x ? " crossed out" : "",
                 c ? CopyText(*c) : "no carrier", n);
+        }
+    }
+    // round 50 (read only): the ride action's TryStart started on a carrier (the press reached the game's own cart ride)
+    if (g_on) {
+        static unsigned s_try = 0;
+        std::uint32_t tid = 0;
+        const unsigned tn = ride::CartTryStarts(&tid);
+        if (tn != s_try) {
+            s_try = tn;
+            const Car* c = Find(tid);
+            Log("[carriers] %s: the game's ride action started on carrier 0x%06X (%u start(s); %s)", RoleName(), tid, tn, c ? CopyText(*c) : "no carrier");
         }
     }
     // carrier ride (dev runs only; read only): the ride action's cart targeting (its context +0x2B8 candidates, +0x220 their
@@ -1315,9 +1595,10 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             ++n;
             const double d = have_sam ? R::Dist(c.pos, sp) : -1;
             if (radius > 0 && d > radius) continue;
-            Log("[carriers] %s:   carrier 0x%06X state %d entity %s at (%.2f, %.2f, %.2f) home (%.2f, %.2f, %.2f) %.1f m from Sam; puller 0x%06X behind 0x%06X; rider "
-                "0x%06X mode %d; %s; owner %s (epoch %u)%s%s",
-                RoleName(), c.id, c.state, c.entity ? "yes" : "no", c.pos[0], c.pos[1], c.pos[2], c.home[0], c.home[1], c.home[2], d, c.puller, c.child, c.rider, c.mode,
+            Log("[carriers] %s:   carrier 0x%06X state %d entity %s place mode %d (%s) cargo %s asleep %d at (%.2f, %.2f, %.2f) home (%.2f, %.2f, %.2f) %.1f m from Sam; "
+                "puller 0x%06X behind 0x%06X; rider 0x%06X mode %d; %s; owner %s (epoch %u)%s%s",
+                RoleName(), c.id, c.state, c.entity ? "yes" : "no", c.place, R::Stored(c.place) ? "stored" : c.place == R::kPlaceWorld ? "world" : "?", c.cargo ? "yes" : "no",
+                (c.a88 & kBitAsleep) ? 1 : 0, c.pos[0], c.pos[1], c.pos[2], c.home[0], c.home[1], c.home[2], d, c.puller, c.child, c.rider, c.mode,
                 R::HoldText(c.hold.hold), OwnerName(c.own.owner), c.own.epoch, c.mirrored ? " MIRROR" : "", c.alias ? " (draws the host's carrier)" : c.fresh ? " NEW" : "");
         }
         Put(msg, cap, "carriers: %u in this world", n);
@@ -1328,6 +1609,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         if (!(g_groups & kPose)) return Put(msg, cap, "carriers 2: the teleport's byte check failed"), false;
         if (!have_sam) return Put(msg, cap, "carriers 2: no Sam"), false;
         const double radius = v[1] > 0 ? v[1] : 3000.0;
+        const std::uint32_t only_id = v[2] >= 256.0 && v[2] < 16777216.0 ? static_cast<std::uint32_t>(v[2]) : 0u;
         const Car* best = nullptr;
         double bd = radius;
         // any carrier of this world the partner is not moving (no mirror of his / her frames here), realized ones first; the
@@ -1336,8 +1618,11 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             for (const auto& kv : g_cars) {
                 const Car& c = kv.second;
                 if (!c.seen || c.mirrored || (pass == 0 && (!c.entity || c.state != 2)) || !R::PosOk(c.pos)) continue;
+                // v[2] >= 0x100: only that id (round 50: the sled run's carrier stored in both saves; a carrier the game itself put
+                // into the world at load is nearer and has no copy in the guest's world)
+                if (only_id && c.id != only_id) continue;
                 const double d = R::Dist(c.pos, sp);
-                if (d <= bd) bd = d, best = &c;
+                if (d <= bd || only_id) bd = d, best = &c;
             }
         if (!best) return Put(msg, cap, "carriers 2: no carrier within %.0f m", radius), false;
         WorldTransform x = wt;
@@ -1345,7 +1630,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         const bool ok = CallXf(best->actor, x);
         g_deploy_id = best->id;
         // carrier ride (hidden runs): v[2] = 1 marks it new this session (a fresh deploy's stand-in: the host's frames say kFlagFresh)
-        if (v[2] == 1 && RideHere())
+        if (v[2] == 1 && SparesHere())
             if (Car* f = Find(best->id)) {
                 f->fresh = true, f->last_send = -1e18;
                 Log("[carriers] %s: dev deploy: carrier 0x%06X marked new this session (a fresh deploy's stand-in)", RoleName(), f->id);
@@ -1493,7 +1778,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         // carrier ride (hidden runs): the guest: v[1] 1 draws the host's fresh carriers with a spare even when her world has the
         // same one (the dev deploy is no real fresh deploy); the host: v[1] 1 marks the deployed carrier new this session
         if (!DevOk()) return Put(msg, cap, "carriers 8: dev tools and redirected saves only"), false;
-        if (!RideHere()) return Put(msg, cap, "carriers 8: carrier ride is off"), false;
+        if (!SparesHere()) return Put(msg, cap, "carriers 8: carrier ride and carrier_spares are off"), false;
         if (g_role == 2) {
             g_dev_adopt = v[1] == 1;
             Log("[carriers] guest: dev: the host's fresh carriers %s", g_dev_adopt ? "are drawn with a spare of hers (forced)" : "match by id + home first again");
@@ -1515,6 +1800,104 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         Put(msg, cap, "carriers 10: awake near %d", g_awake_near ? 1 : 0);
         return true;
     }
+    if (op == 11) {
+        // round 50 (hidden runs): the realize. v[1] > 0 the carrier with that id; the guest with v[1] 0: her copy stored here of the
+        // carrier the host's frames name (the newest such frame within 5 s), at his frame's place; else the deployed one.
+        // v[2] 1: 3 m beside our Sam. The game's place mode setter (mode 1: into the world, the realize pending), then the sleep
+        // set now and cleared 1 s later (the toggle a mirror's end makes).
+        if (!DevOk()) return Put(msg, cap, "carriers 11: dev tools and redirected saves only"), false;
+        Car* c = nullptr;
+        bool at_frame = false;
+        if (v[1] == 0 && g_role == 2) {  // her stored copy the host's newest frame names, before the deployed one
+            for (auto& kv : g_cars)
+                if (kv.second.seen && R::Stored(kv.second.place) && g_now - kv.second.stored_rx <= 5000 && (!c || kv.second.stored_rx > c->stored_rx)) c = &kv.second;
+            at_frame = c != nullptr;
+        }
+        if (!c) c = v[1] > 0 ? Find(static_cast<std::uint32_t>(v[1])) : Find(g_deploy_id);
+        if (!c || !c->actor) return Put(msg, cap, "carriers 11: no carrier (carriers 2 / 7 first)"), false;
+        WorldTransform xf{};
+        if (v[2] == 1) {
+            if (!have_sam) return Put(msg, cap, "carriers 11: no Sam"), false;
+            xf = wt;
+            xf.pos.x += wt.rot.m[0][0] * 3.0, xf.pos.y += wt.rot.m[0][1] * 3.0, xf.pos.z += 0.5;
+        } else {
+            const double* p = at_frame ? c->stored_pos : c->pos;
+            xf.pos.x = p[0], xf.pos.y = p[1], xf.pos.z = p[2];
+            std::memcpy(&xf.rot, c->rot, sizeof(c->rot));
+            if (!R::RotOk(c->rot)) xf.rot = wt.rot;
+        }
+        const std::int32_t before = c->place;
+        const int state_before = c->state;
+        const char* why = nullptr;
+        const bool placed = CallPlace(c->actor, 1, &xf, &why);
+        const bool slept = (g_groups & kPose) && CallBool(c->actor, kVtSleep, 1);
+        if (slept) g_wake_id = c->id, g_wake_actor = c->actor, g_wake_ms = g_now + 1000;
+        Car after;
+        ReadCar(c->actor, after);
+        g_deploy_id = c->id;
+        c->rest_sent = 0, c->last_send = -1e18, c->gone_sent = false;
+        Log("[carriers] %s: dev realize: carrier 0x%06X%s at (%.1f, %.1f, %.1f): the game's place mode setter (mode 1) %s%s (place mode %d -> %d, state %d -> %d, entity %s); "
+            "the sleep set %s (cleared in 1 s)",
+            RoleName(), c->id, at_frame ? " (our stored copy of the host's carrier, at his frame's place)" : "", xf.pos.x, xf.pos.y, xf.pos.z, placed ? "ok" : "NOT done: ",
+            placed ? "" : why, before, after.place, state_before, after.state, after.entity ? "yes" : "no", slept ? "ok" : "NOT done");
+        Put(msg, cap, "carriers 11: 0x%06X placed %d slept %d", c->id, placed ? 1 : 0, slept ? 1 : 0);
+        return placed || slept;
+    }
+    if (op == 12) {
+        // round 50 (hidden runs): the put-away stand-in: the game's place mode setter's mode 2 (stored as cargo: the puller detached,
+        // its cargo object hidden) on the deployed carrier (v[1] > 0: that id). The actor's side of CartToBaggage only (no cargo item
+        // moves): the guard's "stored" leg.
+        if (!DevOk()) return Put(msg, cap, "carriers 12: dev tools and redirected saves only"), false;
+        Car* c = v[1] > 0 ? Find(static_cast<std::uint32_t>(v[1])) : Find(g_deploy_id);
+        if (!c || !c->actor) return Put(msg, cap, "carriers 12: no carrier (carriers 2 / 7 / 11 first)"), false;
+        const std::int32_t before = c->place;
+        const char* why = nullptr;
+        const bool ok = CallPlace(c->actor, 2, nullptr, &why);
+        Car after;
+        ReadCar(c->actor, after);
+        Log("[carriers] %s: dev put-away: carrier 0x%06X: the game's place mode setter (mode 2, stored as cargo) %s%s (place mode %d -> %d, puller 0x%06X, state %d)", RoleName(),
+            c->id, ok ? "ok" : "NOT done: ", ok ? "" : why, before, after.place, after.puller, after.state);
+        if (g_tow_id == c->id) g_tow_id = 0;
+        Put(msg, cap, "carriers 12: 0x%06X stored %d", c->id, ok ? 1 : 0);
+        return ok;
+    }
+    if (op == 13) {
+        // round 50 (hidden runs): the jump tests on the deployed carrier. 0: teleported 900 m (our own guard: GONE); 1: one forged
+        // frame of it 900 m away to the partner (its receiver's filter), the carrier itself not moved.
+        if (!DevOk()) return Put(msg, cap, "carriers 13: dev tools and redirected saves only"), false;
+        Car* c = Find(g_deploy_id);
+        if (!c || !c->actor) return Put(msg, cap, "carriers 13: nothing deployed"), false;
+        if (v[1] == 1) {
+            R::Msg m;
+            m.kind = R::Kind::frame, m.n = 1;
+            m.e[0] = EntryOf(*c);
+            m.e[0].pos[0] += 900.0;
+            m.e[0].flags = R::kFlagMoving;
+            const bool ok = Send(m);
+            Log("[carriers] %s: dev: a forged frame of carrier 0x%06X 900 m away (%.1f, %.1f, %.1f) %s (epoch %u)", RoleName(), c->id, m.e[0].pos[0], m.e[0].pos[1], m.e[0].pos[2],
+                ok ? "sent" : "NOT sent", c->own.epoch);
+            Put(msg, cap, "carriers 13: forged frame %s", ok ? "sent" : "NOT sent");
+            return ok;
+        }
+        if (!(g_groups & kPose)) return Put(msg, cap, "carriers 13: the teleport's byte check failed"), false;
+        WorldTransform x{};
+        x.pos.x = c->pos[0] + 900.0, x.pos.y = c->pos[1], x.pos.z = c->pos[2];
+        std::memcpy(&x.rot, c->rot, sizeof(c->rot));
+        if (g_tow_id == c->id) g_tow_id = 0;
+        const bool ok = CallXf(c->actor, x);
+        Log("[carriers] %s: dev jump: carrier 0x%06X teleported 900 m to (%.1f, %.1f, %.1f) %s", RoleName(), c->id, x.pos.x, x.pos.y, x.pos.z, ok ? "ok" : "FAULTED");
+        Put(msg, cap, "carriers 13: jump %s", ok ? "ok" : "FAULTED");
+        return ok;
+    }
+    if (op == 14) {
+        // round 50 (hidden runs): our CAR1 muted for v[1] seconds (default 8): the host's take-back after her frames stopped
+        if (!DevOk()) return Put(msg, cap, "carriers 14: dev tools and redirected saves only"), false;
+        const double s = v[1] > 0 ? v[1] : 8.0;
+        g_mute_until = g_now + s * 1000.0;
+        Log("[carriers] %s: dev: our CAR1 muted for %.0f s", RoleName(), s);
+        Put(msg, cap, "carriers 14: muted %.0f s", s);
+        return true;
+    }
     if (op == 9) {
         // carrier ride: the summary (also in the status line)
         unsigned riding = 0, seats = 0;
@@ -1529,7 +1912,8 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         if (v[1] == 1) g_seat_err.Clear(), g_ride_drift.Clear();
         return true;
     }
-    return Put(msg, cap, "carriers: unknown op %d (0 status, 1 census, 2 deploy, 3 pull, 4 place error, 5 moved, 6 stale-view test, 7 beside, 8 fresh, 9 ride)", op),
+    return Put(msg, cap, "carriers: unknown op %d (0 status, 1 census, 2 deploy, 3 pull, 4 place error, 5 moved, 6 stale-view test, 7 beside, 8 fresh, 9 ride, "
+                         "11 realize, 12 put away, 13 jump, 14 mute)", op),
            false;
 }
 

@@ -62,6 +62,12 @@ developer material.
   GitHub issue #29: as the guest of a host-held save, your own cosmetics (glasses and cap colours, the glasses, cap or hat
   you wear, and the suit colour) come back a few seconds after every load of the host's save, whatever character you
   play, on your screen and the host's (coop-session.md "Her own cosmetics across loads"; session.ini `guest_cosmetics`).
+  Round 50: your state as the guest is kept on the host's PC (one file per host and guest, never in a save): your look, your
+  gear and pack, suit battery, health, stamina, BB stress, boots' wear and where you stood come back when you join that host
+  again, even after restarting your game; on an earlier save of his only the gear that save has unlocked comes back and the
+  rest waits for a later save (coop-session.md "The guest's saved state"; session.ini `guest_state`, `guest_state_pos`).
+  Your spot comes back only on the same save point (same area, near the host, no order completed since you left).
+  The pack's colours, patches and cover are not kept yet, and a silver or gold suit colour is not yet hidden on an earlier save.
 - **Experimental:** weapons in hand show on the other screen: the assault rifle, handgun,
   shotgun, multi rod and the grenades (as the game's cutscene models, in their own colours).
 - **Experimental (round 6):** whatever else is in a player's hand shows in that hand on the other screen too: the
@@ -111,11 +117,19 @@ developer material.
   you sit in your partner's driving pose (hands on a wheel that is not there).
   Round 31: the truck side spots of round 30 are gone; you ride in the passenger seat only.
   No banner tells either player that someone is riding any more.
+  Round 50 (r14): while you ride as the passenger your own backpack and cargo stack are hidden (both screens) and the
+  cargo menu refuses moves to the ground, onto the vehicle or off it (one line in the game's info log: "Co-op: you cannot
+  handle cargo while riding as a passenger. Nothing was moved."); the driver's own pack in the vehicle's passenger-seat
+  slot no longer counts as vehicle cargo (`ride_pass_pack`, `ride_cargo_guard`, `vehicle_cargo_seat`: all three on by default). Not yet blocked: the quick grab / throw /
+  put-down buttons outside the menu (on a pad the mod cannot mask, such as a DualSense or Steam Input).
 - **Floating carriers** (with **Host holds the save**): a carrier one of you pulls moves in both worlds; whoever pulls it
-  owns it. **In the works, off by default:** one of you rides a carrier while the other pulls it (the puller steers; if the
-  puller lets go on a slope, the carrier slides with the rider), and the guest sees the carriers the host puts down during
-  the session. The hand-over rules are tested; riding has not been tested in game yet, so it stays off
-  (`carrier_ride=1` in session.ini turns it on for testing).
+  owns it. A guard keeps the other player from taking it: a carrier stored as cargo on one side (on a back, in a
+  garage or a vehicle) is never moved on that side, the guest cannot claim a carrier the host has stored, and putting a carrier
+  away or losing it hands it straight back (`carrier_guard`, on by default). Sledding: each of you can ride a carrier down a slope
+  as in the base game. The other sees the carrier move only when it was already out in the save you both loaded: **a carrier
+  taken out during the session (off your back, out of a garage, newly built) is not shown to the other player yet, in either
+  direction.** **Off by default:** your partner's body sitting on the carrier (`carrier_ride`): it works for the rider's partner
+  to watch, but after it the watcher's own carriers stop sliding, so it stays off.
 - **Experimental:** your partner's vehicle hits you like an enemy MULE truck: drive into
   your partner above about 15 km/h and they are knocked down and hurt on their screen (the
   game's own hit; you see them fall on yours). It never kills at once, however fast. A
@@ -200,7 +214,9 @@ developer material.
   MULE drives off can be in a different place on each screen. A MULE that gets into a vehicle is
   left to each game the same way. There is no launcher switch yet.
 - New in round 28: when either player scans with the Odradek, the scan shows on both screens (both need this
-  version).
+  version). Round 50 (r14): a log-only watch of your own scan and of each scan button press that starts no scan
+  (`odradek_scan_watch`, on by default), for the "guest's Odradek scan does not work" report. In the hidden tests the
+  guest's real scan button worked every time, as Fragile and as Sam: the cause of the report is not found yet.
 - New in round 49: enemy health is shared. A MULE's health, stamina and sleep read the same on both screens: when one
   of you hurts it, the other player's copy shows the same damage. A camp that changes hands keeps its damage instead of
   coming back fresh. Knock-outs still go across as before. A BT one of you hurts loses the same health in the other game too
@@ -263,6 +279,9 @@ With **Debug → Host holds the save** (on by default, for the host; joining alw
 - **Her own cargo after a reload (GitHub issue #37):** when the guest's game loads the host's save (story follow, rejoin), she keeps her own carried cargo and materials, and the host's pieces she never carried are removed (before, her cargo became an exact copy of his). The host accepting an order no longer makes her reload at all; her game gets the order with his next completion or fail (a standard order has no marker in her game until then). If she accepted an order before the host did, she keeps its cargo. `follow_keep_pack=0` (guest) and `follow_skip_order_start=0` (host) turn these off.
 - **What the guest's progress means:** the guest plays a **disposable copy of the host's world**. Orders, deliveries, porter grade, likes, equipment, materials, structures and story progress made only on the guest's side are **not kept**: they are gone at the host's next load and when the session ends. The guest spawns as a copy of the host's Sam at save time (the same cargo and orders); delivering that cargo on the guest's side changes nothing for the host. Your settings and controls changed during co-op are kept for the next co-op session (in the co-op folder only). Your real saves are never touched.
 - **Cargo you both see on the ground (GitHub issue #31):** a package lying in the world (lost cargo, materials) lies in both games, because the guest plays a copy of the host's save. When the host picks one up, the guest's copy disappears from where it lay; when he puts it down or throws it somewhere else, her copy appears there as a real package she can pick up (not a see-through copy). If she takes it, it is hers in her copy of the world; the host's own package stays his. The host's world is never changed by this. `cargo_follow=0` in the guest's `session.ini` turns it off. **New:** a package the host carried in (from his back, hands or inventory) and put down, or one whose copy she had already taken, now also appears on her screen as a real package she can pick up (the game's own "Carry on Back" prompt); it was a see-through copy she could not pick up before. Order cargo she picks up this way is handed over to her as before; when the host picks his up again, hers goes. `cargo_spawn=0` in the guest's `session.ini` turns this part off.
+- **Likes for the guest's deliveries (new):** when the guest delivers the host's order cargo at her terminal, the host's game counts the Likes as before and now shows them: the game's own like counter pop and the count in the info-log line ("... delivered the cargo for ...'s order: 592 Likes"). The guest gets a receipt with the same count (her like pop and one info-log line). `delivery_likes_show=0` turns it off. An order the guest takes and finishes on her own still gives the host nothing (not built).
+- **Lost cargo the guest picks up (new, off by default):** with `lost_take=1` in both games' `session.ini`, a package lying in both worlds that the guest picks up disappears from the host's world too (hidden, not deleted) and the host cannot pick it up; when she puts it down, his package is moved there and shown. His order cargo, body bags, bombs and living cargo keep their own rules. Known gap: the host still sees the package's floating "Lost Cargo" label.
+- **Deliverable notices (new):** when your Sam arrives at the facility of an order the other player carries cargo for, one line in the game's own info log says so ("... carries cargo for this facility: <order>"). The game's own highlight still shows only on the cargo you carry yourself. `deliverable_notice=0` turns it off.
 - **The "connecting" message that would not go away (GitHub issue #32), fixed in round 12:** the game's own "connecting" icon could stay on for good, for example after leaving a safe house, after a teleport, or while driving into a new region. The cause is in the game's Steam login. When the other game on the same Steam account logs in (both games of a Local Test use one account), its answer from Steam reaches this game too. This game took it as its own and dropped its online state. Its next login retry then started but never ran, so the icon never cleared. Now each game takes only its own answer (`login_ticket_guard=1`, the default; `0` turns it off). The mod writes nothing for this: it ignores the stray answer. A hidden run reproduces the stuck icon with the fix off and shows it gone with the fix on, saves unchanged. Not proven: a player alone on their account on two separate PCs (the original report) was never logged, so if it still happens there, the mod's log (`[gate] net: ... still ON`) names what holds it. The read-only icon watch (`net_probe=1`) and the other v1.0.6 notes stay as they were: `gate_host_vanilla=1` is opt-in, default 0, and not proven in a run.
 - **The black rain cover over the backpack wears out in timefall** (single player does the same). Both games load the host's save, so both Sams' covers wear out at about the same time; when one breaks, the game removes it from that Sam, so it also disappears from Fragile's back on both screens. Fabricate and equip a new one to get it back. The log says so: `[gear] wear: the backpack's rain cover broke`.
 - **When the host...** loads another save, retries after a Game Over or quits to the title, the guest follows: it loads the same save (a Retry uses the host's newest autosave, which can differ slightly from the exact retry point), or goes back to its title and waits again. A **New Game** host: the guest starts a New Game of her own at the same time (since GitHub issue #3, see the next point), or, when her game cannot (an older mod, `newgame_together=0`), waits until the host's first save. A guest who joins while the host is already playing loads the host's newest save and is offered **Teleport to host** once (in the F9 menu).

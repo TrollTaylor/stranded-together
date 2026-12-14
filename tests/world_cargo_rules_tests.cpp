@@ -601,6 +601,12 @@ void TestWhere() {
     WhereIn v = in;
     v.has_entity = false, v.held = 1, v.has_holder = true, v.holder_read = true, v.carrier_type = 3, v.carrier_shared = true;
     CHECK(WhereOf(v) == Where::shared_vehicle && HeldNowOf(WhereOf(v)) == 0);
+    // round 50 (r14): the vehicle's PassengerSeat slot (69) is his own pack while he drives: on his Sam, never granted
+    WhereIn seat = v;
+    seat.seat_pack = true;
+    CHECK(WhereOf(seat) == Where::on_sam && HeldNowOf(WhereOf(seat)) == 1);
+    seat.carrier_shared = false;  // the seat flag alone (not a shared carrier) changes nothing
+    CHECK(WhereOf(seat) == Where::other);
     // he unloaded it onto his Sam a moment ago: its holder is on Sam's carrier: his, whatever said "shared"
     WhereIn s = v;
     s.carrier_type = kCarrierSam;

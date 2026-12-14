@@ -18,6 +18,10 @@ role host
 graphics low
 timeout 420
 launcherini local-test
+# round 50: the guard pinned off (its own run: two-games-carrier-guard): the dev deploy (carriers 2) only teleports a stored carrier
+# (place mode 2), and the guard sends no frames of a stored copy; the spares are their own key now (carrier_spares, leg E)
+ini carrier_guard=0
+ini carrier_spares=1
 ini carrier_ride=1
 start control 200
 waitlog 60 \[vshare\] host: world ready

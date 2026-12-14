@@ -48,4 +48,20 @@ void OnHostThanks(const scenerules::LikeMsg& m, std::uint32_t gen, double now_ms
 // Game thread (visit.cpp, the host at the visit's end): `likes` sent to the visitor (false with why: no kCap3VisitLike, the link).
 bool SendVisitThanks(unsigned likes, const char** why) noexcept;
 
+// ---- round 50 (r14, Discord "Host does not appear to get receipt for Likes received from a Guest delivery submission";
+// docs/coop-session.md "Deliveries", the Likes). session.ini delivery_likes_show (both games).
+// Any thread: the likes manager's counter (+0x18 + +0x20), read only; its global checked once (the load at 0x142E4EF17).
+bool ReadCounter(std::int64_t* counter) noexcept;
+// Game thread (delivery.cpp, the host, after his game's completion of her relayed delivery): the `n` Likes his game counted
+// silently (the completion adds them with flags 0) shown with the game's own like-counter pop, animating from `before` (the counter
+// before the completion). Nothing is added. false and why: off (delivery_likes_show=0 / a byte check), n == 0, the HUD.
+bool ShowCounted(unsigned n, std::int64_t before, char* why, std::size_t cap) noexcept;
+// Any thread: the guest shows the host's delivery receipt (delivery_likes_show=1, the checks passed): her CAPS3 say
+// kCap3DeliveryLikes only then. ShowsDeliveryLikes: either role's show path is on.
+bool TakesDeliveryLikes() noexcept;
+bool ShowsDeliveryLikes() noexcept;
+// Game thread (delivery.cpp, the host): her receipt: LIKE with kLikeFlagDelivery (host -> guest; only to a guest whose CAPS3 say
+// kCap3DeliveryLikes); `dlv` the delivery id (the message id). false and why otherwise.
+bool SendDeliveryLikes(unsigned likes, std::uint32_t dlv, const char** why) noexcept;
+
 }  // namespace st::likes

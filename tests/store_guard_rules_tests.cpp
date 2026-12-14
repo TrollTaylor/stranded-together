@@ -139,7 +139,34 @@ void TestCounts() {
 }
 }  // namespace
 
+// round 50 (r14): the carried passenger's menu moves (ride_cargo_guard)
+void TestRide() {
+    const Loc pack{kCarSam, kSlotBackPack}, pack2{kCarSam, 2}, truck{5, 69}, roadster{3, 0}, ground{kCarGround, 0};
+    RideIn on;
+    on.guard = true, on.carried = true;
+    // off (the key, or not carried): nothing refused, whatever the move
+    RideIn off = on;
+    off.guard = false;
+    CHECK(RideMoveOf(off, &pack, 1, ground) == RideMove::none);
+    RideIn walk = on;
+    walk.carried = false;
+    CHECK(RideMoveOf(walk, &pack, 1, ground) == RideMove::none && RideMoveOf(walk, &pack, 1, truck) == RideMove::none &&
+          RideMoveOf(walk, &truck, 1, pack) == RideMove::none);
+    // carried: to the ground, onto the vehicle, from the vehicle: refused
+    CHECK(RideMoveOf(on, &pack, 1, ground) == RideMove::to_ground);
+    CHECK(RideMoveOf(on, &truck, 1, ground) == RideMove::to_ground);
+    CHECK(RideMoveOf(on, &pack, 1, truck) == RideMove::to_other && RideMoveOf(on, &pack, 1, roadster) == RideMove::to_other);
+    CHECK(RideMoveOf(on, &truck, 1, pack) == RideMove::from_other);
+    const Loc mixed[2] = {pack, truck};
+    CHECK(RideMoveOf(on, mixed, 2, pack2) == RideMove::from_other);
+    // rearranging his own pack: allowed; an empty list judged on the destination only
+    CHECK(RideMoveOf(on, &pack, 1, pack2) == RideMove::none);
+    CHECK(RideMoveOf(on, nullptr, 0, pack) == RideMove::none && RideMoveOf(on, nullptr, 0, ground) == RideMove::to_ground);
+    CHECK(std::strcmp(RideMoveName(RideMove::none), "allowed") == 0 && std::strstr(RideMoveText(), "Nothing was moved"));
+}
+
 int main() {
+    TestRide();
     TestGate();
     TestBoxes();
     TestClassify();

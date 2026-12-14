@@ -36,6 +36,8 @@ namespace st::delivery {
 void Install(const Config& cfg) noexcept;
 // Any thread: this game takes the delivery (scene_sync's CAPS says kCap2Delivery only then).
 bool Takes() noexcept;
+// Round 50 (r14; any thread): the host takes CRD1 (delivery_likes_credit=1, its byte checks): his CAPS3 say kCap3DeliveryLikes.
+bool TakesCredit() noexcept;
 // Game thread, every tick (player_sync.cpp, after handover::Tick): her refusals sent, her resends, the host's job and watch.
 void Tick(double now_ms) noexcept;
 // Debug action "Delivery" (debug_actions.cpp; game thread): 0 status; 1 [sid] the guest: her proxy's delivery asked of the host

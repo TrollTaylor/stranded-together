@@ -116,6 +116,9 @@ std::uintptr_t RideVehicle() noexcept;
 bool CartPrompt(std::int32_t* icon, std::uint32_t* id, bool* crossed, unsigned* calls) noexcept;
 // ... and the ride action the provider was asked for slot 1 (0: none yet; read only, for the probe's context read).
 std::uintptr_t CartAction() noexcept;
+// Round 50 (r14, read only): how many times the ride action's TryStart started on a floating carrier (and the last one's id): the
+// press that reaches the game's own cart ride. 0: none (or the native prompt detours are not installed).
+unsigned CartTryStarts(std::uint32_t* id) noexcept;
 
 // ---- for M4 (partner_tackle): the passenger thrown off in a crash takes the game's own hit and knock-down (decision D3-3).
 // Called on the game thread right after the crash exit placed our Sam beside the vehicle and turned his capsule on:

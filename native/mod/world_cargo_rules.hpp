@@ -822,13 +822,15 @@ struct WhereIn {
     std::uint8_t carrier_type = 0;
     bool carrier_shared = false;  // that carrier is a live shared vehicle's (read now)
     bool has_entity = false;      // +0xD8 >= 0
+    bool seat_pack = false;       // round 50 (r14, vehicle_cargo_seat=1): the holder slot is the vehicle's PassengerSeat (slot type 69):
+                                  // the driver's own backpack while he drives, so the piece counts as on his Sam (no grant from it)
 };
 inline Where WhereOf(const WhereIn& in) noexcept {
     if (!in.read || !in.valid_state) return Where::unknown;
     if (in.has_holder) {
         if (!in.holder_read) return in.held == 1 ? Where::on_sam : Where::unknown;  // held, its carrier unknown: never hers
         if (in.carrier_type == kCarrierSam) return Where::on_sam;                    // Sam's carrier wins
-        if (in.carrier_shared) return Where::shared_vehicle;
+        if (in.carrier_shared) return in.seat_pack ? Where::on_sam : Where::shared_vehicle;
         return Where::other;
     }
     if (in.held == 1) return Where::on_sam;  // held with no holder (not seen): treated as his

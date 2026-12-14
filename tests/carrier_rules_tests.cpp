@@ -286,7 +286,7 @@ void TestRide() {
     Msg d;
     CHECK(Decode(buf, n, d) && d.kind == Kind::seat && d.e[0].flags == kSeatOn && d.e[0].pos[2] == 0.9 && d.e[0].hold == Hold::ride);
     CHECK(std::strcmp(KindText(Kind::seat), "SEAT") == 0);
-    buf[kSvmHeaderSize + 4] = 8;  // a kind this build does not know
+    buf[kSvmHeaderSize + 4] = 9;  // a kind this build does not know (8 is GONE since round 50)
     CHECK(!Decode(buf, n, d));
     m.n = 2;
     m.e[1] = m.e[0];
@@ -346,6 +346,93 @@ void TestRide() {
     CHECK(PickSpare(sp, 1) == -1);
 }
 
+// Round 50 (r14): the guard.
+void TestGuard() {
+    // the place mode: 2 stored, 1 the world, unknown (a failed byte check): realized alone counts
+    CHECK(Stored(kPlaceStored) && !Stored(kPlaceWorld) && !Stored(kPlaceUnknown) && !Stored(0));
+    CHECK(Deployed(true, kPlaceWorld) && !Deployed(true, kPlaceStored) && !Deployed(false, kPlaceWorld) && Deployed(true, kPlaceUnknown));
+    // GONE's reasons, in order: unseen (after the grace), stored, a jump, not realized (after the grace)
+    CHECK(GoneOf(false, 500, true, 0, kPlaceWorld, false) == Gone::none);
+    CHECK(GoneOf(false, 1000, true, 0, kPlaceWorld, false) == Gone::unseen);
+    CHECK(GoneOf(true, 0, true, 0, kPlaceStored, false) == Gone::stored);
+    CHECK(GoneOf(true, 0, false, 5000, kPlaceStored, true) == Gone::stored);
+    CHECK(GoneOf(true, 0, true, 0, kPlaceWorld, true) == Gone::jump);
+    CHECK(GoneOf(true, 0, false, 900, kPlaceWorld, false) == Gone::none);
+    CHECK(GoneOf(true, 0, false, 1000, kPlaceWorld, false) == Gone::unrealized);
+    CHECK(GoneOf(true, 0, true, 0, kPlaceUnknown, false) == Gone::none);
+    for (int g = 0; g <= 4; ++g) CHECK(std::strcmp(GoneText(static_cast<Gone>(g)), "?") != 0);
+    // the jump filter: 900 m in 66 ms; 25 m in 1 s (a towing truck) is no jump; 19 m at once is no jump; a bad place is no jump
+    const double a[3] = {-1203.8, 300.6, 361.8}, far[3] = {-1913.7, 871.7, 220.0}, near25[3] = {-1178.8, 300.6, 361.8}, near19[3] = {-1184.8, 300.6, 361.8};
+    const double zero[3] = {0, 0, 0};
+    CHECK(Jump(a, 1000, far, 1066));
+    CHECK(!Jump(a, 1000, far, 30000));  // 920 m in 29 s is 32 m/s: no jump (the mirror has ended long before: kMirrorHoldMs)
+    CHECK(!Jump(a, 1000, near25, 2000));
+    CHECK(Jump(a, 1000, near25, 1100));
+    CHECK(!Jump(a, 1000, near19, 1000));
+    CHECK(Jump(a, 1000, near25, 1000));  // no time between: a jump
+    CHECK(!Jump(a, 1000, zero, 1066) && !Jump(zero, 1000, far, 1066));
+    // the sender's clock wraps
+    CHECK(SenderGapMs(0xFFFFFFF0u, 0x10u) == 32.0 && SenderGapMs(100, 66) == -34.0);
+    // the guarded claim: stored on his side, her copy elsewhere, then the round 44 rules
+    Own s;
+    OwnStep st = HostOnClaimGuarded(s, true, true, false, true, false);
+    CHECK(!st.grant && st.deny == kDenyStored && st.next.owner == kOwnerHost);
+    st = HostOnClaimGuarded(s, true, true, false, false, true);
+    CHECK(!st.grant && st.deny == kDenyApart);
+    st = HostOnClaimGuarded(s, true, true, true, false, false);
+    CHECK(!st.grant && st.deny == Deny::host_holds);
+    st = HostOnClaimGuarded(s, false, true, false, true, false);
+    CHECK(!st.grant && st.deny == Deny::unknown);
+    st = HostOnClaimGuarded(s, true, false, false, false, false);
+    CHECK(!st.grant && st.deny == Deny::world);
+    st = HostOnClaimGuarded(s, true, true, false, false, false);
+    CHECK(st.grant && st.next.owner == kOwnerGuest && st.next.epoch == 1);
+    // a repeat of a granted claim is granted again even when her copy drifted apart (she pulls it); a stored copy is refused even then
+    st = HostOnClaimGuarded(st.next, true, true, false, false, true);
+    CHECK(st.grant && st.deny == Deny::already);
+    CHECK(!HostOnClaimGuarded(Own{kOwnerGuest, 1}, true, true, false, true, false).grant);
+    CHECK(std::strstr(GuardDenyText(kDenyStored), "stored") != nullptr && std::strstr(GuardDenyText(kDenyApart), "not where") != nullptr);
+    CHECK(std::strcmp(GuardDenyText(Deny::host_holds), DenyText(Deny::host_holds)) == 0);
+    // the take-back: only while she owns it and his Sam holds his copy; her stale frames, or nobody holds it, at rest, for 2 s
+    CHECK(!GuardTakeBack(false, true, false, Hold::none, false, 9000));
+    CHECK(!GuardTakeBack(true, false, false, Hold::none, false, 9000));
+    CHECK(GuardTakeBack(true, true, false, Hold::sam, true, 0));
+    CHECK(!GuardTakeBack(true, true, true, Hold::sam, false, 9000));       // she still pulls it
+    CHECK(!GuardTakeBack(true, true, true, Hold::none, true, 9000));       // it coasts after her let-go
+    CHECK(!GuardTakeBack(true, true, true, Hold::none, false, 1500));      // the gap between pulls
+    CHECK(GuardTakeBack(true, true, true, Hold::none, false, 2000));
+    // GONE on the wire (kind 8, one entry), refused by a decoder that stops at 7 (the older builds: never sent to them)
+    Msg m;
+    m.kind = Kind::gone, m.from = 1, m.n = 1;
+    m.e[0].id = 0x012011, m.e[0].flags = static_cast<std::uint8_t>(Gone::stored), m.e[0].epoch = 3;
+    m.e[0].pos[0] = -1203.8, m.e[0].pos[1] = 300.6, m.e[0].pos[2] = 361.8;
+    m.e[0].rot[0] = m.e[0].rot[4] = m.e[0].rot[8] = 1;
+    std::uint8_t buf[kMaxSize];
+    const std::size_t n = Encode(m, buf, sizeof(buf));
+    CHECK(n == kSvmHeaderSize + kHead + kEntrySize);
+    Msg d;
+    CHECK(Decode(buf, n, d) && d.kind == Kind::gone && static_cast<Gone>(d.e[0].flags) == Gone::stored && d.e[0].epoch == 3);
+    CHECK(std::strcmp(KindText(Kind::gone), "GONE") == 0 && kMaxKind == 8);
+    m.n = 2;
+    m.e[1] = m.e[0];
+    CHECK(Encode(m, buf, sizeof(buf)) == 0);  // GONE carries exactly one entry
+}
+
+// r14 fixer: the apart drop only for a frame that would start a mirror, never for the resumption of her ownership after a gap.
+void TestApartResume() {
+    const Own hers{kOwnerGuest, 4};
+    CHECK(!ResumesOwnership(hers, 0));                     // nothing of hers posed yet under any epoch
+    CHECK(!ResumesOwnership(hers, 3));                     // posed under an older ownership
+    CHECK(ResumesOwnership(hers, 4));
+    CHECK(!ResumesOwnership(Own{kOwnerHost, 4}, 4));       // his again (BACK, take-back)
+    CHECK(ApartDrop(false, true, true, kApartM + 5, false));   // the first frame of a mirror, far from his copy: dropped
+    CHECK(!ApartDrop(false, true, true, kApartM + 5, true));   // her frames resume after a 5 s stall, 25 m on: posed
+    CHECK(!ApartDrop(true, true, true, kApartM + 5, false));   // fresh: the jump filter decides
+    CHECK(!ApartDrop(false, false, true, kApartM + 5, false)); // the guest's side
+    CHECK(!ApartDrop(false, true, false, kApartM + 5, false)); // a position unknown
+    CHECK(!ApartDrop(false, true, true, kApartM - 1, false));  // near
+}
+
 }  // namespace
 
 int main() {
@@ -358,6 +445,8 @@ int main() {
     TestWire();
     TestRateMirror();
     TestRide();
+    TestGuard();
+    TestApartResume();
     std::printf("carrier_rules: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

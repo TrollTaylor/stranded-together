@@ -42,6 +42,7 @@
 #include "order_relay.hpp"
 #include "cargo_strip.hpp"
 #include "guest_cosmetics.hpp"
+#include "guest_state.hpp"
 #include "guest_kit.hpp"
 #include "res_ledger.hpp"
 #include "bb_state.hpp"
@@ -259,6 +260,7 @@ bool DoPing(const Request& r, char* msg, std::size_t cap) { return ping::Command
 bool DoFarApart(const Request& r, char* msg, std::size_t cap) { return farapart::Command(r.v, msg, cap); }  // round 41 G61
 bool DoGuestKit(const Request& r, char* msg, std::size_t cap) { return guestkit::Command(r.v, msg, cap); }  // round 42 G62
 bool DoGuestCosmetics(const Request& r, char* msg, std::size_t cap) { return guestcos::Command(r.v, msg, cap); }  // GitHub issue #29
+bool DoGuestState(const Request& r, char* msg, std::size_t cap) { return gstate::Command(r.v, msg, cap); }  // round 50 (r14)
 bool DoResourceLedger(const Request& r, char* msg, std::size_t cap) { return ledger::Command(r.v, msg, cap); }  // round 42 G63
 bool DoBbState(const Request& r, char* msg, std::size_t cap) { return bbstate::Command(r.v, msg, cap); }  // round 42 G64
 bool DoHey(const Request& r, char* msg, std::size_t cap) { return hey::Command(r.v, msg, cap); }  // round 42: the Hey relay
@@ -713,6 +715,12 @@ constexpr Row kRows[] = {
       "hidden run, a host_save=1 guest in the host's world: 1 snapshot now, 2 the restore now against the snapshot.",
       false},
      &DoGuestCosmetics},
+    {{Action::guest_state, Tab::dev, "Guest state",
+      "Round 50 (r14), the guest's saved state on the host's machine (guest_state.cpp, '[gstate] ...' lines): 0 the status (guest_state, "
+      "the stored state, the verdict for this world, what was put back). The guest: 1 compose and send her state now; 2 log her pack's "
+      "customization block (read only).",
+      false},
+     &DoGuestState},
     {{Action::resource_ledger, Tab::dev, "Resource ledger",
       "Round 42 M8 G63, the host pays for what the guest spends (res_ledger.cpp, '[kit] ...' lines): 0 the status line (resource_ledger, "
       "the partner takes it, the spends sent / paid / short, resends answered seen before, this game's chiral crystals). Dev tools or a "

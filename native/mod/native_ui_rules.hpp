@@ -265,4 +265,43 @@ struct Limiter {
 
 inline bool Stale(double queued_at, double now, const Limits& lim) noexcept { return now - queued_at > lim.stale_ms; }
 
+// ---- round 50 (r14): one shared rate limit for the newer composed lines (PostFrom): at most one line per source per
+// kSourceGapMs, whatever its text (a refusal that repeats with a different piece count, a prepper notice, a likes line ...),
+// so one action never posts several lines in a row. Sources are short fixed names ("ride-cargo", ...). Any thread (the caller
+// holds native_ui.cpp's lock); kSources remembered, the oldest forgotten when full.
+inline constexpr double kSourceGapMs = 10000;
+struct SourceLimiter {
+    static constexpr int kSources = 16;
+    std::uint64_t src[kSources] = {};
+    double at[kSources] = {};
+    int n = 0, head = 0;
+    static std::uint64_t KeyOfSource(const char* s) noexcept {
+        std::uint64_t h = 0xCBF29CE484222325ull;
+        for (; s && *s; ++s) {
+            h ^= static_cast<unsigned char>(*s);
+            h *= 0x100000001B3ull;
+        }
+        return h ? h : 1;
+    }
+    // true: this source may post now (and it is noted); false: it posted within gap_ms
+    bool Allow(const char* source, double now, double gap_ms = kSourceGapMs) noexcept {
+        const std::uint64_t k = KeyOfSource(source);
+        for (int i = 0; i < n; ++i)
+            if (src[i] == k) {
+                if (now >= at[i] && now - at[i] < gap_ms) return false;
+                at[i] = now;
+                return true;
+            }
+        int slot;
+        if (n < kSources) {
+            slot = n++;
+        } else {
+            slot = head;
+            head = (head + 1) % kSources;
+        }
+        src[slot] = k, at[slot] = now;
+        return true;
+    }
+};
+
 }  // namespace st::nativeui::rules

@@ -3865,6 +3865,17 @@ Open risks: the wave's own Start / Edge sounds play at the partner's origin; the
 inferred; the slot step's parity (the mask tests 1 / 126 isolate it); SOD1 waits behind a full SCB1 queue (delayed, not lost);
 the survey step may reveal local items around the partner's origin.
 
+Round 50 (r14, Discord "Guest's Odradek scan is not functional"): `odradek_scan_watch` (default 1, log only; odradek_sync.cpp
+`OwnStep` / `R1Tick`): our own scan's start (native or `odra 2`), pulse, stall, end without a pulse, the marks shown / ended, a
+partner scan started over our own marks (the open risk above, now logged), and the R1 probe (an XInput RB press with no scan within
+700 ms logs the native trigger's gates, at most once per 10 s, skipped while carried; 4 byte checks on the trigger's slot loop and
+g1). Runs `20261213-192611-two-games-odradek-guest-r1` (Fragile, self view) and `20261213-192755-two-games-odradek-guest-r1-sam` PASS:
+the guest's real pad RB scanned every time (docs/hidden-testing.md "Odradek guest R1"). The report's cause is not found.
+r14 fixer: a 0/5 -> 1..4 that the partner's scan made in the same tick (RemoteRun started it on our Odradek just before
+`OwnStep`) is no longer logged as "own scan started (native)", counted or credited to an RB press (it would have shown a
+successful scan of hers where her own failed); the status line (`odra 7`) counts those starts apart ("start(s) by the partner's
+scan on this Odradek (not counted as hers)").
+
 ## 20. Round 28 E2: the PHIT relay (MULE melee hurts her) and redirect bit 64
 
 `native/mod/enemy_phit.cpp` (the relay beside P1's probe; pure part `enemy_phit_rules.hpp`, tests

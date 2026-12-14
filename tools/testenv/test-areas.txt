@@ -99,6 +99,7 @@ area orders                : round 39 G40: the host's orders relayed to the gues
 area order-cargo           : round 40 M6 G50: her copy of the host's order cargo stripped after each load (cargo_strip: the after-load pass, the game's DeleteBaggage, the census and order checks, strip_order_cargo; gates two-games-order-cargo, two-games-order-cargo-off)
 area guest-kit             : round 42 M8 G62: her own kit across loads of the host's save (guest_kit: the snapshot before each in-world load and every 2 s, the after-load pass after G50's strip, the game's CreateAndAddBaggageToPlayer for missing pieces, DeleteBaggage for surplus consumables, the census; guest_kit; gates two-games-guest-kit)
 area guest-cosmetics      : GitHub issue #29: her own cosmetics across loads of the host's save (guest_cosmetics: the look snapshot every 2 s, at the wardrobe's close and before each in-world load, guest_cosmetics.txt, the restore into her Sam's inventory 3 s into each new world or respawn, the accessory list's worn flags and the outfit bytes, the STJ1 outfit after it; guest_cosmetics; gates two-games-guest-cosmetics, and two-games-guest-cosmetics-body for another character's suit colour)
+area guest-state         : round 50 (r14): the guest's saved state on the host's machine (guest_state: GST1 on the save channel, the host's file guest-state\<host>\<guest>.txt written temp + rename, the put-back after her first world through guestkit / guestcos seeds, her vitals and boots, the earlier-save gate and unlock filtering, guest_state_pos; the testenv '@guest relaunch'; guest_state; gates two-games-guest-state-rejoin and two-games-guest-state-earlier)
 area host-pays             : round 42 M8 G63: the host pays for what the guest spends (res_ledger: her terminal payments read in the AddOwn / AddRepair detours, LDG1 with kCapLedger, his debit once per spend id through AddChiralCrystalCount / DeleteBaggage, never below zero; resource_ledger; gates two-games-host-pays)
 area bb-state               : round 42 M8 G64: the partner's BB on the partner body's pod (bb_state: this game's BB read only and byte-checked, BBS1 with kCapBb, the pod prop's light through gear_look; the bb_state debug action's watch / dev stress set / kAgitOnHost gate verdict; bb_state; gates two-games-bt-gazer-bb)
 area ping                  : round 41 M7 G60: pings, native only (ping_relay: a new user marker in this game's map pool sent as PNG1 on channel 6 with kCapPing; the host_save=1 guest shows it 15 s as one of her game's own user markers through dev_tools' byte-checked add / remove; the host an info-log line only; ping_relay; gates two-games-ping)
@@ -118,7 +119,7 @@ area store-guard           : round 43 M9 G70 + G72 phase 1: the host_save=1 gues
 area vehicle-cargo         : round 43 M9 G71: the host's cargo in shared vehicles (vehicle_cargo: the host's 1 Hz census of each shared vehicle's DSBaggage2 carrier with session ids in world_cargo's table, VCAR on BAG1 type 8 with the scene CAPS kCap2VehicleCargo, the guest's sandbox copy of the carrier cleared of his pieces through the game's DeleteBaggage, his pieces as collision-off bag_model props in her copy, her unload as a hand-over request, her proxy's load refused through the store guard's detour with one info-log line; vehicle_cargo; gates two-games-vehicle-cargo)
 area mule-theft            : round 43 M9 G73: MULE cargo theft (mule_theft: the host's grab detour on MeleeAttackEventInstance Start feeds the theft step, his piece of her carried hand-over proxy moved into his nearest live MULE post with the game's locked baggage move 0x142CD21D0 and verified, the hold ended as stolen, THEFT on BAG1 type 9 with the scene CAPS kCap2MuleTheft, her proxy deleted; the guest's detour on the core baggage mover 0x142CD2390 refuses moves into a MULE or a MULE post while her enemies are host mirrors; mule_theft; gates two-games-mule-theft)
 area bots                  : round 44 M10 G75: buddy and delivery bots (bot_share: the host's bots out of their hangars as BOT1 with the scene CAPS kCap2Bots; the guest holds her sandbox's copies hidden and asleep while linked, refuses her own dispatch with one native info-log line, mirrors his bots by GUID / id / nearest, posed with the actor teleport; place error; bots; gates two-games-bot-follow)
-area carriers              : round 44 M10 G76: floating carriers shared (carrier_share: the carts' census by actor id + home, the hold (Sam pulls / rides / a vehicle tows), the guest's CLAIM and the host's GRANT, the owner's CAR1 frames with the scene CAPS kCap2Carriers, the other world's copy posed with the actor teleport and held asleep; place error; dev deploy / pull; carrier ride: the ranked holds, CAR1 SEAT with CAPS3 kCap3CarrierRide, the partner body on the puller's carrier, the detach after a ride, the guest's spares for the host's new carriers; gates two-games-carrier-pull, two-games-carrier-ride)
+area carriers              : round 44 M10 G76: floating carriers shared (carrier_share: the carts' census by actor id + home, the hold (Sam pulls / rides / a vehicle tows), the guest's CLAIM and the host's GRANT, the owner's CAR1 frames with the scene CAPS kCap2Carriers, the other world's copy posed with the actor teleport and held asleep; place error; dev deploy / pull; carrier ride: the ranked holds, CAR1 SEAT with CAPS3 kCap3CarrierRide, the partner body on the puller's carrier, the detach after a ride, the guest's spares for the host's new carriers; round 50 r14: the guard (place mode +0x108, GONE, the jump filter, the stored deny, CAPS3 kCap3CarrierGuard), the dev realize / put-away; gates two-games-carrier-pull, two-games-carrier-ride, two-games-carrier-guard, two-games-carrier-sled)
 area vehicle-battery       : round 44 M10 G83: a shared vehicle's battery follows its VOWN owner (vehicle_battery: VBT1 once a second and at each handoff with the scene CAPS kCap2VehicleBattery, the entity +0x898 battery written with the game's notify; host pays on her charge; gates two-games-vehicle-battery)
 area garage                : round 44 M10 G82 + G85: garages and online vehicles (garage_share: the parking census PARK with the scene CAPS kCap2Garage, the guest's StoreVehicleToParking guard with one native line; vehicle_share: the host admits other players' online vehicles with kCap2OnlineVehicles, the guest mirrors them; gates two-games-garage)
 area far-apart             : round 41 M7 G61: the players far apart (far_apart: the guest's info-log line when the host is beyond the enemy mirror radius + 100 m or in another open region, one when he is back in range; vshare::Regroup asks for the host's vehicle table on the return; far_notice; gates two-games-far-apart)
@@ -266,6 +267,8 @@ native/mod/guest_kit.*                 guest-kit
 native/mod/kit_rules.hpp               guest-kit
 native/mod/guest_cosmetics.*           guest-cosmetics outfit
 native/mod/cosmetics_rules.hpp         guest-cosmetics
+native/mod/guest_state.*               guest-state guest-kit guest-cosmetics
+native/mod/guest_state_rules.hpp       guest-state
 native/mod/res_ledger.*                host-pays
 native/mod/ledger_rules.hpp            host-pays
 native/mod/bb_state.*                  bb-state
@@ -284,6 +287,7 @@ native/mod/war_*                       war-gimmicks throws
 native/mod/section_content.*            section-content story-follow
 native/mod/content_rules.hpp           section-content
 native/mod/world_cargo*                world-cargo handover
+native/mod/lost_take*                  world-cargo
 native/mod/handover*                   handover world-cargo
 native/mod/delivery*                   delivery handover
 native/mod/store_guard*                store-guard
@@ -548,6 +552,20 @@ native/mod/coop_session.*   ~guestcos::|guest_cosmetics                         
 native/mod/partner_outfit.* ~LocalInventory                                                     guest-cosmetics
 native/mod/suit_colour.*    ~GuestPickOn                                                        guest-cosmetics suit-colour
 native/testenv/testenv_core.cpp ~guest_cosmetics                                                guest-cosmetics
+native/mod/config.*         ~guest_state                                                        guest-state
+native/mod/player_sync.*    ~gstate::                                                           guest-state
+native/mod/dllmain.cpp      ~gstate::|guest_state                                               guest-state
+native/mod/debug_actions.*  ~guest_state|DoGuestState|gstate::                                  guest-state
+native/mod/coop_session.*   ~gstate::|AccountId|LoadedHostSave                                  guest-state
+native/mod/scene_rules.hpp  ~kCap3GuestState                                                    guest-state
+native/mod/scene_sync.*     ~gstate::|kCap3GuestState                                           guest-state
+native/mod/guest_kit.*      ~Seed|AfterLoadDone|KeepsPack|g_repass|g_pack_unset                 guest-state
+native/mod/guest_cosmetics.* ~Seed|SkipThisWorld|ReadNow|g_snap_ft|g_world_skip                 guest-state
+native/mod/bb_state.*       ~OwnStress|RestoreStress                                            guest-state bb-state
+native/mod/game_actions.*   ~SafePosition                                                       guest-state
+native/mod/world_cargo.*    ~HeldForHer|g_lt_mine|LtMine                                        guest-state
+native/testenv/testenv_core.cpp ~guest_state|relaunch                                           guest-state
+native/testenv/supervisor.cpp ~RelaunchGuest|relaunch                                           guest-state
 native/mod/link.*           ~LDG1|PopLedger|LedgerCounts|kLedgerMax|g_ldg|RxLdg                 host-pays
 native/mod/scene_rules.hpp  ~kCapLedger                                                         host-pays
 native/mod/scene_sync.*     ~kCapLedger|g_ledger_peer|PeerTakesLedger|PeerHelloKnown|g_hello_known|ledger::  host-pays
@@ -708,6 +726,9 @@ native/mod/world_cargo.*    ~PlaceVehicle|LeftVehicle|SetVehicleHandler|SetCarri
 native/mod/handover.*       ~vcargo::|InSharedCarrier                                           vehicle-cargo
 native/mod/cargo_strip.*    ~CarrierDelete                                                      vehicle-cargo
 native/mod/store_guard.*    ~vcargo::|MoveCheck                                                 vehicle-cargo
+native/mod/config.*         ~ride_cargo_guard                                                   store-guard ride
+native/mod/store_guard.*    ~ride::|RideMove|RideRead|RideDev|g_ride_                           ride
+native/mod/vehicle_cargo*   ~SeatSlot|SeatPack|g_seat|FirstSight                                ride
 native/mod/vehicle_sync.*   ~vcargo::|DrawsOn                                                   vehicle-cargo
 native/mod/scene_rules.hpp  ~kCap2MuleTheft                                                     mule-theft
 native/mod/scene_sync.*     ~kCap2MuleTheft|g_mtheft_peer|PeerTakesMuleTheft|mtheft::            mule-theft
@@ -724,10 +745,10 @@ native/mod/config.*         ~bot_sync                                           
 native/mod/player_sync.*    ~botshare::                                                         bots
 native/mod/dllmain.cpp      ~botshare::|bot_share                                               bots
 native/mod/debug_actions.*  ~DoBots|botshare::|bot_share|Action::bots                           bots
-native/mod/scene_rules.hpp  ~kCap2Carriers|kCap3CarrierRide|kCap2VehicleBattery                                 carriers vehicle-battery
-native/mod/scene_sync.*     ~kCap2Carriers|g_carriers_peer|PeerTakesCarriers|carshare::         carriers
+native/mod/scene_rules.hpp  ~kCap2Carriers|kCap3CarrierRide|kCap3CarrierGuard|kCap2VehicleBattery                                 carriers vehicle-battery
+native/mod/scene_sync.*     ~kCap2Carriers|g_carriers_peer|PeerTakesCarriers|PeerTakesCarrierGuard|carshare::         carriers
 native/mod/scene_sync.*     ~kCap2VehicleBattery|g_vbat_peer|PeerTakesVehicleBattery|vbattery:: vehicle-battery
-native/mod/config.*         ~carrier_sync|carrier_ride                                          carriers
+native/mod/config.*         ~carrier_sync|carrier_ride|carrier_guard|carrier_copy|carrier_spares                                          carriers
 native/mod/config.*         ~vehicle_battery                                                    vehicle-battery
 native/mod/player_sync.*    ~carshare::                                                         carriers
 native/mod/player_sync.*    ~vbattery::                                                         vehicle-battery
@@ -920,6 +941,7 @@ native/mod/config.*         ~("|bool\s+|int\s+)enemy_(partner_melee|melee_face) 
 native/mod/config_values.hpp ~PartnerMelee                                                    enemy-melee
 native/mod/config.*         ~("|bool\s+)odradek_gear                                         odradek-gear
 native/mod/config.*         ~("|bool\s+)odradek_scan_sync                                    odradek-scan
+native/mod/config.*         ~("|bool\s+)odradek_scan_watch                                   odradek-scan
 native/mod/config.*         ~("|bool\s+)odradek_pose                                         odradek-pose
 native/mod/config.*         ~("|int\s+)bt_sync                                               bt-sync
 native/mod/config.*         ~("|bool\s+|int\s+)host_save                                     host-save

@@ -30,6 +30,7 @@
 #include "cargo_strip.hpp"
 #include "guest_cosmetics.hpp"
 #include "guest_kit.hpp"
+#include "guest_state.hpp"
 #include "order_rules.hpp"
 #include "overlay/overlay.hpp"
 #include "overlay/overlay_input.hpp"
@@ -1226,6 +1227,10 @@ void Guest2Work(stx::HostPhase phase, bool new_game, double now) {
     std::size_t size = 0;
     std::uint32_t mgen = 0;
     while (link::PopSaveFrom(1, buf, sizeof(buf), size, mgen)) {
+        if (gstate::IsWire(buf, size)) {  // round 50 (r14): GST1 (the guest's saved state) shares the save channel
+            gstate::OnWire(1, buf, size, now);
+            continue;
+        }
         stx::Message m;
         if (mgen == g_g2.gen && stx::Decode(buf, size, m)) Guest2OnMessage(m, now);
     }
@@ -1999,6 +2004,10 @@ DWORD WINAPI Worker(LPVOID) {
         static unsigned bad = 0;
         while (link::PopSave(buf, sizeof(buf), size, mgen)) {
             if (mgen != g_gen) OnNewGeneration(mgen, now);
+            if (gstate::IsWire(buf, size)) {  // round 50 (r14): GST1 (the guest's saved state) shares the save channel
+                gstate::OnWire(0, buf, size, now);
+                continue;
+            }
             stx::Message m;
             if (!stx::Decode(buf, size, m)) {
                 if (++bad <= 5) Log("[coop] a save-channel message did not decode (%zu bytes): dropped", size);
@@ -2009,6 +2018,7 @@ DWORD WINAPI Worker(LPVOID) {
         }
         if (g_role == 1) HostWork(now);
         else GuestWork(now);
+        gstate::WorkerTick(now, li.connected);  // round 50 (r14): the guest's saved state (the host's file, GST1 sends)
         if (g_role == 2 && g_qs_sweep.exchange(false)) SweepQuickSaves();
         Sleep(10);
     }
@@ -2585,6 +2595,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
                 // Round 42 (M8 G62): her kit snapshotted while her world is still hers (guest_kit.hpp)
                 guestkit::BeforeLoad(stx::ReasonName(t.job.offer.reason));
                 guestcos::BeforeLoad(stx::ReasonName(t.job.offer.reason));  // GitHub issue #29: her look too
+                gstate::BeforeLoad(stx::ReasonName(t.job.offer.reason));    // round 50 (r14): her saved state, a last time before the load
                 ok = CallPauseLoad(t.job.slot);
                 Log("[coop] guest: in-world load of manualsave%d (0x142636990) %s", t.job.slot, ok ? "requested" : "FAULTED");
             }
@@ -3961,6 +3972,17 @@ void GuestQuitToTitle(double now, const char* why) noexcept {
 std::uint32_t LocalWorldSerial() noexcept {
     Lock l;
     return g_role == 1 ? g_world_counter : g_local_world;
+}
+
+std::uint32_t AccountId() noexcept { return Account(); }
+
+bool LoadedHostSave(std::uint32_t* serial, std::string* title, const char** reason) noexcept {
+    Lock l;
+    if (g_role != 2 || !g_world_job_have) return false;
+    if (serial) *serial = g_local_world;
+    if (title) *title = g_world_job.title;
+    if (reason) *reason = stx::ReasonName(g_world_job.offer.reason);
+    return true;
 }
 
 void SetStoryDownForce(bool on, bool open_world) noexcept {

@@ -1473,6 +1473,13 @@ hidden: `Start-TestRun.ps1 -Scenario two-games -SeedSaves complete-100`.
 * **Steps.** `@guest <step>` sends a mod command / `waitready` / `waitlog` / `until` to the guest;
   `@both` a mod command to both. Each game's log is matched separately. A guest that exits after
   `@guest quit` does not end the run; otherwise either game exiting does.
+* **`@guest relaunch` (round 50, r14): her cold start.** After `@guest quit`: waits up to 90 s for her game to exit (else ends
+  that process alone and the step fails), writes her session.ini again (the mod takes it once at its start), starts ds.exe
+  again with the same folder, environment and automation channel (stdout `guest-stdout-2.txt`), and confirms its save
+  redirect as at the run's start (else it is ended and the step fails). A new process: nothing of the first one's memory. Her
+  log starts over (the first one becomes `stranded_together.prev.log`, collected too; `waitnew` counts from the new log). Follow
+  it with `@guest waitready <s>`. Only as `@guest relaunch`, no arguments. Scenarios: `two-games-guest-state-rejoin`
+  (complete-100) and `two-games-guest-state-earlier` (story-pack; the host loads point 11 while she is away).
 * **The second login.** The guest signs in to the game server with the same Steam account: the
   server refuses it and the game waits behind *"Unable to log in to Death Stranding game server.
   Launching in Offline Mode... Error Code: 50000"* until OK (run 20261116-155336, `zz-final-guest`).
@@ -4165,6 +4172,79 @@ Sam by id (`dev_cargo 3 1`), drawn as 31 DeadBodyBag, disposed (D1-D3). The bomb
 * Not run: a ride (SEAT, the partner body on the seat and its error, the seat's drift, her stick against the mirror, the detach
   after a ride, the slide after a let-go on a slope), a real deploy from the cargo menu, a towed carrier's rank.
 
+## Carrier guard and carrier sled (round 50, r14: `two-games-carrier-guard`, `two-games-carrier-sled`; [coop-session.md](coop-session.md) "Floating carriers")
+
+* The 100% save's 17 carriers are all stored as cargo (the cart actor's place mode +0x108 = 2). The dev realize `carriers 11`
+  calls the game's place mode setter 0x14265A0B0 with mode 1 (into the world) and toggles the sleep bit: the carrier is drawn,
+  targeted and rideable. `carriers 2 <radius> <id>` picks that id (the game itself put another carrier, not in her save, into the
+  host's world at load in run `20261213-175044`).
+* The game's own ride: the ride prompt (ride action slot 1, icon 11) shows only while Sam pulls the carrier. Its buttons: X
+  "Detach Carrier", held X "Open Cargo Menu", A "Ride Carrier" (screenshot of run `20261213-174122`). The game's pad X attach builds
+  an OTGC `set_mission_progress` write (dropped by the gate, but it fails the run's 0-writes check: run `20261213-174414`), so the
+  scenarios attach with the dev pull (`carriers 3 1`, the cart attach without the mission notify).
+* Guard run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-carrier-guard -SeedSaves complete-100
+  -GuestSeed profile-only -Id <id>` (`launcherini local-test`, `ini carrier_guard=1`, carrier_ride 0). Legs: A. his 0x012011
+  realized; her copy `stored as cargo here: not posed`. B. her own 0x012001 (stored on his side) pulled: `DENIED (the host's copy
+  is stored as cargo on his side)`. C. her copy realized at his frame's place (`carriers 11 0 0`), her mirror; his `carriers 12`
+  (the place mode setter, mode 2): `left our world (stored as cargo (put away)) ... GONE sent`, her mirror ends. D. his again; his
+  forged 900 m frame (`carriers 13 1`): `jumps 900.0 m ... refused`; his 900 m teleport (`carriers 13 0`): `GONE sent` (a jump).
+  E. her claim granted, her `carriers 12`: her GONE, his `left her world ... BACK sent`, his mirror ends, his own pull works.
+  `20261213-182720-two-games-carrier-guard` PASS (108 s): every leg; saves unchanged, 0 game-server writes. Not run: the take-back
+  after her frames stop (`carriers 14` mutes CAR1), the apart deny (both unit-tested).
+* Sled run: `two-games-carrier-sled` (`ini carrier_ride=1`, `ini carrier_guard=1`). A. his realize, the dev pull, the prompt. B. pad
+  A: `our Sam rides carrier`; her stored copy refuses his seat (`the partner body is not seated on it`) until her realize, then
+  mirrors him (`ridden by Sam`) with his body seated; he holds the stick: the carrier slides down the slope. C. pad A: off, SEAT off.
+  D. she sleds her own 0x012001 (stored on his side: DENIED; his game does not seat her body on his stored copy).
+  Results: X / Y / RB / LB / B / A (not pulling), triggers, d-pad and stick presses never mounted (runs `20261213-172943` ..
+  `174122`); pad A while pulling mounts (run `20261213-174414`); `20261213-174731` PASS (an earlier version): he sled 39.9 m, she
+  saw it (her mirror, his body seated), her ride on that mirrored copy ended after 0.9 s. Then D never passed: no carrier moves
+  under her once his body was seated on her copy (runs `20261213-175456` .. `181534`), on the slope or the flat, mirrored or her own,
+  re-realized or not. The temporary experiments (deleted scenarios): her own carrier slides with no partner seat before
+  (`20261213-180759-zz-r14-guest-solo`, `20261213-182000-zz-r14-noseat`, `20261213-182258-zz-r14-mirror`: all PASS). So carrier
+  ride's seat (the partner body placed on her carrier) breaks the sledding of the world it is placed in: carrier_ride stays 0.
+* Regression: `20261213-183455-two-games-carrier-ride` PASS (the guard pinned off: the dev deploy only teleports a stored carrier;
+  the spares on their own key `carrier_spares=1`). `two-games-carrier-pull` now pins `carrier_guard=0` too (not rerun: nothing
+  else of it changed).
+
+## The passenger's pack and the cargo menu while riding (round 50, r14: `two-games-ride-truck-pack`; [real-partner-body.md](real-partner-body.md) 24.18.1, [coop-session.md](coop-session.md) "The driver's own pack in the seat")
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-ride-truck-pack -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (`launcherini local-test`, no ini key: it checks the shipped defaults vehicle_cargo_seat=1,
+  ride_pass_pack=1, ride_cargo_guard=1).
+* T (the reported case): the guest drives the truck, the host boards and rides. `passenger: our Sam's backpack and cargo hidden
+  while carried on the truck ... #1`; `store_guard 3 1..3` (the game's own menu move 0x142D1A590 through the detour, on the host):
+  the put-down to the ground, the move onto the truck (its real slot type 69) and a stand-in take from the truck each `returned 3
+  (refused); the piece did not move`, one native info-log line; `store_guard 3 4` (inside his pack) `not refused (allowed)`. After
+  the ride: `shown again (the ride is over)` and the same put-down `not refused (allowed) (carried 0)`.
+* R (the roadster, the swap): the host drives; his census `0 piece(s) listed ...; 5 seat piece(s) left out (slot type 69 ...)`;
+  the guest rides with her pack hidden and her put-down refused.
+* Results: `20261213-191238` FAIL (at the get-off step; the scenario now gets off with the F key), `20261213-191549` PASS (the keys in the ini),
+  `20261213-211035` PASS on the defaults with a fresh build (the ride guard's read moved to `mem::Rd`, only while carried); saves
+  unchanged and 0 game-server writes in both. (`20261213-210527` PASS too, but `-NoBuild` deployed the 19:22 testenv build.)
+  Regression `20261213-192245-two-games-ride-truck` PASS.
+* The screenshots do not show the passenger well (he sits inside the truck's cab); the proof is the log lines.
+* Not covered: a cargo menu opened by hand (the dev op drives the menu's move), the grab / throw / put-down actions outside the
+  menu (not guarded), a DualSense / Steam Input pad, the tumble spill, the driver's pack drawn in the seat.
+
+## Odradek guest R1 (round 50, r14: `two-games-odradek-guest-r1`, `two-games-odradek-guest-r1-sam`; [enemy-sync.md](enemy-sync.md) 19.1)
+
+* Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-odradek-guest-r1 -SeedSaves complete-100 -GuestSeed
+  profile-only -Id <id>` (`launcherini local-test`: the guest is the launcher's default Fragile with the self view;
+  `ini odradek_scan_watch=1`). `-sam` adds `@guest ini my_character=sam` and `self_character=0`.
+* Every earlier guest scan in a hidden run was `odra 2` (the trigger's writes made directly). Here the guest presses the real RB on
+  the virtual XInput pad: the XInput hook, the game's input, the native trigger 0x142805CE0 and its gates, the scan machine.
+* Legs: A. her RB: `R1 press #1: own scan started ~160 ms after it`, `own scan pulse (3 -> 4)`, `partner scan sent`, the host
+  `partner scan shown`, her `own marks shown (state 5)`. B. the host's RB while her marks are up: she shows his scan (`own marks:
+  the partner's scan seq=1 was started over our own marks (state 5, visual)` was logged in both runs), then her second RB scans
+  and is sent. C. she walks 15 m and scans a third time. Op 7: `3 own scan(s) started; R1 presses 3: 3 scanned, 0 without a scan`.
+* Results: `20261213-192611-two-games-odradek-guest-r1` PASS (Fragile, self view) and `20261213-192755-two-games-odradek-guest-r1-sam`
+  PASS (Sam): her real RB scanned 3 of 3 times in each, sent and shown on the host; screenshots A1 / A2 / B1 / B2 show her grid and
+  marks. Saves unchanged, 0 game-server writes. No cause of the Discord report shows in a hidden run, so `odradek_scan_watch`
+  ships on (default 1) for the testers' log bundles.
+* Not covered: a DualSense / Steam Input pad (hidden runs only have the virtual XInput pad; the R1 probe reads XInput only), the
+  keyboard scan key, the tester's story state (a BB pod blacked out disables the scanner in vanilla), the two players apart when
+  his scan lands over her marks (here they stood together, so the restart drew the same grid).
+
 ## Round 44 M10 G82 + G85: garages and online vehicles (`two-games-garage`; [coop-session.md](coop-session.md) "Garages and online vehicles")
 
 * Run: `pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-garage -SeedSaves complete-100 -GuestSeed
@@ -6275,3 +6355,50 @@ Targeted runs, then the final regressions on the final build (one each, foregrou
 
 two-games-real and two-games-collision predate `launcherini local-test` and were run as they are (their `my_character` lines are
 not launcher overrides). All: saves unchanged, 0 game-server writes. The passing runs are in tools/testenv/protected-runs.txt.
+
+## Round 50 r14: the Discord reports on likes, lost cargo and prepper deliverables (devdash `r14-delivery`)
+
+| run | scenario | result |
+|---|---|---|
+| `20261213-213528-two-games-delivery` | two-games-delivery (the likes probe, logs only) | FAIL at line 142: the "again (her try 200)" waitnew raced the host's line (fixed: waitlog). Its data: his completion of her delivery awarded 592 Likes, counted silently (the counter 1087 -> 1679, the result record 592, bonus 64); the result record left in his results list. |
+| `20261213-214513-two-games-delivery-likes` | **two-games-delivery-likes** (new; story 13, story-pack, `delivery_likes_show=1` both) | PASS (141 steps): his count shown (the like pop queued, the G74 line with "592 Likes"); her receipt (LIKE with the delivery flag) received, shown, one native line. The default flip of `delivery_likes_show`. |
+| `20261213-221453-two-games-lost-take` | **two-games-lost-take** (new; complete-100, `lost_take=1` both) | PASS (91 steps): D far hold (the far search; NormalSmall 0x1929C0AE, he at mknot 190 m away), A near hold (NormalMiddle 0x07F1BC97), C her drop moves his piece (read back 0.00 m), his pad pick-up TAKEs hers, B his pick-up of a held piece refused by the can-move detour (asked every frame while he stands by it); her pieces gain an order key at her pick-up. `lost_take` stays 0 (the user decides). Earlier tries: `220648` (her copy's order key made the host leave it to the hand-over: the decision now reads HIS piece's key), `220933` (an old DLL: `-NoBuild` deploys build-testenv's), `221136` (the status line cut: the buffer grew; the refusal line rate-limited). |
+| `20261213-221743-two-games-cargo-give` | two-games-cargo-give | PASS (regression; lost_take in the build, off). |
+| `20261213-221953-two-games-cargo-follow` | two-games-cargo-follow | PASS (regression). |
+| `20261213-222623-probe-deliverable-hud` | **probe-deliverable-hud** (new; solo, story 13) | PASS: a teleport into order 60's destination area (point 105) raises the game's own outline on the carried rare metals (at the waystation, point 104, none); the destination object is a DSDeliveryPointInfoResource at (-441.22, 264.47, 136.53). The first version `222433` compared the waystation with itself. |
+| `20261213-223857-two-games-deliverable` | **two-games-deliverable** (new; story 13, story-pack, `deliverable_notice=1` both) | PASS (89 steps): her line at point 105 for his 6 rare metals; after the hand-over his line for her proxy. The default flip of `deliverable_notice` (`223137` passed on the build before the 64-bit key match). |
+
+All with `launcherini local-test`: saves unchanged, 0 game-server writes. The passing runs are in tools/testenv/protected-runs.txt.
+
+## Round 50 r14: the fixer's review runs and the final regressions (2026-12-14, devdash `r14-fixer`; the final defaults, one run each)
+
+The review's confirmed findings were fixed in code (unit tests for the pure rules: `st_guest_state_rules_tests` PutPace /
+HostAnswer / HostOverwrite / HeldInPack / LivePlaytime, `st_carrier_rules_tests` ApartDrop / ResumesOwnership,
+`st_delivery_rules_tests` NoticeNotPosted) and the touched paths rerun. Scenario changes: `two-games-guest-state-rejoin` leg B2
+(a periodic PUT after the forced one: `sent (changed, the first since a forced send`), `two-games-guest-state-earlier` leg E (the
+host loads story point 11 again while she plays: `the host loaded an earlier save (N s of play, was M s)`), and
+`two-games-carrier-guard` leg D waits for her mirror right after the realize (a race: it can start within 0.2 s).
+
+| run | scenario | result |
+|---|---|---|
+| `20261214-004041-two-games-guest-state-rejoin` | two-games-guest-state-rejoin (+B2) | PASS (78 steps): rev 4 forced (debug action), rev 5 `changed, the first since a forced send` (battery 0.35); her state put back after the relaunch. |
+| `20261214-004350-two-games-guest-state-earlier` | two-games-guest-state-earlier (+E) | PASS (71 steps): the earlier save held as before; E: `the host loaded an earlier save (3373 s of play, was 610458 s): her state is from this world now`. |
+| `20261214-004758-two-games-carrier-guard` | two-games-carrier-guard | FAIL kept as evidence: the leg D race above (her mirror had started before the waitnew step began). |
+| `20261214-005042-two-games-carrier-guard` | two-games-carrier-guard (leg D fixed) | PASS (110 steps): every guard leg with the apart-resume change. |
+| `20261214-005242-two-games-lost-take` | two-games-lost-take (`lost_take=1` in the scenario) | PASS (91 steps): the can-move detour with fault-free list reads refused 2452 moves; holds, drop move and TAKE as before. |
+| `20261214-005505-two-games-deliverable` | two-games-deliverable | PASS (89 steps) with the limited-retry change. |
+| `20261214-005652-two-games-delivery-likes` | two-games-delivery-likes | PASS (141 steps). |
+| `20261214-010115-two-games-ride-truck-pack` | two-games-ride-truck-pack + a host `vehicle_cargo 3` | FAIL kept as evidence: every step passed; the host's dev load got past its byte checks with the ride guard's detour on (`no such piece on Sam`: the `storeguard::Hooked` fix), but a refused optional action fails a run, so the step was taken out. |
+| `20261214-010352-two-games-ride-truck-pack` | two-games-ride-truck-pack | FAIL: the host's pad X did not mount the roadster in 5 tries (an input flake). |
+| `20261214-010607-two-games-ride-truck-pack` | two-games-ride-truck-pack | PASS (107 steps). |
+| `20261214-010819-two-games-odradek-guest-r1` | two-games-odradek-guest-r1 | PASS (68 steps): 3/3 RB scans; `0 start(s) by the partner's scan on this Odradek (not counted as hers)`. |
+| `20261214-011002-two-games-real` | two-games-real (guest seed full, as its header) | PASS (69 steps). |
+| `20261214-011146-two-games-collision` | two-games-collision | PASS (67 steps). |
+| `20261214-011326-two-games-story-follow` | two-games-story-follow | PASS (55 steps). |
+| `20261214-011506-three-games-presence` | three-games-presence | PASS (90 steps). |
+| `20261214-011712-two-games-hostsave-late` | two-games-hostsave-late | PASS (45 steps). |
+
+Not run in a game: the RETRY answer (the host's account not known yet at her ASK), a damaged state file kept as `.bad`, the held
+pack rule with a same-code pack piece, the carrier apart resume after a stall (no leg mutes her CAR1 while she pulls 20 m), two
+orders arriving at one facility within 10 s. two-games-real and two-games-collision predate `launcherini local-test` and were run
+as they are. All: saves unchanged, 0 game-server writes. The passing runs are in tools/testenv/protected-runs.txt.

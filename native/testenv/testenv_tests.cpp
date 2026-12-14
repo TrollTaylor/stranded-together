@@ -1126,6 +1126,13 @@ void SandboxRules() {
         Check(te::ScenarioIniKeyAllowed(k) && te::LauncherIniOverrideAllowed(k), "GitHub issues #36 / #37: the cargo keys are scenario ini keys and launcher ini test switches");
     Check(te::LauncherIniOverrideAllowed("carrier_ride") && te::ScenarioIniKeyAllowed("carrier_ride") && !te::LauncherIniOverrideAllowed("carrier_rid"),
           "carrier_ride may be set on the launcher's files and in a scenario ini (the carrier ride runs)");
+    Check(te::LauncherIniOverrideAllowed("carrier_guard") && te::ScenarioIniKeyAllowed("carrier_guard") && te::LauncherIniOverrideAllowed("carrier_copy") &&
+              te::ScenarioIniKeyAllowed("carrier_copy") && te::LauncherIniOverrideAllowed("carrier_spares") && te::ScenarioIniKeyAllowed("carrier_spares"),
+          "round 50: carrier_guard / carrier_copy / carrier_spares may be set on the launcher's files and in a scenario ini (the carrier runs)");
+    for (const char* k : {"delivery_likes_show", "delivery_likes_credit", "lost_take", "deliverable_notice"})
+        Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "round 50: the likes / lost-cargo / prepper keys may be set on the launcher's files and in a scenario ini");
+    for (const char* k : {"vehicle_cargo_seat", "ride_pass_pack", "ride_cargo_guard", "odradek_scan_watch"})
+        Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "round 50: the vehpack / odradek keys may be set on the launcher's files and in a scenario ini");
     Check(te::ScenarioIniKeyAllowed("cut_relay") && te::LauncherIniOverrideAllowed("cut_relay") && !te::LauncherIniOverrideAllowed("cut_relay_wait"),
           "scenario ini: cut_relay allowed over the launcher ini too (issue #2 extra D4's run)");
     Check(te::ScenarioIniKeyAllowed("mission_watch") && te::ScenarioIniKeyAllowed("mission_hold") && te::LauncherIniOverrideAllowed("mission_hold") &&
@@ -1236,6 +1243,13 @@ void SandboxRules() {
                   out.find("fragile_suit_colour=1\n") != std::string::npos,
               "launcherini: the run's own textures folder and the scenario's switches appended, the player's folder dropped", err);
     }
+    // round 50 (r14): "@guest relaunch": the guest's cold start (only with the @guest prefix, no arguments)
+    Check(te::ParseScenario("role host\nstart\n@guest quit\n@guest relaunch\n@guest waitready 120\nquit\n", &sc, &err) &&
+              std::count_if(sc.steps.begin(), sc.steps.end(), [](const te::Step& s) { return s.kind == te::StepKind::relaunch && s.target == 1; }) == 1,
+          "scenario: @guest relaunch parses (a guest step)", err);
+    Check(!te::ParseScenario("role host\nstart\nrelaunch\nquit\n", &sc, &err) && !te::ParseScenario("role host\nstart\n@both relaunch\nquit\n", &sc, &err) &&
+              !te::ParseScenario("role host\nstart\n@guest relaunch now\nquit\n", &sc, &err) && !te::ParseScenario("role host\nstart\n@host relaunch\nquit\n", &sc, &err),
+          "scenario: relaunch only as '@guest relaunch' without arguments", err);
     // textures: before start = prepared before the games; after = a step
     Check(te::ParseScenario("textures extract\ntextures pattern checker 16 Gold\nstart\ntextures pattern stripes 09 Mustard\nquit\n", &sc, &err) &&
               sc.textures && sc.textures_pre.size() == 2 && sc.textures_pre[1] == "pattern checker 16 Gold" && !sc.steps.empty() &&

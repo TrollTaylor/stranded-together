@@ -230,6 +230,7 @@ add_library(st_mod SHARED
   native/mod/cargo_strip.cpp
   native/mod/guest_kit.cpp
   native/mod/guest_cosmetics.cpp
+  native/mod/guest_state.cpp
   native/mod/res_ledger.cpp
   native/mod/bb_state.cpp
   native/mod/partner_map.cpp
@@ -848,6 +849,22 @@ target_include_directories(st_world_cargo_rules_tests PRIVATE native/mod)
 target_compile_options(st_world_cargo_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_world_cargo_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_world_cargo_rules_tests COMMAND st_world_cargo_rules_tests)
+
+# ---- lost_take, the pure part (native/mod/lost_take_rules.hpp; round 50, r14): her pick-up of a piece both worlds have holds
+# (hides) his piece for her; the decision, the hold steps, the can-move list test, the PICKED wire.
+add_executable(st_lost_take_rules_tests tests/lost_take_rules_tests.cpp)
+target_include_directories(st_lost_take_rules_tests PRIVATE native/mod)
+target_compile_options(st_lost_take_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_lost_take_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_lost_take_rules_tests COMMAND st_lost_take_rules_tests)
+
+# ---- The guest's saved state on the host's machine, the pure part (native/mod/guest_state_rules.hpp; round 50, r14): the
+# file text, the save's play time, which part applies after a load, unlock filtering, the vitals, the position rule, GST1.
+add_executable(st_guest_state_rules_tests tests/guest_state_rules_tests.cpp)
+target_include_directories(st_guest_state_rules_tests PRIVATE native/mod)
+target_compile_options(st_guest_state_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_guest_state_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_guest_state_rules_tests COMMAND st_guest_state_rules_tests)
 
 # ---- The hand-over, the pure part (native/mod/handover_rules.hpp; round 43 M9 G69): what a proxy is made for (the rule
 # table), the grant decision, the BAG1 HAND / PROXY wire, the host's holds (an exactly-once return), the guest's proxies.

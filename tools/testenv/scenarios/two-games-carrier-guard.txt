@@ -1,0 +1,136 @@
+# The carrier guard (round 50, r14; docs/coop-session.md "Floating carriers", docs/hidden-testing.md "Carrier guard"), carrier_guard=1
+# on both games (carrier_ride stays 0), hidden, on the launcher's own Local test files:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-carrier-guard -SeedSaves complete-100 -GuestSeed profile-only -Id r14-carrier
+# The Discord report: a carrier the other player tries to use is "stolen" and gone from the host's world once he attaches it. The
+# guard: frames only while the copy is realized and deployed; GONE when it leaves the world (put away, a jump, gone); a jump is
+# refused; a copy stored as cargo on this side is never posed nor put to sleep; a claim of a carrier stored on his side is denied.
+# The 100% save's carriers are all stored as cargo (place mode 2): the dev realize (carriers 11) puts one into the world.
+# A. His carrier into the world (0x012011, stored in both saves): her copy stays in storage (`not posed`).
+# B. Her own carrier (0x012001; his copy stored): her pull claims it: DENIED (stored on his side).
+# C. Her copy of his carrier realized at his frame's place: her mirror. He puts his away (carriers 12: the game's place mode setter,
+#    mode 2): GONE (stored); her mirror ends at his last good place.
+# D. His again in the world: her mirror again; a forged frame 900 m away: refused (a jump), her mirror ends at the last good place;
+#    his carrier teleported 900 m: GONE (a jump) from his side.
+# E. His again; she pulls her copy (CLAIM, grant: hers) and puts it away (carriers 12): her GONE (stored): his BACK at once, his
+#    mirror ends; his own pull of his copy works afterwards (the "stolen" report: it stays in his world).
+# Not here: the host's take-back after her frames stop (unit tests only), the apart deny (unit tests only).
+# Pass: every step; no FAULTED / FAILED line; no OTGC write; the run's own checks (saves unchanged, 0 game-server writes).
+# covers: carriers
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini carrier_guard=1
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] carrier_sync=1 carrier_ride=0 carrier_guard=1
+@guest waitlog 5 \[config\] carrier_sync=1 carrier_ride=0 carrier_guard=1
+waitlog 5 \[carriers\] host: carrier guard on \(place mode read ok\)
+@guest waitlog 5 \[carriers\] guest: carrier guard on \(place mode read ok\)
+waitlog 30 \[scene\] partner caps3
+@guest waitlog 30 \[scene\] partner caps3
+goto mknot-road
+@guest goto -1213.21 291.45 0
+wait 6000
+@guest waitlog 30 \[carriers\] guest: the partner takes CAR1 in our world
+# ---- A. his carrier into the world; her copy stays stored
+log A: HIS CARRIER OUT, HERS STORED
+@guest log A: HIS CARRIER OUT, HERS STORED
+action carriers 2 3000 73745
+waitnew 10 \[carriers\] host: dev deploy: carrier 0x012011 .*placed 3 m beside our Sam ok
+wait 1500
+action carriers 11 73745
+waitnew 5 \[carriers\] host: dev realize: carrier 0x012011 at .*place mode setter \(mode 1\) ok
+waitlog 5 \[carriers\] host: dev realize: carrier 0x012011 woken
+@guest waitlog 20 \[carriers\] guest: the host's carrier 0x012011 .*our copy is stored as cargo here: not posed
+# ---- B. her own carrier, his copy stored: her claim denied
+log B: HER CLAIM OF A CARRIER STORED ON HIS SIDE
+@guest log B: HER CLAIM OF A CARRIER STORED ON HIS SIDE
+@guest action carriers 2 3000 73729
+@guest waitnew 10 \[carriers\] guest: dev deploy: carrier 0x012001 .*placed 3 m beside our Sam ok
+wait 1500
+@guest action carriers 11 73729
+@guest waitnew 5 \[carriers\] guest: dev realize: carrier 0x012001 at .*place mode setter \(mode 1\) ok
+wait 1500
+@guest action carriers 7 73729 1.6
+wait 1500
+@guest action carriers 3 1
+@guest waitnew 5 \[carriers\] guest: dev pull: the game's cart attach on carrier 0x012001
+@guest waitlog 10 \[carriers\] guest: the host DENIED carrier 0x012001 \(the host's copy is stored as cargo on his side\)
+waitlog 10 \[carriers\] host: the guest claims carrier 0x012001 .*DENIED \(the host's copy is stored as cargo on his side\)
+@guest action carriers 3 0
+nolog \[carriers\] host: mirror of carrier 0x012001 started
+# ---- C. her mirror of his carrier; he puts it away: GONE (stored)
+log C: HE PUTS HIS AWAY
+@guest log C: HE PUTS HIS AWAY
+action carriers 11 73745 1
+waitnew 5 \[carriers\] host: dev realize: carrier 0x012011 at
+@guest action carriers 11 0 0
+@guest waitnew 5 \[carriers\] guest: dev realize: carrier 0x012011 \(our stored copy of the host's carrier, at his frame's place\)
+@guest waitlog 15 \[carriers\] guest: mirror of carrier 0x012011 started
+wait 3000
+action carriers 12 73745
+waitnew 5 \[carriers\] host: dev put-away: carrier 0x012011: the game's place mode setter \(mode 2, stored as cargo\) ok \(place mode 1 -> 2
+waitlog 5 \[carriers\] host: our carrier 0x012011 left our world \(stored as cargo \(put away\)\) at .*GONE sent
+@guest waitlog 10 \[carriers\] guest: the host's copy of carrier 0x012011 left his world \(stored as cargo \(put away\)
+@guest waitlog 10 \[carriers\] guest: mirror of carrier 0x012011 ended \(GONE, a take-back or a refused frame\)
+# ---- D. the jumps
+log D: JUMPS
+@guest log D: JUMPS
+action carriers 11 73745 1
+# (r14 fixer: her mirror can start within 0.2 s of the realize, before a later step begins: waited for right after the action)
+@guest waitnew 20 \[carriers\] guest: mirror of carrier 0x012011 started
+waitlog 5 \[carriers\] host: dev realize: carrier 0x012011 at .*place mode setter \(mode 1\) ok \(place mode 2 -> 1
+waitlog 5 \[carriers\] host: dev realize: carrier 0x012011 woken
+wait 3000
+action carriers 13 1
+waitnew 5 \[carriers\] host: dev: a forged frame of carrier 0x012011 900 m away .* sent
+@guest waitlog 10 \[carriers\] guest: the host's frame of carrier 0x012011 jumps [0-9.]+ m in .*refused; the mirror ends at the last good place
+@guest waitlog 10 \[carriers\] guest: mirror of carrier 0x012011 ended
+wait 2000
+action carriers 13 0
+waitnew 5 \[carriers\] host: dev jump: carrier 0x012011 teleported 900 m to .* ok
+waitlog 5 \[carriers\] host: our carrier 0x012011 left our world \(a jump\) at .*GONE sent
+@guest waitlog 10 \[carriers\] guest: the host's copy of carrier 0x012011 left his world \(a jump
+# ---- E. hers: her put-away gives it back at once
+log E: HER PUT-AWAY
+@guest log E: HER PUT-AWAY
+action carriers 11 73745 1
+waitnew 5 \[carriers\] host: dev realize: carrier 0x012011 at .*place mode setter \(mode 1\) ok
+waitlog 5 \[carriers\] host: dev realize: carrier 0x012011 woken
+@guest waitlog 20 \[carriers\] guest: mirror of carrier 0x012011 started
+wait 2000
+@guest action carriers 7 0 1.6
+wait 2000
+@guest action carriers 3 1
+@guest waitnew 5 \[carriers\] guest: dev pull: the game's cart attach on carrier 0x012011
+@guest waitlog 10 \[carriers\] guest: carrier 0x012011 granted: hers
+waitlog 10 \[carriers\] host: mirror of carrier 0x012011 started \(the guest's frames
+wait 3000
+@guest action carriers 3 0
+@guest action carriers 12 73745
+@guest waitnew 5 \[carriers\] guest: dev put-away: carrier 0x012011: the game's place mode setter \(mode 2, stored as cargo\) ok
+@guest waitlog 5 \[carriers\] guest: our copy of carrier 0x012011 left our world \(stored as cargo \(put away\)\) at .*GONE sent; the host's again here
+waitlog 10 \[carriers\] host: the guest's copy of carrier 0x012011 left her world \(stored as cargo \(put away\)
+waitlog 10 \[carriers\] host: mirror of carrier 0x012011 ended
+wait 2000
+action carriers 7 73745 1.6
+wait 1500
+action carriers 3 1
+waitnew 5 \[carriers\] host: dev pull: the game's cart attach on carrier 0x012011 .*\(our Sam pulls it\)
+pad none 3000 ly=32767 keep
+pad none 0
+action carriers 3 0
+waitnew 5 \[carriers\] host: dev pull off: carrier 0x012011 moved [0-9.]+ m
+action carriers 0
+@guest action carriers 0
+nolog \[carriers\].*FAULTED
+nolog \[carriers\].*FAILED
+@guest nolog \[carriers\].*FAULTED
+@guest nolog \[carriers\].*FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

@@ -21,6 +21,7 @@
 #include "order_relay.hpp"
 #include "cargo_strip.hpp"
 #include "guest_cosmetics.hpp"
+#include "guest_state.hpp"
 #include "guest_kit.hpp"
 #include "res_ledger.hpp"
 #include "bb_state.hpp"
@@ -2634,6 +2635,7 @@ void Tick() noexcept {
     cargostrip::Tick(now);       // round 40 G50: her copy of the host's order cargo after each load (cargo_strip.hpp)
     guestkit::Tick(now);         // round 42 G62: her own kit across loads of the host's save, after G50's strip (guest_kit.hpp)
     guestcos::Tick(now);         // GitHub issue #29: her own cosmetics across loads of the host's save (guest_cosmetics.hpp)
+    gstate::Tick(now);           // round 50 (r14): the guest's saved state on the host's machine (guest_state.hpp)
     ledger::Tick(now);           // round 42 G63: the host pays for what the guest spends (res_ledger.hpp)
     bbstate::Tick(now, g_local);  // round 42 G64: this game's BB to the partner, the partner's on its pod prop (bb_state.hpp)
     wcargo::Tick(now);            // round 43 G68: cargo on the ground to the partner, the partner's as props, the host's table

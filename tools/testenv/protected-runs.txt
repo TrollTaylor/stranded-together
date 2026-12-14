@@ -594,3 +594,46 @@
 20261212-025154-three-games-presence       # PASS: final regression
 20261212-025354-two-games-ff-melee         # PASS: final regression
 20261212-025529-self-body-fling-fix        # PASS: final build: census 17-18 -> 0 through the self body's own collision switch (fly proving run)
+# Round 50 r14 (floating carriers: the guard, the sled)
+20261213-182720-two-games-carrier-guard          # PASS (carrier_guard=1 both, launcher Local test ini; the default flip): her copy stays stored (not posed); her claim of 0x012001 stored on his side DENIED; his put-away (place mode 1 -> 2) GONE stored, her mirror ends at his last good place; a forged 900 m frame refused; his 900 m teleport GONE jump; her put-away of the carrier she owned: GONE, his BACK at once, his own pull of it works (8.8 m); saves unchanged, 0 writes
+20261213-183455-two-games-carrier-ride           # PASS (regression: the spares on their own key carrier_spares=1, the guard pinned off): the same steps as 20261209-110429; saves unchanged, 0 writes
+20261213-174731-two-games-carrier-sled           # PASS (an earlier version of the scenario): the first in-game carrier ride: the dev realize, the dev pull, pad A "Ride Carrier": the host sleds 39.9 m down the slope; the guest's copy stays stored until her realize, then mirrors him (ridden by Sam) with his body seated; her ride on that mirrored copy ended after 0.9 s
+20261213-180759-zz-r14-guest-solo                # PASS (a temporary experiment): the guest's own carrier (0x012001, stored on his side: DENIED) slides 14.6 m under her when no partner body was seated on her copies before
+20261213-182000-zz-r14-noseat                    # PASS (a temporary experiment): the sled run without her realize in B (his body never seated on her copy): her own carrier slides in D
+20261213-182258-zz-r14-mirror                    # PASS (a temporary experiment): her mirror of his pulled carrier, no ride by him (no partner seat): her own carrier slides in D
+20261213-181534-two-games-carrier-sled           # FAIL (evidence, the open item): after his body was seated on her copy (carrier ride's SEAT), her own carrier never moves under her (0.0 m), as in 20261213-175456 / 175839 / 180136 / 180450 / 181248
+# Round 50 r14 (the passenger's pack and cargo menu; the guest's Odradek R1)
+20261213-191549-two-games-ride-truck-pack       # PASS (the keys in the ini; the default flip of vehicle_cargo_seat, ride_pass_pack, ride_cargo_guard): T guest drives the truck, host rides: his pack hidden, menu moves to the ground / onto / off the truck refused (3), inside his pack allowed; R host drives the roadster: 5 seat pieces left out of his census, her pack hidden, her put-down refused; saves unchanged, 0 writes
+20261213-211035-two-games-ride-truck-pack       # PASS (the shipped defaults, no ini key, launcher Local test ini, fresh build: the ride guard reads with mem::Rd only while carried): the same legs
+20261213-192245-two-games-ride-truck            # PASS (regression with the round 50 ride / store guard / vehicle cargo changes)
+20261213-192611-two-games-odradek-guest-r1      # PASS (Fragile, self view, launcher default): the guest's real pad RB scanned 3 of 3, sent and shown on the host; the default flip of odradek_scan_watch
+20261213-192755-two-games-odradek-guest-r1-sam  # PASS (the guest as Sam): the same, 3 of 3
+# Round 50 r14 (Discord reports: the delivery's likes, lost cargo, the prepper's deliverables)
+20261213-213528-two-games-delivery              # FAIL kept as evidence (a log-order race at line 142, fixed in the scenario): the likes probe: his completion of her delivery awarded 592 likes (the result record 592, bonus 64; the counter 1087 -> 1679), counted silently; the result record left in his results list
+20261213-214513-two-games-delivery-likes        # PASS (delivery_likes_show=1 both; the default flip): his 592 likes shown with the game's like pop and in the G74 line; the receipt (LIKE, delivery flag) on her side shown; saves unchanged, 0 writes
+20261213-221453-two-games-lost-take             # PASS (lost_take=1 both, launcher Local test ini; default stays 0, the user decides): far hold (the far search), near hold, her drop moves his piece (read back 0.00 m) and his pad pick-up TAKEs hers, his pick-up of a held piece refused by the can-move detour; her piece gains an order key at the pick-up
+20261213-221743-two-games-cargo-give            # PASS (regression with lost_take in the build, off)
+20261213-221953-two-games-cargo-follow          # PASS (regression with lost_take in the build, off)
+20261213-222623-probe-deliverable-hud           # PASS (probe): a teleport into order 60's destination area (point 105) raises the game's own outline on the carried rare metals; the destination object is a DSDeliveryPointInfoResource at (-441.22, 264.47, 136.53)
+20261213-223857-two-games-deliverable           # PASS (deliverable_notice=1 both; the default flip): her line at his order's facility (his 6 rare metals), his line for her proxy; saves unchanged, 0 writes
+20261213-234412-two-games-guest-state-rejoin    # PASS (guest_state=1 both, guest_state_pos=1 hers; the default flips): after '@guest relaunch' (a new game process) her sticky gun + grenades seeded from the host's file and given back, battery 0.30, boots 0.50, BB 40 %, her spot 118 m away put back; saves unchanged, 0 writes
+20261213-235044-two-games-guest-state-earlier   # PASS (guest_state=1): the host on an earlier save (point 11): world part not applied, 16 unlocked pieces put back, 5 (Bola Gun Lv. 2 ...) kept in the file, no vitals or spot; back on point 14 her world part applied (Bola Gun Lv. 2 back)
+20261213-235652-two-games-order-once            # PASS (regression with guest_state on by default)
+20261214-000127-two-games-cargo-give            # PASS (regression with guest_state on by default; the run before, 20261213-235846, failed on the TAKE / hand-over revoke order: a known race)
+# r14 fixer (2026-12-14, devdash r14-fixer): the review fixes and the final regressions under the final defaults
+20261214-004041-two-games-guest-state-rejoin    # PASS (fixer): leg B2 a periodic PUT after the forced one ('sent (changed, the first since a forced send'; rev 5, battery 0.35); her state put back after the relaunch; saves unchanged, 0 writes
+20261214-004350-two-games-guest-state-earlier   # PASS (fixer): earlier save held as before; leg E a rollback during her session ('the host loaded an earlier save (3373 s of play, was 610458 s)'); saves unchanged, 0 writes
+20261214-004758-two-games-carrier-guard         # FAIL kept as evidence: a scenario race at leg D (her mirror started within 0.2 s of the realize, before the waitnew step began); scenario fixed
+20261214-005042-two-games-carrier-guard         # PASS (fixer: the apart drop only for a frame starting a mirror; every guard leg); saves unchanged, 0 writes
+20261214-005242-two-games-lost-take             # PASS (fixer: the can-move detour reads the list with mem::Rd / mem::Read, the reason by WriteProcessMemory; 2452 refusals, holds intact); saves unchanged, 0 writes
+20261214-005505-two-games-deliverable           # PASS (fixer: a limited notice retried next tick); saves unchanged, 0 writes
+20261214-005652-two-games-delivery-likes        # PASS (final regression, delivery.cpp changed by the fixer); saves unchanged, 0 writes
+20261214-010115-two-games-ride-truck-pack       # FAIL kept as evidence: every step passed; the added optional host 'vehicle_cargo 3' got past its byte checks with the ride guard's detour on ('no such piece on Sam', storeguard::Hooked fix) but a refused optional action fails the run; the step was removed
+20261214-010352-two-games-ride-truck-pack       # FAIL: the host's pad X did not mount the roadster in 5 tries (input flake; passed before and after)
+20261214-010607-two-games-ride-truck-pack       # PASS (final regression, vehicle_cargo / store_guard changed); saves unchanged, 0 writes
+20261214-010819-two-games-odradek-guest-r1      # PASS (fixer: a partner-made start not counted as hers; 3/3 RB scans, '0 start(s) by the partner's scan'); saves unchanged, 0 writes
+20261214-011002-two-games-real                  # PASS: final regression (guest seed full, as its header)
+20261214-011146-two-games-collision             # PASS: final regression
+20261214-011326-two-games-story-follow          # PASS: final regression
+20261214-011506-three-games-presence            # PASS: final regression
+20261214-011712-two-games-hostsave-late         # PASS: final regression

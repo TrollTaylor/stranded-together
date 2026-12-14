@@ -369,12 +369,53 @@ inline std::uint32_t NextId(std::uint32_t base, std::uint32_t& counter) noexcept
 }
 
 // ---------------------------------------------------------------- the info-log lines (native UI: the game's own info log)
-// G74: once, on both games, after the host's answer: "<guest> delivered the cargo for <host>'s order".
-inline void DeliveredLine(const char* guest, const char* host, char* out, std::size_t cap) noexcept {
+// G74: once, on both games, after the host's answer: "<guest> delivered the cargo for <host>'s order". Round 50 (r14,
+// delivery_likes_show=1 on the host): `likes` > 0 (what his game's completion counted) adds ": <n> Likes".
+inline void DeliveredLine(const char* guest, const char* host, char* out, std::size_t cap, long long likes = -1) noexcept {
     if (!out || !cap) return;
     const char* g = guest && guest[0] ? guest : "The guest";
     const char* h = host && host[0] ? host : "the host";
-    std::snprintf(out, cap, "%s delivered the cargo for %s's order", g, h);
+    if (likes > 0) std::snprintf(out, cap, "%s delivered the cargo for %s's order: %lld Like%s", g, h, likes, likes == 1 ? "" : "s");
+    else std::snprintf(out, cap, "%s delivered the cargo for %s's order", g, h);
+}
+
+// ---------------------------------------------------------------- round 50 (r14): the Likes his game's completion counted
+// The order's completion 0x143348F70 adds the likes with flags 0 (no pop, no info-log line: the terminal's result screen, which
+// the relayed delivery never opens, would show them) and pushes a result record (0x1432684B0, 0x238 B) to the results manager
+// (UISystem + 0x288; +0x48 the count, +0x50 the array): +0x80 the bonus likes (i64), +0x88 a copy of the evaluation, whose likes
+// 0x1433AAF50 sums: the i32 at +8 of each 0x20-byte entry, the count byte at +0x140 (at most 10). The record is the authority, the
+// likes manager's counter delta (+0x18 + +0x20, before the delivery and after the completion) the check.
+inline constexpr unsigned kEvalStride = 0x20, kEvalLikesAt = 8, kEvalCountAt = 0x140, kEvalMax = 10;
+inline constexpr unsigned kRecBonus = 0x80, kRecEval = 0x88;
+inline long long EvalLikes(const std::int32_t* likes, unsigned n) noexcept {
+    long long s = 0;
+    for (unsigned i = 0; likes && i < n && i < kEvalMax; ++i) s += likes[i];
+    return s;
+}
+struct LikesSeen {
+    bool counter_ok = false;  // the counter read before the delivery and after the completion
+    long long before = 0, after = 0;
+    bool record_ok = false;   // a new result record read (bonus + the evaluation's sum)
+    long long record = 0;
+};
+enum class LikesFrom : std::uint8_t { none = 0, record, counter };
+inline const char* LikesFromText(LikesFrom f) noexcept {
+    return f == LikesFrom::record ? "the result record" : f == LikesFrom::counter ? "the counter's growth (no record read)" : "nothing read";
+}
+// The likes to show (0: none or nothing read); `agree`: both read and equal (or only one read).
+inline long long AwardedLikes(const LikesSeen& s, LikesFrom* from, bool* agree) noexcept {
+    const long long delta = s.counter_ok ? s.after - s.before : 0;
+    if (agree) *agree = !(s.record_ok && s.counter_ok) || delta == s.record;
+    if (s.record_ok) {
+        if (from) *from = LikesFrom::record;
+        return s.record > 0 ? s.record : 0;
+    }
+    if (s.counter_ok) {
+        if (from) *from = LikesFrom::counter;
+        return delta > 0 ? delta : 0;
+    }
+    if (from) *from = LikesFrom::none;
+    return 0;
 }
 // Her terminal: the host's piece was taken out of her delivery (asked of his game).
 inline void SentLine(const char* host, char* out, std::size_t cap) noexcept {
@@ -385,6 +426,64 @@ inline void SentLine(const char* host, char* out, std::size_t cap) noexcept {
 inline void RefusedLine(const char* host, char* out, std::size_t cap) noexcept {
     if (!out || !cap) return;
     std::snprintf(out, cap, "%s's game did not take the delivery: you keep the cargo", host && host[0] ? host : "The host");
+}
+
+// Round 50 (r14, Discord "Entering a Prepper's region should highlight available deliverables on both players";
+// deliverable_notice, both games). The game's own highlight (the carried cargo outlined in the destination's area: probe
+// 20261213-222623, a teleport into the area raises it) belongs to the player who CARRIES the cargo; the cargo exists once, so the
+// partner's game has nothing to outline. The notice: this player's Sam arrives near the delivery point of an order the OTHER
+// player carries cargo for: one native info-log line, once per arrival and order (the shared native_ui rate limit).
+inline constexpr double kNoticeInM = 40.0;    // arrived: within this of the order's delivery point (its DSDeliveryPointInfoResource +0x80)
+inline constexpr double kNoticeOutM = 60.0;   // left: beyond this (the next arrival posts again)
+inline constexpr unsigned kNoticeMax = 8;     // orders tracked at once
+struct NoticeSlot {
+    bool used = false;
+    std::uint32_t order = 0;  // the order id as the wire carries it (ORD1 / the hold: the low 32 bits of the +0xB0 key)
+    bool inside = false;      // posted for this arrival
+    bool waiting = false;     // r14 fixer: this arrival's line was refused by the shared limit (logged once; tried again each tick)
+    std::uint64_t key = 0;    // the full key found in this world (a standard order's key has bit 62 set), 0 not yet
+    double retry_ms = 0;      // the next search for it
+};
+struct Notices {
+    NoticeSlot s[kNoticeMax];
+    NoticeSlot* Get(std::uint32_t order) noexcept {
+        NoticeSlot* free_slot = nullptr;
+        for (NoticeSlot& x : s) {
+            if (x.used && x.order == order) return &x;
+            if (!x.used && !free_slot) free_slot = &x;
+        }
+        if (free_slot) *free_slot = NoticeSlot{true, order, false, 0, 0};
+        return free_slot;
+    }
+    void Clear() noexcept {
+        for (NoticeSlot& x : s) x = NoticeSlot{};
+    }
+};
+// One order's step: `dist` from this Sam to its delivery point (< 0 unknown: nothing changes). True: post the line now.
+inline bool NoticeStep(NoticeSlot& x, double dist) noexcept {
+    if (!(dist >= 0)) return false;
+    if (!x.inside && dist <= kNoticeInM) return x.inside = true, true;
+    if (x.inside && dist > kNoticeOutM) x.inside = false;
+    return false;
+}
+// r14 fixer: the shared native line limit (one line per source per 10 s: all orders share "dlv-notice") refused this arrival's
+// line: not inside yet, so the next 1 Hz tick tries again while this Sam is still within kNoticeInM (a second order for the same
+// facility posts 10 s after the first instead of never). True the first time for this arrival (log it then).
+inline bool NoticeNotPosted(NoticeSlot& x) noexcept {
+    x.inside = false;
+    const bool first = !x.waiting;
+    x.waiting = true;
+    return first;
+}
+inline void NoticePosted(NoticeSlot& x) noexcept { x.waiting = false; }
+// The line (UTF-8, cut to `cap`): host side "<guest> carries your cargo for this facility: <order> (N)", guest side "<host>
+// carries cargo for this facility: <order> (N)".
+inline void NoticeLine(bool host_side, const char* partner, const char* order, unsigned n, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return;
+    const char* p = partner && partner[0] ? partner : (host_side ? "The guest" : "The host");
+    const char* o = order && order[0] ? order : "an order";
+    if (n > 1) std::snprintf(out, cap, "%s carries %scargo for this facility: %s (%u)", p, host_side ? "your " : "", o, n);
+    else std::snprintf(out, cap, "%s carries %scargo for this facility: %s", p, host_side ? "your " : "", o);
 }
 
 }  // namespace st::dlvrules

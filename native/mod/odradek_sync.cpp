@@ -21,7 +21,9 @@
 #include "link.hpp"
 #include "log.hpp"
 #include "odra_rules.hpp"
+#include "overlay/overlay_input.hpp"
 #include "partner_source.hpp"
+#include "ride_together.hpp"
 #include "shot_sync.hpp"
 
 namespace st::odra {
@@ -87,6 +89,17 @@ std::atomic<std::uintptr_t> g_comp_seen{0};  // the last validated survey comp (
 bool g_sync = false;                                        // the key
 std::atomic<bool> g_sync_fault{false};                      // a guarded start faulted: the start path is off from then on
 std::atomic<std::uint32_t> g_start_mask{rules::kStartAll};  // odra 6 <mask> (hidden runs: bisect the steps)
+// Round 50 (r14) odradek_scan_watch: our OWN scan's lines and the R1 probe (log only)
+bool g_own_watch = false;
+bool g_r1_ok = false;                                       // the R1 probe's byte checks passed (the native trigger's slot loop)
+std::atomic<std::uint64_t> g_own_partner_starts{0};         // r14 fixer: 0/5 -> 1..4 made by the partner's scan started here (not ours)
+std::atomic<std::uint64_t> g_own_starts{0};                 // our own scans started (0 -> 1..4), the detour counts
+enum OwnEv : std::uint8_t { kOwnStart = 1, kOwnPulse, kOwnStall, kOwnEnd, kOwnMarks, kOwnMarksEnd };
+struct OwnTrack {  // the detour only (single producer)
+    bool running = false, pulsed = false, stall_logged = false, marks = false, requested = false;
+    std::int64_t t0 = 0, t5 = 0, req = 0;
+};
+OwnTrack g_own;
 
 std::int64_t Qpc() noexcept {
     LARGE_INTEGER t;
@@ -114,7 +127,7 @@ struct Snap {
     double decal[3] = {0, 0, 0};
 };
 
-enum Kind : std::uint8_t { kChange = 1, kBeat, kScan, kReplay };
+enum Kind : std::uint8_t { kChange = 1, kBeat, kScan, kReplay, kOwn };
 enum Changed : std::uint32_t {
     chState = 1, chSurvey = 2, chSurveyOrigin = 4, chWave = 8, chWaveFlags = 16, chDecal = 32, chComp = 64, chFirst = 128
 };
@@ -456,6 +469,7 @@ void PreRun(std::uintptr_t inv) noexcept {
     t.wave = out.cur.wave != 0;
     rules::TriggerVerdict v = out.cur.ok ? rules::ScanRequest(t) : rules::TriggerVerdict::no_odradek;
     if (v == rules::TriggerVerdict::accept && !SehTrigger(inv)) out.fault = 1;
+    if (v == rules::TriggerVerdict::accept) g_own.req = out.qpc;  // round 50: the next own start within 1 s is this request's
     out.verdict = static_cast<std::uint8_t>(v);
     Push(out);
     g_scan_st.store(0, std::memory_order_release);
@@ -466,9 +480,10 @@ void PreRun(std::uintptr_t inv) noexcept {
 // RemoteStart). The machine's own tail 0x14282C542 draws it from the next run on (the wave's +0x2AC grows, +0x2BD ends it).
 bool StartPathOn() noexcept { return (g_sync || g_probe) && !g_sync_fault.load(std::memory_order_relaxed); }
 
-void RemoteRun(std::uintptr_t inv, Snap& s) noexcept {
+// True when it started the partner's scan on our Odradek in this tick (r14 fixer: the watch does not count that start as ours).
+bool RemoteRun(std::uintptr_t inv, Snap& s) noexcept {
     int expect = 1;
-    if (!g_remote.st.compare_exchange_strong(expect, 2, std::memory_order_acquire)) return;
+    if (!g_remote.st.compare_exchange_strong(expect, 2, std::memory_order_acquire)) return false;
     rules::StartIn in;
     in.ok = s.ok != 0, in.state = s.state, in.wave = s.wave != 0, in.wave_done = s.w2bd != 0;
     in.survey_active = rules::SurveyActive(s.c244, s.c245);
@@ -476,7 +491,7 @@ void RemoteRun(std::uintptr_t inv, Snap& s) noexcept {
     if (rules::Waits(v)) {
         g_remote_wait.store(static_cast<int>(v) | ((s.state & 0xFF) << 8), std::memory_order_relaxed);
         g_remote.st.store(1, std::memory_order_release);
-        return;
+        return false;
     }
     g_remote.verdict = static_cast<std::uint8_t>(v), g_remote.state = s.state, g_remote.tid = GetCurrentThreadId();
     g_remote.steps = rules::StartSteps(v, g_remote.mask), g_remote.done = 0, g_remote.fault = 0;
@@ -492,6 +507,50 @@ void RemoteRun(std::uintptr_t inv, Snap& s) noexcept {
         Fill(inv, &s);  // the snap after the start (the watch's next diff sees the wave restarted)
     }
     g_remote.st.store(3, std::memory_order_release);
+    return rules::Started(v);
+}
+
+// Round 50 (r14, odradek_scan_watch): our own scan's steps (the detour, after the machine ran): a start (0 or 5 -> 1..4), the
+// pulse (3 -> 4), a stall (1..3 for 2.5 s without the pulse), an end without a pulse, the marks shown (-> 5) and ended (5 ->).
+// r14 fixer: `partner_started` this tick's 0/5 -> 1..4 came from RemoteRun (the partner's scan started on our Odradek): not our
+// start (not counted, never credited to an RB press), and the running scan is not ours.
+void OwnStep(const Snap& a, const Snap& b, std::int64_t now, bool partner_started) noexcept {
+    if (g_qpc_ms <= 0) return;
+    const int pa = a.state, pb = b.state;
+    auto push = [&](std::uint8_t ev, double ms) {
+        Sample o;
+        o.kind = kOwn, o.verdict = ev, o.tid = GetCurrentThreadId(), o.qpc = now, o.prev = a, o.cur = b, o.dist = ms;
+        o.mode = g_own.requested ? 1 : 0;
+        Push(o);
+    };
+    const auto ms_since = [&](std::int64_t t) { return static_cast<double>(now - t) / g_qpc_ms; };
+    if ((pa == 0 || pa == 5) && pb >= 1 && pb <= 4 && partner_started) {
+        g_own.running = false;
+        g_own_partner_starts.fetch_add(1, std::memory_order_relaxed);
+    } else if ((pa == 0 || pa == 5) && pb >= 1 && pb <= 4) {
+        g_own = OwnTrack{true, false, false, false, g_own.req && ms_since(g_own.req) < 1000.0, now, 0, 0};
+        g_own_starts.fetch_add(1, std::memory_order_relaxed);
+        push(kOwnStart, 0);
+    }
+    if (g_own.running) {
+        if (rules::ScanEdge(pa, pb)) {
+            g_own.pulsed = true;
+            push(kOwnPulse, ms_since(g_own.t0));
+        }
+        if (!g_own.pulsed && pb >= 1 && pb <= 3 && !g_own.stall_logged && ms_since(g_own.t0) > 2500.0) {
+            g_own.stall_logged = true;
+            push(kOwnStall, ms_since(g_own.t0));
+        }
+        if (pb == 0 && !g_own.pulsed) push(kOwnEnd, ms_since(g_own.t0));
+        if (pb == 0) g_own.running = false;
+    }
+    if (pb == 5 && pa != 5) {
+        g_own.marks = true, g_own.t5 = now;
+        push(kOwnMarks, g_own.t0 ? ms_since(g_own.t0) : 0);
+    } else if (pa == 5 && pb != 5 && g_own.marks) {
+        g_own.marks = false;
+        push(kOwnMarksEnd, ms_since(g_own.t5));
+    }
 }
 
 void PostRun(std::uintptr_t inv) noexcept {
@@ -532,7 +591,7 @@ void PostRun(std::uintptr_t inv) noexcept {
         Push(out);
         g_replay.st.store(0, std::memory_order_release);
     }
-    if (StartPathOn()) RemoteRun(inv, s);
+    const bool remote_started = StartPathOn() && RemoteRun(inv, s);
     // O3 sender: the local pulse (3 -> 4; only the game's own pulse makes it, never a partner scan shown here)
     if (g_sync && !g_sync_fault.load(std::memory_order_relaxed) && g_have_prev && rules::ScanEdge(g_prev.state, s.state)) {
         OutScan o{};
@@ -541,6 +600,7 @@ void PostRun(std::uintptr_t inv) noexcept {
         if (SehEdgeOrigin(o.origin, &pulses)) PushOut(o);
         else g_out_dropped.fetch_add(1, std::memory_order_relaxed);
     }
+    if (g_own_watch && g_have_prev) OwnStep(g_prev, s, now, remote_started);
     if (!g_watch.load(std::memory_order_relaxed)) {
         g_prev = s, g_have_prev = true;
         return;
@@ -619,6 +679,30 @@ void LogSample(const Sample& s) noexcept {
     const Snap& a = s.prev;
     const Snap& b = s.cur;
     const double ms = SampleMs(s);
+    if (s.kind == kOwn) {  // round 50 (r14, odradek_scan_watch): our own scan
+        static unsigned lines[8] = {};
+        const unsigned ev = s.verdict < 8 ? s.verdict : 0;
+        if (++lines[ev] > 20 && lines[ev] % 25 != 0) return;  // players scan often: the first 20 of each, then every 25th
+        const char* how = s.mode ? "odra 2 request" : "native";
+        switch (s.verdict) {
+            case kOwnStart:
+                Log("[odra] own scan started (%s): state %d -> %d (arm 0x%02X body 0x%02X flags 0x%X ready %d; #%u)", how, a.state, b.state, b.arm_state,
+                    b.body_state, b.body_flags, b.body && rules::BodyReady(b.body_flags, b.body_state) ? 1 : 0, lines[ev]);
+                break;
+            case kOwnPulse: Log("[odra] own scan pulse (3 -> 4) %.0f ms after the start (%s)", s.dist, how); break;
+            case kOwnStall:
+                Log("[odra] own scan stalled in state %d for %.1f s (arm 0x%02X body 0x%02X flags 0x%X ready %d; wave %p)", b.state, s.dist / 1000.0, b.arm_state,
+                    b.body_state, b.body_flags, b.body && rules::BodyReady(b.body_flags, b.body_state) ? 1 : 0, reinterpret_cast<void*>(b.wave));
+                break;
+            case kOwnEnd: Log("[odra] own scan ended without a pulse after %.1f s (last state %d, %s)", s.dist / 1000.0, a.state, how); break;
+            case kOwnMarks:
+                Log("[odra] own marks shown (state 5) %.1f s after the start (survey 244=%u 245=%u)", s.dist / 1000.0, b.c244, b.c245);
+                break;
+            case kOwnMarksEnd: Log("[odra] own marks ended after %.1f s (state %d)", s.dist / 1000.0, b.state); break;
+            default: break;
+        }
+        return;
+    }
     if (s.kind == kScan) {
         const auto v = static_cast<rules::TriggerVerdict>(s.verdict);
         if (s.fault) Log("[odra] scan FAULT writing the trigger (tid %lu)", s.tid);
@@ -978,6 +1062,9 @@ void SlotTick(double now_ms) noexcept {
                 "(shown %u)",
                 g_remote.origin[0], g_remote.origin[1], g_remote.origin[2], g_remote.seq, rules::StartName(v), g_remote.done, g_pub_dist,
                 g_remote.state, (now_ms - g_pub_ms) / 1000.0, g_remote.tid, g_remote.test ? " (test)" : "", g_sc.shown);
+            if (g_own_watch && v == rules::StartVerdict::start_visual)  // round 50 (r14): the open risk of enemy-sync.md 19.1, made visible
+                Log("[odra] own marks: the partner's scan seq=%u was started over our own marks (state 5, visual): our wave and survey restart at the "
+                    "partner's origin", g_remote.seq);
         } else {
             DropLog(rules::StartName(v), g_remote.seq, g_remote.origin, g_remote.test != 0);
         }
@@ -1182,6 +1269,86 @@ void LogNativeGates(std::uintptr_t inv) noexcept {
         f11a8);
 }
 
+// ---- round 50 (r14, odradek_scan_watch): the R1 probe (game thread, read only)
+// An RB press on an XInput pad (overlay_input's buttons, read BEFORE any masking) with no own scan start within kR1WaitMs:
+// one line naming the native trigger's state (0x142805CE0: its 64-slot loop at inv +0x37F8 + i * 0x40 {+0 used, +1 type,
+// +0x1E input, +0x20 its timing object}; the Odradek is type 3, an item use in progress type 0x10; then g1..g4 as LogNativeGates),
+// at most once per 10 s. Skipped while carried as a passenger (the carry masks the pad on purpose).
+constexpr double kR1WaitMs = 700, kR1EveryMs = 10000;
+constexpr std::uint16_t kPadRB = 0x0200;  // XINPUT_GAMEPAD_RIGHT_SHOULDER
+bool g_r1_prev = false, g_r1_wait = false;
+double g_r1_press_ms = 0, g_r1_log_ms = -1e18;
+std::uint64_t g_r1_starts_at = 0;
+unsigned g_r1_presses = 0, g_r1_scans = 0, g_r1_missed = 0, g_r1_carried = 0;
+std::uint8_t g_r1_slot_input = 0;  // the Odradek slot's input flag at the press tick
+
+// The Odradek slot's (type 3) input flag and an item use (type 0x10) with its input set, read now.
+void R1Slots(std::uintptr_t inv, std::uint8_t* odra_in, std::uint8_t* use_in, unsigned* odra_slots) noexcept {
+    static std::uint8_t buf[64 * 0x40];
+    *odra_in = 0, *use_in = 0, *odra_slots = 0;
+    if (!inv || !mem::Read(inv + 0x37F8, buf, sizeof(buf))) return;
+    for (unsigned i = 0; i < 64; ++i) {
+        const std::uint8_t* e = buf + i * 0x40;
+        if (e[1] == 3) ++*odra_slots, *odra_in = static_cast<std::uint8_t>(*odra_in | e[0x1E]);
+        if (e[1] == 0x10 && e[0x1E]) *use_in = 1;
+    }
+}
+void R1Report(std::uintptr_t inv, double waited_ms) noexcept {
+    const std::uintptr_t o70 = mem::Q(inv + 0x70), h = o70 ? mem::Q(o70 + 0x428) : 0, p = mem::Q(inv + 0x68);
+    const unsigned h5cc = h ? RD(h + 0x5CC) : 0u, h5b8 = h ? RD(h + 0x5B8) : 0u;
+    const unsigned n = p ? RD(p + 0x54BC) : 0u, b2b4 = p ? RB(p + 0x2B4) : 0u, d52f4 = p ? RD(p + 0x52F4) : 0u, b4914 = p ? RB(p + 0x4914) : 0u,
+                   st = RD(inv + kIState);
+    const float f11a8 = p ? RF(p + 0x11A8) : 0.0f;
+    const bool g1 = h && (h5cc & 0x100u), g2 = n == 0 || (h5b8 & 0x400000u) || (n - 1u) <= 2u, g3 = st != 3 && st != 4,
+               g4 = p && (b2b4 & 2u) && !(d52f4 & 2u) && (b4914 & 2u) && 0.35f > f11a8;
+    const std::uintptr_t body = mem::Q(inv + kIBody);
+    const unsigned bstate = body ? RB(body + kRefState) : 0, bflags = body ? RD(body + kRefFlags) : 0;
+    const bool ready = body && rules::BodyReady(bflags, static_cast<std::uint8_t>(bstate));
+    std::uint8_t odra_in = 0, use_in = 0;
+    unsigned odra_slots = 0;
+    R1Slots(inv, &odra_in, &use_in, &odra_slots);
+    const char* hn = h ? mem::RttiName(mem::RttiOf(h)) : nullptr;
+    Log("[odra] R1 pressed, no scan within %.0f ms (#%u of %u presses): body ready %d (state 0x%02X flags 0x%X); Odradek slot(s) %u, input at the press %u "
+        "now %u; item use (type 0x10) active %d; gates g1 %d (locomotion %p %s +0x5CC 0x%X) g2 %d (n %u +0x5B8 0x%X) g3 %d (state %u) g4 %d (+0x2B4 0x%02X +0x52F4 "
+        "0x%X +0x4914 0x%02X +0x11A8 %.3f); menu %d wait screen %d carried %d",
+        waited_ms, g_r1_missed, g_r1_presses, ready ? 1 : 0, bstate, bflags, odra_slots, g_r1_slot_input, odra_in, use_in, g1 ? 1 : 0, reinterpret_cast<void*>(h),
+        hn ? hn : "?", h5cc, g2 ? 1 : 0, n, h5b8, g3 ? 1 : 0, st, g4 ? 1 : 0, b2b4, d52f4, b4914, f11a8, overlay::input::IsOpen() ? 1 : 0,
+        overlay::input::WaitBlocked() ? 1 : 0, ride::Carried() ? 1 : 0);
+}
+void R1Tick(double now_ms) noexcept {
+    const std::uintptr_t inv = g_local_inv.load(std::memory_order_acquire);
+    const bool rb = (overlay::input::RidePadButtons(250) & kPadRB) != 0;
+    const bool edge = rb && !g_r1_prev;
+    g_r1_prev = rb;
+    if (!inv) return;
+    if (edge) {
+        ++g_r1_presses;
+        if (ride::Carried()) {  // the carry keeps the pad from the game on purpose
+            ++g_r1_carried;
+            g_r1_wait = false;
+            return;
+        }
+        g_r1_wait = true, g_r1_press_ms = now_ms, g_r1_starts_at = g_own_starts.load(std::memory_order_relaxed);
+        std::uint8_t use_in = 0;
+        unsigned slots = 0;
+        if (g_r1_ok) R1Slots(inv, &g_r1_slot_input, &use_in, &slots);
+    }
+    if (!g_r1_wait) return;
+    if (g_own_starts.load(std::memory_order_relaxed) != g_r1_starts_at) {
+        g_r1_wait = false;
+        if (++g_r1_scans <= 5) Log("[odra] R1 press #%u: own scan started %.0f ms after it", g_r1_presses, now_ms - g_r1_press_ms);
+        return;
+    }
+    if (now_ms - g_r1_press_ms < kR1WaitMs) return;
+    g_r1_wait = false;
+    ++g_r1_missed;
+    if (now_ms - g_r1_log_ms < kR1EveryMs) return;
+    g_r1_log_ms = now_ms;
+    if (g_r1_ok) R1Report(inv, now_ms - g_r1_press_ms);
+    else Log("[odra] R1 pressed, no scan within %.0f ms (#%u of %u presses; the gates are not read: their byte checks failed)", now_ms - g_r1_press_ms, g_r1_missed,
+             g_r1_presses);
+}
+
 struct Check {
     std::uintptr_t va;
     const char* sig;
@@ -1202,7 +1369,11 @@ void Install(const Config& config) noexcept {
         Log("[odra] scan sync off: needs a two-game session (role %s)", RoleName(config.role));
         g_sync = false;
     }
-    if (!g_probe && !g_sync) return;
+    if (!g_probe && !g_sync) {
+        if (config.odradek_scan_watch) Log("[odra] own scan watch off: it needs the scan detour (odradek_scan_sync=1 or odradek_probe=1)");
+        return;
+    }
+    g_own_watch = config.odradek_scan_watch;
     g_watch.store(g_probe);  // the transition lines are the probe's; scan sync alone logs only its own lines
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
@@ -1311,6 +1482,26 @@ void Install(const Config& config) noexcept {
         return;
     }
     g_installed.store(true);
+    if (g_own_watch) {
+        // round 50 (r14): the R1 probe's reads of the native trigger 0x142805CE0 (its slot loop, the Odradek / item-use slots, g1)
+        static const Check kR1Checks[] = {
+            {0x142805E16, "45 38 A4 36 F8 37 00 00 0F 84 ?? ?? ?? ?? 41 0F B6 8C 36 F9 37 00 00 80 F9 04 0F 84 ?? ?? ?? ?? 80 F9 03",
+             "trigger slot loop (+0x37F8 used, +0x37F9 type)"},
+            {0x142805E50, "80 78 E3 03 75 15 44 38 20 74 10 48", "trigger Odradek slot (type 3, +0x3816 input)"},
+            {0x142805EB3, "80 7B E3 10 75 15 44 38 23 74 10 48", "trigger item-use slot (type 0x10)"},
+            {0x142805ED9, "48 8B 46 70 48 8B 90 28 04 00 00 48 85 D2 74 ?? F7 82 CC 05 00 00 00 01 00 00", "trigger g1 ([inv+0x70]+0x428, +0x5CC & 0x100)"},
+        };
+        unsigned ok = 0;
+        const char* bad_r1 = nullptr;
+        for (const Check& c : kR1Checks) {
+            if (mem::CodeMatches(A(c.va), c.sig)) ++ok;
+            else if (!bad_r1) bad_r1 = c.name;
+        }
+        g_r1_ok = ok == sizeof(kR1Checks) / sizeof(kR1Checks[0]);
+        Log("[odra] own scan watch on (odradek_scan_watch=1: own scan start / pulse / stall / marks lines); R1 probe %s (%u/%u byte checks%s%s)",
+            g_r1_ok ? "on" : "on without the gate read", ok, static_cast<unsigned>(sizeof(kR1Checks) / sizeof(kR1Checks[0])), bad_r1 ? "; failed: " : "",
+            bad_r1 ? bad_r1 : "");
+    }
     Log("[odra] detour installed on FUN_14282B530 (the scan state machine); probe %s (watch %s, replay mode 0), scan sync %s",
         g_probe ? "on" : "off", g_watch.load() ? "on" : "off", g_sync ? "on (odradek_scan_sync=1: SOD1 HELLO / SCAN on channel 6)" : "off");
 }
@@ -1352,13 +1543,14 @@ void Tick(game::Entity* local, double now_ms) noexcept {
     // O3: the link (HELLO, the partner's scans, our pulses), then the slot
     SyncTick(now_ms);
     SlotTick(now_ms);
+    if (g_own_watch) R1Tick(now_ms);  // round 50 (r14): the R1 probe
     // the ring
     const bool watch = g_watch.load(std::memory_order_relaxed);
     unsigned t = g_tail.load(std::memory_order_relaxed);
     const unsigned h = g_head.load(std::memory_order_acquire);
     for (int n = 0; t != h && n < 64; ++n, ++t) {
         const Sample s = g_ring[t % kRing];
-        if (watch || s.kind == kScan || s.kind == kReplay) LogSample(s);
+        if (watch || s.kind == kScan || s.kind == kReplay || s.kind == kOwn) LogSample(s);
     }
     g_tail.store(t, std::memory_order_release);
 }
@@ -1367,6 +1559,11 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     const int op = static_cast<int>(v[0]);
     if (op == 7 && (g_probe || g_sync)) {
         SyncLine();
+        if (g_own_watch)
+            Log("[odra] own scan watch: %llu own scan(s) started; R1 presses %u: %u scanned, %u without a scan, %u while carried (probe gates %s); %llu start(s) "
+                "by the partner's scan on this Odradek (not counted as hers)",
+                static_cast<unsigned long long>(g_own_starts.load()), g_r1_presses, g_r1_scans, g_r1_missed, g_r1_carried, g_r1_ok ? "read" : "not read",
+                static_cast<unsigned long long>(g_own_partner_starts.load()));
         std::snprintf(msg, cap, "scan sync: shown %u queued %u dropped %u sent %u received %u", g_sc.shown, g_sc.queued, g_sc.dropped,
                       g_sc.sent, g_sc.received);
         return true;

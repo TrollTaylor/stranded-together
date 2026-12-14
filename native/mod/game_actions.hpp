@@ -51,6 +51,9 @@ inline bool TeleportLocalPlayer(double x, double y, double z) noexcept {
 // Teleport (mode 1) to the safe ground transform the game itself records in
 // DSPlayerParamComponent (the one its "return to safe position" warp uses).
 bool Unstuck(char* msg, std::size_t cap) noexcept;
+// Round 50 (r14, guest_state.cpp): read only: the safe ground Unstuck would pick (the game's own record nearest to Sam) and Sam's
+// position (Sam's own spot as `safe` when the game has no safe record or the unstuck checks are off). false without a local player.
+bool SafePosition(double (&safe)[3], double (&sam)[3]) noexcept;
 // amount <= 0: heal to max health.
 bool HealLocalPlayer(float amount, char* msg, std::size_t cap) noexcept;
 // GameWorldTimeState::SetTimeOfDay(hours, transition 0 = instant). hours in [0, 24).

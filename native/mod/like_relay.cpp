@@ -118,6 +118,16 @@ std::atomic<bool> g_visit_show{false};  // a visitor game (visit=1) whose show p
 R::Rx g_vrx;
 unsigned g_v_rx = 0, g_v_shown = 0, g_v_dropped = 0, g_thanks_sent = 0;
 
+// ---------------------------------------------------------------- round 50 (r14, Discord "likes receipt"): the delivery's Likes
+// The host: the Likes his game's completion of her relayed delivery added (the completion 0x143348F70 adds them with flags 0: no
+// pop, no line) shown with the game's own like-counter pop, animating the counter from before the completion. The guest: the
+// host's count as her receipt (LIKE with kLikeFlagDelivery, host -> guest, only to a guest whose CAPS3 say kCap3DeliveryLikes).
+// delivery_likes_show=1 on the game; the show path's byte checks (kShowSites). Presentation only on both: nothing is added.
+std::atomic<bool> g_dlv_show{false};
+R::Rx g_drx;
+unsigned g_d_shown = 0, g_d_rx = 0, g_d_dropped = 0, g_d_sent = 0, g_d_counted = 0;
+int g_mgr_ok = -1;  // ReadCounter's own check of the likes manager's global (-1 not checked)
+
 bool ShowChecks(const char** why) {
     for (const Site& s : kShowSites)
         if (!mem::CodeMatches(A(s.va), s.sig)) return *why = s.name, false;
@@ -177,7 +187,8 @@ void Show(const R::Pop& p, game::Entity* local, double now, const char* side = "
     const std::uintptr_t hud = Hud();
     std::uint32_t q0 = 0, q1 = 0;
     const bool host_side = std::strcmp(side, "host") == 0;
-    std::atomic<bool>& path_ok = host_side ? g_show_ok : g_visit_show;
+    const bool dlv_side = std::strcmp(side, "guest") == 0;  // round 50: her delivery receipt
+    std::atomic<bool>& path_ok = host_side ? g_show_ok : dlv_side ? g_dlv_show : g_visit_show;
     const char* no = !path_ok.load() ? "the show path is off"
                      : !ReadMgr(&counter, &shown) ? "the likes manager is not readable"
                      : !hud ? "the HUD is not there"
@@ -276,6 +287,23 @@ void VisitShowTick(game::Entity* local, bool local_ok, double now) {
     AfterCheck(now);
 }
 
+// Round 50: her receipt for a delivery the host's game completed: his count, shown while her world is played (presentation only).
+void DeliveryShowTick(game::Entity* local, bool local_ok, double now) {
+    const R::Pop p = R::PopStep(g_drx, now, WorldPlayed(local_ok));
+    if (p.act == R::PopAct::show) {
+        ++g_d_shown;
+        Show(p, local, now, "guest");
+        char host[64], text[192];
+        PartnerName(host);
+        R::DeliveryReceiptLine(host, p.likes, text, sizeof(text));
+        const nativeui::PostVerdict v = nativeui::PostFrom("dlv-likes", text);
+        Log("[like] guest: delivery receipt: %u like(s) %s's game counted for her delivery; native info log \"%s\": %s", p.likes, host, text, nativeui::PostVerdictText(v));
+    } else if (p.act == R::PopAct::drop) {
+        g_d_dropped += p.likes;
+        Log("[like] guest: the host's delivery receipt (%u like(s)) dropped: this world was not played for %.0f s", p.likes, R::kWaitMaxMs / 1000.0);
+    }
+}
+
 void GuestTick(double now) {
     // her dropped likes, read in the gate's detour
     const std::uint32_t calls = g_note_calls.load(), taken = g_note_taken.load();
@@ -330,6 +358,17 @@ void Install(const Config& cfg) noexcept {
     g_gate = R::GateOf(g_role, cfg.like_relay);
     if (g_role == 0) return;
     const char* why = nullptr;
+    g_drx.max = S::kDeliveryLikeMax;
+    if (cfg.delivery_likes_show) {  // round 50 (r14): the delivery's likes (host: his count; guest: her receipt), own of like_relay
+        const char* dwhy = nullptr;
+        const bool ok = ShowChecks(&dwhy);
+        g_dlv_show.store(ok);
+        Log("[like] %s: the delivery's likes %s%s", RoleName(),
+            ok ? (g_role == 1 ? "are shown here (the like counter pop of what his game's completion counted; byte checks ok)"
+                              : "receipt is shown here (the like counter pop; byte checks ok; CAPS3 kCap3DeliveryLikes)")
+               : "are NOT shown: byte check FAILED: ",
+            ok ? "" : dwhy);
+    }
     if (g_gate == R::Gate::sender && cfg.visit) {  // friendly visits: the visitor shows the host's thank-you (kCap3VisitLike)
         const char* vwhy = nullptr;
         const bool ok = ShowChecks(&vwhy);
@@ -415,12 +454,79 @@ void Tick(game::Entity* local, bool local_ok, double now_ms) noexcept {
         GuestTick(now_ms);
         if (g_visit_show.load(std::memory_order_relaxed)) VisitShowTick(local, local_ok, now_ms);
     }
+    if (g_role == 2 && g_dlv_show.load(std::memory_order_relaxed)) DeliveryShowTick(local, local_ok, now_ms);
+}
+
+// ---- round 50 (r14): the delivery's Likes
+bool ReadCounter(std::int64_t* counter) noexcept {
+    if (g_mgr_ok < 0) g_mgr_ok = mem::CodeMatches(A(kMgrLoad), kShowSites[0].sig) && mem::RipTarget(A(kMgrLoad), 3, 7) == A(kLikesMgrGlobal) ? 1 : 0;
+    return g_mgr_ok == 1 && ReadMgr(counter, nullptr);
+}
+
+bool ShowCounted(unsigned n, std::int64_t before, char* why, std::size_t cap) noexcept {
+    const std::uintptr_t hud = Hud();
+    std::int64_t counter = 0;
+    std::uint32_t shown = 0, q0 = 0, q1 = 0;
+    const char* no = g_role != 1                         ? "not the host"
+                     : n == 0                            ? "no likes"
+                     : !g_dlv_show.load()                ? "the show path is off (delivery_likes_show=0 or a byte check)"
+                     : !ReadMgr(&counter, &shown)        ? "the likes manager is not readable"
+                     : !hud                              ? "the HUD is not there"
+                     : !mem::Rd(hud + kHudCount, q0)     ? "the HUD queue is not readable"
+                     : q0 >= R::kHudQueueMax             ? "the HUD queue is full"
+                                                         : nullptr;
+    if (!no) {
+        // the HUD animates from the counter before the completion to its value now (the completion added them already)
+        R::PopRecord rec = R::MakePop(before, n, shown);
+        if (!CallPop(hud, &rec)) {
+            g_dlv_show.store(false);
+            no = "the pop call FAULTED (the delivery's show path is off for this session)";
+        } else {
+            mem::Rd(hud + kHudCount, q1);
+            ++g_d_counted;
+        }
+    }
+    if (why) std::snprintf(why, cap, "%s", no ? no : "queued");
+    Log("[like] host: the delivery's likes: %u like(s) his game counted (the counter %lld -> %lld now): the like counter pop %s%s (HUD queue %u -> %u); nothing added "
+        "by the mod", n, static_cast<long long>(before), static_cast<long long>(counter), no ? "NOT queued: " : "queued", no ? no : "", q0, q1);
+    return no == nullptr;
+}
+
+bool TakesDeliveryLikes() noexcept { return g_role == 2 && g_dlv_show.load(std::memory_order_relaxed); }
+bool ShowsDeliveryLikes() noexcept { return g_dlv_show.load(std::memory_order_relaxed); }
+
+bool SendDeliveryLikes(unsigned likes, std::uint32_t dlv, const char** why) noexcept {
+    const char* no = g_role != 1                       ? "not the host"
+                     : likes == 0                      ? "no likes"
+                     : !scene::PeerTakesDeliveryLike() ? "the guest does not take it (no kCap3DeliveryLikes: an older build or delivery_likes_show=0 there)"
+                                                       : nullptr;
+    S::LikeMsg m;
+    if (!no) {
+        m.id = 0xFFD00000u | (dlv & 0xFFFFFu);
+        if ((m.id & 0xFFFFFu) == 0) m.id |= 1;
+        m.likes = static_cast<std::uint16_t>(likes > S::kDeliveryLikeMax ? S::kDeliveryLikeMax : likes);
+        m.flags = S::kLikeFlagGame | S::kLikeFlagDelivery;
+        m.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(link::NowMsPrecise()));
+        if (!scene::SendDeliveryLike(m)) no = "the link refused it";
+    }
+    if (why) *why = no;
+    if (!no) ++g_d_sent, Log("[like] host: the delivery's likes to the guest: %u like(s) (id 0x%08X) sent", static_cast<unsigned>(m.likes), m.id);
+    return no == nullptr;
 }
 
 bool TakesVisitThanks() noexcept { return g_visit_show.load(std::memory_order_relaxed); }
 bool VisitShows() noexcept { return g_visit_show.load(std::memory_order_relaxed); }
 
 void OnHostThanks(const S::LikeMsg& m, std::uint32_t gen, double now_ms) noexcept {
+    if (m.flags & S::kLikeFlagDelivery) {  // round 50: the host's count for her delivery (her receipt)
+        if (!g_dlv_show.load()) return;
+        const R::Verdict v = R::Accept(g_drx, m, gen, now_ms);
+        if (v == R::Verdict::dup) return;
+        ++g_d_rx;
+        Log("[like] guest: rx the host's delivery receipt: %u like(s) (id 0x%08X): %s; shown while this world is played", static_cast<unsigned>(m.likes), m.id,
+            R::VerdictText(v));
+        return;
+    }
     if (!g_visit_show.load()) return;
     const R::Verdict v = R::Accept(g_vrx, m, gen, now_ms);
     if (v == R::Verdict::dup) return;
@@ -485,6 +591,8 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         g_gate == R::Gate::sender && g_send_off[0] ? " - " : "", g_gate == R::Gate::sender ? g_send_off : "", g_note_calls.load(), g_note_zero.load(), g_note_unread.load(), g_sent,
         g_sent_likes, g_unsent, g_out.pending, g_out.dropped, g_test_likes, g_rx_n, g_rx_dup, g_shown, g_shown_likes, g_pop_fail, g_line_asked, g_explained,
         g_dropped_likes, g_after_same, g_after_changed);
+    Log("[like] status: the delivery's likes (round 50): show path %s; host: %u counted pop(s), %u receipt(s) sent; guest: %u receipt(s) rx, %u shown, %u like(s) dropped",
+        g_dlv_show.load() ? "on" : "off", g_d_counted, g_d_sent, g_d_rx, g_d_shown, g_d_dropped);
     return std::snprintf(msg, cap, "like_relay: %u sent, %u rx, %u shown", g_sent, g_rx_n, g_shown), true;
 }
 

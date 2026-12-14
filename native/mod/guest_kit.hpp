@@ -23,6 +23,7 @@
 #include <cstdint>
 
 #include "config.hpp"
+#include "kit_rules.hpp"
 
 namespace st::guestkit {
 
@@ -45,5 +46,16 @@ bool GiveToSam(std::uint32_t code, const char** why) noexcept;
 // pick-up of the real piece for her drop; her game deleted hers). When her kit or pack snapshot still counts more of it than her
 // Sam holds (the drop guard kept an old snapshot), one comes out, so the next load never gives it back. Game thread.
 void GivenAway(std::uint32_t code) noexcept;
+// Round 50 (r14, guest_state.cpp; game thread): her kit and pack snapshot now (false: guest_kit off or none taken yet);
+// *steady: this world's after-load pass is over (AfterLoadDone).
+bool Current(kitrules::Kit* kit, kitrules::Kit* pack, bool* steady) noexcept;
+// This world's (`serial`) after-load pass ran and its check is over (nothing pending).
+bool AfterLoadDone(std::uint32_t serial) noexcept;
+// follow_keep_pack is on here (her pack is snapshotted and put back).
+bool KeepsPack() noexcept;
+// Her saved state's kit becomes her snapshot; `pack` her saved pack too, or nullptr to leave the pack as this world gives it
+// (an earlier save: unlock filtering keeps her stored pack in the file). This world's after-load pass puts it back (run again
+// when it already ran: her first world took the host's kit before the state arrived). `why` for the log.
+void Seed(const kitrules::Kit& kit, const kitrules::Kit* pack, const char* why) noexcept;
 
 }  // namespace st::guestkit

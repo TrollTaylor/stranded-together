@@ -146,11 +146,33 @@ void TestLimiter() {
 
 }  // namespace
 
+// round 50 (r14): the shared per-source limit (one line per source per 10 s, any text)
+void TestSourceLimiter() {
+    SourceLimiter s;
+    CHECK(s.Allow("ride-cargo", 1000));
+    CHECK(!s.Allow("ride-cargo", 1001));        // the same source at once: refused
+    CHECK(!s.Allow("ride-cargo", 10999));       // within 10 s
+    CHECK(s.Allow("odra", 1002));               // another source: its own limit
+    CHECK(s.Allow("ride-cargo", 11000));        // 10 s later: allowed again
+    CHECK(!s.Allow("ride-cargo", 11500));
+    CHECK(s.Allow("ride-cargo", 500));          // a clock that went back (a new session clock): allowed, noted
+    CHECK(!s.Allow("ride-cargo", 600));
+    SourceLimiter f;                            // full: the oldest source is forgotten, never a refusal of a new one
+    char name[8] = "src00";
+    for (int i = 0; i < SourceLimiter::kSources + 4; ++i) {
+        name[3] = static_cast<char>('0' + i / 10), name[4] = static_cast<char>('0' + i % 10);
+        CHECK(f.Allow(name, 100));
+    }
+    CHECK(!f.Allow("src19", 200));              // still remembered
+    CHECK(f.Allow(nullptr, 300) && !f.Allow("", 400));  // null and empty name are the same source
+}
+
 int main() {
     TestItems();
     TestText();
     TestKey();
     TestLimiter();
+    TestSourceLimiter();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

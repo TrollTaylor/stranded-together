@@ -41,6 +41,7 @@
 #include "story_lock.hpp"
 #include "cargo_strip.hpp"
 #include "guest_cosmetics.hpp"
+#include "guest_state.hpp"
 #include "guest_kit.hpp"
 #include "res_ledger.hpp"
 #include "bb_state.hpp"
@@ -489,6 +490,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::ledger::Install(cfg);      // round 42 G63 (resource_ledger, host_save=1): the host pays for what the guest spends (byte-checked, world_share's detours)
     st::guestkit::Install(cfg);    // round 42 G62 (guest_kit, guest, host_save=1): her own kit across loads of the host's save (byte-checked, nothing hooked)
     st::guestcos::Install(cfg, mod_dir);  // GitHub issue #29 (guest_cosmetics, guest, host_save=1): her own cosmetics across loads (byte-checked, nothing hooked)
+    st::gstate::Install(cfg, mod_dir);    // round 50 (r14, guest_state, host_save=1, both): the guest's saved state on the host's machine
     st::ping::Install(cfg);  // round 41 G60 (ping_relay): a new map marker pings the partner (her native marker 15 s / his info log)
     st::throws::Install(cfg);  // round 46 (throw_sync): throwables streamed and drawn as props (one byte-checked detour)
     st::war::Install(cfg);     // round 47 (M13 G111, war_gimmicks): the war sections' launchers frozen on her side, the census (one byte-checked detour)

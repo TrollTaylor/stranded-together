@@ -33,5 +33,11 @@ void Tick(double now_ms, game::Entity* local) noexcept;
 // game's SetBBStressByRate; 4 <0|1> send this game's real pod light (when its pod carries one) instead of the tier's;
 // 5 <mirror on> the kAgitOnHost gate verdict from the two legs' watches.
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// Round 50 (r14, guest_state.cpp; game thread): her own BB as last read (false before the first read): the stress percent (-1
+// unknown) and whether it works (a pod, not blacked out).
+bool OwnStress(int* pct, bool* working) noexcept;
+// Her stress put back (her saved state): the game's SetBBStressByRate(rate) (byte-checked; applied on its next player update).
+// Only on a guest whose saves are redirected; false when refused, the check failed or the call faulted.
+bool RestoreStress(float rate) noexcept;
 
 }  // namespace st::bbstate

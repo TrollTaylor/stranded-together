@@ -730,6 +730,31 @@ bool Unstuck(char* msg, std::size_t cap) noexcept {
     return ok;
 }
 
+// Round 50 (r14, guest_state.cpp): the same pick as Unstuck, read only (no move): the game's own recorded safe ground nearest
+// to Sam, and Sam's own position.
+bool SafePosition(double (&safe)[3], double (&sam)[3]) noexcept {
+    Sam s;
+    if (!ReadSam(&s)) return false;
+    sam[0] = safe[0] = s.wt.pos.x, sam[1] = safe[1] = s.wt.pos.y, sam[2] = safe[2] = s.wt.pos.z;  // no safe record: Sam's own spot
+    if (!(g_features & kFeatUnstuck)) return true;
+    const std::uintptr_t pc = Q(s.e + kSamParamComponent);
+    if (!pc || RttiOf(pc) != Base() + kParamComponentRtti) return true;
+    std::uint8_t valid = 0;
+    if (!Rd(pc + kPcSafeFlags, valid)) return true;
+    WorldTransform a{}, b{};
+    const bool has_a = (valid & 0x20) && ReadPosRot(pc + kPcSafeA, &a);
+    const bool has_b = (valid & 0x40) && ReadPosRot(pc + kPcSafeB, &b);
+    const auto dist2 = [&](const WorldTransform& t) {
+        const double dx = t.pos.x - s.wt.pos.x, dy = t.pos.y - s.wt.pos.y, dz = t.pos.z - s.wt.pos.z;
+        return dx * dx + dy * dy + dz * dz;
+    };
+    const WorldTransform* pick = nullptr;
+    if (has_b) pick = &b;
+    if (has_a && (!pick || dist2(a) < dist2(b))) pick = &a;
+    if (pick) safe[0] = pick->pos.x, safe[1] = pick->pos.y, safe[2] = pick->pos.z;
+    return true;
+}
+
 bool HealLocalPlayer(float amount, char* msg, std::size_t cap) noexcept {
     if (!Has(kFeatHeal, msg, cap)) return false;
     Sam s;

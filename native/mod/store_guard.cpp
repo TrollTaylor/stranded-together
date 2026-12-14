@@ -17,6 +17,7 @@
 #include "log.hpp"
 #include "native_ui.hpp"
 #include "partner_source.hpp"
+#include "ride_together.hpp"
 #include "store_guard_rules.hpp"
 #include "vehicle_cargo.hpp"
 
@@ -69,6 +70,10 @@ FnMove o_move = nullptr;
 int g_role = 0;  // 1 host, 2 guest
 S::Gate g_gate = S::Gate::off_solo;
 bool g_on = false, g_sites_ok = false;
+// round 50 (r14) ride_cargo_guard: the carried passenger's moves refused (both games; the hook goes in for this alone on the host)
+bool g_ride_cfg = false, g_ride_on = false, g_hooked = false;
+unsigned g_ride_refused = 0, g_ride_lines = 0, g_ride_dev = 0;
+S::RideMove g_ride_last = S::RideMove::none;
 S::Counts g_counts;
 S::Throttle g_throttle;
 S::Verdict g_last;
@@ -152,7 +157,67 @@ void Refused(const MoveRead& m) {
     if (g_throttle.Allow(m.v, NowMs())) PostLine(S::Text(m.v));
 }
 
+// Round 50 (r14): the carried passenger's move read (the pieces' slots and the destination's carrier / slot type), fault-free.
+struct RideRead {
+    S::Loc src[8];
+    std::size_t n_src = 0;
+    S::Loc dst;
+    std::int32_t n = 0;
+    std::uintptr_t piece = 0;
+};
+bool ReadRide(std::uintptr_t list, std::uintptr_t dst, RideRead* out) noexcept {
+    // mem::Rd (ReadProcessMemory on our own process): never raises, so the game's own VEH crash reporter never sees a fault here
+    if (!mem::Rd(list, out->n)) return false;
+    if (out->n <= 0 || out->n > static_cast<std::int32_t>(S::kListMax) || !dst) return true;
+    if (!mem::Rd(dst, out->dst.carrier) || !mem::Rd(dst + 1, out->dst.slot)) return false;
+    out->piece = mem::Q(list + kListPieces);
+    for (std::int32_t i = 0; i < out->n && out->n_src < 8; ++i) {
+        const std::uintptr_t p = mem::Q(list + kListPieces + static_cast<std::uintptr_t>(i) * sizeof(std::uintptr_t));
+        const std::uintptr_t s = p ? mem::Q(p + kPieceSlot) : 0;
+        if (!s) continue;
+        S::Loc at;
+        if (!mem::Rd(s, at.carrier) || !mem::Rd(s + 1, at.slot)) continue;
+        out->src[out->n_src++] = at;
+    }
+    return true;
+}
+S::RideIn RideNow() noexcept {
+    S::RideIn in;
+    in.guard = g_ride_on;
+    in.carried = g_ride_on && ride::Carried();
+    return in;
+}
+S::RideMove RideVerdict(const RideRead& r) noexcept {
+    if (r.n <= 0) return S::RideMove::none;
+    return S::RideMoveOf(RideNow(), r.src, r.n_src, r.dst);
+}
+void RideRefused(const RideRead& r, S::RideMove m) {
+    ++g_ride_refused;
+    g_ride_last = m;
+    if (g_ride_refused <= 50 || g_ride_refused % 100 == 0) {
+        const int idx = IndexOf(Mgr(), r.piece);
+        Log("[store] %s: ride guard: refused %s while carried as the passenger (%d piece(s), #%d NameCode 0x%08X from carrier %u slot %u; to carrier %u slot %u): "
+            "nothing moved (%u refused)",
+            RoleName(), S::RideMoveName(m), r.n, idx, CodeOf(r.piece), r.n_src ? r.src[0].carrier : 0u, r.n_src ? r.src[0].slot : 0u, r.dst.carrier, r.dst.slot,
+            g_ride_refused);
+    }
+    const nativeui::PostVerdict pv = nativeui::PostFrom("ride-cargo", S::RideMoveText());
+    if (pv == nativeui::PostVerdict::queued) ++g_ride_lines;
+    if (pv != nativeui::PostVerdict::limited)
+        Log("[store] %s: native info log: \"%s\" (%s)", RoleName(), S::RideMoveText(), nativeui::PostVerdictText(pv));
+}
+
 std::uint64_t H_Move(void* list, void* dst, void* extra) {
+    if (g_ride_on && list && ride::Carried()) {  // round 50 (r14): first, on both games (the host has only this); read only while carried
+        RideRead r;
+        if (ReadRide(reinterpret_cast<std::uintptr_t>(list), reinterpret_cast<std::uintptr_t>(dst), &r)) {
+            const S::RideMove m = RideVerdict(r);
+            if (m != S::RideMove::none) {
+                RideRefused(r, m);
+                return S::kRefused;
+            }
+        }
+    }
     if (g_on && list) {
         MoveRead m;
         if (!ReadMove(reinterpret_cast<std::uintptr_t>(list), reinterpret_cast<std::uintptr_t>(dst), &m)) {
@@ -174,7 +239,7 @@ bool Hook() {
     if (st == MH_OK) st = MH_EnableHook(target);
     if (st != MH_OK) {
         if (st != MH_ERROR_ALREADY_CREATED) MH_RemoveHook(target);
-        Log("[store] guest: the detour on the cargo menu's move 0x142D1A590 failed (%s): store guard OFF", MH_StatusToString(st));
+        Log("[store] %s: the detour on the cargo menu's move 0x142D1A590 failed (%s): store guard and ride guard OFF", RoleName(), MH_StatusToString(st));
         return false;
     }
     return true;
@@ -372,21 +437,112 @@ bool DevMove(int kind, char* msg, std::size_t cap) {
     return ok && r == S::kRefused && same_slot;
 }
 
+// Round 50 (r14): the carried passenger's move through the game's own menu move (hidden runs): the game's move is called only
+// when the ride guard refuses it (nothing can move); otherwise only the verdict is logged ("not refused ... not called").
+//   1 a piece on our Sam -> the ground (a stand-in ground slot, carrier 0xC)
+//   2 a piece on our Sam -> the vehicle he rides (its carrier's PassengerSeat / first slot; a stand-in truck slot when none)
+//   3 a piece in a vehicle (a stand-in truck slot) -> our Sam's backpack
+//   4 a piece on our Sam -> his own backpack (rearranging: must stay allowed; never called)
+std::uintptr_t RideVehicleSlot() {
+    const std::uintptr_t veh = ride::RideVehicle();
+    if (!veh) return 0;
+    const std::uintptr_t comp = partner::FindComponentByName(reinterpret_cast<game::Entity*>(veh), "DSBaggage2CarrierComponent");
+    const std::uintptr_t car = comp && mem::Q(comp + 0x48) == veh ? mem::Q(comp + 0x50) : 0;
+    std::uintptr_t s = 0;
+    if (!car || ((!CallSlot(car, 69, &s) || !s) && (!CallSlot(car, 0, &s) || !s))) return 0;
+    return mem::Q(s + 0x28) == car ? s : 0;
+}
+bool RideDevMove(int kind, char* msg, std::size_t cap) {
+    if (!g_ride_on) return Put(msg, cap, "store_guard 3: the ride guard is off"), false;
+    if (!dev::Enabled() || dev::RealSaveRefusal() || !automation::SavesRedirected()) return Put(msg, cap, "store_guard 3: dev tools and redirected saves only"), false;
+    if (!coop::WorldReady(nullptr)) return Put(msg, cap, "store_guard 3: not in the world"), false;
+    if (kind < 1 || kind > 4) return Put(msg, cap, "store_guard 3 <1 to the ground | 2 onto the vehicle | 3 from the vehicle | 4 inside his pack>"), false;
+    Census before;
+    TakeCensus(before);
+    alignas(16) static std::uint8_t fake_slot[0x80], fake_src_slot[0x80], fake_piece[0x240];
+    std::memset(fake_slot, 0, sizeof(fake_slot));
+    std::uintptr_t pack = SamPack();
+    if (!pack) pack = before.slot_sam_pack;
+    std::uintptr_t piece = before.first_sam, dst = 0;
+    bool stand_piece = false, stand_dst = false;
+    const char* what = "?";
+    switch (kind) {
+        case 1:
+            what = "a put-down of his piece to the ground";
+            fake_slot[0] = S::kCarGround, dst = reinterpret_cast<std::uintptr_t>(fake_slot), stand_dst = true;
+            break;
+        case 2:
+            what = "a move of his piece onto the vehicle he rides";
+            dst = RideVehicleSlot();
+            if (!dst) fake_slot[0] = 5, fake_slot[1] = 69, dst = reinterpret_cast<std::uintptr_t>(fake_slot), stand_dst = true;
+            break;
+        case 3:
+            what = "a take of a vehicle piece onto his Sam";
+            std::memset(fake_src_slot, 0, sizeof(fake_src_slot));
+            std::memset(fake_piece, 0, sizeof(fake_piece));
+            fake_src_slot[0] = 5, fake_src_slot[1] = 69;
+            *reinterpret_cast<std::uintptr_t*>(fake_piece + kPieceSlot) = reinterpret_cast<std::uintptr_t>(fake_src_slot);
+            piece = reinterpret_cast<std::uintptr_t>(fake_piece), stand_piece = true;
+            dst = pack;
+            break;
+        default:
+            what = "a move inside his own pack";
+            dst = pack;
+            break;
+    }
+    if (!piece) return Put(msg, cap, "store_guard 3 %d: no piece on our Sam", kind), false;
+    if (!dst) return Put(msg, cap, "store_guard 3 %d: no backpack slot read", kind), false;
+    List list;
+    list.n = 1, list.cap = 2, list.pieces[0] = piece;
+    RideRead r;
+    if (!ReadRide(reinterpret_cast<std::uintptr_t>(&list), dst, &r)) return Put(msg, cap, "store_guard 3 %d: read FAULT", kind), false;
+    const S::RideMove m = RideVerdict(r);
+    const int idx = stand_piece ? -1 : IndexOf(Mgr(), piece);
+    ++g_ride_dev;
+    if (m == S::RideMove::none || kind == 4) {
+        Log("[store] %s: ride dev move %d: %s: %spiece #%d (carrier %u slot %u) -> %sslot (carrier %u slot %u): %s (carried %d): not called", RoleName(), kind, what,
+            stand_piece ? "a stand-in " : "", idx, r.n_src ? r.src[0].carrier : 0u, r.n_src ? r.src[0].slot : 0u, stand_dst ? "a stand-in " : "the real ", r.dst.carrier,
+            r.dst.slot, m == S::RideMove::none ? "not refused (allowed)" : "WOULD BE REFUSED", ride::Carried() ? 1 : 0);
+        Put(msg, cap, "store_guard 3 %d: %s", kind, m == S::RideMove::none ? "allowed (not called)" : "would be refused (not called)");
+        return kind == 4 ? m == S::RideMove::none : true;
+    }
+    const std::uintptr_t piece_slot = mem::Q(piece + kPieceSlot);
+    std::uint64_t res = 0;
+    const bool ok = CallMove(&list, reinterpret_cast<void*>(dst), &res);
+    const bool same = mem::Q(piece + kPieceSlot) == piece_slot;
+    Census after;
+    TakeCensus(after);
+    Log("[store] %s: ride dev move %d: %s: %spiece #%d (carrier %u slot %u) -> %sslot (carrier %u slot %u) through the game's menu move 0x142D1A590: returned %llu%s "
+        "(%s); the piece %s; census fingerprint %s",
+        RoleName(), kind, what, stand_piece ? "a stand-in " : "", idx, r.n_src ? r.src[0].carrier : 0u, r.n_src ? r.src[0].slot : 0u, stand_dst ? "a stand-in " : "the real ",
+        r.dst.carrier, r.dst.slot, static_cast<unsigned long long>(res), ok ? "" : " (FAULT)", res == S::kRefused ? "refused" : "NOT refused",
+        same ? "did not move" : "MOVED", before.fp == after.fp && before.sam == after.sam ? "unchanged" : "CHANGED");
+    Put(msg, cap, "store_guard 3 %d: %s", kind, res == S::kRefused && same ? "refused, nothing moved" : "NOT refused");
+    return ok && res == S::kRefused && same;
+}
+
 }  // namespace
 
 void Install(const Config& cfg) noexcept {
     g_role = cfg.role == Role::host ? 1 : cfg.role == Role::guest ? 2 : 0;
     g_gate = S::GateOf(g_role, cfg.host_save, cfg.store_guard);
     if (g_role == 0) return;
-    if (g_gate == S::Gate::on) {
+    g_ride_cfg = cfg.ride_cargo_guard && cfg.ride_together;
+    if (g_gate == S::Gate::on || g_ride_cfg) {
         g_sites_ok = true;
         for (const Site& s : kSites) {
             if (mem::CodeMatches(A(s.va), s.sig)) continue;
             g_sites_ok = false;
-            Log("[store] %s: %s (0x%llX) byte check FAILED: store guard OFF", RoleName(), s.name, static_cast<unsigned long long>(s.va));
+            Log("[store] %s: %s (0x%llX) byte check FAILED: store guard and ride guard OFF", RoleName(), s.name, static_cast<unsigned long long>(s.va));
         }
-        g_on = g_sites_ok && Hook();
+        g_hooked = g_sites_ok && Hook();
+        g_on = g_hooked && g_gate == S::Gate::on;
+        g_ride_on = g_hooked && g_ride_cfg;
     }
+    Log("[store] %s: ride guard %s", RoleName(),
+        g_ride_on ? "on (ride_cargo_guard=1: while our Sam is carried as the passenger, the cargo menu's moves off his own carrier are refused)"
+        : g_ride_cfg ? "OFF (see above)"
+                     : "off (ride_cargo_guard=0)");
     Log("[store] %s: store guard %s%s", RoleName(), g_on ? "on" : g_gate == S::Gate::on ? "OFF (see above)" : S::GateText(g_gate),
         g_on ? " (2/2 byte checks ok; the detour on the cargo menu's move 0x142D1A590 refuses her private locker, shared locker, postbox and MULE post "
                "takes and stores and her recycling: one line in her info log)"
@@ -394,6 +550,7 @@ void Install(const Config& cfg) noexcept {
 }
 
 bool On() noexcept { return g_on; }
+bool Hooked() noexcept { return g_hooked; }
 
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     const int op = static_cast<int>(v[0]);
@@ -401,9 +558,13 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         Log("[store] status (%s: %s): refused %u (%u take, %u store, %u recycle), last %s (%s), %u info-log line(s), %u read fault(s), %u dev move(s)", RoleName(),
             g_on ? "on" : S::GateText(g_gate), g_counts.Total(), g_counts.take, g_counts.store, g_counts.recycle, S::KindName(g_last.kind), S::BoxName(g_last.box),
             g_counts.lines, g_counts.faults, g_dev_calls);
-        Put(msg, cap, "store guard: %s; refused %u", g_on ? "on" : S::GateText(g_gate), g_counts.Total());
+        Log("[store] status (%s): ride guard %s: refused %u (last %s), %u info-log line(s), %u dev move(s); carried now %d", RoleName(), g_ride_on ? "on" : "off",
+            g_ride_refused, S::RideMoveName(g_ride_last), g_ride_lines, g_ride_dev, ride::Carried() ? 1 : 0);
+        Put(msg, cap, "store guard: %s; refused %u; ride guard %s, refused %u", g_on ? "on" : S::GateText(g_gate), g_counts.Total(), g_ride_on ? "on" : "off",
+            g_ride_refused);
         return true;
     }
+    if (op == 3) return RideDevMove(static_cast<int>(v[1]), msg, cap);
     if (op == 1) {
         if (g_role != 0 && !coop::WorldReady(nullptr)) return Put(msg, cap, "store_guard 1: not in the world"), false;
         Census c;
@@ -414,7 +575,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         return true;
     }
     if (op == 2) return DevMove(static_cast<int>(v[1]), msg, cap);
-    Put(msg, cap, "store_guard <0 status | 1 census | 2 <kind> the guest's refused move>");
+    Put(msg, cap, "store_guard <0 status | 1 census | 2 <kind> the guest's refused move | 3 <kind> the carried passenger's move>");
     return false;
 }
 

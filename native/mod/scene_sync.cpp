@@ -66,6 +66,7 @@
 #include "enemy_sync.hpp"
 #include "enemy_phit.hpp"
 #include "friendly_fire.hpp"
+#include "guest_state.hpp"
 #include "shot_wire.hpp"
 #include "story_catalogue.hpp"
 #include "story_jump.hpp"
@@ -749,9 +750,14 @@ void SendHello(double now) {
                                 (g_cfg.force ? R::kCap3Force : 0) |                                                        // r5 stage 5
                                 (moviefollow::Takes() ? R::kCap3MovieFollow : 0) |                                         // extra D3
                                 (carshare::TakesRide() ? R::kCap3CarrierRide : 0) |                                        // carrier ride
+                                (carshare::TakesGuard() ? R::kCap3CarrierGuard : 0) |                                      // round 50 (r14)
                                 (likes::TakesVisitThanks() ? R::kCap3VisitLike : 0) |                                      // friendly visits
                                 (ecombat::TakesVitals() ? R::kCap3EnemyVitals : 0) |                                       // round 49 (r12-health)
                                 (bt::HpTakes() ? R::kCap3BtHealth : 0) |                                                   // round 49 (r12-health)
+                                (wcargo::LostTakeOn() ? R::kCap3LostTake : 0) |                                            // round 50 (r14)
+                                (gstate::On() ? R::kCap3GuestState : 0) |                                                  // round 50 (r14)
+                                // round 50 (r14): the guest takes the delivery receipt (LIKE kLikeFlagDelivery); the host takes CRD1
+                                ((g_cfg.role == 2 ? likes::TakesDeliveryLikes() : delivery::TakesCredit()) ? R::kCap3DeliveryLikes : 0) |
                                 ff::Caps3();  // friendly fire: the Rule bit (both), the On bit (the host's friendly_fire=1)
     std::uint8_t c3[R::kScnCaps3Size];
     if (!Send(c3, R::EncodeCaps3(g_ln.seq, caps3, c3, sizeof(c3)))) return;
@@ -4163,6 +4169,10 @@ bool PeerTakesCarriers() noexcept { return g_carriers_peer.load(); }
 bool PeerTakesCarrierRide() noexcept {
     return g_carriers_peer.load() && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3CarrierRide) != 0;
 }
+// Round 50 (r14): CAR1 GONE only to a partner whose CAPS3 say kCap3CarrierGuard (carrier_share.cpp).
+bool PeerTakesCarrierGuard() noexcept {
+    return g_carriers_peer.load() && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3CarrierGuard) != 0;
+}
 // Round 49 (r12-health): VITALS / BTHP only to a partner whose CAPS3 say kCap3EnemyVitals / kCap3BtHealth (game thread).
 bool PeerTakesEnemyVitals() noexcept {
     return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3EnemyVitals) != 0;
@@ -4201,6 +4211,17 @@ bool PeerTakesVisitLike() noexcept {
 }
 bool SendVisitLike(const scenerules::LikeMsg& m) noexcept {
     if (!PeerTakesVisitLike()) return false;
+    std::uint8_t b[R::kScnLikeSize];
+    return Send(b, R::EncodeLike(g_ln.seq, m, b, sizeof(b)));
+}
+// Round 50 (r14): the partner's CAPS3 carry `bit` on this link session (game thread).
+bool PeerCaps3(std::uint32_t bit) noexcept {
+    return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & bit) != 0;
+}
+// Round 50 (r14): the host's count for her delivery, only to a guest whose CAPS3 say kCap3DeliveryLikes (like_relay.cpp).
+bool PeerTakesDeliveryLike() noexcept { return g_cfg.role == 1 && PeerCaps3(R::kCap3DeliveryLikes); }
+bool SendDeliveryLike(const scenerules::LikeMsg& m) noexcept {
+    if (!PeerTakesDeliveryLike()) return false;
     std::uint8_t b[R::kScnLikeSize];
     return Send(b, R::EncodeLike(g_ln.seq, m, b, sizeof(b)));
 }

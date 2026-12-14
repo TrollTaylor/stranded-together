@@ -237,6 +237,9 @@ enum class Action : std::uint8_t {
     // GitHub issue #29 (guest_cosmetics.cpp; docs/debug-actions.md "Guest cosmetics"): 0 status (her look now, read from memory, and
     // her snapshot); 1 snapshot now, 2 the restore now (dev tools or a hidden run, a host_save=1 guest)
     guest_cosmetics,
+    // Round 50 (r14, guest_state.cpp; docs/debug-actions.md "Guest state"): 0 status (the stored state, the verdict, what was put
+    // back); 1 the guest: compose and send her state now; 2 the pack customization block logged (read only; guest_state_backpack)
+    guest_state,
     // Round 42 (M8 G63, res_ledger.cpp; docs/debug-actions.md "Resource ledger"): 0 status (his / her crystals, the spends sent,
     // paid, short); 1 resend the newest answered spend (guest: the host answers "seen before"); 2 <n> a test spend of n crystals
     resource_ledger,

@@ -21,6 +21,7 @@
 #include <string>
 
 #include "config.hpp"
+#include "cosmetics_rules.hpp"
 
 namespace st::guestcos {
 
@@ -35,5 +36,16 @@ void BeforeLoad(const char* why) noexcept;
 // Debug action "Guest cosmetics" (debug_actions.cpp; game thread): 0 the status (her look now, read from memory, and the
 // snapshot); dev tools or a hidden run, the host_save=1 guest: 1 snapshot now, 2 the restore now (against the snapshot).
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// Round 50 (r14, guest_state.cpp; game thread): her look snapshot (false: off or none yet) and when it last changed (FILETIME:
+// her file's write time or her last change; 0 unknown).
+bool Current(cosmetics::Look* look, std::uint64_t* changed_ft) noexcept;
+// Her Sam's look read now (fault-free reads; false outside a world or with the sites off).
+bool ReadNow(cosmetics::Look* look) noexcept;
+// Her saved state's look (newer than her own file's) becomes her snapshot, written to her file too; this world's restore
+// puts it on (run again when it was over). `why` for the log.
+void Seed(const cosmetics::Look& look, std::uint64_t changed_ft, const char* why) noexcept;
+// This world (LocalWorldSerial now) leaves these cosmetics fields alone (bit f, cosmetics_rules.hpp): an earlier save that has not
+// unlocked them. Her snapshot keeps her values for a later world.
+void SkipThisWorld(std::uint32_t mask, const char* why) noexcept;
 
 }  // namespace st::guestcos

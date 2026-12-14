@@ -783,6 +783,22 @@ struct Config {
     // The launcher writes none. 0: her drops are props as before. Default 1: hidden run 20261211-200053-two-games-cargo-give
     // passed (her ladder made in his world and his morphine moved to her proxy's place; his pad pick-ups; her copies gone).
     bool cargo_give = true;
+    // Round 50 (r14, Discord "Guest picking up Lost Cargo is not synced on world pickup"; docs/coop-session.md "Lost cargo";
+    // both games, CAPS3 kCap3LostTake, BAG1 type 14 PICKED; 13 / 15 reserved): lost_take=1: her pick-up of a piece lying in both
+    // worlds (lost cargo, a case, a material; not his order cargo by HIS piece's order key, not a body bag / bomb / living cargo)
+    // holds the host's piece for her: his game finds it at the place she took hers (even outside his census: a scan of his whole
+    // baggage array), hides it (visibility only: it stays in his world and in his save, exactly once), leaves it out of his census
+    // and refuses his own pick-up of it (his detour on the baggage can-move check 0x142CD2390, mule_theft's checked site: the game
+    // asks it every frame while he is near the piece, so no pick-up prompt goes through); her drop moves his piece there and shows
+    // it (then #36's moved piece: his pick-up of it deletes hers); a link drop or her world loaded again shows it where it lay;
+    // his world loaded again forgets it. Nothing is deleted. 0: her pick-up stays in her sandbox (his piece lies there,
+    // pickable). The launcher writes none.
+    // Default 0 although hidden run 20261213-221453-two-games-lost-take passed (far and near holds, the drop move and his TAKE,
+    // the can-move refusal; regressions 20261213-221743-two-games-cargo-give and 20261213-221953-two-games-cargo-follow pass with
+    // it off): it widens the user's cargo model ("only ORDER cargo is host-owned") to every world piece, his game still draws the
+    // held piece's floating "Lost Cargo" label, and her copy gains an order key in her sandbox at the pick-up (her game's dynamic
+    // lost-cargo order); the user decides (docs/open-work.md "Lost cargo").
+    bool lost_take = false;
     // Round 43 (M9 G69, docs/coop-session.md "Hand-over"; a host or guest with host_save=1 and world_cargo=1, set on both games):
     // handover=1 (default): a piece of the host's order cargo lying on the ground can be granted to the guest (her pick-up request,
     // world_cargo's table): his piece stays where it lies in his world (never deleted, moved or made by the mod), her sandbox gets a
@@ -799,6 +815,26 @@ struct Config {
     // for <host>'s order"). Only with a partner whose scene CAPS says kCap2Delivery. No banner. The launcher writes none. 0: her
     // proxy is delivered in her sandbox as before (gone from her: the piece is the host's again, his order unchanged).
     bool delivery = true;
+    // Round 50 (r14, Discord "Host does not appear to get receipt for Likes received from a Guest delivery submission";
+    // docs/coop-session.md "Deliveries", the Likes; both games): delivery_likes_show=1: after his game completes her relayed
+    // delivery, the host sees the Likes his game counted (the completion adds them silently: no result screen opens) with the
+    // game's own like-counter pop and the count in the G74 info-log line ("...'s order: N Likes"); the guest, whose CAPS3 then say
+    // kCap3DeliveryLikes, gets the count as her receipt (the like-counter pop and one info-log line). Presentation only: nothing
+    // is added. 0: the G74 line alone (the count is still logged). The launcher writes none.
+    // Default 1 since run 20261213-214513-two-games-delivery-likes PASS (both games on the launcher's Local test ini): his game's
+    // completion of Order 5 counted 592 Likes (the result record 528 + bonus 64, the counter 1087 -> 1679 agreeing), the pop
+    // queued, the G74 line "...'s order: 592 Likes", her receipt of 592 shown with her pop and line; saves unchanged, 0 writes.
+    // (The probe before it, run 20261213-213528-two-games-delivery, logged the same 592 with the key at 0.)
+    bool delivery_likes_show = true;
+    // Round 50 (r14, the same report, case B; both games; the host's CAPS3 say kCap3DeliveryLikes): delivery_likes_credit=1: a
+    // standard order the guest accepted and completed in her own sandbox (the user's decision 2: her deliveries complete the host's
+    // orders) credits the host: her game reports the Likes it awarded (CRD1, BAG1 type 16, exactly once per credit id and once per
+    // order a session) and his game adds them to the same client through its own like add (0x142E131E0, with the game's own
+    // info-log line and pop), in memory like any delivery. Never an order the relay (DLV1) touched, never a main or sub order.
+    // 0: her sandbox keeps them (the host gets nothing). The launcher writes none.
+    // NOT BUILT in round 50 (time-boxed): the key is parsed and logged, the code behind it is a stub (delivery.cpp CreditTakes()
+    // returns false, so neither game says kCap3DeliveryLikes for it); no hidden run (docs/open-work.md "Likes for her own orders").
+    bool delivery_likes_credit = false;
     // Round 43 (M9 G70 + G72 phase 1, docs/coop-session.md "Lockers, posts and recycling"; the guest of a host_save=1 session):
     // store_guard=1 (default): her private locker, the shared locker, a postbox, a MULE post (camp loot) and the terminal's
     // recycling are refused in her sandbox (a detour on the cargo menu's move: nothing moves; one line in her game's own info log)
@@ -812,6 +848,13 @@ struct Config {
     // a request through the hand-over (a grant gives her a proxy, G69); her load of a proxy into his vehicle is refused with one line
     // in her game's own info log. No banner. The launcher writes none. 0: none (her copy keeps his pieces as before).
     bool vehicle_cargo = true;
+    // Round 50 (r14, Discord "the passenger backpack still shows cargo"; docs/coop-session.md "Vehicle cargo", the seat):
+    // vehicle_cargo_seat=1: a piece in a vehicle carrier's slot type 69 (PassengerSeat) is the DRIVER's own backpack (the game
+    // moves Sam's pack there while he drives a truck or a roadster), not vehicle cargo: the host's census leaves it out (no session
+    // id, no VCAR entry, world_cargo's live read counts it as on his Sam: no hand-over grant from it), and the guest never takes her
+    // own pack for his on her first sight of a shared vehicle she drives. 0: as before (slot 69 listed as vehicle cargo).
+    // Default 1 since run 20261213-191549-two-games-ride-truck-pack PASS (the host census left 5 seat pieces out; her pack kept).
+    bool vehicle_cargo_seat = true;
     // Round 43 (M9 G73, docs/coop-session.md "MULE cargo theft"; a host or guest with host_save=1, set on BOTH games):
     // mule_theft=1 (OPT-IN; review fix round 43: default 0, it changes the host's real save outside the sanctioned G67 / G69 /
     // G63 effects and needs the user's confirmation): a host MULE's grab at the guest's partner body (or the dev op) steals one
@@ -844,8 +887,35 @@ struct Config {
     // drive (the ranks, the claim after his let-go, no same-rank take-over, the spare drawing his fresh carrier), but the game's own
     // ride prompt never targets a dev-placed carrier (carrier-ride-probe, runs 20261209-101215 .. 103339) and the 100% save's
     // carriers are all stored, so no run has had Sam ride: SEAT, the partner body on the seat and the detach are untested in game.
-    // Flip it after a Local Test with a real deployed carrier, both directions. The launcher writes none.
+    // Round 50 (r14): still 0. The game's own ride now runs in hidden runs (the realize, carriers 11, puts a stored carrier into the
+    // world; the prompt while Sam pulls is pad A "Ride Carrier"): run 20261213-174731 had the host sled 40 m down the slope with his
+    // body seated on the guest's copy. But the guest's sled after the host's body was seated on her copy never moves (runs
+    // 20261213-175456 .. 181534), while it slides without that seat (runs 20261213-180759, -182000 no seat, -182258 mirror only):
+    // carrier ride's seat breaks the sledding of the world it is placed in. Flip it only after a fix and a passing
+    // two-games-carrier-sled. The launcher writes none.
     bool carrier_ride = false;
+    // Round 50 (r14, docs/coop-session.md "Floating carriers", the guard; both games, CAPS3 kCap3CarrierGuard): carrier_guard=1: using
+    // the partner's carrier never moves the owner's carrier into storage or leaves it owned by a partner who put hers away. The owner
+    // sends CAR1 frames only while its copy is realized and deployed (the cart actor's place mode +0x108 is 1; 2 = stored as cargo:
+    // on a back, in a garage or a vehicle, RE'd this round from the mode setter 0x14265A0B0); its copy leaving the world (stored, gone
+    // from the registry for 1 s, not realized, or a jump) sends GONE (kind 8) and the guest releases at once; the receiver refuses a
+    // frame that jumps (over 20 m and 60 m/s) and ends the mirror at the last good place, awake; a copy stored here is never posed
+    // nor put to sleep; the host denies her claim of a carrier stored on his side; the host takes his carrier back when her frames
+    // say nobody holds it, it rests, for 2 s (or her frames stopped), even with carrier_ride=0. 0: round 44/45's behaviour.
+    // The partner body is also never seated on a copy stored or not realized here (carrier_ride's SEAT). Default 1 since run
+    // 20261213-182720-two-games-carrier-guard (both games on the launcher's Local test ini): her copy stays stored, her claim of a
+    // carrier stored on his side DENIED, his put-away and his 900 m jump GONE (her mirror ends at his last good place), a forged
+    // 900 m frame refused, her put-away of a carrier she owned gives it back at once (BACK) and his own pull of it works afterwards.
+    // The take-back after her frames stop and the apart deny are unit-tested only. The launcher writes none. r14 fixer: the apart
+    // drop only for a frame that would start a mirror (her frames resuming an ownership she holds are posed again after a stall;
+    // unit-tested only); regression 20261214-005042-two-games-carrier-guard PASS.
+    bool carrier_guard = true;
+    // Round 50 (r14): carrier_copy=1 (the host's game): a carrier the guest deploys that his world has no deployed copy of is drawn on
+    // his screen as a collision-off display copy posed by her CAR1 frames. Default 0: not built (see docs/open-work.md).
+    bool carrier_copy = false;
+    // Round 50 (r14): carrier_spares=1 (the guest's game): the host's carriers new this session are drawn with a spare carrier of her
+    // sandbox even with carrier_ride=0 (the spare adoption of carrier ride, un-gated). Default 0 until a run passes with it alone.
+    bool carrier_spares = false;
     // Round 44 (M10 G83, docs/coop-session.md "Vehicle battery"; host_save=1 sessions, both games): vehicle_battery_sync=1 (default):
     // a shared vehicle's battery follows its VOWN owner (VBT1 once a second and at each handoff; the game's battery notify). 0: each
     // world keeps its own battery. The launcher writes none.
@@ -879,6 +949,13 @@ struct Config {
     // progress and order list feed her story follow and holds. Nothing is drawn (the "Host's orders" panel was removed at the
     // user's request: native UI only). Read only: nothing in either game changes. 0: none.
     bool order_relay = true;
+    // Round 50 (r14, Discord "Entering a Prepper's region should highlight available deliverables on both players";
+    // docs/coop-session.md "Deliverable notices"; both games): deliverable_notice=1: when this player's Sam is near the delivery
+    // point of an order the OTHER player carries cargo for, one native info-log line names it ("<partner> carries cargo for this
+    // facility: <order>"; the shared native_ui rate limit; once per arrival and order). The game's own highlight stays the
+    // carrier's (the cargo exists once). 0: none. The launcher writes none, so the default is what real play gets.
+    // Default 1: hidden run 20261213-223857-two-games-deliverable passed (her line at his order's facility, his line for her proxy).
+    bool deliverable_notice = true;
     // Round 40 (native UI, docs/coop-session.md "The host's orders in her native order list"; the guest, with order_relay=1):
     // order_track_mirror=1 (default): her copy of each order the host relays that is in progress in her game follows his show /
     // hide (the cuff order list's bit, DSMissionInfo +0x30 bit 19) through the game's own setter 0x143344CE0, so her map,
@@ -927,6 +1004,32 @@ struct Config {
     // glasses A lens 5, cap colour 9, glasses A on, back after a story follow and a teleport; the host's copy of her STJ1 outfit
     // too) and 20261209-154246-two-games-guest-cosmetics-body (a Fragile id 3 guest: the suit colour 7 back as well); saves unchanged.
     int guest_cosmetics = 1;
+    // Round 50 (r14, docs/coop-session.md "The guest's saved state"; host_save=1, set on both games; CAPS3 kCap3GuestState, GST1 on
+    // the save channel): guest_state=1: the guest's state (her look, her kit and pack without pieces the host holds for her, her
+    // suit battery, health, stamina, BB stress, boots' wear, a safe spot) is kept on the HOST's machine, one file per host account
+    // and guest (guest-state\<host>\<guest>.txt in the mod's folder, never the save tree; temp file + rename), and put back after
+    // her first load into his world in a new game process (a rejoin): her look and kit through guestcos / guestkit, then the
+    // vitals and boots. Her world part (kit, pack, vitals, boots, spot) only when the save she loaded is not earlier than the
+    // one it was taken in (play time and story key); otherwise only her look and the kit pieces that world has unlocked
+    // (guest_state_rules.hpp FilterKit) and the file keeps the rest for a later save. Default 1 since runs
+    // 20261213-234412-two-games-guest-state-rejoin (a cold relaunch of her game: her sticky gun and grenades, battery 0.30, boots
+    // 0.50, BB 40 % and her spot 118 m away put back from the host's file) and 20261213-235044-two-games-guest-state-earlier (the
+    // host on an earlier save: 16 unlocked pieces put back, 5 kept in the file, no vitals or spot; back on the later save her
+    // world part applied); saves unchanged, 0 server writes. r14 fixer (review fixes: the PUT pace on the game clock, RETRY for a
+    // host that cannot answer yet, held pieces left out only when in her pack, a mid-session rollback's play time): reruns
+    // 20261214-004041-two-games-guest-state-rejoin (a periodic PUT after the forced one) and 20261214-004350-two-games-guest-state-earlier
+    // (a rollback during her session logged); the RETRY path and the held-pack rule are unit-tested only.
+    bool guest_state = true;
+    // guest_state_pos=1 (with guest_state=1, the guest): her stored safe spot is put back too (a fade and a move), only with the
+    // same story key and area, within guest_state_pos_max_m of the host, no room, cutscene, pull, terminal or load; the "Teleport
+    // to host" offer stays. Default 1 since run 20261213-234412-two-games-guest-state-rejoin (her spot at the road rebuilder put
+    // back 118 m from the host after her cold rejoin, with a fade).
+    bool guest_state_pos = true;
+    double guest_state_pos_max_m = 2000.0;
+    // guest_state_backpack: reserved (read, unused) for the pack's customization (colours, patches, the pack's own equipment, the
+    // cover; the block [equipment +0x4CB8] +0x3E0 committed by 0x142937010). Nothing of it is kept or written yet: which fields
+    // are which is not known (docs/coop-session.md "The guest's saved state"); action guest_state 2 logs the block read only. 0.
+    int guest_state_backpack = 0;
     // Round 42 (M8 G63, docs/coop-session.md "The host pays for what she spends"; host_save=1, set on both games):
     // resource_ledger=1 (default; the launcher writes it for every host_save host and guest): each payment the guest makes in
     // her sandbox (chiral crystals and material pieces at a structure's terminal: a contribution or a repair; a PCC she builds
@@ -1101,6 +1204,18 @@ struct Config {
     // v0.23: the trike's driver with the partner on the pillion behind him: his backpack and its stacked cargo are hidden
     // (the game's own HideBackpack, both screens) and shown again when the ride ends. Default on; 0 = shown as in v0.22.
     bool ride_hide_pack = true;
+    // Round 50 (r14, Discord "the passenger backpack still shows cargo"): ride_pass_pack=1: while our Sam is carried as the
+    // passenger (any vehicle: truck, roadster, trike), his own backpack, its cargo stack and the spare boots are hidden with the
+    // same game HideBackpack / HideSpareShoes bits as above (only the bits we set are cleared, at every ride end / new Sam / stop);
+    // partner_gear then sends no pack, so the driver's screen hides it too. 0: shown as before. Default 1 since run
+    // 20261213-191549-two-games-ride-truck-pack PASS (truck and roadster, both roles).
+    bool ride_pass_pack = true;
+    // Round 50 (r14, Discord "can throw the stack out of the ride"): ride_cargo_guard=1: while our Sam is carried as the passenger,
+    // the cargo menu's move (0x142D1A590, store_guard.cpp's byte-checked detour, installed on both games for this) refuses with the
+    // game's own result 3 any move that is not inside his own carrier: to the ground, from his pack onto the vehicle, from the
+    // vehicle onto him (store_guard_rules.hpp RideMoveOf); one line in the game's info log per 10 s (native_ui PostFrom). 0: as
+    // before. Default 1 since run 20261213-191549-two-games-ride-truck-pack PASS (3 refused, 1 allowed; both roles).
+    bool ride_cargo_guard = true;
     // The carried passenger's camera (section 24.15): 1 (default) the game's own ride camera of the vehicle he rides (the
     // driver's camera); 0 = v0.20's on-foot camera on the carried Sam.
     bool ride_camera = true;
@@ -1460,6 +1575,14 @@ struct Config {
     // (solo / echo: off, no detour unless odradek_probe). The HELLO waits for the partner's SEH1 beacon, which goes also with
     // shots_sync=0 (shot_sync.cpp g_beacon_want).
     bool odradek_scan_sync = true;
+    // Round 50 (r14, Discord "Guest's Odradek scan is not functional"): odradek_scan_watch=1: log lines about this game's OWN scan
+    // (odradek_sync.cpp, read only; needs the detour, i.e. odradek_scan_sync or odradek_probe): "[odra] own scan started (native)",
+    // its pulse, a stall, the marks (state 5) shown / ended, a partner scan started over our own marks, and the R1 probe: an RB press
+    // on an XInput pad (read before any masking) with no scan within 700 ms logs the native trigger's gates once per 10 s
+    // ("[odra] R1 pressed, no scan: ..."); skipped while carried as a passenger. Log only. Default 1 since runs
+    // 20261213-192611-two-games-odradek-guest-r1 (Fragile, self view) and 20261213-192755-two-games-odradek-guest-r1-sam PASS: the
+    // guest's real pad RB scanned 3 of 3 times in each, sent and shown on the host (no cause of the report found in a hidden run).
+    bool odradek_scan_watch = true;
     // dev_give=0|1 (default 1; round 22): the Dev tools page's Give buttons and dev_give (dev_tools.cpp, give_rules.hpp): the game's
     // own CreateAndAddBaggageToPlayer gives Sam weapons, tools and equipment (sandboxed saves only, like dev_items).
     // dev_give_max_kg (1..200, default 30): the weight one press may add; dev_give_per_frame (1..16, default 4): requests a tick.

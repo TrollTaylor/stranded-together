@@ -60,8 +60,10 @@ void TestWire() {
     std::memcpy(c, b, n);
     c[14] = 0;
     CHECK(!S::DecodeLike(c, n, r));
-    c[14] = 4;
+    c[14] = 8;  // round 50: 4 is kLikeFlagDelivery now
     CHECK(!S::DecodeLike(c, n, r));
+    c[14] = S::kLikeFlagGame | S::kLikeFlagDelivery;
+    CHECK(S::DecodeLike(c, n, r) && r.flags == 5);
     std::memcpy(c, b, n);
     c[8] = c[9] = c[10] = c[11] = 0;
     CHECK(!S::DecodeLike(c, n, r));
@@ -200,6 +202,30 @@ void TestRx() {
     for (int v = 0; v < 3; ++v) CHECK(std::strlen(VerdictText(static_cast<Verdict>(v))) > 3);
 }
 
+// Round 50 (r14): the host's delivery receipt (LIKE kLikeFlagDelivery, host -> guest; CAPS3 kCap3DeliveryLikes) and her line.
+void TestDeliveryReceipt() {
+    static_assert(S::kLikeFlagDelivery == 4 && S::kLikeFlagMask == 7, "the delivery flag");
+    static_assert(S::kCap3DeliveryLikes == 0x1000 && (S::kCap3Known & S::kCap3DeliveryLikes), "the caps3 bit (shared allocation)");
+    std::uint8_t b[S::kScnMax] = {};
+    const LikeMsg m = Msg(0xFFD00001u, 12, S::kLikeFlagGame | S::kLikeFlagDelivery);
+    LikeMsg r;
+    CHECK(S::EncodeLike(2, m, b, sizeof(b)) == S::kScnLikeSize && S::DecodeLike(b, S::kScnLikeSize, r) && (r.flags & S::kLikeFlagDelivery) && r.likes == 12);
+    // a receipt carries the whole count (run 20261213-213528: 592 for one order); a plain LIKE stays at kLikeMax
+    const LikeMsg big = Msg(0xFFD00002u, 592, S::kLikeFlagGame | S::kLikeFlagDelivery);
+    CHECK(S::EncodeLike(3, big, b, sizeof(b)) == S::kScnLikeSize && S::DecodeLike(b, S::kScnLikeSize, r) && r.likes == 592);
+    CHECK(S::EncodeLike(3, Msg(5, 592, S::kLikeFlagGame), b, sizeof(b)) == 0);
+    Rx d;
+    d.max = S::kDeliveryLikeMax;
+    Accept(d, big, 1, 0);
+    CHECK(d.pending == 592);
+    char t[192];
+    DeliveryReceiptLine("Sam", 12, t, sizeof(t));
+    CHECK(std::strcmp(t, "Sam's game counted 12 Likes for your delivery") == 0);
+    DeliveryReceiptLine("", 1, t, sizeof(t));
+    CHECK(std::strcmp(t, "The host's game counted 1 Like for your delivery") == 0);
+    DeliveryReceiptLine(nullptr, 0, nullptr, 0);  // no buffer: nothing written
+}
+
 void TestPopRecord() {
     const PopRecord r = MakePop(1234567, 3, 0x42);
     CHECK(r.before == 1234567 && r.delta == 3 && r.merge == -1 && r.shown == 0x42 && r.item == -1 && r.b1c == 0 && r.member == 0 && r.type6 == 0);
@@ -221,6 +247,7 @@ int main() {
     TestOutbox();
     TestRx();
     TestPopRecord();
+    TestDeliveryReceipt();
     std::printf("like_rules: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

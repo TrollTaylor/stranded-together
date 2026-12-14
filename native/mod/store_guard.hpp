@@ -22,6 +22,9 @@ namespace st::storeguard {
 void Install(const Config& cfg) noexcept;
 // Any thread: the guest's detour refuses her box moves now.
 bool On() noexcept;
+// Any thread (r14 fixer): its detour on the menu move 0x142D1A590 is installed (either role: the ride guard hooks it on the host
+// too); a byte check of that function's first bytes then sees the detour's jump, not the game's code.
+bool Hooked() noexcept;
 // Debug action "Store guard" (debug_actions.cpp; game thread): 0 status; 1 the census of this game's cargo by box and its
 // fingerprint over Sam and the private locker (read only; host and guest; a later census says whether they changed since the
 // first); 2 <kind> the guest: a refused move driven through the game's own menu move (through

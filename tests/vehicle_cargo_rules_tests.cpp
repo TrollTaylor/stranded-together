@@ -212,7 +212,33 @@ void TestSend() {
 }
 }  // namespace
 
+// round 50 (r14): slot type 69 (PassengerSeat) is the driver's own pack, not vehicle cargo (vehicle_cargo_seat=1)
+void TestSeat() {
+    static_assert(kSlotPassengerSeat == 69, "the PassengerSeat slot type");
+    // the host's census: the key off lists everything (as before); on, slot 69 is left out, every other slot listed
+    CHECK(HostLists(69, false) && HostLists(1, false));
+    CHECK(!HostLists(69, true) && HostLists(0, true) && HostLists(1, true) && HostLists(68, true) && HostLists(70, true));
+    CHECK(SeatSlot(69, true) && !SeatSlot(69, false) && !SeatSlot(5, true));
+    // the guest's first sight: the key off memos everything (as before)
+    CHECK(FirstSightOf(69, true, false) == FirstSight::memo && FirstSightOf(69, false, false) == FirstSight::memo);
+    // on: another slot memo'd whoever drives; slot 69 of the vehicle she drives is her pack (kept)
+    CHECK(FirstSightOf(1, true, true) == FirstSight::memo && FirstSightOf(1, false, true) == FirstSight::memo);
+    CHECK(FirstSightOf(69, true, true) == FirstSight::her_pack);
+    // the critique's side effect: slot 69 non-empty while nobody drives her copy (her copy came from a save written while the
+    // host drove): still cleared (a leftover copy of his pack; keeping it would duplicate it), and named for the log
+    CHECK(FirstSightOf(69, false, true) == FirstSight::leftover);
+    CHECK(std::strstr(FirstSightText(FirstSight::leftover), "cleared") && std::strstr(FirstSightText(FirstSight::her_pack), "kept"));
+    // a cleared leftover goes through the usual delete decision (in the memo)
+    ClearIn in;
+    in.in_memo = true, in.state_ok = true, in.holder_flag = true, in.in_this_carrier = true;
+    CHECK(DecideClear(in) == ClearWhy::clear);
+    // her pack is not in the memo: kept as hers
+    in.in_memo = false;
+    CHECK(DecideClear(in) == ClearWhy::hers);
+}
+
 int main() {
+    TestSeat();
     TestGate();
     TestWire();
     TestFrame();

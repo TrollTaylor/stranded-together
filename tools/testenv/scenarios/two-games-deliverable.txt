@@ -1,0 +1,113 @@
+# Round 50 (r14, Discord "Entering a Prepper's region should highlight available deliverables on both players"; docs/coop-session.md
+# "Deliverable notices"): deliverable_notice=1 on both games, on the launcher's own Local test files (host_save=1, dev_tools=1;
+# both games sandboxed):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-deliverable -SeedSaves story-pack -GuestSeed profile-only
+# Story point 13: Order 5 (id 60, "Rare Metal Delivery", delivery point 105 = Distribution Center West of Capital Knot City)
+# runs; the host's Sam carries its 6 rare metals; G50 strips her copies, so her game has no cargo of it to outline (the game's
+# own highlight is the carrier's: probe-deliverable-hud, run 20261213-222623). Both start at the Waystation West of Capital
+# Knot City (point 104).
+# G. She is teleported into point 105's area (dev_place 0 -1): her game posts one native info-log line, "<host> carries cargo
+#    for this facility: Rare Metal Delivery: ... (6)"; once (still there 3 s later: no second line).
+# A. / B. as two-games-delivery: back at the waystation, he puts one rare metal down, she takes it over (G69): her proxy.
+# H. He is teleported into point 105's area: his game posts "<guest> carries your cargo for this facility: ..." (her proxy).
+# Pass: every step; no FAULT / FAILED lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats
+# guard).
+# covers: delivery handover native-ui
+role host
+graphics low
+timeout 420
+launcherini local-test
+@guest ini cargo_spawn=0
+ini deliverable_notice=1
+@guest ini deliverable_notice=1
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+waitlog 5 \[config\] handover=1
+@guest waitlog 5 \[config\] handover=1
+waitlog 5 \[config\] delivery=1
+@guest waitlog 5 \[config\] delivery=1
+waitlog 5 \[hand\] host: hand-over on
+@guest waitlog 5 \[hand\] guest: hand-over on
+waitlog 5 \[dlv\] host: delivery on \(10/10 byte checks ok
+@guest waitlog 5 \[dlv\] guest: delivery on \(10/10 byte checks ok
+waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*F\)
+@guest waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*F\)
+waitlog 30 \[hand\] host: the partner takes the hand-over
+@guest waitlog 30 \[hand\] guest: the partner takes the hand-over
+@guest waitlog 60 \[cargo\] guest:   #[0-9]+: 0x516B8D6D attr 0 case [0-9]+ vol [0-9]+ order 60 state [0-9]+: order cargo -> stripped$
+@guest waitlog 15 \[cargo\] guest: after the strip .*\(ok\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+waitlog 5 \[dlv\] host: deliverable notices \(deliverable_notice\): on
+@guest waitlog 5 \[dlv\] guest: deliverable notices \(deliverable_notice\): on
+# ---- G. she arrives at point 105: the host carries its cargo
+log G: SHE ARRIVES AT HIS ORDER'S FACILITY
+@guest log G: SHE ARRIVES AT HIS ORDER'S FACILITY
+@guest action dev_place 0 -1
+@guest waitworld 60 goto
+@guest waitlog 15 \[dlv\] guest: deliverable notice: this Sam arrived [0-9.]+ m from the delivery point of order 60 \(Rare Metal Delivery: Distribution Center West of Capital Knot City\) at \(-441\.22, 264\.47, 136\.53\), the partner carries 6 piece\(s\) of it: native info log ".* carries cargo for this facility: Rare Metal Delivery: Distribution Center West of Capital Knot City \(6\)": queued
+@guest wait 1500
+@guest screenshot G-guest-notice-at-dc-west
+@guest wait 3000
+@guest goto 305.86 1158.07
+@guest wait 3000
+action handover 1 1366003053
+waitnew 10 \[hand\] host: count: NameCode 1366003053 \(0x516B8D6D\) in this world: 6 piece\(s\) \(6 on Sam, 0 on the ground, 0 elsewhere\)
+@guest action handover 1 1366003053
+@guest waitnew 10 \[hand\] guest: count: NameCode 1366003053 \(0x516B8D6D\) in this world: [0-9]+ piece
+# ---- A. the host puts his morphine down; the guest draws it
+log A: HOST PUTS ONE RARE METAL DOWN
+@guest log A: HOST PUTS ONE RARE METAL DOWN
+action dev_cargo 10 1366003053
+waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 1366003053
+action dev_cargo 2
+waitlog 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+waitlog 10 \[wcargo\] host: table: piece sid [0-9]+ \(NameCode 0x516B8D6D\) added from the host's world
+@guest waitlog 15 \[wcargo\] guest: prop of the host's piece #[0-9]+ NameCode 0x516B8D6D sid [1-9][0-9]* made:
+@guest pad none 1200 ly=32767
+@guest wait 1500
+@guest screenshot A1-guest-sees-his-rare-metal
+# ---- B. her request; his grant; her proxy
+log B: HAND-OVER
+@guest log B: HAND-OVER
+@guest action world_cargo 2
+waitnew 20 \[gear\] the partner's gear: [0-9]+ items
+waitlog 5 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x516B8D6D, order cargo, order 60, .*granted to the guest
+waitlog 5 \[wcargo\] host: the guest's pick-up request #[0-9]+ for piece sid [1-9][0-9]* \(NameCode 0x516B8D6D\): granted; owner the guest
+waitlog 5 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x516B8D6D, order 60\) handed over to the guest .*\(his cargo slot [0-9]+ of the order\)
+@guest waitlog 10 \[hand\] guest: the host hands over his piece sid [1-9][0-9]* \(NameCode 0x516B8D6D
+@guest waitlog 15 \[hand\] guest: the host's piece sid [1-9][0-9]* \(NameCode 0x516B8D6D, order 60 on his side\) is on her Sam as a proxy
+@guest waitlog 5 \[hand\] guest: proxy of piece sid [1-9][0-9]* \(her slot #[0-9]+\): made his order 60's cargo slot [0-9]+ in her sandbox \(order key [0-9]+ -> 60, cargo id 0x[0-9A-F]+ -> 0x[0-9A-F]*3C\b
+@guest waitlog 5 \[hand\] guest: native info log: ".* handed you the cargo"
+waitlog 10 \[hand\] host: the guest's proxy of piece sid [1-9][0-9]* \(NameCode 0x516B8D6D\): made on her Sam
+waitlog 3 \[hand\] host: piece sid [1-9][0-9]*: the guest carries its proxy
+waitlog 3 \[hand\] host: native info log: ".* carries your cargo"
+@guest waitlog 10 \[wcargo\] guest: prop of the host's piece #[0-9]+ .*removed
+@guest action handover 1 1366003053
+@guest waitnew 10 \[hand\] guest: count: NameCode 1366003053 \(0x516B8D6D\) in this world: 1 piece\(s\) \(1 on Sam
+action handover 1 1366003053
+waitnew 10 \[hand\] host: count: NameCode 1366003053 \(0x516B8D6D\) in this world: 6 piece\(s\) \(5 on Sam, 1 on the ground, 0 elsewhere\)
+@guest action handover 0
+@guest waitnew 5 \[hand\] status \(guest: on; .*guest proxies 1 active, 1 made
+wait 1500
+screenshot B1-host-sees-her-carry
+@guest screenshot B-guest-carries
+# ---- H. he arrives at point 105: she carries his cargo
+log H: HE ARRIVES AT HIS ORDER'S FACILITY
+@guest log H: HE ARRIVES AT HIS ORDER'S FACILITY
+action dev_place 0 -1
+waitworld 60 goto
+waitlog 15 \[dlv\] host: deliverable notice: this Sam arrived [0-9.]+ m from the delivery point of order 60 \(Rare Metal Delivery: Distribution Center West of Capital Knot City\) at \(-441\.22, 264\.47, 136\.53\), the partner carries 1 piece\(s\) of it: native info log ".* carries your cargo for this facility: Rare Metal Delivery: Distribution Center West of Capital Knot City": queued
+wait 1500
+screenshot H-host-notice-at-dc-west
+wait 3000
+nolog \[dlv\].*FAULT
+nolog \[dlv\].*FAILED
+@guest nolog \[dlv\].*FAULT
+@guest nolog \[dlv\].*FAILED
+@guest quit
+wait 3000
+quit

@@ -59,6 +59,8 @@ double g_now = 0;
 std::wstring g_path;
 
 C::Look g_snap;                 // her look (valid once taken or read from her file)
+std::uint32_t g_world_skip = 0, g_world_skip_serial = 0;  // round 50 (r14): fields this world leaves alone (an earlier save's lock)
+std::uint64_t g_snap_ft = 0;    // round 50 (r14, guest_state.cpp): when her look last changed (FILETIME; her file's write time)
 std::uint32_t g_hold = 0;       // fields the last restore could not bring back (cosmetics_rules.hpp Refresh)
 C::Look g_at_done;              // the world's look when that restore gave up
 C::Watch g_watch;
@@ -138,6 +140,9 @@ void Save() {
     DWORD w = 0;
     WriteFile(h, b, static_cast<DWORD>(n > 0 ? n : 0), &w, nullptr);
     CloseHandle(h);
+    FILETIME ft{};
+    GetSystemTimeAsFileTime(&ft);
+    g_snap_ft = (static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
 }
 
 void Load() {
@@ -150,6 +155,8 @@ void Load() {
         return;
     }
     ReadFile(h, b, sizeof(b) - 1, &got, nullptr);
+    FILETIME wt{};
+    if (GetFileTime(h, nullptr, nullptr, &wt)) g_snap_ft = (static_cast<std::uint64_t>(wt.dwHighDateTime) << 32) | wt.dwLowDateTime;
     CloseHandle(h);
     C::Look l;
     char d[240];
@@ -217,6 +224,7 @@ void Restore(std::uintptr_t p, bool from_command) {
     }
     g_read_told = false;
     const int round = from_command ? 1 : g_watch.round;
+    const std::uint32_t wskip = g_world_skip_serial == g_key_serial ? g_world_skip : 0u;  // round 50 (r14): not unlocked in this world
     if (!g_snap.valid) {
         g_hold = 0;
         C::Refresh(g_snap, cur, g_hold, g_at_done);
@@ -225,7 +233,7 @@ void Restore(std::uintptr_t p, bool from_command) {
         g_watch.Done(g_now);
         return;
     }
-    const std::uint32_t skip = suitcol::GuestPickOn() ? C::kSuitMask : 0u;
+    const std::uint32_t skip = (suitcol::GuestPickOn() ? C::kSuitMask : 0u) | wskip;
     const C::Plan plan = C::MakePlan(g_snap, cur, skip);
     char miss[160] = "";
     if (plan.missing) {
@@ -238,7 +246,8 @@ void Restore(std::uintptr_t p, bool from_command) {
         else
             Log("[cosmetics] guest: world #%u: after the restore (round %d): her look is back: %s%s (ok)", g_key_serial, round - 1,
                 C::Describe(cur, d, sizeof(d)), miss);
-        g_hold = 0;
+        g_hold = wskip;  // round 50 (r14): a field this world has not unlocked stays hers in her snapshot
+        if (wskip) g_at_done = cur;
         g_watch.Done(g_now);
         return;
     }
@@ -250,7 +259,7 @@ void Restore(std::uintptr_t p, bool from_command) {
             control ? "guest_cosmetics=2 (logged only)" : "her look is NOT restored", C::DescribePlan(plan, pl, sizeof(pl)),
             control ? "" : " after 3 rounds (held: her snapshot keeps them)", C::Describe(cur, d, sizeof(d)), C::Describe(g_snap, s, sizeof(s)), miss);
         if (!control) ++g_gave_up;
-        g_hold = pmask;
+        g_hold = pmask | wskip;
         g_at_done = cur;
         g_watch.Done(g_now);
         return;
@@ -350,6 +359,42 @@ void BeforeLoad(const char* why) noexcept {
     char w[96];
     std::snprintf(w, sizeof(w), "before the load (%s)", why && why[0] ? why : "a host save");
     Snap(LocalPlayer(), w);
+}
+
+bool Current(C::Look* look, std::uint64_t* changed_ft) noexcept {
+    if (!g_on || !g_snap.valid) return false;
+    if (look) *look = g_snap;
+    if (changed_ft) *changed_ft = g_snap_ft;
+    return true;
+}
+
+void SkipThisWorld(std::uint32_t mask, const char* why) noexcept {
+    if (!g_on) return;
+    g_world_skip = mask;
+    g_world_skip_serial = coop::LocalWorldSerial();
+    if (!mask) return;
+    char m[160];
+    Log("[cosmetics] guest: world #%u: left as this world's (%s): %s", g_world_skip_serial, why ? why : "?", C::DescribeMask(mask, m, sizeof(m)));
+    if (g_watch.phase == C::Watch::Phase::steady) g_watch = C::Watch{};  // this world's restore runs again with the mask
+}
+
+bool ReadNow(C::Look* look) noexcept {
+    if (!g_on || !Check()) return false;
+    return ReadLook(outfit::LocalInventory(LocalPlayer()), look, nullptr);
+}
+
+void Seed(const C::Look& look, std::uint64_t changed_ft, const char* why) noexcept {
+    if (!g_on || !look.valid) return;
+    char d[240];
+    g_snap = look;
+    g_hold = 0;
+    Save();  // her own PC's file follows (the newer look)
+    if (changed_ft) g_snap_ft = changed_ft;
+    // this world's restore uses it: a restore already over runs again (a new round 1)
+    const bool over = g_watch.phase == C::Watch::Phase::steady;
+    if (over) g_watch = C::Watch{};
+    Log("[cosmetics] guest: her look seeded from %s: %s%s", why ? why : "?", C::Describe(g_snap, d, sizeof(d)),
+        over ? " (this world's restore runs again)" : "");
 }
 
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {

@@ -1,0 +1,87 @@
+# Round 50 (r14, the Discord "it should probably automatically hide items not currently unlocked if brought to an earlier
+# save/new game"; docs/coop-session.md "The guest's saved state"): the host goes back to an EARLIER save; her state stays safe:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-state-earlier -SeedSaves story-pack -GuestSeed profile-only -Id <id>
+# The launcher's Local test files with guest_state=1 on both games. The host plays story point 14 (169 h of play). She gives
+# herself a Bola Gun Lv. 2 (a recipe with an unlock: "late") and 2 hematic grenades (no unlock); the host stores her state. She
+# quits; the host loads story point 11 (56 min of play, Episode 1: an EARLIER save). She starts her game again and joins late
+# into it: her world part is NOT applied (less play time); only her kit pieces this world has unlocked are put back (the
+# grenades), the Bola Gun Lv. 2 is logged "not unlocked in this world (earlier save)" and stays in the host's file, and her
+# vitals, boots and spot are not touched. Then the host loads story point 14 again: she follows; that save is not earlier, so
+# her stored world part applies (her kit with the Bola Gun Lv. 2 seeded). Then (r14 fixer) the host loads story point 11 again
+# while she plays: her live state takes that world's play time (logged). Saves unchanged, 0 game-server writes.
+# covers: guest-state guest-kit host-save
+role host
+graphics low
+timeout 1100
+launcherini local-test
+ini guest_state=1
+start story 14 control 200
+waitlog 60 \[gstate\] host: guest_state on
+@guest waitlog 60 \[gstate\] guest: guest_state on
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 90 \[gstate\] guest: world #[0-9]+ .*nothing stored for her on the host: her state starts here
+log A. HER STATE AT STORY POINT 14 (a late piece and a plain one)
+@guest action dev_give 0 641945777 1
+@guest waitnew 20 \[dev\] give Bola Gun \(Lv\. 2\): 1/1 arrived
+@guest action dev_give 0 1354087217 2
+@guest waitnew 20 \[dev\] give Hematic Grenade \(Lv\. 1\): 2/2 arrived
+@guest wait 4000
+@guest action guest_kit 0
+@guest waitnew 10 \[kit\] census: .*Bola Gun \(Lv\. 2\) x[1-9]
+@guest action guest_state 1
+waitnew 20 \[gstate\] host: stored guest 1's state rev [0-9]+
+@guest waitlog 15 \[gstate\] guest: her state rev [0-9]+ sent \(debug action
+log B. SHE QUITS; THE HOST LOADS AN EARLIER SAVE (story point 11)
+@guest quit
+wait 5000
+action story_load 11
+waitlog 150 \[story\] load of manualsave11: in the world after
+log C. SHE STARTS HER GAME AGAIN AND JOINS THE EARLIER SAVE
+@guest relaunch
+@guest waitready 120
+waitlog 120 \[coop\] host: (the partner is waiting while you are in the world: offering the newest save|offer #\d+ announced again)
+@guest waitlog 90 \[gstate\] guest: the host sent her stored state: rev [0-9]+
+@guest waitlog 240 \[coop\] guest: in the world after .* save #
+@guest waitplayer 60
+@guest waitlog 90 \[gstate\] guest: world #[0-9]+ .*her world part not applied: the loaded save has less play time \(an earlier save\)
+@guest waitlog 30 \[gstate\] guest: world #[0-9]+: an earlier save: her kit put back as far as this world has it: .*not unlocked in this world \(earlier save\), kept in her file: [1-9][0-9]* piece\(s\): .*Bola Gun \(Lv\. 2\) x1
+@guest waitlog 60 \[kit\] guest: seeded from her saved state on the host \(an earlier save: unlocked pieces only\)
+@guest wait 25000
+@guest nolog \[gstate\] guest: world #[0-9]+: her vitals put back
+@guest nolog \[gstate\] guest: world #[0-9]+: her stored spot put back
+@guest action guest_kit 0
+@guest waitnew 10 \[kit\] census: .*Hematic Grenade \(Lv\. 1\) x[2-9]
+@guest action guest_state 0
+@guest waitnew 10 \[gstate\] guest: status: .*earlier save
+@guest screenshot 01-guest-earlier-save
+@guest action guest_state 1
+waitnew 20 \[gstate\] host: stored guest 1's state rev [0-9]+
+@guest waitlog 15 \[gstate\] guest: her state rev [0-9]+ sent \(debug action; .*held world: her stored world part kept
+log D. THE HOST LOADS STORY POINT 14 AGAIN: HER WORLD PART APPLIES
+action story_load 14
+waitlog 150 \[story\] load of manualsave14: in the world after
+@guest waitnew 240 \[coop\] guest: in the world after .* save #
+@guest waitlog 90 \[gstate\] guest: world #[0-9]+ .*her world part applies \(the loaded save is not earlier\)
+@guest waitlog 30 \[kit\] guest: seeded from her saved state on the host \(load #
+@guest waitlog 90 \[gstate\] guest: world #[0-9]+: her vitals put back
+@guest wait 5000
+@guest action guest_kit 0
+@guest waitnew 10 \[kit\] census: .*Bola Gun \(Lv\. 2\) x[1-9]
+@guest screenshot 02-guest-later-save
+log E. A ROLLBACK DURING HER SESSION (r14 fixer: her state takes that world's own play time, so a later rejoin into that line applies)
+@guest wait 12000
+action story_load 11
+waitnew 240 \[story\] load of manualsave11: in the world after
+@guest waitnew 240 \[coop\] guest: in the world after .* save #
+@guest waitlog 60 \[gstate\] guest: world #[0-9]+: the host loaded an earlier save \([0-9]+ s of play, was [0-9]+ s\): her state is from this world now
+@guest wait 15000
+@guest action guest_state 0
+@guest waitnew 10 \[gstate\] guest: status: .*world #[0-9]+ live
+@guest nolog \[gstate\] guest: byte check FAILED
+nolog \[gstate\] .*NOT stored
+nolog \[gstate\] .*does not decode
+@guest quit
+wait 3000
+quit

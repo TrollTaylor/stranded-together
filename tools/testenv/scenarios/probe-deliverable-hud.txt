@@ -1,0 +1,44 @@
+# Round 50 (r14, Discord "Entering a Prepper's region should highlight available deliverables on both players"; the P0 probe of
+# docs/open-work.md "Deliverable highlight"): does a teleport into a facility's terminal area raise the game's own deliverable
+# highlight, and where does the order's destination lie. Solo, hidden, read only:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios probe-deliverable-hud -SeedSaves story-pack -Id <id>
+# Story point 13: Order 5 (id 60, rare metals on Sam, delivery point 105 = Distribution Center West of Capital Knot City); the
+# save starts at the Waystation West of Capital Knot City (prepper shelter, point 104: not the order's destination).
+# 'delivery 3 60' logs the order's destination object (its RTTI, a DSDeliveryPointInfoResource's +0x80 transform) and Sam's
+# distance to it; screenshots at the start, then teleported into the destination's area (dev_place 0 -1: the nearest delivery
+# base, point 105) 2 s and 8 s after landing, then walked out and back by the pad.
+# Run 20261213-222433 (the first version): the destination object is a DSDeliveryPointInfoResource (point 105) at
+# (-441.22, 264.47, 136.53); its locator id is the point id.
+# covers: delivery
+# select: probe
+role solo
+timeout 420
+ini dev_tools=1
+start
+action story_load 13
+waitlog 150 \[story\] load of manualsave13: in the world after
+waitlog 20 \[story\] after the load of manualsave13:
+wait 6000
+action delivery 3 60
+waitnew 10 \[dlv\] solo: order 60's destination object:
+action dev_places
+wait 1000
+screenshot P1-start-waystation-not-its-destination
+log IN: TELEPORT INTO THE DESTINATION'S AREA
+action dev_place 0 -1
+waitworld 60 goto
+wait 2000
+screenshot P2-dc-west-2s
+action delivery 3 60
+waitnew 10 \[dlv\] solo: order 60's destination object:
+wait 6000
+screenshot P3-dc-west-8s
+pad none 1500 ly=32767
+wait 1500
+screenshot P4-dc-west-walked
+action delivery 3 60
+waitnew 10 \[dlv\] solo: order 60's destination object:
+pad none 1500 ly=-32767
+wait 1500
+screenshot P5-dc-west-walked-back
+quit

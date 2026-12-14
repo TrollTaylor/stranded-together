@@ -438,6 +438,31 @@ int GameLanguage() noexcept { return g_lang_game; }
 
 bool Post(const char* utf8) noexcept { return Enqueue(nr::kItemText, utf8); }
 
+// Round 50 (r14): the shared per-source limit (native_ui_rules.hpp SourceLimiter) in front of the queue.
+SRWLOCK g_src_lock = SRWLOCK_INIT;
+nr::SourceLimiter g_src;
+std::atomic<std::uint32_t> g_src_limited{0};
+PostVerdict PostFrom(const char* source, const char* utf8) noexcept {
+    if (!g_on.load() || !utf8 || !*utf8) return PostVerdict::off;
+    AcquireSRWLockExclusive(&g_src_lock);
+    const bool allow = g_src.Allow(source, NowMs());
+    ReleaseSRWLockExclusive(&g_src_lock);
+    if (!allow) {
+        g_src_limited.fetch_add(1);
+        return PostVerdict::limited;
+    }
+    return Enqueue(nr::kItemText, utf8) ? PostVerdict::queued : PostVerdict::full;
+}
+const char* PostVerdictText(PostVerdict v) noexcept {
+    switch (v) {
+        case PostVerdict::queued: return "queued";
+        case PostVerdict::limited: return "not posted: this source posted a line within 10 s";
+        case PostVerdict::full: return "not queued: the queue is full";
+        case PostVerdict::off: return "log only: the native notices are off";
+    }
+    return "?";
+}
+
 bool PostLocalized(std::uint32_t item_hash, const char* arg_utf8) noexcept {
     if (!nr::FindItem(item_hash)) {
         g_refused.fetch_add(1);

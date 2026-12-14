@@ -464,6 +464,8 @@ inline bool DecodeCaps(const std::uint8_t* d, std::size_t size, std::uint32_t& c
 // bits (ffrules::Effective); FHIT (type 22) goes only to a partner whose CAPS3 say kCap3FriendlyFireRule.
 // Carrier ride (docs/coop-session.md "Floating carriers"; carrier_rules.hpp): kCap3CarrierRide = carrier_ride=1 with the carriers
 // shared here; CAR1 SEAT (kind 7) goes only to a partner whose CAPS3 say it, and the ranked holds apply only when both games say it.
+// Round 50 (r14, docs/coop-session.md "Floating carriers"): kCap3CarrierGuard = carrier_guard=1 here; CAR1 GONE (kind 8: the owner's
+// copy left the world: put away, stored, gone from the registry, or a jump) goes only to a partner whose CAPS3 say it.
 // Round 49 (r12-health, docs/enemy-sync.md "Round 49"): kCap3EnemyVitals = this game takes VITALS (SCB1 type 16: the owner's MULE
 // health / stamina / sleep, written into its frozen copy; enemy_vitals=1 with the hits installed and the vitals sites checked);
 // neither game sends VITALS to a partner that does not say this (an older SCB1 decoder refuses type 16). kCap3BtHealth = this game
@@ -480,9 +482,14 @@ enum ScnCap3 : std::uint32_t {
     kCap3VisitLike = 0x80,    // friendly visits: a visitor game (visit=1) shows the host's thank-you LIKE (type 12 host -> guest; like_relay.cpp)
     kCap3EnemyVitals = 0x100, // round 49: this game takes VITALS (SCB1 type 16; enemy_combat.cpp)
     kCap3BtHealth = 0x200,    // round 49: this game takes BTHP (BTS1 type 19; bt_sync.cpp)
+    kCap3LostTake = 0x400,      // round 50 (r14): lost_take=1 here (world_cargo.cpp): BAG1 types 13-15 (her pick-up of a world piece holds his)
+    kCap3CarrierGuard = 0x800,  // round 50 (r14): the carrier guard (carrier_share.cpp, carrier_guard=1): this game takes CAR1 GONE (kind 8)
+    kCap3DeliveryLikes = 0x1000,  // round 50 (r14): the delivery's Likes (like_relay.cpp / delivery.cpp): LIKE kLikeFlagDelivery; BAG1 type 16 CRD1
+    kCap3GuestState = 0x2000,     // round 50 (r14): guest_state=1 here (guest_state.cpp): GST1 on the save channel (the guest's saved state)
 };
 inline constexpr std::uint32_t kCap3Known = kCap3FactMirror | kCap3Resync | kCap3Force | kCap3MovieFollow | kCap3FriendlyFireRule | kCap3FriendlyFireOn |
-                                            kCap3CarrierRide | kCap3VisitLike | kCap3EnemyVitals | kCap3BtHealth;
+                                            kCap3CarrierRide | kCap3VisitLike | kCap3EnemyVitals | kCap3BtHealth |
+                                            kCap3CarrierGuard | kCap3LostTake | kCap3DeliveryLikes | kCap3GuestState;
 inline std::size_t EncodeCaps3(std::uint16_t seq, std::uint32_t caps3, std::uint8_t* out, std::size_t cap) {
     if (!out || cap < kScnCaps3Size) return 0;
     std::size_t at = detail::Head(out, kScnCaps3, seq);
@@ -645,8 +652,12 @@ inline bool DecodeFactReq(const std::uint8_t* d, std::size_t size, std::uint32_t
 // LIKE (round 48 M14 G123, like_rules.hpp; the guest to a host whose CAPS say kCap2Like): u32 id (the guest's, never twice in a
 // session), u16 likes (1..kLikeMax), u8 flags (kLikeFlag*), u8 0, u32 the sender's clock (ms). 20 B.
 inline constexpr std::uint16_t kLikeMax = 99;
-enum LikeFlag : std::uint8_t { kLikeFlagGame = 1, kLikeFlagTest = 2 };
-inline constexpr std::uint8_t kLikeFlagMask = 3;
+// kLikeFlagDelivery (round 50, r14): the host's count for her relayed delivery (host -> guest, only to a guest whose CAPS3 say
+// kCap3DeliveryLikes: an older decoder refuses the bit).
+enum LikeFlag : std::uint8_t { kLikeFlagGame = 1, kLikeFlagTest = 2, kLikeFlagDelivery = 4 };
+inline constexpr std::uint8_t kLikeFlagMask = 7;
+inline constexpr std::uint16_t kDeliveryLikeMax = 60000;  // a delivery receipt carries the whole count (one order can award hundreds)
+inline std::uint16_t LikeMaxOf(std::uint8_t flags) { return (flags & kLikeFlagDelivery) ? kDeliveryLikeMax : kLikeMax; }
 struct LikeMsg {
     std::uint32_t id = 0;
     std::uint16_t likes = 0;
@@ -654,7 +665,7 @@ struct LikeMsg {
     std::uint32_t sender_ms = 0;
 };
 inline std::size_t EncodeLike(std::uint16_t seq, const LikeMsg& m, std::uint8_t* out, std::size_t cap) {
-    if (!out || cap < kScnLikeSize || !m.id || m.likes == 0 || m.likes > kLikeMax || (m.flags & ~kLikeFlagMask) || !m.flags) return 0;
+    if (!out || cap < kScnLikeSize || !m.id || m.likes == 0 || m.likes > LikeMaxOf(m.flags) || (m.flags & ~kLikeFlagMask) || !m.flags) return 0;
     std::size_t at = detail::Head(out, kScnLike, seq);
     detail::P32(out, at, m.id);
     detail::P16(out, at, m.likes);
@@ -673,7 +684,7 @@ inline bool DecodeLike(const std::uint8_t* d, std::size_t size, LikeMsg& m) {
     r.flags = detail::G8(d, at);
     if (detail::G8(d, at) != 0) return false;
     r.sender_ms = detail::G32(d, at);
-    if (!r.id || r.likes == 0 || r.likes > kLikeMax || !r.flags || (r.flags & ~kLikeFlagMask)) return false;
+    if (!r.id || r.likes == 0 || !r.flags || (r.flags & ~kLikeFlagMask) || r.likes > LikeMaxOf(r.flags)) return false;
     m = r;
     return true;
 }

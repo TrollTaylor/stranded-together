@@ -1,0 +1,135 @@
+# Discord "When a guest drives a vehicle, the passenger backpack still shows cargo and can throw the stack out of the ride" (round 50,
+# r14; docs/coop-session.md "Vehicle cargo" (the seat), real-partner-body.md 24.18.1), hidden, on the
+# launcher's own Local test files and the shipped defaults (vehicle_cargo_seat, ride_pass_pack and ride_cargo_guard default 1 since
+# run 20261213-191549, which set them in the ini; this scenario sets no key, so it checks the defaults the launcher's ini gets):
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-ride-truck-pack -SeedSaves complete-100 -GuestSeed profile-only -Id r14-vehodra
+# T. The reported case: the GUEST drives the truck (CLAIM / GRANT), the HOST boards and rides as the passenger. His own backpack and
+#    its cargo stack are hidden while he is carried (the game's HideBackpack / HideSpareShoes on his inventory; partner_gear then sends
+#    no pack: the driver's screen hides it too) and shown again when he gets off. While carried, the cargo menu's move (the game's own
+#    0x142D1A590 through the store guard's detour, here on the host too) refuses a put-down of his piece to the ground, a move onto
+#    the truck and a take from the truck (store_guard 3 1..3: returned 3, nothing moved), one line in his info log; a move inside his
+#    own pack is allowed (3 4). After the ride the same put-down is not refused (the control).
+# R. The swap on the roadster: the HOST drives, the GUEST rides. While he drives, his census of his shared vehicles leaves his own
+#    pack (the roadster's slot type 69, PassengerSeat) out: 0 pieces listed as vehicle cargo, N seat pieces left out (before this
+#    round they got session ids and went to her as VCAR: run 20261205-224132). Her pack is hidden while she is carried; her put-down
+#    to the ground is refused.
+# Not here: a cargo menu opened by hand (the dev op drives the menu's move, not the menu), the tumble spill (not reproduced in any
+# run), a pad the game reads without XInput (DualSense / Steam Input: no hidden run has one), the driver's pack drawn in the seat.
+# Pass: every step; the screenshots (T02 / R02: no backpack and no cargo stack on the passenger, both screens; T01 / T03 and R01 /
+# R03 the pack before and after); no FAULT, NOT refused or OTGC write; the run's own checks (saves unchanged, 0 game-server writes).
+# covers: ride vehicle-cargo store-guard gear
+role host
+graphics low
+timeout 420
+launcherini local-test
+start control 200
+waitlog 5 \[config\] vehicle_cargo_seat=1 ride_pass_pack=1 ride_cargo_guard=1
+@guest waitlog 5 \[config\] vehicle_cargo_seat=1 ride_pass_pack=1 ride_cargo_guard=1
+waitlog 5 \[ride\] passenger: our Sam's own backpack and cargo are hidden while he is carried as the passenger
+@guest waitlog 5 \[ride\] passenger: our Sam's own backpack and cargo are hidden while he is carried as the passenger
+waitlog 5 \[store\] host: ride guard on
+@guest waitlog 5 \[store\] guest: ride guard on
+waitlog 30 \[vcargo\] host: the vehicles' slot type 69 \(PassengerSeat\) is the driver's own pack
+@guest waitlog 30 \[vcargo\] guest: the vehicles' slot type 69 \(PassengerSeat\) is the driver's own pack
+@guest waitlog 30 \[vshare\] guest: binding:
+wait 3000
+# ---- T. the guest drives the truck, the host rides (the reported case)
+log T: GUEST DRIVES THE TRUCK, HOST RIDES
+@guest log T: GUEST DRIVES THE TRUCK, HOST RIDES
+action vehicle_sync 8 8 2
+@guest action vehicle_sync 8 1.8 2
+wait 1500
+@guest until 20 4000 \[vdrive\] guest: our Sam drives truck => pad X 150
+waitlog 20 \[vdrive\] host: the guest claims truck 0x[0-9A-F]+ \(get on, epoch [0-9]+\): granted
+waitlog 20 \[vdrive\] follower of truck 0x[0-9A-F]+ attached
+@guest ?waitlog 5 \[vcargo\] guest: she drives the host's truck 0x[0-9A-F]+: [1-9][0-9]* piece\(s\) in its slot type 69 = her own backpack
+wait 2500
+action ride_test 8
+wait 2000
+screenshot T01-host-pack-before
+@guest screenshot T01-guest-sees-host-before
+until 15 3000 \[ride\] host: our Sam carried on the truck => pad X 800
+@guest waitlog 10 \[ride\] guest: the partner asks to ride our truck .*ACCEPTED
+waitlog 6 \[ride\] passenger: our Sam's backpack and cargo hidden while carried on the truck .*#1\)
+wait 3000
+screenshot T02-host-riding-no-pack
+@guest screenshot T02-guest-sees-passenger-no-pack
+pad none 600 rx=32767
+screenshot T02b-host-riding-side
+pad none 0
+# the cargo menu's move while carried: the ground, onto the truck, from the truck (refused); inside his pack (allowed)
+action store_guard 3 1
+waitnew 5 \[store\] host: ride guard: refused a put-down to the ground while carried as the passenger
+waitlog 3 \[store\] host: native info log: "Co-op: you cannot handle cargo while riding as a passenger. Nothing was moved." \(queued\)
+waitlog 3 \[store\] host: ride dev move 1: .*returned 3 \(refused\); the piece did not move
+action store_guard 3 2
+waitnew 5 \[store\] host: ride dev move 2: .*returned 3 \(refused\); the piece did not move
+action store_guard 3 3
+waitnew 5 \[store\] host: ride dev move 3: .*returned 3 \(refused\); the piece did not move
+action store_guard 3 4
+waitnew 5 \[store\] host: ride dev move 4: .*not refused \(allowed\)
+action store_guard 0
+waitnew 5 \[store\] status \(host\): ride guard on: refused 3
+@both action ride_state
+@guest pad none 0
+wait 1000
+until 12 3000 \[ride\] host: our Sam off the truck .*got off\) => hookkey 0x46 150
+waitlog 6 \[ride\] passenger: our Sam's backpack and cargo shown again \(the ride is over\) .*#1\)
+@guest waitlog 6 \[ride\] guest: the partner's ride .* is over
+wait 3500
+screenshot T03-host-pack-after
+@guest screenshot T03-guest-sees-host-after
+# the control: on foot the same put-down is not refused (only the verdict: the game's move is not called)
+action store_guard 3 1
+waitnew 5 \[store\] host: ride dev move 1: .*not refused \(allowed\) \(carried 0\)
+@guest pad X 150
+@guest waitlog 20 \[vdrive\] guest: our Sam got off truck
+wait 4000
+# ---- R. the host drives the roadster, the guest rides
+log R: HOST DRIVES THE ROADSTER, GUEST RIDES
+@guest log R: HOST DRIVES THE ROADSTER, GUEST RIDES
+action vehicle_sync 8 1.8 1
+@guest action vehicle_sync 8 4 1
+wait 1500
+until 20 4000 \[vdrive\] host: our Sam drives roadster => pad X 150
+@guest waitlog 20 \[vdrive\] follower of roadster 0x[0-9A-F]+ attached
+wait 2500
+# his own pack sits in the roadster's slot type 69 while he drives: not vehicle cargo
+action vehicle_cargo 1
+waitnew 5 \[vcargo\] host: census #[0-9]+: .* 0 piece\(s\) listed .*; [1-9][0-9]* seat piece\(s\) left out \(slot type 69
+@guest action ride_test 8
+wait 2000
+screenshot R01-host-sees-guest-before
+@guest screenshot R01-guest-pack-before
+@guest until 15 3000 \[ride\] guest: our Sam carried on the roadster => pad X 800
+waitlog 10 \[ride\] host: the partner asks to ride our roadster .*ACCEPTED
+@guest waitlog 6 \[ride\] passenger: our Sam's backpack and cargo hidden while carried on the roadster .*#1\)
+wait 3000
+screenshot R02-host-sees-passenger-no-pack
+@guest screenshot R02-guest-riding-no-pack
+@guest action store_guard 3 1
+@guest waitnew 5 \[store\] guest: ride guard: refused a put-down to the ground while carried as the passenger
+@guest waitlog 3 \[store\] guest: ride dev move 1: .*returned 3 \(refused\); the piece did not move
+@both action ride_state
+pad none 0
+wait 1000
+@guest pad X 800
+@guest waitlog 6 \[ride\] guest: our Sam off the roadster .*got off
+@guest waitlog 6 \[ride\] passenger: our Sam's backpack and cargo shown again \(the ride is over\) .*#1\)
+waitlog 6 \[ride\] host: the partner's ride .* is over
+wait 3500
+screenshot R03-host-sees-guest-after
+@guest screenshot R03-guest-pack-after
+@both action vehicle_cargo 0
+@both action store_guard 0
+nolog \[(ride|store|vcargo|vdrive|gear)\].*FAULT
+@guest nolog \[(ride|store|vcargo|vdrive|gear)\].*FAULT
+nolog \[store\].*NOT refused
+@guest nolog \[store\].*NOT refused
+nolog \[vcargo\].* NOT
+@guest nolog \[vcargo\].* NOT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

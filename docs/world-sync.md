@@ -786,6 +786,14 @@ made only for gear from her kit and only once per piece of hers; a piece that na
 pieces of hers stay props. This is game state his game may save later, as her structures are; the mod writes no save.
 Not proven: whether his game later uploads a made piece lying in his world as lost cargo (no run reached such a write). Details: [coop-session.md](coop-session.md) "Her drop, a real piece for the host".
 
+## The guest's pick-up of a world piece (round 50, r14: `lost_take`, default 0)
+
+Her pick-up of a piece both worlds have holds his piece for her: hidden in his world (visibility only, nothing deleted, his
+save unchanged by it), his pick-up refused by his detour on the baggage can-move check, her drop moves his piece there (then
+#36's moved piece). BAG1 type 14 PICKED (13 and 15 reserved), CAPS3 kCap3LostTake 0x400. Details: [coop-session.md](coop-session.md)
+"Lost cargo: her pick-up holds his piece". Round 50 (guest_state): a piece he holds for her is left out of the pack her saved
+state keeps (his piece shows again when the link drops), so a rejoin never makes it twice (coop-session.md "The guest's saved state").
+
 ## Not shared yet (after W4)
 
 What else a player changes in the world, and why it is not shared:

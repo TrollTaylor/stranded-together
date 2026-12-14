@@ -24,6 +24,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 #include "config.hpp"
 
@@ -68,6 +69,11 @@ void GuestQuitToTitle(double now, const char* why) noexcept;
 // the world (a story-follow load too, which keeps WorldReady's counter: the host's world did not change). State that
 // belongs to this game's rebuilt world (suit_colour.cpp) is keyed on it.
 std::uint32_t LocalWorldSerial() noexcept;
+// Round 50 (r14, guest_state.cpp; any thread): the Steam account the game runs as (0 until known).
+std::uint32_t AccountId() noexcept;
+// Round 50 (r14, guest_state.cpp; any thread): the guest: the host save her world came from (set when its load reached the world):
+// her world serial (LocalWorldSerial), the save's [Slot] Title ("... - H:MM:SS") and the load's reason name. False before her first.
+bool LoadedHostSave(std::uint32_t* serial, std::string* title, const char** reason) noexcept;
 // Game thread. Round 33 S2 (scene_sync.cpp, the guest's section follow): a save of the host's is on its way into this guest's
 // game (being received, received and waiting to load, waiting at the story-follow gate, or loading): what, else nullptr (and
 // always nullptr off the guest of a running session). The follow then waits: that load brings this game to the host anyway.

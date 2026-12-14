@@ -214,8 +214,10 @@ inline constexpr std::size_t kMaxEntries = 8;
 inline constexpr std::size_t kMaxSize = kSvmHeaderSize + kHead + kMaxEntries * kEntrySize;  // 828 (the link's 1024 cap)
 // Kind 7 SEAT (carrier ride; only to a partner whose CAPS3 say kCap3CarrierRide: an older build's Decode refuses kinds over 6):
 // one entry, the rider's Sam in the carrier's frame (see "the seat" below).
-enum class Kind : std::uint8_t { frame = 1, claim = 2, grant = 3, deny = 4, release = 5, back = 6, seat = 7 };
-inline constexpr std::uint8_t kMaxKind = 7;
+// Kind 8 GONE (round 50, the guard; only to a partner whose CAPS3 say kCap3CarrierGuard: an older build's Decode refuses kinds over
+// 7): one entry, the owner's copy left its world (the entry's flags: Gone, its place the last place it was deployed).
+enum class Kind : std::uint8_t { frame = 1, claim = 2, grant = 3, deny = 4, release = 5, back = 6, seat = 7, gone = 8 };
+inline constexpr std::uint8_t kMaxKind = 8;
 inline const char* KindText(Kind k) noexcept {
     switch (k) {
         case Kind::frame: return "FRAME";
@@ -225,6 +227,7 @@ inline const char* KindText(Kind k) noexcept {
         case Kind::release: return "RELEASE";
         case Kind::back: return "BACK";
         case Kind::seat: return "SEAT";
+        case Kind::gone: return "GONE";
     }
     return "?";
 }
@@ -523,6 +526,95 @@ inline int PickSpare(const Spare* s, std::size_t n, std::uint32_t avoid_id = 0) 
         if (tier > best_tier || (tier == best_tier && s[i].dist > best_d)) best = static_cast<int>(i), best_tier = tier, best_d = s[i].dist;
     }
     return best;
+}
+
+// ---------------------------------------------------------------- round 50 (r14): the guard (carrier_guard=1; CAPS3 kCap3CarrierGuard)
+// The reports (r14): "the host can't see the guest drop her carrier; the guest can use the host's", and "a carrier can be stolen by
+// the other player trying to use it, which removes it from the game for the host when he tries attaching it". The match (id +
+// home) never asked where a carrier is: one stored as cargo on one side (on a Sam's back, in a garage, in a vehicle) was still a
+// copy, the guest's claim of it was granted, and her frames (or the place her actor jumped to when she put hers away) posed the
+// host's real carrier out of his reach.
+//
+// The game (RE'd round 50): the cart actor's place mode +0x108, written only by the mode setter 0x14265A0B0 (actor, mode, xf):
+// 1 (4 is taken as 1) = in the world at xf (the transform set, +0x10E "realize pending", its cargo object +0xF8's +0x88 bit 1
+// cleared); 2 = stored as cargo (+0xF8's +0x88 bit 1 set, the puller detached through the cart attach with a null puller); every
+// caller is the cargo code (0x142C8xxxx..0x142C9xxxx, the cargo menu 0x142D1729E) with 1 and a place or 2 and none. The actor's
+// teardown 0x14264CAC0 resets it to 0. So 2 is "stored" (CartToBaggage, a garage, a truck's bed) and 1 "deployed".
+inline constexpr std::int32_t kPlaceUnknown = -1, kPlaceWorld = 1, kPlaceStored = 2;
+inline bool Stored(std::int32_t place) noexcept { return place == kPlaceStored; }
+// Our copy is in this world as a carrier: realized (its entity, state 2) and not stored (an unknown mode: the byte check failed,
+// only realized counts).
+inline bool Deployed(bool realized, std::int32_t place) noexcept { return realized && !Stored(place); }
+// GONE (kind 8, only to a partner whose CAPS3 say kCap3CarrierGuard): the owner's copy left its world. The entry's flags carry the
+// reason. The guest releases at once; the receiver ends its mirror at the last good place (awake).
+enum class Gone : std::uint8_t { none = 0, stored = 1, unseen = 2, unrealized = 3, jump = 4 };
+inline const char* GoneText(Gone g) noexcept {
+    switch (g) {
+        case Gone::none: return "-";
+        case Gone::stored: return "stored as cargo (put away)";
+        case Gone::unseen: return "gone from the registry";
+        case Gone::unrealized: return "no longer realized";
+        case Gone::jump: return "a jump";
+    }
+    return "?";
+}
+inline constexpr double kGoneGraceMs = 1000.0;  // out of the registry / not realized this long counts as gone
+// Why the owner's copy left the world (Gone::none: it did not). `unseen_ms` / `unrealized_ms`: since it was last seen / realized.
+inline Gone GoneOf(bool seen, double unseen_ms, bool realized, double unrealized_ms, std::int32_t place, bool jumped) noexcept {
+    if (!seen) return unseen_ms >= kGoneGraceMs ? Gone::unseen : Gone::none;
+    if (Stored(place)) return Gone::stored;
+    if (jumped) return Gone::jump;
+    if (!realized && unrealized_ms >= kGoneGraceMs) return Gone::unrealized;
+    return Gone::none;
+}
+// The jump filter: a place farther than kJumpM AND faster than kJumpMps from the last one is no carrier's move (a storage spot, a
+// teleport). A towing vehicle at 30 m/s over a 1 s gap stays under it.
+inline constexpr double kJumpM = 20.0, kJumpMps = 60.0;
+inline bool Jump(const double (&a)[3], double a_ms, const double (&b)[3], double b_ms) noexcept {
+    if (!PosOk(a) || !PosOk(b)) return false;
+    const double d = Dist(a, b);
+    if (d <= kJumpM) return false;
+    const double dt = (b_ms - a_ms) / 1000.0;
+    return !(dt > 0) || d / dt > kJumpMps;
+}
+// The sender's clock (CAR1 sender_ms, a u32 of its milliseconds): the gap between two frames, wrap-safe.
+inline double SenderGapMs(std::uint32_t a, std::uint32_t b) noexcept { return static_cast<double>(static_cast<std::int32_t>(b - a)); }
+// The host's claim check with the guard: also denied when his copy is stored on his side (Deny::stored: posing it would take it out
+// of his storage) or her copy is not where his is (Deny::apart: her frames would teleport his carrier to hers).
+inline constexpr Deny kDenyStored = static_cast<Deny>(5), kDenyApart = static_cast<Deny>(6);
+inline constexpr double kApartM = kJumpM;
+inline const char* GuardDenyText(Deny d) noexcept {
+    if (d == kDenyStored) return "the host's copy is stored as cargo on his side";
+    if (d == kDenyApart) return "her copy is not where the host's is";
+    return DenyText(d);
+}
+inline OwnStep HostOnClaimGuarded(const Own& s, bool known, bool same_world, bool host_holds, bool host_stored, bool apart) noexcept {
+    OwnStep o;
+    o.next = s;
+    if (!same_world) return o.deny = Deny::world, o;
+    if (!known) return o.deny = Deny::unknown, o;
+    if (host_stored) return o.deny = kDenyStored, o;
+    if (s.owner != kOwnerGuest && apart) return o.deny = kDenyApart, o;
+    return HostOnClaim(s, known, same_world, host_holds);
+}
+// The host's drop of a guest frame that is not fresh (no frame for kMirrorHoldMs) and farther than kApartM from his copy: only for
+// a frame that would START a mirror. r14 fixer: a resumption of an ownership she already holds (a frame of hers was posed under
+// this epoch) is posed again; else after a gap of more than 3 s while she pulled it on, every later frame was dropped (a dropped
+// frame never refreshes the mirror) and the host never saw that carrier move again until she gave it up.
+inline bool ApartDrop(bool fresh, bool host, bool positions_ok, double dist, bool resumes_her_ownership) noexcept {
+    return !fresh && host && positions_ok && dist > kApartM && !resumes_her_ownership;
+}
+inline bool ResumesOwnership(const Own& s, std::uint32_t posed_epoch) noexcept {
+    return s.owner == kOwnerGuest && posed_epoch != 0 && posed_epoch == s.epoch;
+}
+// The host takes his carrier back (a new epoch, BACK) while she owns it and his own Sam / vehicle holds his copy, once her frames
+// say nobody holds it and it rests for kTakeBackMs (the coast after she lets go and the gap between pulls are not a let-go), or
+// her frames stopped (kMirrorHoldMs). With the guard this applies with carrier_ride=0 too.
+inline constexpr double kTakeBackMs = 2000.0;
+inline bool GuardTakeBack(bool guest_owns, bool host_holds, bool her_frames_fresh, Hold her_hold, bool her_moving, double since_her_active_ms) noexcept {
+    if (!guest_owns || !host_holds) return false;
+    if (!her_frames_fresh) return true;
+    return her_hold == Hold::none && !her_moving && since_her_active_ms >= kTakeBackMs;
 }
 
 // ---------------------------------------------------------------- the dev tow (hidden runs; not the game's pull)
