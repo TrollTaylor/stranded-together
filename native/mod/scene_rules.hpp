@@ -486,10 +486,23 @@ enum ScnCap3 : std::uint32_t {
     kCap3CarrierGuard = 0x800,  // round 50 (r14): the carrier guard (carrier_share.cpp, carrier_guard=1): this game takes CAR1 GONE (kind 8)
     kCap3DeliveryLikes = 0x1000,  // round 50 (r14): the delivery's Likes (like_relay.cpp / delivery.cpp): LIKE kLikeFlagDelivery; BAG1 type 16 CRD1
     kCap3GuestState = 0x2000,     // round 50 (r14): guest_state=1 here (guest_state.cpp): GST1 on the save channel (the guest's saved state)
+    // 0x4000 is reserved (orders2).
+    kCap3CargoCarry = 0x8000,     // r15 (B1): lost_take=1 here (world_cargo.cpp): the guest sends CARRY (BAG1 17) / the host decides holds from it
+    kCap3CargoDrop = 0x10000,     // r15 (B2): cargo_drop=1 here (world_cargo.cpp): PICK / DROP / DROPPED / GONE (BAG1 13 / 18-20), PICKED verdict 5
+    kCap3HoldKeep = 0x20000,      // r15 (B2): cargo_hold_keep=1 here (allocated; not built in r15: never set)
+    kCap3DeliveryGroup = 0x40000, // r15 (B3): delivery_group=1 here (delivery.cpp): DLV2 / its answer (BAG1 21 / 22): her whole entry as one delivery
+    kCap3OrderRelay = 0x80000,    // r15 (B3): allocated to guest_order_relay (OREQ / OANS, BAG1 23 / 24; not built in r15: never set)
+    kCap3GuestPack = 0x100000,    // r15 (B4): guest_state_backpack=1 here (guest_state.cpp): GST1 state text carries her pack's customization (bpack / bopt)
 };
 inline constexpr std::uint32_t kCap3Known = kCap3FactMirror | kCap3Resync | kCap3Force | kCap3MovieFollow | kCap3FriendlyFireRule | kCap3FriendlyFireOn |
                                             kCap3CarrierRide | kCap3VisitLike | kCap3EnemyVitals | kCap3BtHealth |
-                                            kCap3CarrierGuard | kCap3LostTake | kCap3DeliveryLikes | kCap3GuestState;
+                                            kCap3CarrierGuard | kCap3LostTake | kCap3DeliveryLikes | kCap3GuestState | kCap3CargoCarry |
+                                            kCap3CargoDrop | kCap3GuestPack | kCap3DeliveryGroup;  // kCap3HoldKeep / kCap3OrderRelay: allocated, not built (never set)
+// r15 (design 2.1, critique 17): every CAPS3 bit from 0x8000 up belongs to the cargo modules, which talk to the first guest's link
+// slot only (world cargo's BAG1 is host <-> first guest). The host's CAPS3 that goes to a second guest's slot (link.cpp's star:
+// CAPS3 goes to every guest, and is kept for a late one) has those bits masked, so a second guest keeps v1.0.10 behaviour.
+inline constexpr std::uint32_t kCap3FirstGuestOnly = 0xFFFF8000u;
+inline constexpr std::uint32_t Caps3ForSecondGuest(std::uint32_t caps3) noexcept { return caps3 & ~kCap3FirstGuestOnly; }
 inline std::size_t EncodeCaps3(std::uint16_t seq, std::uint32_t caps3, std::uint8_t* out, std::size_t cap) {
     if (!out || cap < kScnCaps3Size) return 0;
     std::size_t at = detail::Head(out, kScnCaps3, seq);

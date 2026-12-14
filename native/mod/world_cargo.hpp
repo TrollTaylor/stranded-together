@@ -28,12 +28,20 @@ void Install(const Config& cfg) noexcept;
 // Any thread: this game takes BAG1 (world_cargo=1, host_save=1, a co-op role, the byte checks passed): scene_sync's CAPS says
 // kCap2WorldCargo only then.
 bool Takes() noexcept;
+// r15 (B2, cargo_drop): her explicit PICK / DROP / GONE and the host's ledger on here (scene CAPS3 kCap3CargoDrop).
+bool DropOn() noexcept;
 // Round 50 (r14; any thread): lost_take=1 here and its sites checked: the CAPS3 say kCap3LostTake.
 bool LostTakeOn() noexcept;
+// r15 (B1; any thread): lost_take on here: the CAPS3 say kCap3CargoCarry (the guest sends CARRY, BAG1 17; the host decides her
+// holds from it).
+bool CarryOn() noexcept;
 // Round 50 (r14, guest_state.cpp; game thread, the guest): the NameCodes and slot indices of her pieces the host holds for her
 // (lost_take) that she still carries, at most `cap`; their count. Her saved pack leaves out those that are pack pieces (his
 // piece shows again when the link drops); r14 fixer: the caller checks the slot's piece is in her pack (gstaterules::HeldInPack).
 int HeldForHer(std::uint32_t* codes, std::uint32_t* idxs, int cap) noexcept;
+// r15 B3 (delivery.cpp's evaluation detour, the guest; game thread): her terminal's evaluation took her piece `idx` (NameCode `code`)
+// in her sandbox: its GONE (cargo_drop) says "delivered in her sandbox" for the next 60 s (delivery_lost=2 deletes his held piece).
+void NoteSandboxDelivered(std::uint32_t idx, std::uint32_t code) noexcept;
 // Game thread, every tick (player_sync.cpp): the census out, the partner's in, the props, the table.
 void Tick(double now_ms) noexcept;
 // Debug action "World cargo" (debug_actions.cpp; game thread): 0 status; 1 the census in the log; 2 [sid] the guest's request
@@ -41,6 +49,9 @@ void Tick(double now_ms) noexcept;
 // 4 the guest's follows (GitHub issue #31, cargo_follow: her own copy of a piece follows the host's; world_cargo_rules.hpp Follows).
 // 5 [NameCode] [m] the guest (dev goto: dev tools, sandboxed saves): her Sam put m (default 0.9) from her copy of the host's piece
 // lying on the ground (a made copy first, cargo_spawn; else a moved one), facing it: the run's pad pick-up of it.
+// 7 [NameCode] [m] the host next to his piece held for her, else the newest shown again after its hold; 8 <NameCode> [m] this
+// world's pieces of a NameCode (read only); 9 (r15, the guest; dev tools) her world epoch raised without a reload (a world-ready
+// edge that is not a load: the private room, a pull) and her CARRY sent now; 10 (r15, either) the newest CARRY in the log.
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 // ---- the request / grant API (G69's hand-over builds on it; game thread)

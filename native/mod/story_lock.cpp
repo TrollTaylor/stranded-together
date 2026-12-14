@@ -852,6 +852,15 @@ void Install(const Config& cfg) noexcept {
 }
 
 bool Active() noexcept { return g_on.load(); }
+bool WouldRefuseSuccess(std::uint64_t id) noexcept {
+    if (!g_on.load() || !coop::Active() || !id || ngt::GuestCoStarted()) return false;
+    std::uintptr_t ms = 0;
+    if (!mem::Rd(A(kMsGlobal), ms) || !ms) return false;
+    int order = 0;
+    const sr::LockKind kind = Classify(ms, id, &order);
+    const bool wide = GetTickCount64() < g_wide_until.load();
+    return sr::LockRefusesSuccessIn(g_bits.load(), kind, wide);
+}
 int Bits() noexcept { return g_on.load() ? g_bits.load() : 0; }
 unsigned RefusedCount() noexcept { return g_refused.load(); }
 bool OnceOn() noexcept { return g_on.load() && g_once.load(); }

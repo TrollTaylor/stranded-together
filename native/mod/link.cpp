@@ -3020,14 +3020,22 @@ bool SendCombat(const void* bytes, std::size_t size) noexcept {
         // ToEveryGuest; everything else on channel 6 stays with the first guest). HELLO / CAPS are kept for a later guest.
         const int type = players::SceneType(static_cast<const std::uint8_t*>(bytes), size);
         if (players::ToEveryGuest(type)) {
+            // r15 (critique 17): a later guest's CAPS3 has every cargo bit from 0x8000 up masked (players_rules.hpp
+            // MaskCaps3ForLaterGuest): world cargo's BAG1 is host <-> first guest only, so she keeps v1.0.10 behaviour
+            std::uint8_t later[64];
+            const void* to_later = bytes;
+            if (type == players::kScnCaps3 && size <= sizeof(later)) {
+                std::memcpy(later, bytes, size);
+                if (players::MaskCaps3ForLaterGuest(later, size)) to_later = later;
+            }
             const int kept = players::KeptIndex(type);
-            if (kept >= 0 && size <= sizeof(g_kept_scene[kept].bytes)) {
-                std::memcpy(g_kept_scene[kept].bytes, bytes, size);
+            if (kept >= 0 && size <= sizeof(g_kept_scene[kept].bytes)) {  // kept only for a later guest (StarKeptSceneLocked)
+                std::memcpy(g_kept_scene[kept].bytes, to_later, size);
                 g_kept_scene[kept].size = static_cast<std::uint16_t>(size);
             }
             for (unsigned k = 1; k < g_set.guests(); ++k)
                 if (g_set.slot(k).CanSendData() &&
-                    g_star_peers[k].rel_tx[lk::kCombatChannel].Queue(bytes, size, lk::ReliableMode::append) == lk::ReliableResult::queued)
+                    g_star_peers[k].rel_tx[lk::kCombatChannel].Queue(to_later, size, lk::ReliableMode::append) == lk::ReliableResult::queued)
                     InterlockedIncrement64(&g_star_scene_sent);
         }
     }

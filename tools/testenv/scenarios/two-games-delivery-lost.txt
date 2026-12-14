@@ -1,0 +1,72 @@
+# r15 B3 (critique 22; docs/coop-session.md "Deliveries (r15 B3)"): lost cargo she carries that the host holds for her is
+# delivered in her sandbox and his held piece is DELETED (delivery_lost=2, the default): exactly one delivery, no duplicate.
+# On the launcher's own Local test files (host_save=1, dev_tools=1; both games sandboxed; no ini line for the shipped keys):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-delivery-lost -SeedSaves complete-100 -GuestSeed profile-only
+# D. She picks up the save's NormalSmall lost cargo by Mountain Knot City (0x1929C0AE = 422166702; a real pick-up: PICK): the host
+#    holds his piece for her (hidden), her copy gains her game's dynamic lost-cargo order.
+# L. Her own terminal path for that piece (delivery 5 -1: the game's own builder, the evaluation through the detour, the post; her
+#    sandbox): the detour leaves the lost-cargo entry to her game (her sandbox delivers it) and notes the piece; her GONE says
+#    "delivered in her sandbox"; his game deletes his held piece (DeleteBaggage: the host pays): it never shows again.
+# Pass: every step; no FAULT / FAILED lines; the run's own checks (host saves unchanged, 0 game-server writes).
+# covers: delivery world-cargo
+role host
+graphics low
+timeout 420
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] delivery_group=1 delivery_lost=2
+@guest waitlog 5 \[config\] delivery_group=1 delivery_lost=2
+waitlog 5 \[dlv\] host: guest delivery \(r15 B3\): delivery_group on .*; delivery_lost 2
+@guest waitlog 5 \[dlv\] guest: guest delivery \(r15 B3\): delivery_group on .*; delivery_lost 2
+@guest waitlog 5 \[dlv\] guest: delivery on \(10/10 byte checks ok
+waitlog 30 \[wcargo\] host: the guest takes BAG1
+@guest waitlog 30 \[wcargo\] guest: the host takes BAG1
+waitlog 60 \[wcargo\] host: give: the guest's game takes TAKE \(her GIVE hello\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 60 \[wcargo\] guest: drop: her world is steady
+# ---- D. her pick-up of the NormalSmall: held for her
+log D: HER PICK-UP OF LOST CARGO
+@guest log D: HER PICK-UP OF LOST CARGO
+goto mknot
+@guest goto -1288.6 262.9
+wait 5000
+@guest action dev_cargo 10 422166702 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 422166702 = 0x1929C0AE, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x1929C0AE, her slot #[0-9]+\): HIS piece #[0-9]+ at .* HELD for her
+@guest waitlog 10 \[wcargo\] guest: lost take: the host's answer for her pick-up of her piece #[0-9]+ NameCode 0x1929C0AE \(sid [0-9]+\): his piece is hidden and held for her; her piece's order key
+@guest waitlog 10 \[wcargo\] guest: lost take: her piece #[0-9]+ NameCode 0x1929C0AE 5 s after her pick-up: order key
+@guest wait 2000
+@guest screenshot D-guest-carries-lost-cargo
+# ---- L. her terminal delivers it in her sandbox; his held piece is deleted
+log L: HER SANDBOX DELIVERS IT
+@guest log L: HER SANDBOX DELIVERS IT
+@guest action delivery 5 -1
+@guest waitnew 10 \[wcargo\] guest: her terminal delivered her piece #[0-9]+ \(NameCode 0x1929C0AE\) in her sandbox: its GONE says so
+@guest waitlog 5 \[dlv\] guest: dev op: her own terminal path for her piece #[0-9]+ \(NameCode 0x1929C0AE, order key 0x2[0-9A-F]+: a lost-cargo order, .*: called; .*the evaluation TOOK it \(delivered in her sandbox\); the detour took 0 entries out, 1 lost-cargo piece\(s\) noted delivered in her sandbox
+@guest waitlog 15 \[wcargo\] guest: drop: her piece #[0-9]+ NameCode 0x1929C0AE \(sid [0-9]+\) left her holders without a drop: delivered in her sandbox: GONE #[0-9]+
+waitlog 15 \[wcargo\] host: drop: her GONE #[0-9]+ \(her piece #[0-9]+ NameCode 0x1929C0AE: delivered in her sandbox\): his held piece #[0-9]+ DELETED from his world
+@guest waitlog 10 \[wcargo\] guest: drop: the host's answer to her GONE #[0-9]+ \(NameCode 0x1929C0AE\): her GONE noted \(his held piece deleted
+wait 3000
+action world_cargo 0
+waitnew 5 \[wcargo\] status: cargo_drop: on .*GONE rx 1 \(0 shown, 1 deleted, 0 nothing\)
+@guest action delivery 0
+@guest waitnew 5 \[dlv\] status \(r15 B3\): .*lost cargo: 1 entry left to her sandbox \(1 piece\(s\) taken there\), 0 taken out
+screenshot L-host-no-duplicate
+@guest screenshot L-guest-after-delivery
+nolog \[dlv\].*FAULT
+@guest nolog \[dlv\].*FAULT
+nolog \[dlv\].*FAILED
+@guest nolog \[dlv\].*FAILED
+nolog \[wcargo\].*FAILED
+@guest nolog \[wcargo\].*FAILED
+nolog \[wcargo\] host: drop: her GONE .*shown again
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

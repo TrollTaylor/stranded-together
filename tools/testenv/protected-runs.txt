@@ -637,3 +637,55 @@
 20261214-011326-two-games-story-follow          # PASS: final regression
 20261214-011506-three-games-presence            # PASS: final regression
 20261214-011712-two-games-hostsave-late         # PASS: final regression
+20261214-114102-two-games-lost-take             # FAIL kept as evidence: r15 B1, E2's guest line logged in the same millisecond as world_cargo 9 (scenario race; waitlog now); the host kept the hold
+20261214-114342-two-games-lost-take             # FAIL kept as evidence: r15 B1, E passed; F's dev_cargo 3 picked her NormalSmall copy instead of the metals (leg F now starts 15 m away)
+20261214-114802-two-games-lost-take             # FAIL kept as evidence: r15 B1, all five F holds; the world_cargo 10 regex wanted a piece count from 5 (her CARRY listed 27)
+20261214-115201-two-games-lost-take             # PASS: r15 B1, lost_take on by default (no ini lines): holds, CARRY, the epoch re-check (E2), her reload (E), 5 holds at once (F)
+20261214-115631-two-games-cargo-follow          # PASS: r15 B1, cargo-follow with lost_take on by default: her pick-up of her copy held for her, her drop moves his piece
+# r15 B4 (2026-12-14, devdash r15): the guest's pack customization (docs/hidden-testing.md "r15: guest backpack")
+20261214-123506-solo-pack-probe                 # FAIL kept as evidence: r15 B4, the real 100 % pack read as "the cells of one option differ" (the anchor cell keeps its own payload; state bits 0xD8 at rest): two payloads per option, bit 8 not a gate
+20261214-123944-solo-pack-probe                 # FAIL kept as evidence: r15 B4, guest_state 3 7 hung the game thread: the colour list was read one level too high ([[ui+0x388]+0x388] is the list) and a fact read faulted inside the fact database lock; fixed (and every fact pointer is read-checked first)
+20261214-124328-solo-pack-probe                 # FAIL kept as evidence: r15 B4, legs A-C pass (colour 24 -> 4, figure B -> C); D found no free cell (the 100 % pack is full): a 1x1 patch now trades places
+20261214-124504-solo-pack-probe                 # PASS: r15 B4, legs A-F: dump, colour 4, figure C, patch 10 <-> 11 with a fresh id (counter 46 -> 47), the FourGrenadePouch removed (3 grenades left her Sam, no locker), manualsave0 gives the save's block back; saves unchanged, 0 writes
+20261214-125020-two-games-guest-pack            # FAIL kept as evidence: r15 B4, her layout put back after the cold rejoin; the kit step wanted a restore line, her kit was already hers
+20261214-125720-two-games-guest-pack            # PASS: r15 B4, no ini line: stored (bpack / bopt), put back after a cold rejoin and a story follow, her kit unchanged; saves unchanged, 0 writes
+20261214-130236-two-games-guest-pack-earlier    # FAIL kept as evidence: r15 B4, story point 11 filtered every piece of hers (logged), nothing committed; the step wanted a put-on line
+20261214-130543-two-games-guest-pack-earlier    # PASS: r15 B4, earlier save: every locked piece logged, the file keeps it; back on story point 14 the full layout; saves unchanged, 0 writes
+20261214-124655-two-games-guest-pack            # REFUSED kept as evidence: r15 B4, "action guest_state 3 5 9 3" had 4 numbers (the parser now allows 4 for guest_state)
+20261214-125353-two-games-guest-pack            # FAIL kept as evidence: r15 B4, the same kit step (the scenario edit had not been written)
+20261214-130042-two-games-guest-pack-earlier    # FAIL kept as evidence: r15 B4, the full story 14 pack: the late patch was not added (now takes a patch's place)
+# r15 B2 (2026-12-14, devdash r15): the cargo ledger, cargo_drop / cargo_story_lock / guest_pack_clean / cargo_gone_delete (docs/hidden-testing.md "r15: cargo ledger")
+20261214-135954-two-games-cargo-drop            # FAIL kept as evidence: r15 B2, legs G and A pass (her ladder dropped 190 m away made in his world, his pad pick-up, TAKE); the material's give line is "[dev] give metals"
+20261214-140419-two-games-cargo-drop            # FAIL kept as evidence: r15 B2, his pad Y at her ladder also took the NormalSmall 2 m away (leg A moved away from it); dev_cargo 3 took the nearer metals
+20261214-141110-two-games-cargo-drop            # FAIL kept as evidence: r15 B2, legs A C E B pass; D: her copy hidden by the follow is out of her census, no PICK (the follow's release now says PICK)
+20261214-142438-two-games-cargo-drop            # FAIL kept as evidence: r15 B2, every leg passes; a GONE (unknown) after his_first: the deleted slot was tracked again (never tracked for 5 s now)
+20261214-142835-two-games-cargo-drop            # PASS: r15 B2, cargo_drop defaults, no ini line: G pack clean, A far drop made + taken, C material amount, E thrown, B PICK held + DROP moved, D his_first, F GONE destroyed deleted
+20261214-143147-two-games-cargo-story-lock      # FAIL kept as evidence: r15 B2, the story lock refused the dev give of living cargo onto her Sam (a fresh piece; now only pieces by her Sam with an entity)
+20261214-143346-two-games-cargo-story-lock      # PASS: r15 B2, her DROP of living cargo refused (story), her pad pick-up refused by the can-move detour, the native line
+20261214-143541-two-games-cargo-give            # PASS: r15 B2 rerun, cargo-give with cargo_drop on (A3: her Normal M case made now)
+20261214-143752-two-games-handover              # PASS: r15 B2 rerun, the hand-over with cargo_drop on
+20261214-143955-two-games-guest-kit             # PASS: r15 B2 rerun, her kit with guest_pack_clean on
+20261214-144150-two-games-lost-take             # PASS: r15 B2 rerun, lost_take's holds through her PICK / DROP (all 217 steps)
+# r15 B3 (2026-12-14, devdash r15): the guest's deliveries, delivery_group / delivery_lost (docs/hidden-testing.md "r15: guest delivery")
+20261214-152448-two-games-delivery-group        # REFUSED kept as evidence: r15 B3, the new scenario had no 'role host' line
+20261214-152517-two-games-delivery-group        # FAIL kept as evidence: r15 B3, the dev op gave the builder one proxy: her group named 1 of her 2 (the dev op now gives every proxy of that order, as her terminal gives it her Sam's pieces)
+20261214-152746-two-games-delivery-group        # FAIL kept as evidence: r15 B3, the group of 2 refused "cargo elsewhere" as it should; a waitnew for a line written during the action step (scenario timing)
+20261214-153026-two-games-delivery-group        # FAIL kept as evidence: r15 B3, R2 and R1 refused correctly; the host's answer came inside the guest's action step (waitlog now)
+20261214-153254-two-games-delivery-group        # PASS: r15 B3, delivery_group default 1, no ini line: two proxies + one on his ground -> "needs all" (refused), three proxies + his Sam away -> "carries the rest" (refused), his Sam at point 105 -> one request of 6 (3 held + 3 joined), order 60 COMPLETED, 592 Likes, her 3 proxies removed, 0 rare metals in both worlds, lists empty
+20261214-153639-two-games-delivery-lost         # FAIL kept as evidence: r15 B3, the builder's mode 0 makes no entry for a lost-cargo order (point 208): dev op 5 now tries mode 1
+20261214-153928-two-games-delivery-lost         # PASS: r15 B3, delivery_lost default 2, no ini line: her held NormalSmall delivered in her sandbox (builder mode 1, entry selected, taken), the note, GONE "delivered in her sandbox", his held piece DELETED, GONE rx 1 deleted, 0 shown
+20261214-154149-two-games-delivery              # FAIL kept as evidence: r15 B3, the one-proxy path (delivery_group=0): a stale regex (the host's line now ends ": 592 Likes", delivery_likes_show=1 since r14)
+20261214-154348-two-games-delivery              # FAIL kept as evidence: r15 B3, the late-answer line was worded "late answer" (now the old wording plus "(a late answer)")
+20261214-154542-two-games-delivery              # PASS: r15 B3, the one-proxy path (DLV1, delivery_group=0 on both) with F13's reads: her proxy's delivery completed his order 60, resend answered from his ledger, save and reload, state 4 in both
+# r15 fixer (2026-12-14, devdash r15): the review fixes, final DLL 197c583292423418 (docs/hidden-testing.md "r15: the fixer's review runs")
+20261214-170218-two-games-lost-take             # PASS superseded: r15 fixer, before the per-process PICK / DROP sequence (the batch was stopped after it)
+20261214-170919-two-games-lost-take             # PASS: r15 fixer, DLL 0dc2173e (before the table-place PICK binding): sequence 1, 2, 4, 5, 6 across tracks; holds, re-check, reload
+20261214-171320-two-games-cargo-drop            # FAIL kept as evidence: r15 fixer, leg D: her census dropped her slot before her PICK arrived, his piece on his Sam: 'hers only' (fixed: the table's piece where hers lay)
+20261214-171601-two-games-delivery-lost         # PASS: r15 fixer, DLL 0dc2173e
+20261214-171728-two-games-guest-pack            # PASS: r15 fixer, DLL 0dc2173e (PackApply only on a block that reads as a layout: put on twice)
+20261214-172023-two-games-cargo-story-lock      # PASS: r15 fixer, final DLL: the story lock gated on a linked co-op session still refuses
+20261214-172133-two-games-delivery-group        # PASS: r15 fixer, final DLL
+20261214-172409-two-games-cargo-drop            # FAIL kept as evidence: r15 fixer, final DLL, every leg's code worked; leg F's waitlog matched leg B's line (scenario race, fixed)
+20261214-172657-two-games-lost-take             # PASS: r15 fixer, final DLL
+20261214-173054-two-games-delivery-lost         # PASS: r15 fixer, final DLL
+20261214-173253-two-games-cargo-drop            # PASS: r15 fixer, final DLL (cargo_gone_delete=1 in the scenario for leg F)

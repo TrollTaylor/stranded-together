@@ -126,10 +126,28 @@ void TestTakeSeq() {
     CHECK(TakeSeq(true, 100, 3, kRestartQuietMs - 1) == SeqTake::drop);
     CHECK(TakeSeq(true, 100, 200, 60000) == SeqTake::take);       // a newer seq after a quiet spell is just taken
 }
+// r15 (critique 17): the CAPS3 frame a second guest's slot gets has every bit from 0x8000 up masked (scene_rules.hpp's rule)
+void TestMaskCaps3() {
+    static_assert(kCaps3SecondGuestKeep == R::Caps3ForSecondGuest(0xFFFFFFFFu), "players_rules.hpp keeps scene_rules.hpp's second-guest mask");
+    std::uint8_t b[R::kScnCaps3Size] = {};
+    const std::uint32_t full = R::kCap3Known | 0x10000u | 0x400000u;
+    CHECK(R::EncodeCaps3(5, full, b, sizeof(b)) == R::kScnCaps3Size);
+    CHECK(MaskCaps3ForLaterGuest(b, sizeof(b)));
+    std::uint32_t c3 = 0;
+    CHECK(R::DecodeCaps3(b, sizeof(b), c3) && c3 == R::Caps3ForSecondGuest(full) && !(c3 & R::kCap3CargoCarry) && (c3 & R::kCap3LostTake));
+    CHECK(MaskCaps3ForLaterGuest(b, sizeof(b)) && R::DecodeCaps3(b, sizeof(b), c3) && c3 == R::Caps3ForSecondGuest(full));  // twice: the same
+    std::uint8_t caps[R::kScnCapsSize] = {};
+    CHECK(R::EncodeCaps(1, 0xFFFFFFFFu, caps, sizeof(caps)) == R::kScnCapsSize);
+    CHECK(!MaskCaps3ForLaterGuest(caps, sizeof(caps)));  // a CAPS (caps2) is never touched
+    std::uint32_t c2 = 0;
+    CHECK(R::DecodeCaps(caps, sizeof(caps), c2) && c2 == 0xFFFFFFFFu);
+    CHECK(!MaskCaps3ForLaterGuest(b, sizeof(b) - 1) && !MaskCaps3ForLaterGuest(nullptr, 16));
+}
 }  // namespace
 
 int main() {
     TestSceneType();
+    TestMaskCaps3();
     TestToEveryGuest();
     TestKept();
     TestShow();

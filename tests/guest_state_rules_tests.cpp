@@ -92,7 +92,7 @@ void TestRefusals() {
     const std::string after = "stguest v1\r\nend\r\nrev 3\r\n";
     CHECK(Decode(after.data(), after.size(), &d) == DecodeError::bad_line);
     // unknown keys are skipped (a newer build's)
-    const std::string newer = "stguest v1\r\nrev 4\r\nbpack 00ff\r\nend\r\n";
+    const std::string newer = "stguest v1\r\nrev 4\r\nzfuture 00ff\r\nend\r\n";  // r15: "bpack" is a key now (B4)
     CHECK(Decode(newer.data(), newer.size(), &d) == DecodeError::ok && d.rev == 4);
     std::string big(kMaxText + 1, 'x');
     CHECK(Decode(big.data(), big.size(), &d) == DecodeError::too_large);
@@ -328,6 +328,273 @@ void TestLivePlaytime() {
     s.host_pt = LivePlaytime(s.host_pt, true, 100 * 3600);
     CHECK(WorldVerdict(s, 102 * 3600, s.story) == World::apply);
 }
+
+// ---------------------------------------------------------------- r15 (B4): the pack's customization
+namespace bpt = st::gstaterules::bp;
+// A live block: `n` options of 1 cell each (patches from type 13), plus a 2x1 grenade pouch at cells 0 and 1.
+std::vector<std::uint8_t> Block(int patches) {
+    std::vector<std::uint8_t> b(bpt::kSize, 0);
+    for (int i = 0; i < bpt::kCells; ++i) {
+        std::uint8_t* c = b.data() + bpt::kCell * i;
+        bpt::Put32(c + 8, static_cast<std::uint32_t>(i % 5)), bpt::Put32(c + 12, static_cast<std::uint32_t>(i / 5));  // fixed x / y
+        std::memset(c + 0x10, 0xAB, 8);  // the image pointer: never stored or written
+        c[bpt::kB1e] = 0xFF;
+        c[0xB0] = 0x5A;  // untouched tail
+    }
+    auto put = [&](int i, std::uint8_t type, std::uint32_t id, bool anchor, std::uint16_t rot, std::uint8_t pay) {
+        std::uint8_t* c = b.data() + bpt::kCell * i;
+        c[bpt::kType] = type, bpt::Put32(c + bpt::kId, id), c[bpt::kAnchor] = anchor ? 1 : 0, bpt::Put16(c + bpt::kRot, rot);
+        bpt::Put16(c + bpt::kFlags, 0), c[bpt::kB1e] = 0xFF, c[bpt::kPayloadAt] = pay, c[bpt::kPayloadAt + 8] = 7;
+    };
+    put(0, bpt::kGrenadePouch, 40, true, 1, 3), put(1, bpt::kGrenadePouch, 40, false, 1, 3);
+    for (int k = 0; k < patches && 2 + k < bpt::kCells; ++k) put(2 + k, static_cast<std::uint8_t>(13 + k), 50u + k, true, 0, 0);
+    b[bpt::kFigure] = 2;
+    bpt::PutF(b.data() + bpt::kColour, 4.0f);
+    b[bpt::kCoverWorn] = 1;
+    std::int32_t lvl = 1;
+    std::memcpy(b.data() + bpt::kCoverLevel, &lvl, 4);
+    bpt::PutF(b.data() + bpt::kCoverDur, 0.75f);
+    return b;
+}
+
+void TestBpRead() {
+    std::vector<std::uint8_t> b = Block(3);
+    bpt::Layout l;
+    CHECK(bpt::FromBlock(b.data(), b.size(), &l) == bpt::ReadWhy::ok);
+    CHECK(l.valid && l.n == 4 && l.figure == 2 && std::fabs(l.colour - 4.0f) < 1e-6f && l.cover_worn == 1 && l.cover_level == 1);
+    CHECK(l.opt[0].type == bpt::kGrenadePouch && l.opt[0].anchor == 0 && l.opt[0].cells == 3u && l.opt[0].rot == 1 && l.opt[0].payload[0] == 3);
+    CHECK(l.opt[1].type == 13 && l.opt[1].cells == (1u << 2) && l.opt[3].type == 15);
+    CHECK(bpt::FromBlock(b.data(), b.size() - 1, &l) == bpt::ReadWhy::size);
+    // a lifted option (the menu editing it), a mixed option, no anchor, two anchors, an orphan
+    std::vector<std::uint8_t> h = b;
+    bpt::Put16(h.data() + bpt::kCell * 2 + bpt::kFlags, 1);
+    CHECK(bpt::FromBlock(h.data(), h.size(), &l) == bpt::ReadWhy::held);
+    std::vector<std::uint8_t> m = b;
+    bpt::Put16(m.data() + bpt::kCell * 1 + bpt::kRot, 2);
+    CHECK(bpt::FromBlock(m.data(), m.size(), &l) == bpt::ReadWhy::mixed);
+    // the anchor cell's payload and the other cells' one are kept apart (20261214-123506: the game writes the anchor's own)
+    std::vector<std::uint8_t> ap = b;
+    ap[bpt::kCell * 1 + bpt::kPayloadAt] = 9;
+    CHECK(bpt::FromBlock(ap.data(), ap.size(), &l) == bpt::ReadWhy::ok && l.opt[0].payload[0] == 3 && l.opt[0].rest[0] == 9 && l.opt[1].rest[0] == 0);
+    // three cells: the non-anchor cells differ in a pad byte (alike) or in an entry (mixed)
+    std::vector<std::uint8_t> p3 = b;
+    {
+        std::uint8_t* c = p3.data() + bpt::kCell * 5;
+        c[bpt::kType] = bpt::kGrenadePouch, bpt::Put32(c + bpt::kId, 40), bpt::Put16(c + bpt::kRot, 1), c[bpt::kPayloadAt] = 3, c[bpt::kPayloadAt + 8] = 7;
+        c[bpt::kPayloadAt + 13] = 0x7F;  // a pad byte (the game's stack bytes)
+    }
+    CHECK(bpt::FromBlock(p3.data(), p3.size(), &l) == bpt::ReadWhy::ok && l.opt[0].cells == ((1u << 0) | (1u << 1) | (1u << 5)));
+    p3[bpt::kCell * 5 + bpt::kPayloadAt + 8] = 8;  // an entry's u32
+    CHECK(bpt::FromBlock(p3.data(), p3.size(), &l) == bpt::ReadWhy::mixed);
+    std::vector<std::uint8_t> na = b;
+    na[bpt::kAnchor] = 0;
+    CHECK(bpt::FromBlock(na.data(), na.size(), &l) == bpt::ReadWhy::no_anchor);
+    std::vector<std::uint8_t> ta = b;
+    ta[bpt::kCell + bpt::kAnchor] = 1;
+    CHECK(bpt::FromBlock(ta.data(), ta.size(), &l) == bpt::ReadWhy::two_anchors);
+    std::vector<std::uint8_t> o = b;
+    bpt::Put32(o.data() + bpt::kCell * 29 + bpt::kId, 77);
+    CHECK(bpt::FromBlock(o.data(), o.size(), &l) == bpt::ReadWhy::orphan);
+    // an empty pack reads as a valid layout of 0 options
+    std::vector<std::uint8_t> e = Block(0);
+    std::memset(e.data(), 0, 2 * bpt::kCell);
+    CHECK(bpt::FromBlock(e.data(), e.size(), &l) == bpt::ReadWhy::ok && l.n == 0 && l.valid);
+}
+
+void TestBpBuild() {
+    std::vector<std::uint8_t> world = Block(1), mine = Block(5);
+    bpt::Layout her;
+    CHECK(bpt::FromBlock(mine.data(), mine.size(), &her) == bpt::ReadWhy::ok && her.n == 6);
+    her.colour = 7.0f, her.figure = 5;
+    std::vector<std::uint8_t> want = world;
+    CHECK(bpt::Build(want.data(), want.size(), her, 1000));
+    // fresh ids 1000.., the anchor only on the anchor cell, the cell's own x / y, pointer and tail kept
+    CHECK(bpt::U32(want.data() + bpt::kId) == 1000 && bpt::U32(want.data() + bpt::kCell + bpt::kId) == 1000);
+    CHECK(want[bpt::kAnchor] == 1 && want[bpt::kCell + bpt::kAnchor] == 0 && bpt::U16(want.data() + bpt::kCell + bpt::kRot) == 1);
+    CHECK(bpt::U32(want.data() + bpt::kCell * 6 + bpt::kId) == 1005 && want[bpt::kCell * 6] == 17);
+    CHECK(bpt::U32(want.data() + bpt::kCell * 6 + 8) == 1 && bpt::U32(want.data() + bpt::kCell * 6 + 12) == 1 && want[bpt::kCell * 6 + 0x10] == 0xAB &&
+          want[bpt::kCell * 6 + 0xB0] == 0x5A);
+    CHECK(want[bpt::kCell * 9] == 0 && bpt::U32(want.data() + bpt::kCell * 9 + bpt::kId) == 0 && want[bpt::kCell * 9 + bpt::kB1e] == 0xFF);
+    CHECK(want[bpt::kFigure] == 5 && std::fabs(bpt::F32(want.data() + bpt::kColour) - 7.0f) < 1e-6f);
+    // read back: the same layout (ids aside)
+    bpt::Layout back;
+    CHECK(bpt::FromBlock(want.data(), want.size(), &back) == bpt::ReadWhy::ok && bpt::Same(back, her) && back.opt[0].old_id == 1000);
+    CHECK(!bpt::Same(back, bpt::Layout{}));
+    // Applied: the commit's fields; a difference in one cell's id or the colour is not applied
+    CHECK(bpt::Applied(want.data(), want.data()));
+    std::vector<std::uint8_t> cur = want;
+    bpt::Put32(cur.data() + bpt::kCell * 3 + bpt::kId, 1);
+    CHECK(!bpt::Applied(cur.data(), want.data()));
+    cur = want;
+    bpt::PutF(cur.data() + bpt::kColour, 13.0f);
+    CHECK(!bpt::Applied(cur.data(), want.data()));
+    cur = want;
+    cur[bpt::kCell * 3 + bpt::kPayloadAt + 1] = 0x33;  // the payload is not compared by the commit
+    CHECK(bpt::Applied(cur.data(), want.data()));
+    // overlapping options, an anchor outside its cells, id 0: refused
+    bpt::Layout bad = her;
+    bad.opt[1].cells |= 1u;
+    CHECK(!bpt::Build(want.data(), want.size(), bad, 1000));
+    bad = her;
+    bad.opt[1].anchor = 20;
+    CHECK(!bpt::Build(want.data(), want.size(), bad, 1000));
+    CHECK(!bpt::Build(want.data(), want.size(), her, 0));
+    // the id counter
+    CHECK(bpt::FirstId(0) == 1 && bpt::FirstId(57) == 57 && bpt::NextCounter(57, 6) == 63 && bpt::NextCounter(0, 2) == 3);
+    // the durability (rain decay) is the same layout; the cover's level, the anchor's payload and a moved patch are not
+    bpt::Layout d = her;
+    d.cover_dur += 40.0f;
+    CHECK(bpt::Same(d, her));
+    d.cover_level = 2;
+    CHECK(!bpt::Same(d, her));
+    d = her;
+    d.opt[0].payload[0] = 0x48;
+    CHECK(!bpt::Same(d, her));
+    // Build writes the anchor's payload on the anchor cell, the rest on the others
+    bpt::Layout two = her;
+    two.opt[0].rest[0] = 0x11;
+    CHECK(bpt::Build(want.data(), want.size(), two, 1000) && want[bpt::kPayloadAt] == 3 && want[bpt::kCell + bpt::kPayloadAt] == 0x11);
+    // the cover is not compared by Applied (bit 8 stays set at rest)
+    cur = want;
+    bpt::PutF(cur.data() + bpt::kCoverDur, 1.0f), cur[bpt::kCoverWorn] = 0;
+    CHECK(bpt::Applied(cur.data(), want.data()));
+    bpt::Layout mv = her;
+    int from = -2;
+    CHECK(bpt::MovePatch(mv, -1, 13, &from) && from == 2 && mv.opt[1].anchor == 29 && mv.opt[1].cells == (1u << 29) && !bpt::Same(mv, her));
+    // a full pack: the patch trades places with another one-cell option of another type
+    {
+        bpt::Layout full = bpt::Layout{};
+        full.valid = true;
+        for (int i = 0; i < bpt::kCells; ++i) CHECK(bpt::AddOne(full, static_cast<std::uint8_t>(i < 2 ? 13 + i : 1)));
+        int f = -2, ix = -2;
+        CHECK(bpt::MovePatch(full, -1, 13, &f, &ix) && f == 29 && ix == 0 && full.opt[0].anchor == 28 && full.opt[1].anchor == 29);
+        bpt::Layout one = bpt::Layout{};
+        one.valid = true;
+        for (int i = 0; i < bpt::kCells; ++i) CHECK(bpt::AddOne(one, 13));
+        CHECK(!bpt::MovePatch(one, -1, 13, &f));  // all the same patch: nothing to trade with
+    }
+    bpt::Layout np = bpt::Layout{};
+    np.valid = true;
+    CHECK(bpt::MovePatch(np, 4, 20, &from) && from == -1 && np.n == 1 && np.opt[0].type == 20 && np.opt[0].anchor == 4);
+    CHECK(!bpt::MovePatch(np, 4, 20, &from));  // taken
+    bpt::Layout rm = her;
+    CHECK(bpt::RemoveType(rm, bpt::kGrenadePouch4, bpt::kGrenadePouch) == bpt::kGrenadePouch && rm.n == 5 && !(bpt::UsedCells(rm) & 3u));
+    CHECK(bpt::RemoveType(rm, bpt::kGrenadePouch4, bpt::kGrenadePouch) == 0);
+}
+
+void TestBpFilter() {
+    std::vector<std::uint8_t> mine = Block(4), world = Block(0);
+    bpt::Layout her, w;
+    CHECK(bpt::FromBlock(mine.data(), mine.size(), &her) == bpt::ReadWhy::ok && bpt::FromBlock(world.data(), world.size(), &w) == bpt::ReadWhy::ok);
+    her.figure = 7, her.colour = 20.0f, her.cover_level = 1;
+    w.colour = 13.0f, w.cover_worn = 0, w.cover_level = 0, w.cover_dur = 0;
+    bpt::Unlocks u;
+    for (int t = 1; t <= 14; ++t) u.type[t] = true;  // the pouch and patches 13 / 14 here; 15 / 16 not
+    u.figure[1] = true;
+    u.cover[0] = true;
+    u.colour = false;
+    bpt::Filtered f = bpt::Filter(her, w, u);
+    CHECK(f.out.n == 3 && f.n_dropped == 2 && f.dropped[0] == 15 && f.dropped[1] == 16 && f.Any());
+    CHECK(f.figure && f.out.figure == 0);
+    CHECK(f.cover && f.out.cover_worn == 0 && f.out.cover_level == 0);
+    CHECK(f.colour && std::fabs(f.out.colour - 13.0f) < 1e-6f);
+    // dropping options keeps the grid consistent: it builds
+    std::vector<std::uint8_t> want = world;
+    CHECK(bpt::Build(want.data(), want.size(), f.out, 9));
+    // everything unlocked: nothing dropped
+    bpt::Unlocks all;
+    for (bool& t : all.type) t = true;
+    for (bool& g : all.figure) g = true;
+    for (bool& c : all.cover) c = true;
+    all.colour = true;
+    const bpt::Filtered g = bpt::Filter(her, w, all);
+    CHECK(!g.Any() && bpt::Same(g.out, her));
+    // her colour the same as the world's needs no unlock; a figure out of range goes
+    bpt::Layout same = her;
+    same.colour = 13.0f, same.figure = 9;
+    const bpt::Filtered h = bpt::Filter(same, w, all);
+    CHECK(!h.colour && h.figure && h.out.figure == 0);
+}
+
+void TestBpLines() {
+    State s = Sample();
+    std::vector<std::uint8_t> mine = Block(6);
+    CHECK(bpt::FromBlock(mine.data(), mine.size(), &s.bpack) == bpt::ReadWhy::ok);
+    s.bpack.opt[2].payload[0x8F] = 0xEE;  // a payload to its last byte
+    s.bpack.opt[2].rest[0x8C] = 0x11;
+    const std::string t = Encode(s);
+    CHECK(t.find("bpack 4.000 2 1 1 0.7500\r\n") != std::string::npos && t.find("bopt 0 5 40 1 0 255 00000003 030000000000000007 030000000000000007\r\n") != std::string::npos);
+    State d;
+    CHECK(Decode(t.data(), t.size(), &d) == DecodeError::ok && bpt::Same(d.bpack, s.bpack) && d.bpack.opt[2].payload[0x8F] == 0xEE &&
+          d.bpack.opt[2].rest[0x8C] == 0x11);
+    // no pack lines: no layout
+    State none = Sample();
+    const std::string tn = Encode(none);
+    CHECK(tn.find("bpack") == std::string::npos && tn.find("bopt") == std::string::npos);
+    CHECK(Decode(tn.data(), tn.size(), &d) == DecodeError::ok && !d.bpack.valid);
+    // an older build's decoder skips both keys (unknown keys); this one refuses a broken line
+    auto with = [&](const char* line) {
+        std::string x = tn;
+        x.insert(x.size() - 5, line);
+        State r;
+        return Decode(x.data(), x.size(), &r);
+    };
+    CHECK(with("bpack 13.000 0 0 0 0.0000\r\n") == DecodeError::ok);
+    CHECK(with("bpack 13.000 0 0 0 0.0000\r\nbopt 0 5 1 0 0 255 00000001 - -\r\n") == DecodeError::ok);
+    CHECK(with("bopt 0 5 1 0 0 255 00000001 - -\r\n") == DecodeError::bad_line);                                      // no bpack line
+    CHECK(with("bpack 13.000 0 0 0 0.0000\r\nbopt 0 5 1 0 0 255 00000001 -\r\n") == DecodeError::bad_line);           // no rest payload
+    CHECK(with("bpack 13.000 0 0 0 0.0000\r\nbopt 0 5 1 0 0 255 00000002 - -\r\n") == DecodeError::bad_line);         // anchor outside
+    CHECK(with("bpack 13.000 0 0 0 0.0000\r\nbopt 1 5 1 0 0 255 00000003 - -\r\nbopt 0 6 2 0 0 255 00000001 - -\r\n") == DecodeError::bad_line);  // overlap
+    CHECK(with("bpack 13.000 0 0 0 0.0000\r\nbopt 0 5 1 0 0 255 00000001 abc -\r\n") == DecodeError::bad_line);       // odd hex
+    CHECK(with("bpack 13.000 0 0 0 0.0000\r\nbopt 0 5 1 0 0 255 00000001 - abc\r\n") == DecodeError::bad_line);       // odd hex (rest)
+    CHECK(with("bpack 13.000 0 0 3 0.0000\r\n") == DecodeError::bad_line);                                            // cover level 3
+    CHECK(with("bpack 13.000 0 0 0 0.0000\r\nbpack 13.000 0 0 0 0.0000\r\n") == DecodeError::bad_line);               // twice
+    CHECK(with("bpack 13.000 0 0 0 0.0000\r\nbopt 0 255 1 0 0 255 00000001 - -\r\n") == DecodeError::bad_line);         // type 255
+}
+
+// critique 4: the biggest layout (30 one-cell options, every payload byte set) with the biggest rest of the state still fits a
+// state file and a GST1 transfer.
+void TestBpSize() {
+    State s = Sample();
+    s.rev = 0xFFFFFFFFu;
+    s.kit = K::Kit{}, s.pack = K::Kit{};
+    for (int i = 0; i < K::kMaxCodes; ++i)
+        for (int n = 0; n < 999; ++n) K::Add(s.kit, 4000000000u + static_cast<std::uint32_t>(i)), K::Add(s.pack, 4100000000u + static_cast<std::uint32_t>(i));
+    s.kit.read = s.pack.read = true;
+    s.vit.battery = s.vit.health = s.vit.stamina = 0.123f;
+    s.pos.x = -49999.99, s.pos.y = -49999.99, s.pos.z = -9999.99, s.pos.area = 65535;
+    s.bpack = bpt::Layout{};
+    s.bpack.valid = true, s.bpack.colour = 24.0f, s.bpack.figure = 8, s.bpack.cover_worn = 1, s.bpack.cover_level = 2, s.bpack.cover_dur = 999999.0f;
+    for (int i = 0; i < bpt::kCells; ++i) {
+        bpt::Option& o = s.bpack.opt[s.bpack.n++];
+        o.anchor = i, o.type = 254, o.old_id = 0xFFFFFFFFu, o.rot = 3, o.flags = 0xFFFC, o.b1e = 255, o.cells = 1u << i;
+        std::memset(o.payload, 0xFF, sizeof(o.payload));
+    }
+    const std::string t = Encode(s);
+    std::printf("guest_state_rules_tests: the biggest state with a 30-option pack: %zu bytes (kMaxText %zu)\n", t.size(), kMaxText);
+    CHECK(t.size() <= kMaxText);
+    State d;
+    CHECK(Decode(t.data(), t.size(), &d) == DecodeError::ok && d.bpack.n == 30 && d.kit.codes == K::kMaxCodes && bpt::Same(d.bpack, s.bpack));
+    // the PUT ("<key>\n" + the text) fits the transfer's parts
+    const std::size_t put = 17 + t.size();
+    CHECK((put + kChunk - 1) / kChunk <= kMaxParts);
+}
+
+// The gate bits and guest_kit's wait.
+void TestBpGate() {
+    CHECK(bpt::Settled(0) && bpt::Settled(bpt::kBitRecompute) && bpt::Settled(0x10 | 0x20));
+    CHECK(!bpt::Settled(bpt::kBitPending) && !bpt::Settled(bpt::kBitMenu));
+    CHECK(bpt::Settled(0xD8));  // bit 8 and the visibility bits at rest in a loaded world (20261214-123506)
+    CHECK(bpt::MenuClosed(bpt::kBitMenu, 0) && bpt::MenuClosed(bpt::kBitMenu | 1, bpt::kBitRecompute) && !bpt::MenuClosed(0, 0) &&
+          !bpt::MenuClosed(bpt::kBitMenu, bpt::kBitMenu));
+    CHECK(bpt::KitWaits(true, 0) && bpt::KitWaits(true, 9999) && !bpt::KitWaits(true, bpt::kKitWaitMs) && !bpt::KitWaits(false, 0));
+    char d[300];
+    std::vector<std::uint8_t> b = Block(2);
+    bpt::Layout l;
+    bpt::FromBlock(b.data(), b.size(), &l);
+    bpt::Describe(l, d, sizeof(d));
+    CHECK(std::strstr(d, "colour 4, figure 2, cover 1/1/0.75, 3 option(s): 5@0+ 13@2 14@3") != nullptr);
+}
 }  // namespace
 
 int main() {
@@ -344,6 +611,12 @@ int main() {
     TestPutPace();
     TestAnswers();
     TestLivePlaytime();
+    TestBpRead();
+    TestBpBuild();
+    TestBpFilter();
+    TestBpLines();
+    TestBpSize();
+    TestBpGate();
     std::printf("guest_state_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

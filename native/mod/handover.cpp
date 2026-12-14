@@ -14,6 +14,7 @@
 #include "cargo_strip.hpp"
 #include "coop_session.hpp"
 #include "cut_diff.hpp"
+#include "delivery_rules.hpp"
 #include "game_api.hpp"
 #include "guest_kit.hpp"
 #include "handover_rules.hpp"
@@ -28,6 +29,7 @@
 namespace st::handover {
 namespace {
 namespace H = handrules;
+namespace D = dlvrules;
 namespace W = wcargorules;
 namespace mem = partner::mem;
 
@@ -388,32 +390,54 @@ void SetCondition(const H::Proxy& p) {
 // checks), for a made proxy (not her own copy: it is that cargo already), and only when no other piece of her world is that cargo
 // (the game's cargo-id lookups would find two). Nothing in her world completes his order with it: the detour takes the entry out
 // (her main and sub order successes are refused by the G41 lock too); G50 and G62 know the proxy by its slot, not its order.
-void TagOrder(const H::Proxy& p) {
-    if (!g_delivering_fn || (p.her_copy && !p.untagged) || !p.order) return;  // her own copy is that cargo already (unless cargo_spawn made it)
+// r15 B3 (F9): tried at Made and then every second until made (her terminal lists the proxy only then). Another piece of her world
+// with that cargo id: its +0x18 cleared first when it is not on her Sam (a locker / shelf copy, a mirrored start's cargo, a
+// copy the strip broke); one on her Sam is her own copy of that cargo (F10: her delivery group joins it), so the tag waits.
+// True: done (tagged, or nothing to tag, or no cargo slot from an older host); false: tried again later.
+bool TagOrder(H::Proxy& p) {
+    if (!g_delivering_fn || (p.her_copy && !p.untagged) || !p.order) return p.tagged = true, true;  // her own copy is that cargo already
     const std::uint64_t cid = H::CargoIdOf(p.order, p.cargo);
-    if (!cid) {
-        Log("[hand] guest: proxy of piece sid %u: the host sent no cargo slot of his order %u (an older build): her terminal does not list it (no order key)", p.sid, p.order);
-        return;
-    }
     Slot s;
-    if (!ReadSlot(p.slot, s) || !s.item_ok || s.code != p.code) {
-        Log("[hand] guest: proxy of piece sid %u: not read at her slot #%d: no order key", p.sid, p.slot);
-        return;
-    }
+    const bool rd = ReadSlot(p.slot, s) && s.item_ok && s.code == p.code;
     const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
     int other = -1;
-    for (unsigned i = 0; mgr && i < kBagMax && other < 0; ++i) {
+    bool other_sam = false;
+    for (unsigned i = 0; cid && rd && mgr && i < kBagMax && other < 0; ++i) {
         if (static_cast<int>(i) == p.slot) continue;
         const std::uintptr_t b = mgr + kArray + kStride * i;
-        std::uint8_t use = 0;
+        std::uint8_t use = 0, held = 0;
         std::uint64_t id = 0;
-        if (mem::Rd(b + kUse, use) && ValidState(use) && mem::Rd(b + kCargoId, id) && id == cid) other = static_cast<int>(i);
+        if (mem::Rd(b + kUse, use) && ValidState(use) && mem::Rd(b + kCargoId, id) && id == cid) {
+            other = static_cast<int>(i);
+            other_sam = mem::Rd(b + kHeld, held) && held == 1;
+        }
     }
-    if (other >= 0 || !mgr) {
-        Log("[hand] guest: proxy of piece sid %u (order %u, cargo slot %u): %s: no order key (her terminal does not list it)", p.sid, p.order, p.cargo - 1u,
-            mgr ? "her world holds its own piece of that cargo" : "no baggage manager");
-        if (other >= 0) Log("[hand] guest:   that piece: her slot #%d", other);
-        return;
+    const D::TagDo d = D::DecideTag(rd && mgr, cid != 0, other, other_sam);
+    ++p.tag_tries;
+    const bool log = p.tag_tries <= 2 || p.tag_tries % 30 == 0;  // the first tries, then every 30 s
+    switch (d) {
+        case D::TagDo::no_cargo_slot:
+            Log("[hand] guest: proxy of piece sid %u: the host sent no cargo slot of his order %u (an older build): her terminal does not list it (no order key)", p.sid, p.order);
+            return p.tagged = true, true;
+        case D::TagDo::unread:
+            if (log) Log("[hand] guest: proxy of piece sid %u: not read at her slot #%d: no order key yet (try %u)", p.sid, p.slot, p.tag_tries);
+            return false;
+        case D::TagDo::wait_other_on_sam:
+            if (log)
+                Log("[hand] guest: proxy of piece sid %u (order %u, cargo slot %u): her own piece #%d on her Sam is that cargo already: no order key yet (try %u; her "
+                    "delivery group joins her copy)", p.sid, p.order, p.cargo - 1u, other, p.tag_tries);
+            return false;
+        case D::TagDo::clear_other_then_tag: {
+            const std::uintptr_t ob = mgr + kArray + kStride * static_cast<unsigned>(other);
+            const std::uint64_t zero = 0;
+            SIZE_T put = 0;
+            const bool cleared = WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(ob + kCargoId), &zero, 8, &put) && put == 8;
+            Log("[hand] guest: proxy of piece sid %u (order %u, cargo slot %u): her world's piece #%d (not on her Sam) had that cargo id: %s", p.sid, p.order, p.cargo - 1u,
+                other, cleared ? "cleared (+0x18 = 0: her terminal lists the proxy alone)" : "could NOT be cleared (tried again)");
+            if (!cleared) return false;
+            break;
+        }
+        case D::TagDo::tag: break;
     }
     const std::uint64_t key = p.order;
     SIZE_T put = 0, put2 = 0;
@@ -421,17 +445,19 @@ void TagOrder(const H::Proxy& p) {
                     WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(s.bag + kCargoId), &cid, 8, &put2) && put2 == 8;
     Slot a;
     ReadSlot(p.slot, a);
-    Log("[hand] guest: proxy of piece sid %u (her slot #%d): %s his order %u's cargo slot %u in her sandbox (order key %llu -> %llu, cargo id 0x%llX -> 0x%llX, +0xC0 %d): her "
+    Log("[hand] guest: proxy of piece sid %u (her slot #%d): %s his order %u's cargo slot %u in her sandbox (order key %llu -> %llu, cargo id 0x%llX -> 0x%llX, +0xC0 %d%s): her "
         "terminal lists it for that order, her detour asks his game",
         p.sid, p.slot, ok ? "made" : "could NOT be made", p.order, p.cargo - 1u, static_cast<unsigned long long>(s.mission), static_cast<unsigned long long>(a.mission),
-        static_cast<unsigned long long>(s.cid), static_cast<unsigned long long>(a.cid), a.c0);
+        static_cast<unsigned long long>(s.cid), static_cast<unsigned long long>(a.cid), a.c0, p.tag_tries > 1 ? "; a retry" : "");
+    if (ok) p.tagged = true;
+    return ok;
 }
 
 void Made(H::Proxy& p, double now) {
     p.st = H::ProxyState::on_sam, p.t_made = now;
     ++g_px.made;
     SetCondition(p);
-    TagOrder(p);
+    if (!TagOrder(p)) p.t_tag = now + 1000;
     Slot s;
     ReadSlot(p.slot, s);
     Log("[hand] guest: the host's piece sid %u (NameCode 0x%08X, order %u on his side) is on her Sam as a proxy (her slot #%d%s): she carries it", p.sid, p.code, p.order,
@@ -473,7 +499,7 @@ void OnHand(const H::Hand& m, double now) {
     if (!coop::WorldReady(nullptr)) return Fail(tmp, "her world is not ready");
     if (!H::Proxyable(m.kind)) return Fail(tmp, H::KindText(m.kind));
     H::Proxy* p = g_px.New(m.sid);
-    if (!p) return Fail(tmp, "4 proxies on her already");
+    if (!p) return Fail(tmp, "32 proxies on her already");
     p->code = m.code, p->req = m.req, p->order = m.order, p->kind = m.kind, p->life = m.life, p->coat = m.coat, p->cargo = m.cargo;
     p->her_copy = (m.flags & H::kHandHerCopy) != 0;
     p->serial = coop::LocalWorldSerial();
@@ -554,6 +580,7 @@ void GuestTick(double now) {
             }
             continue;
         }
+        if (!p.tagged && now >= p.t_tag && !TagOrder(p)) p.t_tag = now + 1000;  // r15 B3 (F9)
         Slot s;
         H::SlotRead r;
         r.read = ReadSlot(p.slot, s);

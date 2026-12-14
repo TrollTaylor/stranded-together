@@ -256,6 +256,23 @@ void TestPending() {
     PendAct last = PendAct::none;
     for (int i = 0; i < 200 && last != PendAct::give_up; ++i) last = StepPending(q, true, t += 1000);
     CHECK(last == PendAct::give_up && q.waited >= kGiveUpMs);
+    // r15 B3 (F11): an accepted delivery is the host's to end: never given up
+    Pending acc;
+    acc.st = PendState::accepted, acc.req.dlv = 7, acc.req.sid = 10;
+    t = 0, last = PendAct::none;
+    for (int i = 0; i < 400; ++i)
+        if (StepPending(acc, true, t += 1000) == PendAct::give_up) last = PendAct::give_up;
+    CHECK(last != PendAct::give_up && acc.waited >= 2 * kGiveUpMs);
+    // ... and a consuming answer with no delivery waiting still removes her proxy of that sid (remove_stale)
+    Ans late;
+    late.verdict = Verdict::completed, late.dlv = 6, late.sid = 9;
+    CHECK(OnAnswer(nullptr, late) == AnsAct::remove_stale);
+    late.verdict = Verdict::delivered;
+    CHECK(OnAnswer(nullptr, late) == AnsAct::remove_stale);
+    late.verdict = Verdict::failed;
+    CHECK(OnAnswer(nullptr, late) == AnsAct::stale);
+    late.verdict = Verdict::completed, late.sid = 0;
+    CHECK(OnAnswer(nullptr, late) == AnsAct::stale);
     // at most kMaxPending at once (New hands out a free one; the caller marks it)
     Pendings full;
     unsigned made = 0;
@@ -356,6 +373,219 @@ void TestNotices() {
     CHECK(std::strlen(tiny) == 7);  // cut, terminated
 }
 
+// r15 B3: her whole entry as one delivery (DLV2 / its answer), the host's join, her detour's entry decision, the lines.
+void TestGroups() {
+    static_assert(kMaxPending == 8 && kGroupMax == 32 && kTypeDlv2 == 21 && kTypeDlv2Ans == 22 && kTypeOreq == 23 && kTypeOans == 24, "r15 B3 allocations");
+    static_assert(kDlv2Max == 28 + 8 * 32 && kDlv2AnsSize == 20 && kWhyLast2 == Why::kind_off, "the DLV2 sizes");
+    Dlv2 r;
+    r.kind = Kind2::his_order, r.dlv = 0xABCD0001u, r.point = 105, r.key = 0x400000000000003Cull, r.flags = kDlv2Full | (3u << 8) | Dlv2::kDlv2Dev, r.n = 3;
+    r.p[0] = GPiece{7, 4242, 1366003053u};
+    r.p[1] = GPiece{8, 4243, 1366003053u};
+    r.p[2] = GPiece{0, 100, 1366003053u};  // her own copy (F10)
+    std::uint8_t b[kDlv2Max + 8];
+    const std::size_t n = EncodeDlv2(r, b, sizeof(b));
+    CHECK(n == kDlv2Head + 3 * kDlv2Piece && b[5] == kTypeDlv2 && b[6] == 1 && b[7] == 3);
+    Dlv2 d;
+    CHECK(DecodeDlv2(b, n, d) && d.dlv == r.dlv && d.point == 105 && d.key == r.key && d.n == 3 && d.Attempt() == 3 && d.Dev() && d.Proxies() == 2);
+    CHECK(d.p[0].sid == 7 && d.p[1].slot == 4243 && d.p[2].sid == 0 && d.p[2].code == 1366003053u);
+    CHECK(!DecodeDlv2(b, n - 1, d) && !DecodeDlv2(b, n + 8, d));  // the size says n pieces
+    Dlv2 bad = r;
+    bad.n = 0;
+    CHECK(EncodeDlv2(bad, b, sizeof(b)) == 0);
+    bad = r, bad.key = 0;
+    CHECK(EncodeDlv2(bad, b, sizeof(b)) == 0);
+    bad = r, bad.flags = 0x20000;
+    CHECK(EncodeDlv2(bad, b, sizeof(b)) == 0);
+    bad = r, bad.p[1].code = 0;
+    CHECK(EncodeDlv2(bad, b, sizeof(b)) == 0);
+    bad = r, bad.n = kGroupMax + 1;
+    CHECK(EncodeDlv2(bad, b, sizeof(b)) == 0);
+    CHECK(EncodeDlv2(r, b, 20) == 0);  // too small
+    bad = r, bad.kind = static_cast<Kind2>(4);
+    CHECK(EncodeDlv2(bad, b, sizeof(b)) == 0);
+    // the answer
+    Dlv2Ans a;
+    a.verdict = Verdict2::completed, a.why = Why::ok, a.dlv = r.dlv, a.order = 60, a.likes = 312, a.done = 6;
+    std::uint8_t ab[kDlv2AnsSize];
+    CHECK(EncodeDlv2Ans(a, ab, sizeof(ab)) == kDlv2AnsSize);
+    Dlv2Ans c;
+    CHECK(DecodeDlv2Ans(ab, kDlv2AnsSize, c) && c.verdict == Verdict2::completed && c.dlv == r.dlv && c.order == 60 && c.likes == 312 && c.done == 6);
+    CHECK(!DecodeDlv2Ans(ab, kDlv2AnsSize - 1, c));
+    ab[7] = static_cast<std::uint8_t>(kWhyLast2) + 1;
+    CHECK(!DecodeDlv2Ans(ab, kDlv2AnsSize, c));
+    a.why = Why::carries_rest, a.verdict = Verdict2::refused;
+    CHECK(EncodeDlv2Ans(a, ab, sizeof(ab)) == kDlv2AnsSize && DecodeDlv2Ans(ab, kDlv2AnsSize, c) && c.why == Why::carries_rest);
+    CHECK(Verdict2Of(Verdict::delivered) == Verdict2::completed && Verdict2Of(Verdict::failed) == Verdict2::refused && Verdict2Of(Verdict::accepted) == Verdict2::accepted);
+    // a DLV1 answer never carries the r15 whys (an older guest drops them)
+    CHECK(WhyForDlv1(Why::job_timeout) == Why::not_taken && WhyForDlv1(Why::carries_rest) == Why::wants_more && WhyForDlv1(Why::kind_off) == Why::not_order);
+    CHECK(WhyForDlv1(Why::busy) == Why::busy && static_cast<unsigned>(WhyForDlv1(Why::job_timeout)) <= static_cast<unsigned>(kWhyLast));
+}
+
+void TestJoin() {
+    JoinIn in;
+    CHECK(DecideJoin(in) == Why::no_hold);  // no proxy of his in it
+    in.listed = 3, in.listed_ok = 2;
+    CHECK(DecideJoin(in) == Why::no_hold);  // one of hers no longer matches his hold
+    in.listed_ok = 3;
+    CHECK(DecideJoin(in) == Why::ok);  // every piece of the order is hers: delivered
+    JoinIn g = in;
+    g.ground = 1;
+    CHECK(DecideJoin(g) == Why::cargo_elsewhere);  // one left on his ground
+    g = in, g.held_unlisted = 1;
+    CHECK(DecideJoin(g) == Why::cargo_elsewhere);  // one she left elsewhere in her world
+    g = in, g.other = 2;
+    CHECK(DecideJoin(g) == Why::cargo_elsewhere);
+    g = in, g.on_sam = 3;
+    CHECK(DecideJoin(g) == Why::carries_rest);  // he carries the rest away from the point
+    g.sam_near = true;
+    CHECK(DecideJoin(g) == Why::ok);  // both at the terminal: joined
+    g.ground = 1;
+    CHECK(DecideJoin(g) == Why::cargo_elsewhere);  // elsewhere wins over the join
+    GroupIn gi;
+    CHECK(DecideGroup(gi) == Why::gate_off);
+    gi.on = true, gi.kind = Kind2::lost;
+    CHECK(DecideGroup(gi) == Why::kind_off);
+    gi.kind = Kind2::his_order, gi.dev = true;
+    CHECK(DecideGroup(gi) == Why::dev_on_real_save);
+    gi.dev_allowed = true;
+    CHECK(DecideGroup(gi) == Why::not_ready);
+    gi.world_ready = true, gi.busy = true;
+    CHECK(DecideGroup(gi) == Why::busy && Retry2(Why::busy) && Retry2(Why::not_ready) && !Retry2(Why::carries_rest));
+    gi.busy = false;
+    CHECK(DecideGroup(gi) == Why::order_not_running);
+    gi.info_read = true, gi.ostate = kOrderCompleted;
+    CHECK(DecideGroup(gi) == Why::order_done);
+    gi.ostate = 0;
+    CHECK(DecideGroup(gi) == Why::order_not_running);
+    gi.running = true;
+    CHECK(DecideGroup(gi) == Why::not_terminal);
+    gi.terminal = true, gi.req_point = 104, gi.order_point = 105;
+    CHECK(DecideGroup(gi) == Why::ok);  // a dev op's request runs at the order's point
+    gi.dev = false;
+    CHECK(DecideGroup(gi) == Why::wrong_point);
+    gi.req_point = 105;
+    CHECK(DecideGroup(gi) == Why::ok);
+}
+
+void TestEntryDecide() {
+    EntryIn in;
+    CHECK(DecideEntry(in) == EntryDo::leave);  // not selected
+    in.selected = true;
+    CHECK(DecideEntry(in) == EntryDo::leave);  // nothing of his: her own delivery
+    in.proxies_own = 2;
+    CHECK(DecideEntry(in) == EntryDo::per_proxy);  // an older host: one DLV1 per proxy
+    in.group = true;
+    CHECK(DecideEntry(in) == EntryDo::group);
+    EntryIn l;
+    l.selected = true, l.held = 1;
+    CHECK(DecideEntry(l) == EntryDo::leave);  // delivery_lost=0: as before
+    l.lost_mode = 2;
+    CHECK(DecideEntry(l) == EntryDo::sandbox_lost);
+    l.online = true;
+    CHECK(DecideEntry(l) == EntryDo::refuse_lost);
+    EntryIn k;
+    k.selected = true, k.locked = true;
+    CHECK(DecideEntry(k) == EntryDo::deselect_lock);
+    k.proxies_own = 1, k.group = true;
+    CHECK(DecideEntry(k) == EntryDo::group);  // his order: his game's lock decides
+    CHECK(IsLostKey(0x2000000000123456ull) && !IsLostKey(0x400000000000003Cull) && !IsLostKey(60));
+    CHECK(std::strlen(EntryDoText(EntryDo::refuse_lost)) > 0);
+}
+
+void TestGroupPending() {
+    GPendings gs;
+    GPending* p = gs.New();
+    CHECK(p != nullptr);
+    p->st = PendState::asking, p->req.dlv = 11, p->req.key = 60, p->req.n = 2, p->req.p[0] = GPiece{7, 1, 5}, p->req.p[1] = GPiece{0, 2, 5};
+    CHECK(gs.Find(11) == p && gs.Active() == 1);
+    CHECK(StepGroup(*p, true, 1000) == PendAct::send && p->sent == 1 && p->req.Attempt() == 1);
+    CHECK(StepGroup(*p, true, 1500) == PendAct::none && StepGroup(*p, true, 1000 + kResendMs) == PendAct::send);
+    // the same order or the same sid again: not asked twice
+    Dlv2 q;
+    q.key = 61, q.n = 1, q.p[0] = GPiece{7, 1, 5};
+    CHECK(gs.Overlap(q) == p);
+    q.key = 60, q.p[0] = GPiece{9, 3, 5};
+    CHECK(gs.Overlap(q) == p);
+    q.key = 62, q.p[0] = GPiece{0, 2, 5};  // her own copies never overlap by sid
+    CHECK(gs.Overlap(q) == nullptr);
+    // accepted: never given up (F11), asked every kAskMs
+    Dlv2Ans acc;
+    acc.verdict = Verdict2::accepted, acc.dlv = 11;
+    CHECK(OnGroupAnswer(p, false, acc) == GAnsAct::wait && p->st == PendState::accepted);
+    double t = 1000 + kResendMs;
+    bool gave = false;
+    for (int i = 0; i < 100; ++i) t += 5000, gave = gave || StepGroup(*p, true, t) == PendAct::give_up;
+    CHECK(!gave);
+    // a busy host: asked again
+    GPending* r = gs.New();
+    r->st = PendState::asking, r->req.dlv = 12, r->req.key = 70, r->req.n = 1, r->req.p[0] = GPiece{8, 3, 6};
+    Dlv2Ans busy;
+    busy.verdict = Verdict2::refused, busy.why = Why::busy, busy.dlv = 12;
+    CHECK(OnGroupAnswer(r, false, busy) == GAnsAct::retry);
+    busy.why = Why::cargo_elsewhere;
+    CHECK(OnGroupAnswer(r, false, busy) == GAnsAct::keep);
+    // asking: given up after kGiveUpMs of link time; a late "completed" still removes
+    double u = 0;
+    PendAct last = PendAct::none;
+    for (int i = 0; i < 200 && last != PendAct::give_up; ++i) u += 1000, last = StepGroup(*r, true, u);
+    CHECK(last == PendAct::give_up);
+    gs.GiveUp(*r);
+    CHECK(gs.given_up == 1 && gs.Find(12) == nullptr && gs.GaveUp(12) != nullptr && gs.GaveUp(12)->p[0].sid == 8);
+    Dlv2Ans done;
+    done.verdict = Verdict2::completed, done.dlv = 12;
+    CHECK(OnGroupAnswer(nullptr, gs.GaveUp(12) != nullptr, done) == GAnsAct::remove_late);
+    gs.ForgetGaveUp(12);
+    CHECK(gs.GaveUp(12) == nullptr && OnGroupAnswer(nullptr, false, done) == GAnsAct::stale);
+    done.dlv = 11;
+    CHECK(OnGroupAnswer(p, false, done) == GAnsAct::remove);
+    // the link down: no wait counted
+    GPending w;
+    w.st = PendState::asking, w.req.dlv = 13, w.req.key = 1, w.req.n = 1, w.req.p[0] = GPiece{1, 1, 1};
+    CHECK(StepGroup(w, false, 1000) == PendAct::none && StepGroup(w, false, 500000) == PendAct::none && w.waited == 0);
+    // at most kMaxPending
+    GPendings full;
+    unsigned made = 0;
+    while (GPending* x = full.New()) x->st = PendState::asking, ++made;
+    CHECK(made == kMaxPending && full.Active() == kMaxPending);
+}
+
+void TestGroupLines() {
+    char line[200];
+    CHECK(ReasonOf(Why::carries_rest) == Reason::carries_rest && ReasonOf(Why::cargo_elsewhere) == Reason::needs_all && ReasonOf(Why::wants_more) == Reason::needs_all);
+    CHECK(ReasonOf(Why::not_terminal) == Reason::story_scene && ReasonOf(Why::wrong_point) == Reason::destination && ReasonOf(Why::not_ready) == Reason::not_in_world);
+    CHECK(ReasonOf(Why::ok) == Reason::none && ReasonOf(Why::job_timeout) == Reason::refused);
+    ReasonLine(Reason::carries_rest, "Taylor", line, sizeof(line));
+    CHECK(std::strcmp(line, "Taylor carries the rest of this order: deliver it together at the terminal") == 0);
+    ReasonLine(Reason::needs_all, "Taylor", line, sizeof(line));
+    CHECK(std::strcmp(line, "Taylor's order needs all its cargo delivered together") == 0);
+    ReasonLine(Reason::story_scene, "Taylor", line, sizeof(line));
+    CHECK(std::strcmp(line, "This order is delivered in a story scene: Taylor delivers it") == 0);
+    ReasonLine(Reason::destination, "Taylor", line, sizeof(line));
+    CHECK(std::strcmp(line, "Deliver this at the order's destination") == 0);
+    ReasonLine(Reason::not_in_world, "", line, sizeof(line));
+    CHECK(std::strcmp(line, "The host isn't in the world right now") == 0);
+    ReasonLine(Reason::lost_host, "Taylor", line, sizeof(line));
+    CHECK(std::strcmp(line, "Taylor delivers this lost cargo") == 0);
+    ReasonLine(Reason::lock, "Taylor", line, sizeof(line));
+    CHECK(std::strcmp(line, "Taylor leads the story: Taylor delivers this order") == 0);
+    ReasonLine(Reason::none, "Taylor", line, sizeof(line));
+    CHECK(line[0] == 0);
+    OrderHintLine("Taylor", "Rare Metal Delivery: Distribution Center West of Capital Knot City", line, sizeof(line));
+    CHECK(std::strcmp(line, "Taylor's order: deliver it at Distribution Center West of Capital Knot City") == 0);
+    OrderHintLine("Taylor", "", line, sizeof(line));
+    CHECK(std::strcmp(line, "Taylor's order: deliver it at its destination") == 0);
+    OrderHintLine(nullptr, "Somewhere", line, sizeof(line));
+    CHECK(std::strcmp(line, "The host's order: deliver it at Somewhere") == 0);
+    Hints h;
+    CHECK(h.First(60) && !h.First(60) && !h.First(0) && h.Has(60));
+    for (unsigned i = 0; i < kHintMax; ++i) h.Add(100 + i);
+    CHECK(!h.Has(60) && h.Has(100 + kHintMax - 1));  // a full list forgets the oldest
+    // F9: the tag
+    CHECK(DecideTag(true, false, -1, false) == TagDo::no_cargo_slot && DecideTag(false, true, -1, false) == TagDo::unread);
+    CHECK(DecideTag(true, true, -1, false) == TagDo::tag && DecideTag(true, true, 12, false) == TagDo::clear_other_then_tag &&
+          DecideTag(true, true, 12, true) == TagDo::wait_other_on_sam);
+}
+
 int main() {
     TestNotices();
     TestAwardedLikes();
@@ -368,6 +598,11 @@ int main() {
     TestPending();
     TestIds();
     TestLines();
+    TestGroups();
+    TestJoin();
+    TestEntryDecide();
+    TestGroupPending();
+    TestGroupLines();
     std::printf("delivery_rules: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

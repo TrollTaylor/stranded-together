@@ -54,6 +54,19 @@ inline bool KeptForLateGuest(int type) { return type == kScnHello || type == kSc
 inline int KeptIndex(int type) { return type == kScnHello ? 0 : type == kScnCaps ? 1 : type == kScnCaps3 ? 2 : -1; }
 inline constexpr unsigned kKeptTypes = 3;
 
+// r15 (critique 17): the host's CAPS3 as a second (or later) guest's link slot gets it: every bit from 0x8000 up masked
+// (scene_rules.hpp kCap3FirstGuestOnly / Caps3ForSecondGuest: the cargo modules talk to the first guest only). CAPS3 is
+// "SCN1", u8 1, u8 17, u16 seq, u32 caps3 at 8, u32 0 (16 B). True when `d` was a CAPS3 frame (masked in place).
+inline constexpr std::uint32_t kCaps3SecondGuestKeep = 0x00007FFFu;
+inline bool MaskCaps3ForLaterGuest(std::uint8_t* d, std::size_t n) {
+    if (SceneType(d, n) != kScnCaps3 || n != 16) return false;
+    std::uint32_t c = static_cast<std::uint32_t>(d[8]) | (static_cast<std::uint32_t>(d[9]) << 8) | (static_cast<std::uint32_t>(d[10]) << 16) |
+                      (static_cast<std::uint32_t>(d[11]) << 24);
+    c &= kCaps3SecondGuestKeep;
+    for (int i = 0; i < 4; ++i) d[8 + i] = static_cast<std::uint8_t>(c >> (8 * i));
+    return true;
+}
+
 // ---------------------------------------------------------------- the second partner's body (extra_partner.cpp)
 // Each screen of a three-player session shows the other two players: the first partner as before (player_sync), the second one
 // (a host's second guest; a guest's other guest, whose frames the host relays) by extra_partner.cpp. Its body may be shown when:

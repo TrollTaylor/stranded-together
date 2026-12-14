@@ -11,7 +11,12 @@
 #    read back within 1 m of his piece; no prop of his piece is made for her. Her screenshots, the camera turned a quarter each.
 # C. She picks HER copy up (dev_cargo 10 <code> 1 + dev_cargo 3: the nearest within 10 m, so it is by her, not 75 m away at
 #    the first place): on her Sam (dev_cargo 4: her inventory); the follow says hers; no info-log line about his cargo.
+#    r15 (lost_take on by default): her pick-up of her copy holds HIS piece for her (hidden where it lies, his pick-up refused;
+#    a MaterialSmall, case 9: refused as a "hazard" before the r15 case fix). r15 run 20261214-115631-two-games-cargo-follow PASS.
 # D. She goes to the first place: world_cargo 4 says 0 pieces of that NameCode lie there in her world; her screenshot.
+# E (r15). She puts her copy down there: HIS piece is moved to her drop with the game's baggage setter and shown (from then on
+#    #36's moved piece); the hold ends.
+# r15: the launcher's Local test files with no ini lines (cargo_follow, cargo_spawn, cargo_give and lost_take at their defaults).
 # Pass: every step; no FAILED / NOT / "MORE than 1 m" lines; the run's own checks (host saves unchanged, 0 game-server writes,
 # steam stats guard). The host's world is never moved by the mod (his own dev pick-up and drop are his game's).
 # covers: world-cargo
@@ -19,7 +24,6 @@ role host
 graphics low
 timeout 360
 launcherini local-test
-@guest ini cargo_follow=1
 start control 200
 waitlog 60 \[vshare\] host: world ready
 @guest waitlog 60 \[vshare\] guest: world ready
@@ -78,6 +82,8 @@ log C: SHE PICKS HER COPY UP
 @guest action dev_cargo 3
 @guest waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
 @guest waitlog 10 \[wcargo\] guest: follow: she picked up her copy \(slot #[0-9]+\) of the host's piece #[0-9]+ NameCode 0x0E3E8A4D sid [0-9]+: hers
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x0E3E8A4D, her slot #[0-9]+\): HIS piece #[0-9]+ at \(-12[0-9][0-9]\.[0-9]+, [0-9]+\.[0-9]+, [-0-9.]+\) HELD for her
+@guest waitlog 10 \[wcargo\] guest: lost take: the host's answer for her pick-up of her piece #[0-9]+ NameCode 0x0E3E8A4D \(sid [0-9]+\): his piece is hidden and held for her
 @guest action dev_cargo 4
 @guest waitnew 5 \[dev\] cargo status: .*: on Sam
 @guest wait 1500
@@ -90,6 +96,17 @@ log D: THE FIRST PLACE
 @guest action world_cargo 4
 @guest waitnew 5 \[wcargo\] guest: follow status: the host's piece #[0-9]+ NameCode 0x0E3E8A4D sid [0-9]+, first at \(-1259\.[0-9]+, 353\.[0-9]+, [-0-9.]+\): her copy taken by her; .* at its first place in her world now: 0 piece
 @guest screenshot D-guest-first-place-empty
+# ---- E. she puts her copy down there: his piece is moved to her drop
+log E: SHE PUTS HER COPY DOWN
+@guest log E: SHE PUTS HER COPY DOWN
+@guest action dev_cargo 10 238979661
+@guest waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 238979661
+@guest action dev_cargo 2
+@guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+waitlog 15 \[wcargo\] host: lost take: piece sid [0-9]+: she put hers down at \(-12[0-9][0-9]\.[0-9]+, [0-9]+\.[0-9]+, [-0-9.]+\): HIS piece #[0-9]+ moved there with the game's baggage setter and shown \(read back [0-9.]+ m from hers\); from now on #36's moved piece
+@guest waitlog 10 \[wcargo\] guest: lost take: the host's answer for her piece #[0-9]+ NameCode 0x0E3E8A4D \(sid [0-9]+\): the hold ended
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 0 held now, 1 held, 0 far, 1 moved to her drop, 0 shown again
 @guest action world_cargo 0
 @guest waitnew 5 \[wcargo\] status \(guest: on; partner takes BAG1: yes; .*follow \(issue #31\): on, .* [1-9][0-9]* park\(s\), [1-9][0-9]* place\(s\), [1-9][0-9]* release\(s\), 0 failed
 action world_cargo 0

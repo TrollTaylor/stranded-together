@@ -6402,3 +6402,127 @@ Not run in a game: the RETRY answer (the host's account not known yet at her ASK
 pack rule with a same-code pack piece, the carrier apart resume after a stall (no leg mutes her CAR1 while she pulls 20 m), two
 orders arriving at one facility within 10 s. two-games-real and two-games-collision predate `launcherini local-test` and were run
 as they are. All: saves unchanged, 0 game-server writes. The passing runs are in tools/testenv/protected-runs.txt.
+
+## r15: lost_take on by default (devdash `r15`, builder B1; the launcher's Local test files with no ini lines)
+
+`lost_take`, `cargo_give`, `cargo_follow` and `cargo_spawn` at their defaults: the scenarios' `ini lost_take=1` /
+`ini cargo_give=1` / `@guest ini cargo_follow=1` lines were removed (the `[config] lost_take=1` waitlogs stay). Code: the case
+fix (only story cargo is refused), CARRY (BAG1 type 17, CAPS3 kCap3CargoCarry 0x8000), the world epoch re-check, 32 holds, the
+second guest's CAPS3 mask (coop-session.md "Lost cargo: her pick-up holds his piece", r15). New debug ops: `world_cargo 8`
+(pieces of one NameCode), `9` (her world epoch without a reload), `10` (the newest CARRY), and the `world_cargo 7` fallback to
+a piece shown again after its hold (debug-actions.md). `two-games-lost-take` gained legs E2 (`world_cargo 9`: the hold kept),
+E (her Retry, `coop_session 7 2`: the host's newest save loads in her game; his piece shown again, picked up by him, her copy
+hidden by the follow) and F (five more holds at once, ToxicGas case 18 among them; she walks 250 m away for 20 s);
+`two-games-cargo-follow` step C now expects `HELD for her` and a new step E her drop moving his piece.
+
+| run | scenario | result |
+|---|---|---|
+| `20261214-114102-two-games-lost-take` | two-games-lost-take | FAIL kept as evidence: E2's guest line was logged in the same millisecond as the `world_cargo 9` line, before the next `waitnew` began (a scenario race; `waitlog` now). The host kept the hold as it should (`1 hold(s) kept ..., 0 shown again`). |
+| `20261214-114342-two-games-lost-take` | two-games-lost-take | FAIL kept as evidence: E passed (her reload: `1 held piece(s) of his shown again`, his pad pick-up, her copy hidden); in F her `dev_cargo 3` picked up the nearest remembered piece, her NormalSmall copy lying there again since her reload, instead of the metals copy (test tooling: leg F now starts 15 m away). |
+| `20261214-114802-two-games-lost-take` | two-games-lost-take | FAIL kept as evidence: all five F holds (`5 held now`); the `world_cargo 10` regex wanted a piece count from 5 (her CARRY listed 27 pieces: her kit too). |
+| `20261214-115201-two-games-lost-take` | two-games-lost-take | PASS (217 steps): D far hold, A near hold, C her drop moves his piece and his pad pick-up sends TAKE, B 67189 can-move refusals; E2 `her world changed (serial 1, epoch 2): 1 hold(s) kept`; E `her world was loaded again: 1 held piece(s) of his shown again where they lay (her first CARRY after it, serial 2 epoch 3 ...)`, 1 piece lying in each world, his pad pick-up; F five more holds (cases 0, 0, 0, 18, 0), still `5 held now, 7 held, 1 far, 1 moved to her drop, 1 shown again` after her 250 m walk; her CARRY 27 pieces, 5 held for her. |
+| `20261214-115631-two-games-cargo-follow` | two-games-cargo-follow | PASS (99 steps): her copy follows his piece as before; her pick-up of the MaterialSmall (case 9: refused in r14) `HELD for her`; her drop at the first place moves his piece there (read back 0.00 m). |
+
+Not run in a game: the carrier code 5 (vehicle and cart carrier types not known; no carrier type line was logged in these runs:
+her pieces were all on Sam), a held piece in her own vehicle, a natural world-ready edge without a reload (only `world_cargo 9`
+stood in), WorldReady on a native death retry, a second guest receiving the masked CAPS3 (unit-tested only), her sandbox
+delivery of a held copy (B3's run `20261214-153928-two-games-delivery-lost` covers it: his held piece deleted). two-games-cargo-give was not rerun (its owner reruns it). All passing runs:
+saves unchanged, 0 game-server writes; they are in tools/testenv/protected-runs.txt.
+
+## r15: guest backpack (devdash `r15`, builder B4; `guest_state_backpack` default 1, the launcher's Local test files)
+
+The guest's pack customization kept with her saved state on the host's PC and put back after every load of his save
+(coop-session.md "The guest's saved state", her pack). Code: guest_state.cpp (the byte checks, the apply, the snapshot, the
+unlock filter, `guest_state 3`), guest_state_rules.hpp (`bp::`: read, build, filter, the `bpack` / `bopt` lines;
+`st_guest_state_rules_tests`), CAPS3 `kCap3GuestPack` 0x100000 (scene_rules.hpp), guest_kit.cpp (her pass waits for the apply,
+10 s at most), automation.hpp (`action guest_state` takes a 4th number). New scenarios: `solo-pack-probe` (complete-100, solo),
+`two-games-guest-pack` (complete-100) and `two-games-guest-pack-earlier` (story-pack).
+
+| run | scenario | result |
+|---|---|---|
+| `20261214-123506-solo-pack-probe` | solo-pack-probe | FAIL kept as evidence: the 100 % pack (30 cells, 5 options) read as "the cells of one option differ": the AmmoLoaderMini's anchor cell holds its own payload (0x48 = 72 in entries 1 and 4); state bits 0xD8 at rest (bit 8 set). Fixed: two payloads per option, compared without the pad bytes; bit 8 is not a gate. |
+| `20261214-123944-solo-pack-probe` | solo-pack-probe | FAIL kept as evidence: `guest_state 3 7` hung the game thread: the colour list was read one level too high (the menu reaches it as `[[[0x147C00128]+0x388]+0x388]`) and a fact read faulted inside the fact database's shared lock. Fixed; every fact pointer is read-checked before the call. |
+| `20261214-124328-solo-pack-probe` | solo-pack-probe | FAIL kept as evidence: legs A-C passed (colour 24 -> 4, figure B -> C, both seen); D found no free cell (the pack is full): a 1x1 patch now trades places with another one-cell option. |
+| `20261214-124504-solo-pack-probe` | solo-pack-probe | PASS (58 steps): A the dump (30 cells, 5 options, colour 24, figure B, cover worn level 1, state bits 0x58, id counter 46, no editor cached), the unlock table (all on her pack unlocked, colour 24 offered, 408 catalogue items); B colour 4 and C figure C applied within 0.2 s (bit 1 cleared) and seen; D Patch23 / Patch52 traded cells 10 / 11 with a fresh id 46 (counter 46 -> 47), 0 pieces moved; E the FourGrenadePouch removed: 3 grenades left her Sam (no locker near: deleted by the game's recompute, a sandbox); F manualsave0 loaded: the save's block back (hash 8c760a5e...), the editor's cache none. Saves unchanged, 0 game-server writes. |
+| `20261214-124655-two-games-guest-pack` | two-games-guest-pack | REFUSED (no game started): `action guest_state 3 5 9 3` has 4 numbers; the parser now allows 4 for guest_state. |
+| `20261214-125020-two-games-guest-pack` | two-games-guest-pack | FAIL kept as evidence: A, B and her layout put back after the cold rejoin passed; the step wanted `after the restore ... (ok)`, but her kit was already hers (`her kit is already hers (nothing to add or remove)`): the step takes either now. |
+| `20261214-125353-two-games-guest-pack` | two-games-guest-pack | FAIL: the same step (the scenario edit had not been written; a CRLF mismatch in the edit script). |
+| `20261214-125720-two-games-guest-pack` | two-games-guest-pack | PASS (81 steps), the launcher's files, no ini line (`guest_state_backpack=1` logged on both): A no layout of hers: the host's save's pack stays; B `guest_state 3 5 9 3` put on through the real apply (`ids 46..50 (counter 46 -> 51); bit 4 set`, ok after 1.5 s), the host stored it (`bpack 9.000 3 1 1 179.9253` and 5 `bopt` lines in his file); C her cold rejoin: `the host sent her stored state ... backpack layout yes`, her layout put on (try 1) over `this world gave: colour 24, figure 2`, ok, her kit `already hers` with Hematic Grenade x1 as before; D the story follow: put on again in world #2, ok. Screenshots: her pack green (colour 9) with figure C on her screen; on the host's screen her pack is mostly hidden behind his Sam (not confirmed: a gap). Saves unchanged, 0 game-server writes. |
+| `20261214-130042-two-games-guest-pack-earlier` | two-games-guest-pack-earlier | FAIL kept as evidence: the story 14 pack is full, so `guest_state 3 6`'s late patch was not added: it now takes a 1x1 patch's place. |
+| `20261214-130236-two-games-guest-pack-earlier` | two-games-guest-pack-earlier | FAIL kept as evidence: the filter worked (on story point 11 every piece of hers, figure H, cover level 1 and colour 24 logged "not unlocked in this world (its fact is false)"), but what was left equalled Episode 1's own empty pack, so nothing was committed (`her pack is already as hers here`); the step wanted a put-on line and takes either now. |
+| `20261214-130543-two-games-guest-pack-earlier` | two-games-guest-pack-earlier | PASS (64 steps): A on story point 14 `guest_state 3 6` (figure H, Patch55 in place of the patch at cell 10) put on and stored; C she joins story point 11: FourGrenadePouch, AmmoLoaderMini, Patch55, Patch52, BatteryChargerLv3, figure H, cover level 1 and colour 24 each logged "not unlocked in this world"; nothing committed (Episode 1's pack: 0 options, colour 13); her PUTs from the earlier world keep the stored layout (`backpack layout 5 option(s), colour 24, figure 8`); D story point 14 again: her full layout put on (try 1), ok. Saves unchanged, 0 game-server writes. |
+
+Not run in a game: a change made by a person in the private room's menu (every run drives the same commit from the debug
+action; the snapshot taken on the menu's close or every 2 s never fired: no run changed the pack outside the debug action),
+an earlier world that unlocks part of her layout (story point 11 unlocked none of it), guest_kit's wait (in every run the apply was done before her
+pass was due: the cargo strip settles later), a second guest (masked CAPS3, unit-tested), the rain cover's level 2 item, a world
+whose colour list is not loaded. All passing runs: saves unchanged, 0 game-server writes; they are in
+tools/testenv/protected-runs.txt.
+
+## r15: cargo ledger (devdash `r15`, builder B2; the launcher's Local test files with no ini lines)
+
+The tester's report "player 2 drops things but player one cant pick it up" (docs/coop-session.md "Cargo she drops, picks up or
+loses"). Keys: `cargo_drop`, `cargo_story_lock`, `guest_pack_clean`, `cargo_gone_delete`, all default 1 on these runs
+(`cargo_gone_delete` is default 0 since the r15 review: "r15: the fixer's review runs" sets it in the scenario for leg F).
+
+| Run | Result | What it shows |
+|---|---|---|
+| `20261214-142835-two-games-cargo-drop` (complete-100) | PASS, 161 steps | G: her first load with no stored pack deletes her copy of his pack (4 materials; 18 kit pieces kept). A: her ladder put down 190 m from him: DROP, made in his world (CreateBaggage), he picks it up with the pad, TAKE deletes hers. C: a metals piece: made with her amount (200, read back; his made piece had the same default, so a different amount is not proven). E: world_cargo 11 marks a ladder drop as thrown: made. B: her pick-up of the NormalSmall: PICK, his piece HELD; put down 40 m on: DROP, his held piece moved there and shown. D: he picks up the NormalMiddle first; her copy (hidden by the follow) picked up: PICK from the follow's release, his_first, her copy deleted, "<host> picked that up first" posted. F: her held NormalSmall worn to 1 % and deleted (dev stand-in for destruction): GONE destroyed, his held piece deleted. Statuses: PICK rx 3 (2 held, 1 his first), DROP rx 6 (1 moved, 3 made, 2 put again: two of her pieces slid more than 2 m and were sent re-settled), GONE rx 1 deleted; guest 10 sent, 10 answered, 0 waiting. 0 game-server writes, host saves unchanged. |
+| `20261214-143346-two-games-cargo-story-lock` (story-pack) | PASS, 44 steps | H: living cargo given to her Sam (dev_cargo 8 3) and put down: DROP refused (story); her pad pick-up refused by the can-move detour (1448 refusals: the game asks every frame), one native line "Only <host> can carry this cargo". |
+| `20261214-143541-two-games-cargo-give` | PASS | rerun with cargo_drop on; A3 now expects her Normal M case made. |
+| `20261214-143752-two-games-handover` | PASS | rerun. |
+| `20261214-143955-two-games-guest-kit` | PASS | rerun with guest_pack_clean on. |
+| `20261214-144150-two-games-lost-take` | PASS, 217 steps | rerun: every hold now comes from her PICK, every hold's drop from her DROP. |
+
+Failed runs kept as evidence (tools/testenv/protected-runs.txt): `20261214-135954`, `-140419`, `-141110`, `-142438`
+(cargo-drop: scenario timing, the follow's hidden copy gave no PICK, a deleted slot tracked again) and `20261214-143147`
+(story lock refused a fresh piece the game added to her Sam; now only pieces lying by her Sam with an entity). Not run:
+the story lock's per-piece 120 s line limit (changed after `-143346`; the first line is unchanged); a real throw, a vehicle
+unload, a carrier take-off; the ledger full / outbox overflow (unit tests only).
+
+## r15: guest delivery (devdash `r15`, builder B3; the launcher's Local test files with no ini lines for the shipped keys)
+
+The tester's report "player 2 cant deliver the cargo" (docs/coop-session.md "Deliveries (r15, B3)"). Keys: `delivery_group`
+(default 1) and `delivery_lost` (default 2) on these runs.
+
+| Run | Result | What it shows |
+|---|---|---|
+| `20261214-153254-two-games-delivery-group` (story-pack, story 13) | PASS, 137 steps | A/B: he puts two of Order 5's six rare metals down, she takes both over (two proxies, each tagged as his order 60's cargo in her sandbox); her first one posts "Taylor's order: deliver it at Distribution Center West of Capital Knot City". R2: a third one on his ground: her terminal path (delivery 2) sends ONE group of 2; his game refuses "cargo elsewhere", she keeps both, "Taylor's order needs all its cargo delivered together". R1: she takes the third; his Sam carries 3 away from point 105: refused "carries the rest", her line. S: he is teleported to point 105: one group of 3; his game runs one request (3 held + 3 of his Sam's joined and selected), takes all 6, order 60 COMPLETED (592 Likes), answered completed, her 3 proxies removed, no rare metal in either world, the mission system's lists empty. 0 game-server writes, host saves unchanged. |
+| `20261214-153928-two-games-delivery-lost` (complete-100) | PASS, 58 steps | D: her pick-up of the NormalSmall by Mountain Knot City: his piece HELD for her, her copy gains the lost-cargo order 0x200000000098EDAC (point 208). L: delivery 5 -1: the builder's mode 0 makes no entry, mode 1 does (selected); her evaluation takes it in her sandbox, the detour notes it, her GONE says "delivered in her sandbox", his held piece DELETED (DeleteBaggage), GONE rx 1 (0 shown, 1 deleted). |
+| `20261214-154542-two-games-delivery` (story-pack) | PASS, 158 steps | the one-proxy path (DLV1) with `delivery_group=0` on both (an older partner's path) after F13's mem::Rd conversion: her proxy's delivery completes his order 60, the resend is answered from his ledger, save and reload, state 4 in both. |
+
+Failed runs kept as evidence (tools/testenv/protected-runs.txt): `20261214-152448` (refused: no `role host`), `-152517` (the
+dev op gave the builder one proxy), `-152746` and `-153026` (scenario timing; the refusals were right), `-153639` (mode 0
+makes no lost-cargo entry), `-154149` and `-154348` (stale regexes). Not run: the real terminal menu (pad-driven), the online
+lost-cargo refusal and the guest-lock deselect (unit tests only), a job timeout, a late completion after she gave up,
+`two-games-delivery-likes` (now pinned to `delivery_group=0`; its last run predates r15).
+
+## r15: the fixer's review runs (2026-12-14, devdash `r15`; the launcher's Local test files; final DLL 197c583292423418)
+
+The r15 review's fixes (docs/open-work.md "r15 cargo ledger", coop-session.md "Cargo she drops, picks up or loses" r15 review
+fixes): her PICK / DROP sequence from one counter per game process and the host's sequence check per process (the id's nonce),
+a recorded "held" repeated only while the hold exists, held ledger entries freed with their hold, a full ledger never deleting
+her copy when he has nothing, her PICK during a make, the gives' make records cleared, holds kept across a link drop and his
+reload, the nearest 256 ground pieces, the CARRY memo, the story lock's co-op gate, PackApply only on a block that reads as a
+layout, GONE destroyed needing the slot gone, a made piece's amount capped, `cargo_gone_delete` default 0, the gender-neutral
+"<host> isn't in the world right now". One run each, every key at its default except `cargo_gone_delete=1` in
+two-games-cargo-drop (leg F).
+
+| run | scenario | result |
+|---|---|---|
+| `20261214-170218-two-games-lost-take` | two-games-lost-take | PASS, superseded: built before the per-process sequence (the batch was stopped after it). |
+| `20261214-170919-two-games-lost-take` | two-games-lost-take | PASS (217 steps, DLL 0dc2173e): her PICKs carry seq 1, 2, 4, 5, 6 across tracks; holds, the drop move, the epoch re-check, her reload. |
+| `20261214-171320-two-games-cargo-drop` | two-games-cargo-drop | FAIL kept as evidence: leg D, her census dropped her slot from the table entry before her PICK arrived and his piece was already on his Sam, so the PICK was answered "hers only" (a B2 race). Fixed: the PICK binds the table's piece of that NameCode within 1.5 m of where hers lay. |
+| `20261214-171601-two-games-delivery-lost` | two-games-delivery-lost | PASS (58 steps, DLL 0dc2173e). |
+| `20261214-171728-two-games-guest-pack` | two-games-guest-pack | PASS (81 steps, DLL 0dc2173e): her layout put on after the cold rejoin and the story follow (the block read as a layout both times). guest_state.cpp did not change after it. |
+| `20261214-172023-two-games-cargo-story-lock` | two-games-cargo-story-lock | PASS (44 steps, final DLL): with the co-op gate the story lock still refuses her DROP and her pick-up of living cargo. |
+| `20261214-172133-two-games-delivery-group` | two-games-delivery-group | PASS (137 steps, final DLL). |
+| `20261214-172409-two-games-cargo-drop` | two-games-cargo-drop | FAIL kept as evidence (final DLL): every leg's code worked (leg F's PICK held his moved piece at (-1261.54, 292.66, 359.73)); the scenario's `waitlog` matched leg B's pick-up line, so the PICK came before the next `waitnew` (scenario race; both steps now match leg F's own lines). |
+| `20261214-172657-two-games-lost-take` | two-games-lost-take | PASS (217 steps, final DLL). |
+| `20261214-173054-two-games-delivery-lost` | two-games-delivery-lost | PASS (58 steps, final DLL): his held piece deleted on her sandbox delivery. |
+| `20261214-173253-two-games-cargo-drop` | two-games-cargo-drop | PASS (161 steps, final DLL): G pack clean, A far drop made and taken, C material (his 200, hers 200, set), E thrown, B held and moved, D his first, F GONE destroyed deleted (`cargo_gone_delete=1`). |
+
+Not run in a game: holds across a link drop and across his reload, her PICK while the piece for her DROP is still being made,
+the ledger full, the table-place PICK binding (the final leg D's PICK came while her census still listed her slot), the nearest
+256 with more than 256 pieces near her, the CARRY memo's saving in a late-game save. All passing runs: saves unchanged, 0
+game-server writes; they are in tools/testenv/protected-runs.txt.

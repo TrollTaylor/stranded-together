@@ -3319,11 +3319,25 @@ void TestResyncWire() {
     std::uint32_t c2 = 0;
     CHECK(!DecodeCaps(b, n, c2));  // a CAPS3 is no CAPS
     CHECK(EncodeCaps3(1, 0, b, kScnCaps3Size - 1) == 0);
-    static_assert(kCap3Known == 0x3FFF && kCap3FactMirror == 1 && kCap3Resync == 2 && kCap3Force == 4 && kCap3MovieFollow == 8 &&
+    static_assert(kCap3Known == 0x15BFFF && kCap3DeliveryGroup == 0x40000 && kCap3OrderRelay == 0x80000 && (kCap3Known & kCap3OrderRelay) == 0 &&
+                      Caps3ForSecondGuest(kCap3DeliveryGroup) == 0 && Caps3ForSecondGuest(kCap3OrderRelay) == 0 && kCap3FactMirror == 1 && kCap3Resync == 2 && kCap3Force == 4 && kCap3MovieFollow == 8 &&
                       kCap3FriendlyFireRule == 0x10 && kCap3FriendlyFireOn == 0x20 && kCap3CarrierRide == 0x40 && kCap3VisitLike == 0x80 &&
                       kCap3EnemyVitals == 0x100 && kCap3BtHealth == 0x200 && kCap3CarrierGuard == 0x800 &&
-                      kCap3LostTake == 0x400 && kCap3DeliveryLikes == 0x1000 && kCap3GuestState == 0x2000,
-                  "the caps3 bits (round 50's shared allocation: 0x4000 orders2 is not in this build yet)");
+                      kCap3LostTake == 0x400 && kCap3DeliveryLikes == 0x1000 && kCap3GuestState == 0x2000 && kCap3CargoCarry == 0x8000 && kCap3GuestPack == 0x100000 &&
+                      kCap3CargoDrop == 0x10000 && kCap3HoldKeep == 0x20000 && (kCap3Known & kCap3HoldKeep) == 0,
+                  "the caps3 bits (round 50's shared allocation: 0x4000 orders2 is not in this build yet; r15 B1: 0x8000 CARRY; r15 B4: 0x100000 the guest's pack; "
+                  "r15 B2: 0x10000 cargo_drop, 0x20000 hold_keep allocated but not built)");
+    // r15 (B2): the cargo_drop bit is masked for a second guest (BAG1 13 / 18-20 are host <-> first guest only)
+    static_assert(Caps3ForSecondGuest(kCap3CargoDrop) == 0 && Caps3ForSecondGuest(kCap3HoldKeep) == 0, "the B2 bits are the first guest's");
+    static_assert((kCap3Known & 0x4000u) == 0, "0x4000 stays reserved for orders2");
+    // r15 (critique 17): a second guest's slot never sees a cargo bit from 0x8000 up; every older bit passes unchanged
+    static_assert(Caps3ForSecondGuest(kCap3Known) == (kCap3Known & 0x7FFFu) && Caps3ForSecondGuest(kCap3CargoCarry) == 0, "the second guest's mask");
+    CHECK(Caps3ForSecondGuest(0xFFFFFFFFu) == 0x7FFFu);
+    CHECK(Caps3ForSecondGuest(kCap3LostTake | kCap3GuestState | kCap3CargoCarry | 0x10000u | 0x400000u) == (kCap3LostTake | kCap3GuestState));
+    CHECK(Caps3ForSecondGuest(kCap3Known & 0x7FFFu) == (kCap3Known & 0x7FFFu));
+    static_assert((kCap3FirstGuestOnly & kCap3CargoCarry) && !(kCap3FirstGuestOnly & 0x4000u), "the cargo bits are the first guest's");
+    // r15 (B4): the pack bit is masked for a second guest too (her pack line is the first guest's only, like every r15 bit)
+    static_assert(Caps3ForSecondGuest(kCap3GuestPack) == 0 && (kCap3Known & kCap3GuestPack) && (kCap3GuestPack & 0x7FFFu) == 0, "the pack bit");
     // RESYNC
     ResyncMsg m;
     m.cut_no = 0x01020304u;

@@ -31,6 +31,376 @@ inline constexpr int kVersion = 1;
 inline constexpr std::size_t kMaxText = 16384;   // a state file / a GST1 transfer, at most
 inline constexpr double kHealthFloor = 0.25;     // her health never put back below a quarter of its maximum
 
+// ---------------------------------------------------------------- r15 (B4): the pack's customization (guest_state_backpack)
+// The block T = [equipment +0x4CB8] +0x3E0 (size 0x21D8; docs/coop-session.md "The guest's saved state", the r15 notes): a 5 x 6
+// grid of 30 cells (0x120 each; cell = x + 5 * y) holding the pack's options (pouches, chargers, balancers and the patches,
+// EDSBackpackOptionType 1..68), then the hanging figure (+0x21C0), the paint colour (+0x21C4, a float ShaderColorIndex) and the
+// rain cover (+0x21C8 worn, +0x21CC level, +0x21D0 durability). An option covers one or more cells; every cell it covers holds the
+// same type, instance id, rotation, flags and +0x1E (0x1426BC830 copies them), and only its anchor cell has +0x18 = 1. The payload
+// (18 x {u32, u8, pad3}) is copied to every cell at placing, but the game later writes the anchor cell's own (solo-pack-probe,
+// 20261214-123506: an AmmoLoaderMini's anchor holds 0x48 twice, its other cells do not): kept as two, the anchor's and the rest's.
+// The cell's +0x08..+0x17 (its fixed x / y and an image pointer) are never stored or written. One layout per guest (the pack
+// belongs to the player's inventory; the chosen character is only a body).
+namespace bp {
+inline constexpr std::size_t kSize = 0x21D8, kCell = 0x120, kPayloadAt = 0x20, kPayload = 0x90;
+inline constexpr int kCells = 30, kCols = 5, kRows = 6;
+inline constexpr std::size_t kType = 0x00, kId = 0x04, kAnchor = 0x18, kRot = 0x1A, kFlags = 0x1C, kB1e = 0x1E;
+inline constexpr std::size_t kFigure = 0x21C0, kColour = 0x21C4, kCoverWorn = 0x21C8, kCoverLevel = 0x21CC, kCoverDur = 0x21D0;
+// T+0x51F8 (a byte): 1 layout / figure / colour pending (the commit), 2 the customize menu is open, 4 recompute the pouch
+// capacities, 8 cover pending (the commit)
+inline constexpr std::uint8_t kBitPending = 1, kBitMenu = 2, kBitRecompute = 4, kBitCover = 8;
+inline constexpr std::uint8_t kGrenadePouch4 = 4, kGrenadePouch = 5, kFirstPatch = 13, kLastPatch = 68;
+inline constexpr int kFigures = 8, kCoverLevels = 3;
+inline constexpr double kKitWaitMs = 10000;  // guest_kit's after-load pass waits for this world's pack apply at most this long
+
+struct Option {
+    int anchor = -1;             // the anchor cell (0..29)
+    std::uint8_t type = 0;       // EDSBackpackOptionType 1..254
+    std::uint32_t old_id = 0;    // its instance id where it was read (a fresh one is given at every apply)
+    std::uint16_t rot = 0;       // rotation 0..3
+    std::uint16_t flags = 0;     // +0x1C without the held / unplaced bits (& ~3)
+    std::uint8_t b1e = 0xFF;     // +0x1E
+    std::uint32_t cells = 0;     // the cells it covers (bit i = cell i)
+    std::uint8_t payload[kPayload] = {};  // +0x20..+0xAF of its anchor cell
+    std::uint8_t rest[kPayload] = {};     // +0x20..+0xAF of its other cells (all alike but for the pad bytes; zero for one cell)
+};
+struct Layout {
+    bool valid = false;
+    float colour = 13.0f;        // ShaderColorIndex (the game's default 13)
+    std::uint8_t figure = 0;     // 0 none, 1..8 Figure A..H
+    std::uint8_t cover_worn = 0;
+    std::int32_t cover_level = 0;
+    float cover_dur = 0;
+    int n = 0;
+    Option opt[kCells];
+};
+
+inline std::uint16_t U16(const std::uint8_t* p) noexcept { return static_cast<std::uint16_t>(p[0] | (p[1] << 8)); }
+inline std::uint32_t U32(const std::uint8_t* p) noexcept {
+    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) | (static_cast<std::uint32_t>(p[2]) << 16) |
+           (static_cast<std::uint32_t>(p[3]) << 24);
+}
+inline void Put16(std::uint8_t* p, std::uint16_t v) noexcept { p[0] = static_cast<std::uint8_t>(v), p[1] = static_cast<std::uint8_t>(v >> 8); }
+inline void Put32(std::uint8_t* p, std::uint32_t v) noexcept {
+    for (int i = 0; i < 4; ++i) p[i] = static_cast<std::uint8_t>(v >> (8 * i));
+}
+inline float F32(const std::uint8_t* p) noexcept {
+    float f;
+    std::memcpy(&f, p, 4);
+    return f;
+}
+inline void PutF(std::uint8_t* p, float f) noexcept { std::memcpy(p, &f, 4); }
+inline int Bits(std::uint32_t m) noexcept {
+    int n = 0;
+    for (; m; m &= m - 1) ++n;
+    return n;
+}
+
+// Two payloads alike: their 18 {u32, u8} entries (the 3 pad bytes after each u8 are left out: the game leaves stack bytes there).
+inline bool SamePayload(const std::uint8_t* a, const std::uint8_t* b) noexcept {
+    for (std::size_t e = 0; e < kPayload; e += 8)
+        if (std::memcmp(a + e, b + e, 5) != 0) return false;
+    return true;
+}
+// Why a block is not taken as a settled layout (a menu edit in progress, or bytes this build does not understand).
+enum class ReadWhy { ok, size, held, orphan, mixed, no_anchor, two_anchors, bad_type, too_many };
+inline const char* ReadWhyName(ReadWhy w) noexcept {
+    switch (w) {
+        case ReadWhy::ok: return "ok";
+        case ReadWhy::size: return "the block is short";
+        case ReadWhy::held: return "an option is lifted (the menu is editing it)";
+        case ReadWhy::orphan: return "a cell has a type without an id (or an id without a type)";
+        case ReadWhy::mixed: return "the cells of one option differ";
+        case ReadWhy::no_anchor: return "an option has no anchor cell";
+        case ReadWhy::two_anchors: return "an option has two anchor cells";
+        case ReadWhy::bad_type: return "an option type out of range";
+        case ReadWhy::too_many: return "more than 30 options";
+    }
+    return "?";
+}
+// The block (T+0, at least kSize bytes) as a layout: one option per instance id.
+inline ReadWhy FromBlock(const std::uint8_t* b, std::size_t n, Layout* out) noexcept {
+    if (!b || n < kSize || !out) return ReadWhy::size;
+    Layout l;
+    for (int i = 0; i < kCells; ++i) {
+        const std::uint8_t* c = b + kCell * static_cast<std::size_t>(i);
+        const std::uint8_t type = c[kType];
+        const std::uint32_t id = U32(c + kId);
+        if (type == 0 && id == 0) continue;
+        if (type == 0 || id == 0) return ReadWhy::orphan;
+        if (type == 0xFF) return ReadWhy::bad_type;
+        const std::uint16_t flags = U16(c + kFlags);
+        if (flags & 1) return ReadWhy::held;
+        int k = 0;
+        while (k < l.n && l.opt[k].old_id != id) ++k;
+        if (k == l.n) {
+            if (l.n >= kCells) return ReadWhy::too_many;
+            Option& o = l.opt[l.n++];
+            o.type = type, o.old_id = id, o.rot = U16(c + kRot), o.flags = static_cast<std::uint16_t>(flags & ~3u), o.b1e = c[kB1e];
+        } else {
+            const Option& o = l.opt[k];
+            if (o.type != type || o.rot != U16(c + kRot) || o.flags != static_cast<std::uint16_t>(flags & ~3u) || o.b1e != c[kB1e])
+                return ReadWhy::mixed;
+        }
+        Option& o = l.opt[k];
+        o.cells |= 1u << i;
+        if (c[kAnchor]) {
+            if (o.anchor >= 0) return ReadWhy::two_anchors;
+            o.anchor = i;
+        }
+    }
+    for (int k = 0; k < l.n; ++k) {
+        Option& o = l.opt[k];
+        if (o.anchor < 0) return ReadWhy::no_anchor;
+        std::memcpy(o.payload, b + kCell * static_cast<std::size_t>(o.anchor) + kPayloadAt, kPayload);
+        bool first = true;
+        for (int i = 0; i < kCells; ++i) {
+            if (i == o.anchor || !(o.cells & (1u << i))) continue;
+            const std::uint8_t* c = b + kCell * static_cast<std::size_t>(i) + kPayloadAt;
+            if (first) std::memcpy(o.rest, c, kPayload), first = false;
+            else if (!SamePayload(o.rest, c)) return ReadWhy::mixed;
+        }
+    }
+    l.figure = b[kFigure];
+    l.colour = F32(b + kColour);
+    l.cover_worn = b[kCoverWorn];
+    std::memcpy(&l.cover_level, b + kCoverLevel, 4);
+    l.cover_dur = F32(b + kCoverDur);
+    l.valid = true;
+    *out = l;
+    return ReadWhy::ok;
+}
+inline const Option* FindAnchor(const Layout& l, int anchor) noexcept {
+    for (int k = 0; k < l.n; ++k)
+        if (l.opt[k].anchor == anchor) return &l.opt[k];
+    return nullptr;
+}
+inline bool SameOption(const Option& a, const Option& b) noexcept {
+    return a.anchor == b.anchor && a.type == b.type && a.rot == b.rot && a.flags == b.flags && a.b1e == b.b1e && a.cells == b.cells &&
+           SamePayload(a.payload, b.payload) && SamePayload(a.rest, b.rest);
+}
+// The same layout (instance ids aside: every apply gives fresh ones). The cover's durability is left out: it decays in rain (a
+// decay alone is not her change; it is stored with her next change).
+inline bool Same(const Layout& a, const Layout& b) noexcept {
+    if (a.valid != b.valid) return false;
+    if (!a.valid) return true;
+    if (std::fabs(a.colour - b.colour) > 0.001f || a.figure != b.figure || a.cover_worn != b.cover_worn || a.cover_level != b.cover_level ||
+        a.n != b.n)
+        return false;
+    for (int k = 0; k < a.n; ++k) {
+        const Option* o = FindAnchor(b, a.opt[k].anchor);
+        if (!o || !SameOption(a.opt[k], *o)) return false;
+    }
+    return true;
+}
+inline std::uint32_t UsedCells(const Layout& l) noexcept {
+    std::uint32_t m = 0;
+    for (int k = 0; k < l.n; ++k) m |= l.opt[k].cells;
+    return m;
+}
+
+// The wanted block: `blk` holds a copy of the live block (T+0, kSize); every cell's option fields are cleared the way the game
+// clears a cell (0x1426BC830: type, id, anchor, +0x1A..+0x1D 0, +0x1E 0xFF, the payload 0) and her options written with fresh
+// instance ids first_id, first_id + 1, ...; the cells' +0x08..+0x17 and +0xB0.. are kept as they are. Then the globals.
+inline bool Build(std::uint8_t* blk, std::size_t n, const Layout& l, std::uint32_t first_id) noexcept {
+    if (!blk || n < kSize || !l.valid || l.n < 0 || l.n > kCells || first_id == 0) return false;
+    for (int i = 0; i < kCells; ++i) {
+        std::uint8_t* c = blk + kCell * static_cast<std::size_t>(i);
+        c[kType] = 0, Put32(c + kId, 0), c[kAnchor] = 0, Put32(c + kRot, 0), c[kB1e] = 0xFF;
+        std::memset(c + kPayloadAt, 0, kPayload);
+    }
+    std::uint32_t used = 0;
+    for (int k = 0; k < l.n; ++k) {
+        const Option& o = l.opt[k];
+        if (!o.cells || (o.cells >> kCells) || o.anchor < 0 || o.anchor >= kCells || !(o.cells & (1u << o.anchor)) || (used & o.cells) || o.type == 0 ||
+            o.type == 0xFF)
+            return false;
+        used |= o.cells;
+        for (int i = 0; i < kCells; ++i) {
+            if (!(o.cells & (1u << i))) continue;
+            std::uint8_t* c = blk + kCell * static_cast<std::size_t>(i);
+            c[kType] = o.type, Put32(c + kId, first_id + static_cast<std::uint32_t>(k)), c[kAnchor] = i == o.anchor ? 1 : 0;
+            Put16(c + kRot, o.rot), Put16(c + kFlags, o.flags), c[kB1e] = o.b1e;
+            std::memcpy(c + kPayloadAt, i == o.anchor ? o.payload : o.rest, kPayload);
+        }
+    }
+    blk[kFigure] = l.figure;
+    PutF(blk + kColour, l.colour);
+    blk[kCoverWorn] = l.cover_worn;
+    std::memcpy(blk + kCoverLevel, &l.cover_level, 4);
+    PutF(blk + kCoverDur, l.cover_dur);
+    return true;
+}
+// Fresh instance ids from the game's own counter (0x144BACDA8; 0x1426E7B60 gives id = counter, counter + 1): her n options take
+// first .. first + n - 1 and the counter becomes first + n. 0 is "no option", never given.
+inline std::uint32_t FirstId(std::uint32_t counter) noexcept { return counter == 0 ? 1u : counter; }
+inline std::uint32_t NextCounter(std::uint32_t counter, int n) noexcept { return FirstId(counter) + static_cast<std::uint32_t>(n < 0 ? 0 : n); }
+// After the apply: the fields the commit compares (type, id, anchor, rotation, flags per cell), the figure and the colour are the
+// wanted ones. The cover is not compared: bit 8 (cover pending) stays set at rest in a loaded world (solo-pack-probe 20261214-123506:
+// state bits 0xD8 before any change), so T+0's cover fields are not a sign of the apply.
+inline bool Applied(const std::uint8_t* cur, const std::uint8_t* want) noexcept {
+    if (!cur || !want) return false;
+    for (int i = 0; i < kCells; ++i) {
+        const std::uint8_t* a = cur + kCell * static_cast<std::size_t>(i);
+        const std::uint8_t* b = want + kCell * static_cast<std::size_t>(i);
+        if (a[kType] != b[kType] || U32(a + kId) != U32(b + kId) || a[kAnchor] != b[kAnchor] || U16(a + kRot) != U16(b + kRot) ||
+            U16(a + kFlags) != U16(b + kFlags))
+            return false;
+    }
+    return cur[kFigure] == want[kFigure] && std::memcmp(cur + kColour, want + kColour, 4) == 0;
+}
+// A layout is read or written only while no layout change is pending and the menu is closed (the menu's editor owns the block
+// then). Bit 8 (cover pending) is not a gate: it stays set at rest in a loaded world (0xD8 in 20261214-123506).
+inline bool Settled(std::uint8_t bits) noexcept { return (bits & (kBitPending | kBitMenu)) == 0; }
+inline bool MenuClosed(std::uint8_t prev, std::uint8_t now) noexcept { return (prev & kBitMenu) && !(now & kBitMenu); }
+// guest_kit's after-load pass waits while this world's pack apply is busy, kKitWaitMs at most (the apply's capacity recompute
+// would otherwise move or delete the grenades the pass just put back).
+inline bool KitWaits(bool pack_busy, double waited_ms) noexcept { return pack_busy && waited_ms < kKitWaitMs; }
+
+// Unlocks in the loaded world (the menu's own test: guest_state.cpp reads them).
+struct Unlocks {
+    bool type[256] = {};          // option type unlocked here
+    bool figure[kFigures + 1] = {};  // figure unlocked here ([0] none: always)
+    bool cover[kCoverLevels] = {};   // cover level unlocked here
+    bool colour = false;          // her colour is offered here
+};
+struct Filtered {
+    Layout out;
+    std::uint8_t dropped[kCells] = {};  // the option types dropped (each option once)
+    int n_dropped = 0;
+    bool figure = false, cover = false, colour = false;  // left as this world's (her figure -> none)
+    bool Any() const noexcept { return n_dropped || figure || cover || colour; }
+};
+// Her layout in a world that may not have unlocked all of it: a locked option goes whole (every cell of it), a locked figure ->
+// none, a locked cover level or colour -> this world's own (`world`).
+inline Filtered Filter(const Layout& want, const Layout& world, const Unlocks& u) noexcept {
+    Filtered f;
+    f.out = want;
+    f.out.n = 0;
+    for (int k = 0; k < want.n; ++k) {
+        if (u.type[want.opt[k].type]) f.out.opt[f.out.n++] = want.opt[k];
+        else f.dropped[f.n_dropped++] = want.opt[k].type;
+    }
+    if (want.figure != 0 && (want.figure > kFigures || !u.figure[want.figure])) f.out.figure = 0, f.figure = true;
+    if (want.cover_worn && (want.cover_level < 0 || want.cover_level >= kCoverLevels || !u.cover[want.cover_level])) {
+        const bool same = world.valid && world.cover_worn == want.cover_worn && world.cover_level == want.cover_level;
+        if (!same) {
+            f.out.cover_worn = world.valid ? world.cover_worn : 0;
+            f.out.cover_level = world.valid ? world.cover_level : 0;
+            f.out.cover_dur = world.valid ? world.cover_dur : 0;
+            f.cover = true;
+        }
+    }
+    if (!u.colour && !(world.valid && std::fabs(world.colour - want.colour) <= 0.001f)) {
+        f.out.colour = world.valid ? world.colour : 13.0f;
+        f.colour = true;
+    }
+    return f;
+}
+
+// Test layouts (the debug action guest_state 3): a 1x1 patch moved to the free cell `to` (-1: the first free one, from the end of
+// the grid); with no 1x1 patch on the pack, patch type `add_type` placed there (one cell, a fresh option). *from the cell it left
+// (-1 added), *index the option moved or added. A full pack (no free cell, `to` -1; the 100 % save's pack is full: solo-pack-probe
+// 20261214-124328): the 1x1 patch trades places with another one-cell option. false: no free cell and nothing to trade with.
+inline bool MovePatch(Layout& l, int to, std::uint8_t add_type, int* from, int* index = nullptr) noexcept {
+    const std::uint32_t used = UsedCells(l);
+    const bool any = to < 0;
+    if (to < 0)
+        for (int i = kCells - 1; i >= 0 && to < 0; --i)
+            if (!(used & (1u << i))) to = i;
+    if (to < 0 && any) {
+        int p = -1, q = -1;
+        for (int k = 0; k < l.n && p < 0; ++k)
+            if (l.opt[k].type >= kFirstPatch && l.opt[k].type <= kLastPatch && Bits(l.opt[k].cells) == 1) p = k;
+        for (int k = 0; k < l.n && p >= 0 && q < 0; ++k)
+            if (k != p && Bits(l.opt[k].cells) == 1 && l.opt[k].type != l.opt[p].type) q = k;
+        if (q < 0) return false;
+        if (from) *from = l.opt[p].anchor;
+        if (index) *index = p;
+        const int a = l.opt[p].anchor;
+        l.opt[p].anchor = l.opt[q].anchor, l.opt[p].cells = 1u << l.opt[q].anchor;
+        l.opt[q].anchor = a, l.opt[q].cells = 1u << a;
+        return true;
+    }
+    if (to < 0 || to >= kCells || (used & (1u << to))) return false;
+    for (int k = 0; k < l.n; ++k) {
+        Option& o = l.opt[k];
+        if (o.type >= kFirstPatch && o.type <= kLastPatch && Bits(o.cells) == 1) {
+            if (from) *from = o.anchor;
+            if (index) *index = k;
+            o.anchor = to, o.cells = 1u << to;
+            return true;
+        }
+    }
+    if (l.n >= kCells || add_type < kFirstPatch || add_type > kLastPatch) return false;
+    Option& o = l.opt[l.n++];
+    o = Option{};
+    o.anchor = to, o.type = add_type, o.cells = 1u << to;
+    if (from) *from = -1;
+    if (index) *index = l.n - 1;
+    return true;
+}
+// A fresh one-cell option of type `type` at the last free cell. false: no free cell.
+inline bool AddOne(Layout& l, std::uint8_t type) noexcept {
+    const std::uint32_t used = UsedCells(l);
+    if (l.n >= kCells || type == 0 || type == 0xFF) return false;
+    for (int i = kCells - 1; i >= 0; --i)
+        if (!(used & (1u << i))) {
+            Option& o = l.opt[l.n++];
+            o = Option{};
+            o.anchor = i, o.type = type, o.cells = 1u << i;
+            return true;
+        }
+    return false;
+}
+// The first option of type a or b removed (all its cells). Its type, or 0 when none.
+inline std::uint8_t RemoveType(Layout& l, std::uint8_t a, std::uint8_t b) noexcept {
+    for (int k = 0; k < l.n; ++k)
+        if (l.opt[k].type == a || l.opt[k].type == b) {
+            const std::uint8_t t = l.opt[k].type;
+            for (int j = k; j + 1 < l.n; ++j) l.opt[j] = l.opt[j + 1];
+            l.opt[--l.n] = Option{};
+            return t;
+        }
+    return 0;
+}
+
+// The payload as hex without its trailing zero bytes ("-" when all zero).
+inline std::string PayloadHex(const std::uint8_t* p) {
+    std::size_t n = kPayload;
+    while (n && p[n - 1] == 0) --n;
+    if (!n) return "-";
+    static const char* d = "0123456789abcdef";
+    std::string s;
+    for (std::size_t i = 0; i < n; ++i) s += d[p[i] >> 4], s += d[p[i] & 15];
+    return s;
+}
+inline bool PayloadFromHex(const char* s, std::uint8_t* p) noexcept {
+    std::memset(p, 0, kPayload);
+    if (std::strcmp(s, "-") == 0) return true;
+    const std::size_t n = std::strlen(s);
+    if (!n || (n & 1) || n > 2 * kPayload) return false;
+    auto hv = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+    for (std::size_t i = 0; i < n; i += 2) {
+        const int h = hv(s[i]), l = hv(s[i + 1]);
+        if (h < 0 || l < 0) return false;
+        p[i / 2] = static_cast<std::uint8_t>(h * 16 + l);
+    }
+    return true;
+}
+// One line for the log: "colour 13, figure 2, cover 1/0/0.85, 7 option(s): 5@3 13@12 ...".
+inline void Describe(const Layout& l, char* out, std::size_t cap) {
+    if (!cap) return;
+    if (!l.valid) {
+        std::snprintf(out, cap, "none");
+        return;
+    }
+    int at = std::snprintf(out, cap, "colour %.0f, figure %u, cover %u/%d/%.2f, %d option(s):", l.colour, l.figure, l.cover_worn, l.cover_level, l.cover_dur, l.n);
+    for (int k = 0; k < l.n && at > 0 && static_cast<std::size_t>(at) + 16 < cap; ++k)
+        at += std::snprintf(out + at, cap - at, " %u@%d%s", l.opt[k].type, l.opt[k].anchor, Bits(l.opt[k].cells) > 1 ? "+" : "");
+}
+}  // namespace bp
+
 // ---------------------------------------------------------------- the state
 struct Story {
     int episode = -1, main_done = -1, sub_done = -1;
@@ -67,6 +437,7 @@ struct State {
     kitrules::Kit kit, pack;
     Vitals vit;
     Pos pos;
+    bp::Layout bpack;  // r15 (B4): her pack's customization (guest_state_backpack), outside the world part: every world filters it
 };
 
 inline bool Fraction(float f) noexcept { return f >= 0.0f && f <= 1.0f; }
@@ -103,6 +474,22 @@ inline std::string Encode(const State& st) {
         if (st.pos.valid) {
             std::snprintf(b, sizeof(b), "pos %.2f %.2f %.2f %d\r\n", st.pos.x, st.pos.y, st.pos.z, st.pos.area);
             s += b;
+        }
+    }
+    // r15 (B4): "bpack colour figure worn level durability", then one "bopt anchor type id rot flags b1e cells payload rest" per
+    // option (its anchor cell's payload, then its other cells' one; "-" all zero). An older build skips both keys.
+    if (st.bpack.valid) {
+        std::snprintf(b, sizeof(b), "bpack %.3f %u %u %d %.4f\r\n", st.bpack.colour, st.bpack.figure, st.bpack.cover_worn, st.bpack.cover_level,
+                      st.bpack.cover_dur);
+        s += b;
+        for (int k = 0; k < st.bpack.n; ++k) {
+            const bp::Option& o = st.bpack.opt[k];
+            std::snprintf(b, sizeof(b), "bopt %d %u %u %u %u %u %08x ", o.anchor, o.type, o.old_id, o.rot, o.flags, o.b1e, o.cells);
+            s += b;
+            s += bp::PayloadHex(o.payload);
+            s += ' ';
+            s += bp::PayloadHex(o.rest);
+            s += "\r\n";
         }
     }
     s += "end\r\n";
@@ -219,11 +606,36 @@ inline DecodeError Decode(const char* text, std::size_t n, State* out) {
                 std::fabs(x) > 50000 || std::fabs(y) > 50000 || std::fabs(z) > 10000 || area < -1 || area > 0xFFFF)
                 return DecodeError::bad_line;
             st.pos.valid = true, st.pos.x = x, st.pos.y = y, st.pos.z = z, st.pos.area = area;
+        } else if (std::strcmp(key, "bpack") == 0) {  // r15 (B4)
+            float colour = 0, dur = 0;
+            unsigned fig = 0, worn = 0;
+            int level = 0;
+            if (st.bpack.valid || std::sscanf(rest, "%f %u %u %d %f", &colour, &fig, &worn, &level, &dur) != 5 || !std::isfinite(colour) || colour < 0 ||
+                colour > 255 || fig > 255 || worn > 1 || level < 0 || level >= bp::kCoverLevels || !std::isfinite(dur) || dur < 0 || dur > 1e6f)
+                return DecodeError::bad_line;
+            st.bpack.valid = true, st.bpack.colour = colour, st.bpack.figure = static_cast<std::uint8_t>(fig);
+            st.bpack.cover_worn = static_cast<std::uint8_t>(worn), st.bpack.cover_level = level, st.bpack.cover_dur = dur;
+        } else if (std::strcmp(key, "bopt") == 0) {  // r15 (B4)
+            int anchor = -1;
+            unsigned type = 0, rot = 0, flags = 0, b1e = 0, cells = 0;
+            unsigned long id = 0;
+            char hex[304], hex2[304];  // %300s at most (a payload is 288 hex digits)
+            if (std::sscanf(rest, "%d %u %lu %u %u %u %x %300s %300s", &anchor, &type, &id, &rot, &flags, &b1e, &cells, hex, hex2) != 9 || anchor < 0 ||
+                anchor >= bp::kCells || type == 0 || type > 254 || id > 0xFFFFFFFFul || rot > 3 || flags > 0xFFFF || b1e > 255 || !cells ||
+                (cells >> bp::kCells) || !(cells & (1u << anchor)) || (cells & bp::UsedCells(st.bpack)) || st.bpack.n >= bp::kCells)
+                return DecodeError::bad_line;
+            bp::Option& o = st.bpack.opt[st.bpack.n];
+            o = bp::Option{};
+            o.anchor = anchor, o.type = static_cast<std::uint8_t>(type), o.old_id = static_cast<std::uint32_t>(id), o.rot = static_cast<std::uint16_t>(rot);
+            o.flags = static_cast<std::uint16_t>(flags & ~3u), o.b1e = static_cast<std::uint8_t>(b1e), o.cells = cells;
+            if (!bp::PayloadFromHex(hex, o.payload) || !bp::PayloadFromHex(hex2, o.rest)) return DecodeError::bad_line;
+            ++st.bpack.n;
         }
         // any other key: a newer build's, skipped
     }
     if (first) return DecodeError::empty;
     if (!ended) return DecodeError::cut;
+    if (st.bpack.n && !st.bpack.valid) return DecodeError::bad_line;  // options without their "bpack" line
     st.valid = true;
     *out = st;
     return DecodeError::ok;

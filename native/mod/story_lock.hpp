@@ -24,6 +24,9 @@ namespace st::storylock {
 
 void Install(const Config& cfg) noexcept;
 bool Active() noexcept;            // the detours are in (guest, host_save=1, story_guest_lock != 0)
+// r15 B3 (delivery.cpp, the guest's evaluation detour; game thread): the lock would refuse order `id`'s completion now (its kind's
+// bit, or the wide lock): her evaluation would consume her cargo first, so the detour takes that entry out.
+bool WouldRefuseSuccess(std::uint64_t id) noexcept;
 int Bits() noexcept;               // story_guest_lock's bits while Active (0 otherwise)
 unsigned RefusedCount() noexcept;  // order starts / completions refused so far (any thread)
 // GitHub issue #37 (order_cargo_once): her start of an order the host has in progress is refused (any thread).

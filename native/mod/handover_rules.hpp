@@ -22,8 +22,8 @@
 
 namespace st::handrules {
 
-inline constexpr unsigned kMaxHolds = 4;      // the host's pieces granted at once
-inline constexpr unsigned kMaxProxies = 4;    // her proxies at once
+inline constexpr unsigned kMaxHolds = 32;     // the host's pieces granted at once (r15 B3: 4 -> 32, a big order's every piece)
+inline constexpr unsigned kMaxProxies = 32;   // her proxies at once (r15 B3: 4 -> 32)
 inline constexpr double kOfferMs = 2500.0;    // the table grants within this after the handler said yes (else no grant came)
 inline constexpr double kMadeMs = 12000.0;    // the host waits this long for "proxy made", then the piece is his again
 inline constexpr double kHandEveryMs = 3000.0;  // HAND resent while no "made" came (her side: the same sid, the same proxy)
@@ -119,7 +119,7 @@ inline const char* GrantWhyText(GrantWhy w) noexcept {
         case GrantWhy::ok: return "handed over";
         case GrantWhy::peer_old: return "her build does not take the hand-over (no kCap2Handover in her scene CAPS)";
         case GrantWhy::kind: return "not a kind the hand-over carries";
-        case GrantWhy::holds_full: return "4 of his pieces are with her already";
+        case GrantWhy::holds_full: return "32 of his pieces are with her already";
         case GrantWhy::piece_unread: return "his piece was not read now (not in use or another NameCode)";
         case GrantWhy::piece_held: return "his piece is not on the ground or in a shared vehicle";
         case GrantWhy::already: return "already being handed over";
@@ -389,6 +389,10 @@ struct Proxy {
     std::uint32_t before[kBefore] = {};
     unsigned n_before = 0;
     std::uint8_t cargo = 0;  // round 43 (G67 review fix): his piece's cargo slot + 1 (Hand::cargo; 0 unknown)
+    // r15 B3 (F9): the order tag retried every second until it is made (her terminal lists the proxy only then)
+    bool tagged = false;     // carries his order key and cargo id (or needs none: her own copy from the save)
+    double t_tag = 0;        // the next try
+    unsigned tag_tries = 0;
 };
 struct Proxies {
     Proxy p[kMaxProxies];

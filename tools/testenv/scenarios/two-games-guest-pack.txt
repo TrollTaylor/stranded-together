@@ -1,0 +1,97 @@
+# r15 (B4; the Discord "Backpack Customization Persistence"; docs/coop-session.md "The guest's saved state", her pack): the guest's
+# pack customization kept on the host's machine and put back after a cold rejoin and a story follow, hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-pack -SeedSaves complete-100 -GuestSeed profile-only -Id r15
+# The launcher's Local test files with NO ini line of this round: guest_state_backpack is tested at its default (1).
+#   A. her first game: nothing stored for her: the host's save's pack stays on her Sam (nothing reset).
+#   B. she puts on a test layout (guest_state 3 5 9 3: colour 9, figure C, a 1x1 patch moved or added) through the real apply
+#      (fresh ids, the game's commit, bit 4, the verify); her state goes to the host with the layout ("bpack" / "bopt" lines).
+#   C. she quits and starts her game again (a cold rejoin): the host sends her stored state; after her load her layout is put
+#      back (colour 9, figure C) before her kit's pass, and her kit (grenades too) is back as stored.
+#   D. a story follow (a load of the host's save gives his pack again): her layout goes on again.
+# Screenshots: her pack on her screen and on the host's (gear_look mirrors the pack's parts and paint: confirmed or a gap).
+# Pass: every step; no failed byte check; the run's own checks (saves unchanged, 0 game-server writes, steam stats guard).
+# covers: guest-state guest-kit host-save story-follow
+role host
+graphics low
+timeout 1000
+launcherini local-test
+start control 200
+waitlog 60 \[config\] guest_state=1 guest_state_pos=[01] guest_state_pos_max_m=[0-9]+ guest_state_backpack=1
+@guest waitlog 60 \[config\] guest_state=1 guest_state_pos=[01] guest_state_pos_max_m=[0-9]+ guest_state_backpack=1
+waitlog 60 \[gstate\] host: guest_state on: .*customization kept too \(guest_state_backpack=1\)
+@guest waitlog 60 \[gstate\] guest: guest_state on: .*her pack's customization kept \(guest_state_backpack=1\)
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+log A. HER FIRST GAME: NO LAYOUT OF HERS (the host's save's pack stays)
+@guest waitlog 90 \[gstate\] guest: the host has no state stored for her
+@guest waitlog 90 \[gstate\] pack: world #[0-9]+: no layout of hers stored yet: this world's \(the host's save's\) pack stays until she changes it
+@guest waitlog 10 \[gstate\] pack: byte checks: apply ok, unlocks ok
+@guest action guest_state 3 0
+@guest waitnew 10 \[gstate\] pack dump: [0-9]+ cell\(s\) used; layout colour
+@guest action guest_kit 0
+@guest waitnew 10 \[kit\] census: Sam carries [0-9]+ piece\(s\)
+log B. HER OWN LAYOUT (colour 9, figure C, a patch) PUT ON AND STORED
+@guest action guest_state 3 5 9 3
+@guest waitnew 5 \[gstate\] pack TEST: her layout set to a test layout \(colour 9, figure C, a patch (moved|added)\)
+@guest waitlog 15 \[gstate\] pack: world #[0-9]+: her layout put on \(try 1\): colour 9, figure 3,
+@guest waitlog 10 \[gstate\] pack: world #[0-9]+: after the apply \(\+[0-9.]+ s\): her layout is on \(ok\)
+@guest wait 4000
+@guest action guest_state 3 0
+@guest waitnew 10 \[gstate\] pack dump: .*; figure 3, colour 9\.000, .*state bits 0x[0-9A-F][08];
+@guest action guest_state 1
+waitnew 20 \[gstate\] host: stored guest 1's state rev [0-9]+
+@guest waitlog 15 \[gstate\] guest: her state rev [0-9]+ sent \(debug action; .*backpack layout [0-9]+ option\(s\), colour 9, figure 3\)
+@guest action guest_kit 0
+@guest waitnew 10 \[kit\] census: Sam carries [0-9]+ piece\(s\)
+@guest screenshot 01-guest-own-pack
+@guest action teleport_to_partner
+@guest waitplayer 60
+@guest wait 6000
+screenshot 01-host-sees-guest-pack
+log C. SHE QUITS HER GAME AND STARTS IT AGAIN: HER LAYOUT IS BACK
+@guest quit
+@guest relaunch
+@guest waitready 120
+@guest waitlog 60 \[gstate\] guest: guest_state on
+waitlog 120 \[coop\] host: (the partner is waiting while you are in the world: offering the newest save|offer #\d+ announced again)
+@guest waitlog 90 \[gstate\] guest: the host sent her stored state: rev [0-9]+ .*backpack layout yes\)
+@guest waitlog 10 \[gstate\] pack: her stored layout: colour 9, figure 3,
+waitlog 30 \[gstate\] host: guest 1 asked for her state .*: stored rev [0-9]+, [0-9]+ bytes, sent \(STORED\)
+@guest waitlog 240 \[coop\] guest: in the world after .* save #
+@guest waitplayer 60
+@guest waitlog 60 \[gstate\] pack: world #[0-9]+: her layout put on \(try 1\): colour 9, figure 3,
+@guest waitlog 15 \[gstate\] pack: world #[0-9]+: after the apply \(\+[0-9.]+ s\): her layout is on \(ok\)
+@guest waitlog 60 \[kit\] guest: (after the restore \(load #[0-9]+, \+[0-9.]+ s\): .*\(ok\)|load #[0-9]+: her kit is already hers)
+@guest wait 6000
+@guest action guest_state 3 0
+@guest waitnew 10 \[gstate\] pack dump: .*; figure 3, colour 9\.000, .*state bits 0x[0-9A-F][08];
+@guest action guest_kit 0
+@guest waitnew 10 \[kit\] census: Sam carries [0-9]+ piece\(s\); her kit [0-9]+ piece\(s\): .*Hematic Grenade \(Lv\. 1\) x1
+@guest action guest_state 0
+@guest waitnew 10 \[gstate\] guest: pack status: guest_state_backpack=1; world #[0-9]+ done; .*her layout colour 9, figure 3, .*\(stored\)
+@guest screenshot 02-guest-pack-after-rejoin
+@guest action teleport_to_partner
+@guest waitplayer 60
+@guest wait 6000
+screenshot 02-host-sees-guest-after-rejoin
+log D. A STORY FOLLOW (his save loaded again gives his pack): HER LAYOUT GOES ON AGAIN
+action story_follow 9
+waitlog 10 \[coop\] host: story changed \(episode -?[0-9]+, [0-9]+ completed, done crc 0x[0-9A-F]{8}, TEST: faked\)
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+@guest waitnew 180 \[gstate\] pack: world #[0-9]+: her layout put on \(try 1\): colour 9, figure 3,
+@guest waitnew 15 \[gstate\] pack: world #[0-9]+: after the apply \(\+[0-9.]+ s\): her layout is on \(ok\)
+@guest waitlog 60 \[coop\] guest: story follow: in the host's world #[0-9]+ again
+@guest wait 5000
+@guest action guest_state 3 0
+@guest waitnew 10 \[gstate\] pack dump: .*; figure 3, colour 9\.000, .*state bits 0x[0-9A-F][08];
+@guest screenshot 03-guest-pack-after-follow
+@guest nolog \[gstate\] pack: byte check FAILED
+@guest nolog \[gstate\] pack: .*(NOT on|FAILED|does not build)
+@guest nolog \[gstate\] .*NOT stored
+nolog \[gstate\] .*NOT stored
+nolog \[gstate\] .*does not decode
+@guest quit
+wait 3000
+quit

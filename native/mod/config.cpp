@@ -649,6 +649,22 @@ Config LoadConfig(const std::wstring& dir) {
             c.lost_take = ParseBool(v);
             continue;
         }
+        if (k == "cargo_drop") {  // r15 (B2): world_cargo.cpp (her PICK / DROP / GONE; the host's ledger)
+            c.cargo_drop = ParseBool(v);
+            continue;
+        }
+        if (k == "cargo_story_lock") {  // r15 (B2): the guest's pick-up of story cargo refused
+            c.cargo_story_lock = ParseBool(v);
+            continue;
+        }
+        if (k == "guest_pack_clean") {  // r15 (B2): her copy of his pack deleted at her first load
+            c.guest_pack_clean = ParseBool(v);
+            continue;
+        }
+        if (k == "cargo_gone_delete") {  // r15 (B2): her GONE (used / destroyed) deletes his held piece
+            c.cargo_gone_delete = ParseBool(v);
+            continue;
+        }
         if (k == "deliverable_notice") {  // round 50 (r14): delivery.cpp NoticeTick (the partner's deliverable cargo near a facility)
             c.deliverable_notice = ParseBool(v);
             continue;
@@ -667,6 +683,16 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "delivery_likes_credit") {  // round 50 (r14): delivery.cpp (her own standard order's Likes credited to the host)
             c.delivery_likes_credit = ParseBool(v);
+            continue;
+        }
+        if (k == "delivery_group") {  // r15 B3: delivery.cpp (her whole entry as one DLV2; his pieces joined)
+            c.delivery_group = ParseBool(v);
+            continue;
+        }
+        if (k == "delivery_lost") {  // r15 B3: delivery.cpp + world_cargo.cpp (lost cargo she delivers: 0 off, 2 her sandbox, his deleted)
+            const int m = std::atoi(v.c_str());
+            if (m == 0 || m == 2) c.delivery_lost = m;
+            else Log("[config] delivery_lost=%s is not 0 or 2 (mode 1 is not built): %d kept", v.c_str(), c.delivery_lost);
             continue;
         }
         if (k == "vehicle_cargo") {  // round 43 (M9 G71): vehicle_cargo.cpp (the host's cargo in shared vehicles)
@@ -1586,9 +1612,12 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] cargo_spawn=%d", c.cargo_spawn ? 1 : 0);
     Log("[config] cargo_give=%d", c.cargo_give ? 1 : 0);
     Log("[config] lost_take=%d deliverable_notice=%d", c.lost_take ? 1 : 0, c.deliverable_notice ? 1 : 0);  // round 50 (r14)
+    Log("[config] cargo_drop=%d cargo_story_lock=%d guest_pack_clean=%d cargo_gone_delete=%d", c.cargo_drop ? 1 : 0, c.cargo_story_lock ? 1 : 0,  // r15 (B2)
+        c.guest_pack_clean ? 1 : 0, c.cargo_gone_delete ? 1 : 0);
     Log("[config] handover=%d", c.handover ? 1 : 0);
     Log("[config] delivery=%d", c.delivery ? 1 : 0);
     Log("[config] delivery_likes_show=%d delivery_likes_credit=%d", c.delivery_likes_show ? 1 : 0, c.delivery_likes_credit ? 1 : 0);  // round 50 (r14)
+    Log("[config] delivery_group=%d delivery_lost=%d story_guest_order_mirror=%d", c.delivery_group ? 1 : 0, c.delivery_lost, c.story_guest_order_mirror);  // r15 B3
     Log("[config] store_guard=%d", c.store_guard ? 1 : 0);
     Log("[config] mule_theft=%d", c.mule_theft ? 1 : 0);
     Log("[config] mule_guard=%d", c.mule_guard ? 1 : 0);

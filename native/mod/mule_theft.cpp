@@ -349,24 +349,25 @@ void FlightTick() {
 }
 
 // ---------------------------------------------------------------- the guest: the can-move check's detour
-bool ReadCar(const void* dst, std::uint8_t* car) noexcept {
-    __try {
-        *car = *static_cast<const std::uint8_t*>(dst);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
+// r15 (B2): one detour on 0x142CD2390 serves two guest features in order: world_cargo's cargo_story_lock first (a pick-up of
+// story cargo onto her Sam), then the MULE suppression (mule_guard). Either installs it (ShareCanMove / Install); the reads go
+// through mem::Rd (fault-free: ds.exe's own VEH crash reporter fires on a first-chance access violation even when SEH catches
+// it) and the reason is stored with WriteProcessMemory.
+std::atomic<CanMovePre> g_pre{nullptr};
+bool g_hooked = false;
+bool ReadCar(const void* dst, std::uint8_t* car) noexcept { return mem::Rd(reinterpret_cast<std::uintptr_t>(dst), *car); }
 bool WriteReason(std::uint32_t v) noexcept {
-    __try {
-        *reinterpret_cast<volatile std::uint32_t*>(A(kReason)) = v;
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    SIZE_T done = 0;
+    return WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(A(kReason)), &v, sizeof(v), &done) && done == sizeof(v);
 }
 std::uint64_t H_Core(void* list, void* dst, void* extra) {
-    if (dst && (g_camp.load(std::memory_order_relaxed) || g_force_camp.load(std::memory_order_relaxed))) {
+    if (const CanMovePre pre = g_pre.load(std::memory_order_relaxed)) {
+        if (list && dst && pre(list, dst)) {
+            WriteReason(R::kMoverRefused);
+            return 0;
+        }
+    }
+    if (g_guard_on && dst && (g_camp.load(std::memory_order_relaxed) || g_force_camp.load(std::memory_order_relaxed))) {
         std::uint8_t car = 0;
         if (!ReadCar(dst, &car)) {
             g_core_faults.fetch_add(1, std::memory_order_relaxed);  // fail safe: the game's own move
@@ -380,14 +381,16 @@ std::uint64_t H_Core(void* list, void* dst, void* extra) {
     return o_core(list, dst, extra);
 }
 bool Hook() {
+    if (g_hooked) return true;
     void* target = reinterpret_cast<void*>(A(kCoreMove));
     MH_STATUS st = MH_CreateHook(target, reinterpret_cast<void*>(&H_Core), reinterpret_cast<void**>(&o_core));
     if (st == MH_OK) st = MH_EnableHook(target);
     if (st != MH_OK) {
         if (st != MH_ERROR_ALREADY_CREATED) MH_RemoveHook(target);
-        Log("[mtheft] guest: the detour on the baggage can-move check 0x142CD2390 failed (%s): MULE theft suppression OFF", MH_StatusToString(st));
+        Log("[mtheft] guest: the detour on the baggage can-move check 0x142CD2390 failed (%s): MULE theft suppression and the story lock OFF", MH_StatusToString(st));
         return false;
     }
+    g_hooked = true;
     return true;
 }
 
@@ -517,6 +520,21 @@ void Install(const Config& cfg) noexcept {
             g_guard_on ? " (2/2 byte checks ok; the detour on the baggage can-move check 0x142CD2390 refuses her moves into a MULE or a MULE post while her "
                          "enemies are the host's mirrors; her sandbox only)"
                        : "");
+}
+
+// r15 (B2): world_cargo's cargo_story_lock puts its test in front of the MULE suppression on the one detour (the guest; the two
+// byte checks of the can-move check and its reason store; the detour installed once).
+bool ShareCanMove(CanMovePre fn, const char** why) noexcept {
+    const char* w = nullptr;
+    if (!fn) w = "no test";
+    else if (!mem::CodeMatches(A(kCoreMove), kSites[5].sig) || !mem::CodeMatches(A(kReasonStore), kSites[6].sig)) w = "the can-move check's byte checks FAILED";
+    else if (!Hook()) w = "the detour could not be installed";
+    if (w) {
+        if (why) *why = w;
+        return false;
+    }
+    g_pre.store(fn, std::memory_order_relaxed);
+    return true;
 }
 
 bool WantsGrab(const Config& cfg) noexcept {

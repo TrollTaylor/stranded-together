@@ -260,7 +260,7 @@ bool DoPing(const Request& r, char* msg, std::size_t cap) { return ping::Command
 bool DoFarApart(const Request& r, char* msg, std::size_t cap) { return farapart::Command(r.v, msg, cap); }  // round 41 G61
 bool DoGuestKit(const Request& r, char* msg, std::size_t cap) { return guestkit::Command(r.v, msg, cap); }  // round 42 G62
 bool DoGuestCosmetics(const Request& r, char* msg, std::size_t cap) { return guestcos::Command(r.v, msg, cap); }  // GitHub issue #29
-bool DoGuestState(const Request& r, char* msg, std::size_t cap) { return gstate::Command(r.v, msg, cap); }  // round 50 (r14)
+bool DoGuestState(const Request& r, char* msg, std::size_t cap) { return gstate::Command(r.v, r.x[0], msg, cap); }  // round 50 (r14); r15 (B4): op 3 takes a 4th number
 bool DoResourceLedger(const Request& r, char* msg, std::size_t cap) { return ledger::Command(r.v, msg, cap); }  // round 42 G63
 bool DoBbState(const Request& r, char* msg, std::size_t cap) { return bbstate::Command(r.v, msg, cap); }  // round 42 G64
 bool DoHey(const Request& r, char* msg, std::size_t cap) { return hey::Command(r.v, msg, cap); }  // round 42: the Hey relay
@@ -718,7 +718,9 @@ constexpr Row kRows[] = {
     {{Action::guest_state, Tab::dev, "Guest state",
       "Round 50 (r14), the guest's saved state on the host's machine (guest_state.cpp, '[gstate] ...' lines): 0 the status (guest_state, "
       "the stored state, the verdict for this world, what was put back). The guest: 1 compose and send her state now; 2 log her pack's "
-      "customization block (read only).",
+      "customization block (read only). r15 (B4), dev tools or a hidden run: 3 <op> <a> <b> her pack's customization (guest_state_backpack): "
+      "3 0 dump the block, 3 1 <colour> set the paint, 3 2 <0..8> set the figure, 3 3 [cell] move a 1x1 patch, 3 4 remove a grenade pouch, "
+      "3 5 / 3 6 the guest: put on a test layout (6: with this world's latest figure and patch), 3 7 the unlock table.",
       false},
      &DoGuestState},
     {{Action::resource_ledger, Tab::dev, "Resource ledger",
@@ -821,7 +823,11 @@ constexpr Row kRows[] = {
       "game's census of cargo on the ground near its Sam in the log; 2 [sid] the guest asks the host for one of his pieces (the "
       "nearest drawn prop, or session id sid): the host's table answers (refused until G69's hand-over; one native info-log line); "
       "3 <0|1> the host, dev tools and redirected saves only: a grant is decided in the table only (tests of the pick-up race); 4 the "
-      "guest's follows (GitHub issue #31); 5 [NameCode] [m] the guest, dev tools: her Sam put next to her copy of his piece, facing it.",
+      "guest's follows (GitHub issue #31); 5 [NameCode] [m] the guest, dev tools: her Sam put next to her copy of his piece, facing it; "
+      "6 / 7 [NameCode] [m] the host next to his piece at her drop / held for her (else shown again after its hold); 8 <NameCode> [m] "
+      "this world's pieces of a NameCode (a material's amount too); 9 (r15) the guest: her world epoch raised without a reload, CARRY now; "
+      "10 the newest CARRY; 11 <NameCode> (r15, cargo_drop) the guest, dev tools: her next drop of that NameCode goes as thrown; 12 the "
+      "host's cargo drop ledger / the guest's tracks in the log (0 also logs the cargo drop line).",
       false},
      &DoWorldCargo},
     {{Action::handover, Tab::dev, "Handover",

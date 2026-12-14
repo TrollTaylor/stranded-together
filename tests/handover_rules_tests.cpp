@@ -89,6 +89,8 @@ void TestDecide() {
     CHECK(DecideGrant(a) == GrantWhy::kind);
     a = in, a.holds_active = kMaxHolds;
     CHECK(DecideGrant(a) == GrantWhy::holds_full);
+    static_assert(kMaxHolds == 32 && kMaxProxies == 32, "r15 B3: a whole order's cargo (up to 32 pieces) can be handed over");
+    CHECK(std::strstr(GrantWhyText(GrantWhy::holds_full), "32") != nullptr);
     a = in, a.holds_active = kMaxHolds - 1;
     CHECK(DecideGrant(a) == GrantWhy::ok);
     for (int w = 0; w <= 6; ++w) CHECK(GrantWhyText(static_cast<GrantWhy>(w))[0] != '?');

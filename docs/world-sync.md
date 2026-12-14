@@ -786,13 +786,54 @@ made only for gear from her kit and only once per piece of hers; a piece that na
 pieces of hers stay props. This is game state his game may save later, as her structures are; the mod writes no save.
 Not proven: whether his game later uploads a made piece lying in his world as lost cargo (no run reached such a write). Details: [coop-session.md](coop-session.md) "Her drop, a real piece for the host".
 
-## The guest's pick-up of a world piece (round 50, r14: `lost_take`, default 0)
+## The guest's pick-up of a world piece (round 50, r14: `lost_take`, default 1 since 2026-12-14)
 
 Her pick-up of a piece both worlds have holds his piece for her: hidden in his world (visibility only, nothing deleted, his
 save unchanged by it), his pick-up refused by his detour on the baggage can-move check, her drop moves his piece there (then
-#36's moved piece). BAG1 type 14 PICKED (13 and 15 reserved), CAPS3 kCap3LostTake 0x400. Details: [coop-session.md](coop-session.md)
+#36's moved piece). BAG1 type 14 PICKED (13 PICK since r15 B2, 15 reserved), CAPS3 kCap3LostTake 0x400. Details: [coop-session.md](coop-session.md)
 "Lost cargo: her pick-up holds his piece". Round 50 (guest_state): a piece he holds for her is left out of the pack her saved
 state keeps (his piece shows again when the link drops), so a rejoin never makes it twice (coop-session.md "The guest's saved state").
+r15 (B1): every case but story cargo is held (r14 refused all cases but 0: materials, toxic gas and the rest stayed on his
+ground); her CARRY (BAG1 type 17, CAPS3 kCap3CargoCarry 0x8000) lists every piece in her holders once a second and decides each
+hold, so a 5th carried piece or a long walk no longer ends one; a change of her world epoch or serial re-checks the holds on her
+next CARRY instead of releasing them (runs `20261214-115201-two-games-lost-take`, `20261214-115631-two-games-cargo-follow`).
+Her sandbox delivery of a held copy deletes his held piece (r15 B3, `delivery_lost=2`); before B3 it showed his piece again.
+
+## Cargo she drops (r15 B2: `cargo_drop`, default see docs/hidden-testing.md "r15: cargo ledger")
+
+Her PICK / DROP / GONE (BAG1 13 / 18 / 20) and the host's answers (PICKED 14 with a `why` byte, DROPPED 19), CAPS3
+kCap3CargoDrop 0x10000 (0x20000 kCap3HoldKeep allocated, never set; 0x40000 / 0x80000 allocated to B3). The host makes or moves
+a real piece for any drop of hers at any distance; this is game state his game may save later, as her builds are; the mod
+writes no save and sends nothing to the server. Details: [coop-session.md](coop-session.md) "Cargo she drops, picks up or loses".
+
+RE (step 0b, Ghidra on ds.exe):
+* **put_wasted** (the lost-cargo upload) is appended only through the destroy handler 0x142C692C0 -> 0x1433B8B00 ->
+  0x14348A8E0 -> 0x14348AA00, for a piece whose +0x204 has 0x100 / 0x200 or +0x20C has 0x4000 (the predicate 0x142CCE950,
+  byte-checked and logged), with no order key and +0x208 0x1000000 clear. Lying, moving, picking up, saving and quitting never
+  upload a piece. The mod sets none of these bits; every piece it makes has its +0x204 / +0x208 / +0x20C logged.
+* **delete_wasted** is sent only for pieces made from server data (+0x204 0x800000) in 0x1433B3CF0; DeleteBaggage never sends
+  it. cargo_gone_delete never deletes such a piece.
+* The material amount is the f32 at +0x100 (res_ledger's read site 0x142D10D74 `vaddss xmm0, xmm0, [rsi+0x100]`); the coating
+  +0x30 and the contents life +0x34 over the list item's durations +0x58 / +0x54.
+
+## Her deliveries (r15 B3: `delivery_group`, `delivery_lost`, defaults see docs/hidden-testing.md "r15: guest delivery")
+
+DLV2 / its answer (BAG1 21 / 22; CAPS3 kCap3DeliveryGroup 0x40000; 0x80000 kCap3OrderRelay allocated to the unbuilt
+`guest_order_relay`, OREQ / OANS BAG1 23 / 24): her terminal's entry that holds any proxy of his order is asked of his game
+whole; his game runs ONE terminal request with her held pieces and his Sam's of that order when his Sam is within 30 m of
+its delivery point, and refuses when any piece of the order is elsewhere in his world (the order's completion deletes every
+piece of the order: 0x143348F70 -> MS+0x81540 -> 0x1433B55E0). Lost cargo the host holds for her (`delivery_lost=2`) is
+delivered in her sandbox and his held piece deleted (her GONE "delivered in her sandbox", B2's path); a piece made from
+server data (+0x204 0x800000) never is (delete_wasted is sent only for those, so the mod never deletes one). The completion
+and its Likes are his game's own (game state his game saves later); the mod writes no save and sends nothing to the server.
+
+RE (Ghidra on ds.exe):
+* **The builder's mode** (0x1433BD3B0, second argument): 0 lists the orders running at the point (0x1433BA9A0), 1 walks the
+  mission system's running list (+0x108, state 4) whose destination is the point (0x1433BA7A0): a dynamic lost-cargo order
+  (key 0x2000...) gets an entry only in mode 1 (runs 20261214-153639 / -153928).
+* **Likes for a lost-cargo delivery** (why CRD1 is not built): the completion 0x143348F70 credits through 0x142E12C80 ->
+  0x142E131E0 (the order's client) or 0x142E12DE0 (an online account id); the counter's add 0x142E07580 also pops the HUD and
+  updates the likes stat 0x1A (0x142F39720). A host-side credit has neither a client nor a safe stat path.
 
 ## Not shared yet (after W4)
 

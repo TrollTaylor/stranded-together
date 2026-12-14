@@ -1131,6 +1131,12 @@ void SandboxRules() {
           "round 50: carrier_guard / carrier_copy / carrier_spares may be set on the launcher's files and in a scenario ini (the carrier runs)");
     for (const char* k : {"delivery_likes_show", "delivery_likes_credit", "lost_take", "deliverable_notice"})
         Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "round 50: the likes / lost-cargo / prepper keys may be set on the launcher's files and in a scenario ini");
+    for (const char* k : {"cargo_drop", "cargo_story_lock", "guest_pack_clean", "cargo_gone_delete"})
+        Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r15 (B2): the cargo ledger keys may be set on the launcher's files and in a scenario ini");
+    Check(!te::ScenarioIniKeyAllowed("cargo_dro") && !te::LauncherIniOverrideAllowed("cargo_story"), "r15 (B2): only the exact cargo ledger keys");
+    for (const char* k : {"delivery_group", "delivery_lost", "story_guest_order_mirror"})
+        Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r15 (B3): the guest delivery keys may be set on the launcher's files and in a scenario ini");
+    Check(!te::ScenarioIniKeyAllowed("delivery_grou") && !te::LauncherIniOverrideAllowed("delivery_los"), "r15 (B3): only the exact guest delivery keys");
     for (const char* k : {"vehicle_cargo_seat", "ride_pass_pack", "ride_cargo_guard", "odradek_scan_watch"})
         Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "round 50: the vehpack / odradek keys may be set on the launcher's files and in a scenario ini");
     Check(te::ScenarioIniKeyAllowed("cut_relay") && te::LauncherIniOverrideAllowed("cut_relay") && !te::LauncherIniOverrideAllowed("cut_relay_wait"),

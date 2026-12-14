@@ -1,6 +1,6 @@
 # Round 50 (r14, Discord "Guest picking up Lost Cargo is not synced on world pickup"; docs/coop-session.md "Lost cargo: her
-# pick-up holds his piece"): lost_take=1 on both games, on the launcher's own Local test files (host_save=1, dev_tools=1;
-# both games sandboxed):
+# pick-up holds his piece"). r15 (B1): lost_take on by default: the launcher's own Local test files with NO ini lines (host_save=1,
+# dev_tools=1; both games sandboxed; lost_take, cargo_give, cargo_follow and cargo_spawn at their defaults):
 #   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-lost-take -SeedSaves complete-100 -GuestSeed profile-only
 # Two pieces lying in complete-100's world (so in both worlds: her sandbox is a copy of the host's save): a NormalSmall
 # (NameCode 0x1929C0AE = 422166702) at (-1290.43, 263.81, 364.25) and a NormalMiddle (0x07F1BC97 = 133282967) at
@@ -15,6 +15,19 @@
 #    moved piece); he is put next to it and picks it up with the pad (Y): TAKE deletes hers.
 # B. He is put next to his held NormalSmall (world_cargo 7: 1 piece of that NameCode still lies there) and presses Y: the
 #    game's can-move check refuses it (the host's detour on 0x142CD2390); still held, nothing taken.
+# E2 (r15). Her world epoch is raised without a reload (world_cargo 9 stands in for a private room exit or a pull: a world-ready
+#    edge, no new world): her game keeps her remembered held pick-up (she still carries it); the host re-checks the hold on her
+#    next CARRY (BAG1 17) and keeps it: 0 shown again.
+# E (r15). Her real reload: her Retry (coop_session 7 2: the host's newest save loads in her game instead, then the teleport
+#    to him). She no longer carries the NormalSmall (her saved pack never lists a held piece): her game forgets the remembered
+#    pick-up; the host's re-check on her first CARRY after the load shows his piece again where it lay (1 shown again). Then: 1
+#    piece of that NameCode lying there in each world, none held for her; he picks his up with the pad (Y) with no new can-move
+#    refusal, and her copy is hidden in her world (cargo_follow).
+# F (r15). Five more pieces of his (four dev_cargo cases, the ToxicGas case 18 among them: refused as a "hazard" before the case
+#    fix; and a metals piece, its list item reads case 0) put down by him one at a time; her game makes her copy of each (cargo_spawn) and
+#    she picks each up: every one HELD for her (5 held now: the fifth needs her census to list it although she already carries 4
+#    held pieces). She walks 250 m away and waits 20 s: her CARRY still lists all five: 5 held now, nothing shown again.
+# r15 run 20261214-115201-two-games-lost-take PASS (217 steps).
 # Pass: every step; no FAILED / NOT held / NOT moved / "picked up his held piece" lines; the run's own checks (host saves
 # unchanged, 0 game-server writes, steam stats guard).
 # covers: world-cargo
@@ -22,10 +35,6 @@ role host
 graphics low
 timeout 600
 launcherini local-test
-ini lost_take=1
-@guest ini lost_take=1
-ini cargo_give=1
-@guest ini cargo_give=1
 start control 200
 waitlog 60 \[vshare\] host: world ready
 @guest waitlog 60 \[vshare\] guest: world ready
@@ -36,6 +45,7 @@ waitlog 5 \[wcargo\] host: lost take \(her pick-up of a piece both worlds have h
 waitlog 30 \[wcargo\] host: the guest takes BAG1
 @guest waitlog 30 \[wcargo\] guest: the host takes BAG1
 waitlog 60 \[wcargo\] host: give: the guest's game takes TAKE \(her GIVE hello\)
+waitlog 60 \[wcargo\] host: lost take: her first CARRY #[0-9]+: [0-9]+ piece\(s\) in her holders \(0 held for her\)
 waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
 @guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
 # ---- D. far: he waits at mknot; she picks up the NormalSmall
@@ -104,6 +114,130 @@ action world_cargo 0
 waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 1 held now, 2 held, 1 far, 1 moved to her drop, 0 shown again, 0 taken by him, 0 not his, 0 refused, [1-9][0-9]* can-move refusal
 @guest action world_cargo 0
 @guest waitnew 5 \[wcargo\] status \(guest: on; .*lost take: on, 0 held now, 0 held, 0 far, 0 moved to her drop, 0 shown again, 0 taken by him, 0 not his, 0 refused, 0 can-move refusal\(s\), [2-9] answer\(s\) rx
+# ---- E2. her world epoch raised without a reload: the hold is kept
+log E2: HER WORLD EPOCH WITHOUT A RELOAD
+@guest log E2: HER WORLD EPOCH WITHOUT A RELOAD
+@guest action world_cargo 9
+@guest waitnew 5 \[wcargo\] guest: world cargo 9: her world epoch raised to [0-9]+ without a reload
+@guest waitlog 5 \[wcargo\] guest: lost take: her world changed \(world cargo 9: an edge without a reload\) \(world epoch [0-9]+\): 0 remembered held pick-up\(s\) forgotten here .*, 1 kept
+waitlog 10 \[wcargo\] host: lost take: her world changed \(her CARRY: serial [0-9]+ -> [0-9]+, epoch [0-9]+ -> [0-9]+\): 1 hold\(s\) kept hidden until her first CARRY after it
+waitlog 10 \[wcargo\] host: lost take: her world changed \(serial [0-9]+, epoch [0-9]+\): 1 hold\(s\) kept \(her first CARRY after it still lists them held for her\), 0 shown again
+action world_cargo 8 422166702 30
+waitnew 5 \[wcargo\] host: pieces of NameCode 0x1929C0AE in this world: 0 held, 0 in a holder, 1 lying within 30 m of this Sam .*held for her \(hidden\)
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 1 held now, 2 held, 1 far, 1 moved to her drop, 0 shown again
+# ---- E. her real reload (her Retry: the host's newest save loads in her game): his piece shown again
+log E: HER RELOAD
+@guest log E: HER RELOAD
+@guest action coop_session 7 2
+@guest waitlog 5 \[coop\] guest: in-world load request #1 \(TEST: retry: type 0x4, index -2, reason 5\) -> the host's newest save #[0-9]+ \(manualsave[56], the one you are in\) loads instead
+@guest waitlog 90 \[coop\] guest: in-world load request #1 \(TEST: retry\): the host's save #[0-9]+ is loaded instead
+@guest waitlog 20 \[wcargo\] guest: lost take: her world was loaded again \(world epoch [0-9]+\): 1 remembered held pick-up\(s\) forgotten here
+waitlog 60 \[wcargo\] host: lost take: her world was loaded again: 1 held piece\(s\) of his shown again where they lay \(her first CARRY after it, serial [0-9]+ epoch [0-9]+, no longer lists them held; nothing was deleted\); 0 hold\(s\) kept
+@guest waitlog 30 \[coop\] guest: Game Over: teleport to the host \(debug action #[0-9]+: Teleport to partner\)
+wait 4000
+@both action log_positions
+action world_cargo 7 422166702
+waitnew 5 \[wcargo\] host: to his piece shown again after its hold \(slot #[0-9]+, sid [0-9]+\) NameCode 0x1929C0AE at .*pieces of that NameCode lying there now: 1:
+waitworld 45 goto
+wait 1500
+action world_cargo 8 422166702 5
+waitnew 5 \[wcargo\] host: pieces of NameCode 0x1929C0AE in this world: 0 held, 0 in a holder, 1 lying within 5 m of this Sam
+@guest action world_cargo 8 422166702 20
+@guest waitnew 5 \[wcargo\] guest: pieces of NameCode 0x1929C0AE in this world: 0 held, 0 in a holder, 1 lying within 20 m of this Sam
+screenshot E-host-piece-shown-again
+@guest screenshot E-guest-her-copy-lying
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 0 held now, 2 held, 1 far, 1 moved to her drop, 1 shown again
+until 20 1500 \[wcargo\] host: table: piece sid [0-9]+ \(NameCode 0x1929C0AE\) picked up by the host => pad Y 400
+action world_cargo 8 422166702 5
+waitnew 5 \[wcargo\] host: pieces of NameCode 0x1929C0AE in this world: 1 held, 0 in a holder, 0 lying within 5 m of this Sam
+@guest waitlog 15 \[wcargo\] guest: follow: the host picked up his piece #[0-9]+ NameCode 0x1929C0AE sid [0-9]+: her copy \(slot #[0-9]+\) hidden where it lies
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 0 held now, 2 held, 1 far, 1 moved to her drop, 1 shown again, 0 taken by him, 0 not his, 0 refused, [1-9][0-9]* can-move refusal
+# ---- F. five more pieces of his, her made copies picked up: all five held for her; she walks 250 m away
+log F: FIVE HELD PIECES
+@guest log F: FIVE HELD PIECES
+# 15 m from the NormalSmall's place: dev_cargo 3 picks up the nearest remembered piece on the ground, and her copy of the
+# NormalSmall (remembered in D) lies there again since her reload
+goto -1290.4 279.0
+@guest goto -1288.2 279.0
+wait 5000
+action dev_cargo 1 2
+waitnew 20 \[dev\] cargo .*: 1/1 arrived
+wait 1500
+action dev_cargo 2
+waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 30 \[wcargo\] guest: follow: her copy of the host's piece #[0-9]+ NameCode 0x2A49BC9E sid [1-9][0-9]* made in her world at his piece's place
+@guest wait 1500
+@guest action dev_cargo 10 709475486 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 709475486 = 0x2A49BC9E, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitnew 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x2A49BC9E, her slot #[0-9]+\): HIS piece #[0-9]+ at .* HELD for her.*1 held now
+action dev_cargo 1 4
+waitnew 20 \[dev\] cargo .*: 1/1 arrived
+wait 1500
+action dev_cargo 2
+waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 30 \[wcargo\] guest: follow: her copy of the host's piece #[0-9]+ NameCode 0x3A00B6A4 sid [1-9][0-9]* made in her world at his piece's place
+@guest wait 1500
+@guest action dev_cargo 10 973125284 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 973125284 = 0x3A00B6A4, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitnew 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x3A00B6A4, her slot #[0-9]+\): HIS piece #[0-9]+ at .* HELD for her.*2 held now
+action dev_cargo 1 5
+waitnew 20 \[dev\] cargo .*: 1/1 arrived
+wait 1500
+action dev_cargo 2
+waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 30 \[wcargo\] guest: follow: her copy of the host's piece #[0-9]+ NameCode 0x32EFD662 sid [1-9][0-9]* made in her world at his piece's place
+@guest wait 1500
+@guest action dev_cargo 10 854578786 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 854578786 = 0x32EFD662, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitnew 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x32EFD662, her slot #[0-9]+\): HIS piece #[0-9]+ at .* HELD for her.*3 held now
+action dev_cargo 1 7
+waitnew 20 \[dev\] cargo .*: 1/1 arrived
+wait 1500
+action dev_cargo 2
+waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 30 \[wcargo\] guest: follow: her copy of the host's piece #[0-9]+ NameCode 0x616D004E sid [1-9][0-9]* made in her world at his piece's place
+@guest wait 1500
+@guest action dev_cargo 10 1634533454 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 1634533454 = 0x616D004E, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitnew 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x616D004E, her slot #[0-9]+\): HIS piece #[0-9]+ at .* HELD for her.*4 held now
+action dev_cargo 11 2 1
+waitnew 5 \[dev\] cargo material: metals 1 of [0-9]+ \(code 28921446, [0-9.]+ kg\) picked from the game's list
+waitlog 15 \[dev\] give metals 1 of .*: 1/1 arrived
+wait 1500
+action dev_cargo 10 28921446
+waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 28921446
+action dev_cargo 2
+waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 30 \[wcargo\] guest: follow: her copy of the host's piece #[0-9]+ NameCode 0x01B94E66 sid [1-9][0-9]* made in her world at his piece's place
+@guest wait 1500
+@guest action dev_cargo 10 28921446 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 28921446 = 0x01B94E66, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitnew 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x01B94E66, her slot #[0-9]+\): HIS piece #[0-9]+ at .* HELD for her.*5 held now
+wait 3000
+screenshot F-host-five-held
+@guest action world_cargo 10
+@guest waitnew 5 \[debug\] action #[0-9]+ World cargo: world cargo 10: CARRY #[0-9]+, [0-9]+ piece\(s\), 5 held for her
+@guest goto -1290.4 13.8
+@guest waitworld 45 goto
+@guest wait 20000
+@both action log_positions
+action world_cargo 10
+waitnew 5 \[debug\] action #[0-9]+ World cargo: world cargo 10: CARRY #[0-9]+, [0-9]+ piece\(s\), 5 held for her
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 5 held now, 7 held, 1 far, 1 moved to her drop, 1 shown again, 0 taken by him, 0 not his, 0 refused
 nolog \[wcargo\].*FAILED
 nolog \[wcargo\] host: lost take: .*NOT held
 nolog \[wcargo\] host: lost take: .*NOT moved
@@ -112,6 +246,9 @@ nolog \[wcargo\].*off for this game run
 @guest nolog \[wcargo\].*FAILED
 @guest nolog \[wcargo\].*off for this game run
 @guest nolog \[wcargo\] guest: native info log: ".*cannot be handed over yet"
+nolog \[wcargo\] host: lost take: .*story cargo
+nolog \[(scene|coop|dev)\].*FAULT
+@guest nolog \[(scene|coop|dev)\].*FAULT
 @guest quit
 wait 3000
 quit

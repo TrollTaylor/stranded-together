@@ -238,7 +238,9 @@ enum class Action : std::uint8_t {
     // her snapshot); 1 snapshot now, 2 the restore now (dev tools or a hidden run, a host_save=1 guest)
     guest_cosmetics,
     // Round 50 (r14, guest_state.cpp; docs/debug-actions.md "Guest state"): 0 status (the stored state, the verdict, what was put
-    // back); 1 the guest: compose and send her state now; 2 the pack customization block logged (read only; guest_state_backpack)
+    // back); 1 the guest: compose and send her state now; 2 the pack customization block logged (read only; guest_state_backpack);
+    // r15 (B4) 3 <op> <a> <b> (x[0] = b): her pack's customization (0 dump, 1 colour, 2 figure, 3 move a patch, 4 remove a
+    // grenade pouch, 5 / 6 test layouts, 7 the unlock table; dev tools or a hidden run)
     guest_state,
     // Round 42 (M8 G63, res_ledger.cpp; docs/debug-actions.md "Resource ledger"): 0 status (his / her crystals, the spends sent,
     // paid, short); 1 resend the newest answered spend (guest: the host answers "seen before"); 2 <n> a test spend of n crystals

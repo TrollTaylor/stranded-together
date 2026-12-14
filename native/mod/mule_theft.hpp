@@ -48,5 +48,10 @@ void Tick(double now_ms) noexcept;
 // simulated grab at her body (dev tools and redirected saves only); 3 the guest: the suppression through the detour (a forced
 // host camp, one real piece of hers, a stand-in MULE post slot: refused before the game's mover runs; sandbox only).
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// r15 (B2, world_cargo.cpp cargo_story_lock; the guest, bootstrap thread): a test run first in this module's detour on the game's
+// can-move check 0x142CD2390 (true: the move is refused with the game's plain refusal, reason 3). The detour is installed here
+// when mule_guard did not install it (one detour, an ordered dispatch). false (with why) when the site's byte checks failed.
+using CanMovePre = bool (*)(void* list, void* dst) noexcept;
+bool ShareCanMove(CanMovePre fn, const char** why) noexcept;
 
 }  // namespace st::mtheft

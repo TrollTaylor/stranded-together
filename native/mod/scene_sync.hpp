@@ -195,6 +195,8 @@ bool SendVisitLike(const scenerules::LikeMsg& m) noexcept;
 bool PeerCaps3(std::uint32_t bit) noexcept;
 // Round 50 (r14, the host): the guest takes the delivery receipt (her CAPS3 say kCap3DeliveryLikes); the send (LIKE, host -> guest).
 bool PeerTakesDeliveryLike() noexcept;
+// r15 (B3; game thread): the partner's CAPS3 say kCap3DeliveryGroup (DLV2 / its answer, BAG1 21 / 22) and it takes the delivery.
+bool PeerTakesDeliveryGroup() noexcept;
 bool SendDeliveryLike(const scenerules::LikeMsg& m) noexcept;
 // Round 48 (M14 G120 / G128, partner_look.hpp; game thread): the partner takes LOOK (its scene CAPS say kCap2Look). SendLook sends
 // our look (false: not taken, the link, the encoder).

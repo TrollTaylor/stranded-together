@@ -36,6 +36,10 @@ timeout 360
 launcherini local-test
 # his dropped piece stays a prop here (her request path, world_cargo 2); cargo_spawn (default 1) has its own run
 @guest ini cargo_spawn=0
+# r15 B3: this scenario proves the one-proxy delivery (DLV1, BAG1 6 / 7): the path an older partner or delivery_group=0 takes;
+# the default (delivery_group=1, DLV2) has its own run (two-games-delivery-group)
+ini delivery_group=0
+@guest ini delivery_group=0
 start story 13 control 200
 waitlog 60 \[coop\] host: the title load returned 1
 @guest waitlog 120 \[coop\] guest: in the world after
@@ -124,9 +128,9 @@ waitlog 5 \[hand\] host: piece sid [1-9][0-9]* \(NameCode 0x516B8D6D\): the hand
 @guest waitlog 10 \[dlv\] guest: delivery #[0-9A-F]{8} \(piece sid [1-9][0-9]*\): the host's game took it
 waitlog 30 \[dlv\] host: delivery #[0-9A-F]{8}: his order 60 \(.*\) is COMPLETED in his world
 waitlog 5 \[dlv\] host: delivery #[0-9A-F]{8} .*answered completed
-waitlog 5 \[dlv\] host: native info log: ".* delivered the cargo for .*'s order"
+waitlog 5 \[dlv\] host: native info log: ".* delivered the cargo for .*'s order(: [0-9]+ Likes)?"
 @guest waitlog 15 \[dlv\] guest: delivery #[0-9A-F]{8} \(piece sid [1-9][0-9]*, NameCode 0x516B8D6D, order 60\): the host's game completed .*; her proxy removed
-@guest waitlog 5 \[dlv\] guest: native info log: ".* delivered the cargo for .*'s order"
+@guest waitlog 5 \[dlv\] guest: native info log: ".* delivered the cargo for .*'s order(: [0-9]+ Likes)?"
 wait 2000
 screenshot C-host-after-delivery
 @guest screenshot C-guest-after-delivery

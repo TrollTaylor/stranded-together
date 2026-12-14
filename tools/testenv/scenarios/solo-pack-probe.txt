@@ -1,0 +1,76 @@
+# r15 (B4; the Discord "Backpack Customization Persistence"; docs/coop-session.md "The guest's saved state", her pack): the pack's
+# customization block probed solo, hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios solo-pack-probe -SeedSaves complete-100 -GuestSeed profile-only -Id r15
+# The 100 % save (everything unlocked). The debug action guest_state 3 (dev tools / hidden runs; edits on a sandboxed save only)
+# changes the block the way the menu does (a copy of the live block, the game's own commit 0x142937010, bit 4 for a pouch
+# change) and never calls the menu's editor or the per-frame apply: the backpack entity's own update applies it.
+#   A. the block as loaded: every used cell (type, id, anchor, rotation, flags, +0x1E, the payload bytes), the globals, the state
+#      bits, the id counter, the menu editor's cached block, her Sam's pieces; the unlock table; a screenshot of Sam's back.
+#   B. the colour (ShaderColorIndex 4): a dump at once and at +2 s (applied: bits 1 / 2 / 4 clear, colour 4).
+#   C. the figure (C): +2 s dump (figure 3, its entity spawned).
+#   D. a 1x1 patch moved to a free cell (a fresh id; added when no 1x1 patch is on the pack): +4 s dump, the recompute's moves.
+#   E. a grenade pouch removed (when the pack has one): the capacity drop and where her overflow grenades went (logged 3 s later).
+#   F. the same playthrough's manualsave0 loaded: the block is the save's again; the menu editor's cached block (stale or not).
+# Pass: every step; each +2 s dump shows the wanted fields with state bits 1 / 2 / 4 clear (bit 8 stays set at rest); screenshots show the change;
+# no FAULT, no failed byte check; the run's own checks (saves unchanged, 0 game-server writes, steam stats guard).
+# covers: guest-state
+role solo
+timeout 420
+ini dev_tools=1
+start
+wait 6000
+log A. THE PACK AS LOADED
+action guest_state 3 0
+waitlog 10 \[gstate\] pack: byte checks: apply ok, unlocks ok
+waitlog 10 \[gstate\] pack dump: [0-9]+ cell\(s\) used; layout colour
+waitlog 5 \[gstate\] pack dump: her Sam carries [0-9]+ piece\(s\)
+action guest_state 3 7
+waitnew 10 \[gstate\] pack unlock: her colour [0-9]+: .*catalogue item\(s\) listed
+screenshot 00-pack-as-loaded
+log B. THE COLOUR (ShaderColorIndex 4)
+action guest_state 3 1 4
+waitnew 5 \[gstate\] pack TEST: colour: committed: colour 4,
+action guest_state 3 0
+waitnew 5 \[gstate\] pack dump: [0-9]+ cell
+wait 2000
+action guest_state 3 0
+waitnew 5 \[gstate\] pack dump: .*; figure [0-9]+, colour 4\.000, .*state bits 0x[0-9A-F][08];
+wait 1000
+screenshot 01-colour-4
+log C. THE FIGURE (C)
+action guest_state 3 2 3
+waitnew 5 \[gstate\] pack TEST: figure: committed: colour 4, figure 3,
+wait 2000
+action guest_state 3 0
+waitnew 5 \[gstate\] pack dump: .*; figure 3, colour 4\.000, .*state bits 0x[0-9A-F][08]; .*figure entity yes
+wait 1000
+screenshot 02-figure-c
+log D. A 1x1 PATCH MOVED
+action guest_state 3 3
+waitnew 5 \[gstate\] pack TEST: patch (moved from cell [0-9]+|added \(no 1x1 patch on the pack\), type [0-9]+) -> cell [0-9]+
+waitlog 5 \[gstate\] pack TEST: a 1x1 patch moved: committed: .*bit 4 set
+waitlog 5 \[gstate\] pack TEST: the changed option's id [0-9]+ \(counter [0-9]+ -> [0-9]+\)
+waitnew 8 \[gstate\] pack: after the edit: her Sam carries [0-9]+ piece\(s\)
+action guest_state 3 0
+waitnew 5 \[gstate\] pack dump: .*; figure 3, colour 4\.000, .*state bits 0x[0-9A-F][08];
+wait 1000
+screenshot 03-patch-moved
+log E. A GRENADE POUCH REMOVED (the capacity recompute)
+action guest_state 3 4
+waitnew 5 \[gstate\] pack TEST: (removing her (Four)?GrenadePouch|no grenade pouch on her pack: nothing removed)
+wait 4500
+action guest_state 3 0
+waitnew 5 \[gstate\] pack dump: .*state bits 0x[0-9A-F][08];
+wait 1000
+screenshot 04-pouch-removed
+log F. THE SAME PLAYTHROUGH'S manualsave0 LOADED (the block is the save's again)
+action story_load 0
+waitlog 150 \[story\] load of manualsave0: in the world after
+wait 8000
+action guest_state 3 0
+waitnew 10 \[gstate\] pack dump: [0-9]+ cell\(s\) used; .*the menu editor's cached block (= the live one|STALE \(another block\)|\(none cached\)|\(no editor\))
+wait 1000
+screenshot 05-after-load
+nolog \[gstate\] pack: byte check FAILED
+nolog \[gstate\] pack TEST: .*FAILED
+quit

@@ -1,0 +1,77 @@
+# r15 (B4; the Discord "Backpack Customization Persistence" and "hide items not currently unlocked if brought to an earlier save";
+# docs/coop-session.md "The guest's saved state", her pack): her pack layout in an EARLIER world takes only what that world has:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-guest-pack-earlier -SeedSaves story-pack -GuestSeed profile-only -Id r15
+# The launcher's Local test files (guest_state_backpack at its default). The host plays story point 14 (169 h of play). She puts
+# on a test layout with the latest figure and patch that world has unlocked (guest_state 3 6); the host stores it. She quits;
+# the host loads story point 11 (Episode 1, an EARLIER save). She joins late: only what that world has unlocked goes on her pack;
+# the late figure / patch is logged "not unlocked in this world" and stays in her stored layout (the host's file); when what is
+# left equals that world's own pack, nothing is committed ("her pack is already as hers here", 20261214-130236). The host loads
+# story point 14 again: she follows; her full layout goes on again.
+# Pass: every step; no failed byte check; the run's own checks (saves unchanged, 0 game-server writes, steam stats guard).
+# covers: guest-state guest-kit host-save
+role host
+graphics low
+timeout 1100
+launcherini local-test
+start story 14 control 200
+waitlog 60 \[gstate\] host: guest_state on: .*customization kept too \(guest_state_backpack=1\)
+@guest waitlog 60 \[gstate\] guest: guest_state on: .*her pack's customization kept \(guest_state_backpack=1\)
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 90 \[gstate\] pack: world #[0-9]+: no layout of hers stored yet
+log A. HER LAYOUT AT STORY POINT 14 (with the latest figure and patch this world has)
+@guest action guest_state 3 7
+@guest waitnew 10 \[gstate\] pack unlock: her colour [0-9]+: .*catalogue item\(s\) listed
+@guest action guest_state 3 6
+@guest waitlog 5 \[gstate\] pack TEST: her layout set to a test layout \(the late items: figure [A-H] \(NameCode [0-9]+\), Patch[0-9]+ \(NameCode [0-9]+\)( in place of the patch at cell [0-9]+)?\)
+@guest waitlog 15 \[gstate\] pack: world #[0-9]+: her layout put on \(try 1\)
+@guest waitlog 10 \[gstate\] pack: world #[0-9]+: after the apply \(\+[0-9.]+ s\): her layout is on \(ok\)
+@guest wait 3000
+@guest action guest_state 3 0
+@guest waitnew 10 \[gstate\] pack dump: [0-9]+ cell\(s\) used; layout colour
+@guest action guest_state 1
+waitnew 20 \[gstate\] host: stored guest 1's state rev [0-9]+
+@guest waitlog 15 \[gstate\] guest: her state rev [0-9]+ sent \(debug action; .*backpack layout [0-9]+ option\(s\)
+@guest screenshot 01-guest-pack-story14
+log B. SHE QUITS; THE HOST LOADS AN EARLIER SAVE (story point 11)
+@guest quit
+wait 5000
+action story_load 11
+waitlog 150 \[story\] load of manualsave11: in the world after
+log C. SHE JOINS THE EARLIER SAVE: ONLY WHAT IT HAS UNLOCKED GOES ON
+@guest relaunch
+@guest waitready 120
+waitlog 120 \[coop\] host: (the partner is waiting while you are in the world: offering the newest save|offer #\d+ announced again)
+@guest waitlog 90 \[gstate\] guest: the host sent her stored state: rev [0-9]+ .*backpack layout yes\)
+@guest waitlog 10 \[gstate\] pack: her stored layout: .*put on after each load of the host's save
+@guest waitlog 240 \[coop\] guest: in the world after .* save #
+@guest waitplayer 60
+@guest waitlog 90 \[gstate\] pack: world #[0-9]+: her (figure [A-H]|[A-Za-z0-9]+) \(NameCode [0-9]+\) is not unlocked in this world \(.*\): (no figure here|left off her pack here); her stored layout keeps it
+@guest waitlog 30 \[gstate\] pack: world #[0-9]+: (her layout put on \(try 1\): .*; not unlocked in this world:|her pack is already as hers here: )
+@guest waitlog 60 \[kit\] guest: seeded from her saved state on the host \(an earlier save: unlocked pieces only\)
+@guest wait 5000
+@guest action guest_state 3 0
+@guest waitnew 10 \[gstate\] pack dump: [0-9]+ cell\(s\) used; layout colour
+@guest action guest_state 0
+@guest waitnew 10 \[gstate\] guest: pack status: guest_state_backpack=1; world #[0-9]+ done; .*\(stored\)
+@guest screenshot 02-guest-pack-earlier
+@guest action guest_state 1
+waitnew 20 \[gstate\] host: stored guest 1's state rev [0-9]+
+@guest waitlog 15 \[gstate\] guest: her state rev [0-9]+ sent \(debug action; .*held world: her stored world part kept.*backpack layout [0-9]+ option\(s\)
+log D. THE HOST LOADS STORY POINT 14 AGAIN: HER FULL LAYOUT GOES ON
+action story_load 14
+waitlog 150 \[story\] load of manualsave14: in the world after
+@guest waitnew 240 \[gstate\] pack: world #[0-9]+: her layout put on \(try 1\):
+@guest waitnew 15 \[gstate\] pack: world #[0-9]+: after the apply \(\+[0-9.]+ s\): her layout is on \(ok\)
+@guest wait 4000
+@guest action guest_state 3 0
+@guest waitnew 10 \[gstate\] pack dump: [0-9]+ cell\(s\) used; layout colour
+@guest screenshot 03-guest-pack-story14-again
+@guest nolog \[gstate\] pack: byte check FAILED
+@guest nolog \[gstate\] pack: .*(NOT on|FAILED|does not build)
+nolog \[gstate\] .*NOT stored
+nolog \[gstate\] .*does not decode
+@guest quit
+wait 3000
+quit

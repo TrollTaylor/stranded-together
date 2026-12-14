@@ -14,18 +14,22 @@
 #include "automation.hpp"
 #include "bag_model.hpp"
 #include "cargo_rules.hpp"
+#include "cargo_drop_rules.hpp"
 #include "cargo_strip.hpp"
 #include "coop_session.hpp"
 #include "dev_tools.hpp"
 #include "game_api.hpp"
 #include "give_rules.hpp"
 #include "guest_kit.hpp"
+#include "guest_state.hpp"
 #include "handover.hpp"
 #include "handover_rules.hpp"
 #include "link.hpp"
 #include "log.hpp"
 #include "lost_take_rules.hpp"
+#include "mule_theft.hpp"
 #include "native_ui.hpp"
+#include "newgame_together.hpp"
 #include "online_gate.hpp"
 #include "partner_gear.hpp"
 #include "partner_holo.hpp"
@@ -49,7 +53,7 @@ constexpr std::uintptr_t kArray = 0x20, kStride = 0x240, kUse = 0x21, kItem = 0x
                          kMission = 0xB0, kEntity = 0xD8;
 constexpr std::uintptr_t kBagFlags = 0x204;  // DSBaggage2 flags (round 43: 0x80 delivered)
 constexpr std::uint32_t kBagDelivered = 0x80;
-constexpr std::uintptr_t kLiCode = 0x34, kLiCase = 0x3B, kLiVolume = 0x3E, kLiLifeDur = 0x54;
+constexpr std::uintptr_t kLiCode = 0x34, kLiCase = 0x3B, kLiContents = 0x3C, kLiVolume = 0x3E, kLiLifeDur = 0x54;
 constexpr unsigned kBagMax = 7832;
 struct Site {
     std::uintptr_t rva;
@@ -260,9 +264,157 @@ unsigned g_lt_rx = 0, g_lt_gained = 0;
 struct LtMine {
     int idx = -1;
     std::uint32_t code = 0;
+    std::uint16_t sid = 0;  // r15: the host's session id (CARRY names it)
 };
-LtMine g_lt_mine[16];
+LtMine g_lt_mine[L::kHoldMax];
 unsigned g_lt_mine_next = 0;
+// r15 (lost_take on by default): the host's pieces whose hold ended with the piece shown again where it lay (her world loaded
+// again, the link went, her copy left her Sam): world_cargo 7's place after the hold (his pad pick-up of it is no longer refused)
+struct LtShown {
+    bool used = false;
+    int host_idx = -1;
+    std::uint16_t sid = 0;
+    std::uint32_t code = 0;
+    float at[3] = {};
+};
+LtShown g_lt_shown_at[4];
+unsigned g_lt_shown_next = 0;
+// r15 (B1, CARRY: BAG1 17, lost_take_rules.hpp): the guest sends every piece in her holders (1 Hz and on change) with her world
+// serial and world epoch; the host decides her holds from it (held / missing) instead of her census' kHeld list, and re-checks
+// every hold after her world changed (RecheckMatch) instead of releasing it.
+L::Carry g_carry_rx;  // host: her newest CARRY
+bool g_have_carry = false;
+double g_carry_rx_ms = -1e18;
+unsigned g_carry_rx_n = 0, g_lt_kept = 0, g_lt_rechecks = 0;
+L::HerWorldWatch g_her_watch;          // host: her (serial, epoch) from her CARRYs
+bool g_recheck_serial_set = false;     // host: her census showed a new world serial: the resolving CARRY must carry it
+std::uint32_t g_recheck_serial = 0;
+L::EpochCounter g_epoch;               // guest: her world-ready rising edges (and world_cargo 9's raises)
+L::Carry g_carry_tx;                   // guest: her newest CARRY sent
+double g_carry_tx_ms = -1e18, g_carry_check_ms = 0;
+std::uint32_t g_carry_seq = 0;
+unsigned g_carry_sent = 0, g_carry_lines = 0;
+std::uint8_t g_carry_car_seen[16] = {};  // guest: the non-Sam carrier types her CARRY listed (logged once each)
+unsigned g_carry_car_n = 0;
+// r15 (B2, cargo_drop, both games; cargo_drop_rules.hpp): her explicit PICK / DROP / GONE, the host's 192-entry ledger. The guest
+// reads her holders and the ground pieces near her Sam at 4 Hz (frozen while her world is not steady) and keeps every message in
+// an outbox until answered; the host decides (held / his_first / hers; moved / made / refused) and answers.
+namespace D = droprules;
+bool g_drop_want = false, g_drop_on = false;
+const char* g_drop_off_why = "off (cargo_drop=0)";
+bool g_amount_ok = false, g_coat_ok = false, g_gone_delete = false, g_wasted_pred_ok = false;
+bool g_sandbox_lost = false;  // r15 B3 (host): delivery_lost=2: her GONE "delivered in her sandbox" deletes his held piece
+// r15 B3 (guest): the pieces her terminal's evaluation took (delivery.cpp's detour notes them right after the evaluation): their
+// GONE says "delivered in her sandbox" even when the post deleted the slot before her 250 ms read saw the delivered bit.
+struct SandboxNote {
+    std::int32_t idx = -1;
+    std::uint32_t code = 0;
+    double t = 0;
+};
+SandboxNote g_sandbox_notes[16];
+unsigned g_sandbox_next = 0, g_sandbox_noted = 0;
+double g_wc_now = 0;  // the newest tick's clock (the notes' age)
+bool SandboxNoted(std::uint32_t idx, std::uint32_t code) {
+    for (const SandboxNote& n : g_sandbox_notes)
+        if (n.idx == static_cast<std::int32_t>(idx) && n.code == code && g_wc_now - n.t < 60000) return true;
+    return false;
+}
+D::Ledger g_ledger;  // host
+// r15 review fix (B1 / B2: every pick-up of a piece of his is a hold by default): a hold survives a link drop (kept hidden, his
+// pick-up still refused; her first CARRY after the link is back re-checks it; released after kLinkKeepMs with the link still
+// down) and a reload of his world (his piece looked for again where it lay and held again; her next CARRY re-checks it).
+constexpr double kLinkKeepMs = 300000, kReholdMs = 60000;
+double g_lt_link_down_ms = -1;
+struct Rehold {
+    bool used = false;
+    std::uint16_t her_idx = 0, sid = 0;
+    std::uint32_t code = 0;
+    float at[3] = {};
+    double until = 0;
+};
+Rehold g_rehold[lostrules::kHoldMax];
+unsigned g_lt_reheld = 0, g_lt_link_kept = 0;
+struct DropMeta {    // host: a make's DROP, answered when the made piece is found (GiveTick's making pass)
+    bool used = false;
+    std::uint32_t id = 0;
+    std::uint16_t her_idx = 0, sid = 0;
+    std::uint32_t code = 0;
+    std::uint8_t life = cargorules::kCondUnknown, coat = cargorules::kCondUnknown, how = 1;
+    float amount = 0;
+    bool unmake = false;  // r15 review fix: she picked it back up before the made piece was found: deleted on arrival
+};
+DropMeta g_give_meta[R::kGiveMax];
+unsigned g_dr_rx_pick = 0, g_dr_rx_drop = 0, g_dr_rx_gone = 0, g_dr_held = 0, g_dr_first = 0, g_dr_hers = 0, g_dr_unmade = 0, g_dr_claim = 0, g_dr_pick_refused = 0,
+         g_dr_moved = 0, g_dr_made = 0, g_dr_again = 0, g_dr_drop_refused = 0, g_dr_dups = 0, g_dr_stale = 0, g_dr_gone_shown = 0, g_dr_gone_deleted = 0,
+         g_dr_gone_nothing = 0, g_dr_amounts = 0, g_dr_conds = 0, g_dr_fail = 0, g_dr_lines = 0;
+// guest
+D::Outbox g_out;
+enum class TkSt : std::uint8_t { carried = 0, settling, lying };
+struct Track {
+    bool used = false;
+    std::uint16_t idx = 0, sid = 0, seq = 0;
+    std::uint32_t code = 0;
+    L::CarryWhere where = L::CarryWhere::none;
+    TkSt st = TkSt::carried;
+    D::Settle settle;
+    float from[3] = {}, lay[3] = {};
+    bool bound = false;          // her DROP was answered moved / made: a piece of his lies there
+    std::uint32_t pending = 0;   // her DROP's id, until answered
+    std::uint8_t life = cargorules::kCondUnknown;
+    double since = 0;
+};
+constexpr unsigned kTrackMax = 128;
+Track g_tracks[kTrackMax];
+// r15 review fix: her PICK / DROP sequence comes from one counter per game process (a track's own counter restarted at 0 when
+// her world changed and her tracks were rebuilt, so a reused slot looked like a resend or a stale message to the host's ledger)
+std::uint16_t g_out_seq = 0;
+std::uint16_t NextOutSeq() {
+    if (++g_out_seq == 0) ++g_out_seq;
+    return g_out_seq;
+}
+struct Dead {  // guest: her copies the mod just deleted (his_first): never tracked again while the delete lands (5 s)
+    std::uint16_t idx = 0;
+    std::uint32_t code = 0;
+    double until = 0;
+};
+Dead g_dead[8];
+unsigned g_dead_next = 0;
+bool DeadNow(std::uint16_t idx, std::uint32_t code, double now) {
+    for (const Dead& d : g_dead)
+        if (d.code == code && d.idx == idx && now < d.until) return true;
+    return false;
+}
+struct GNear {  // guest: her ground pieces within kGNearM of her Sam (the census' read), re-read at 4 Hz for her pick-ups
+    std::uint16_t idx = 0;
+    std::uint32_t code = 0;
+    float pos[3] = {};
+};
+constexpr unsigned kGNearMax = 48;
+constexpr double kGNearM = 8.0;
+GNear g_gnear[kGNearMax];
+unsigned g_gnear_n = 0, g_gnear_reads = 0;
+double g_drop_steady_ms = 1e18, g_drop_carry_ms = -1e18;
+std::uint32_t g_drop_world = 0, g_drop_epoch = 0;
+bool g_drop_steady = false, g_drop_world_known = false;
+std::uint32_t g_force_throw_code = 0;  // world_cargo 11: her next drop of that NameCode goes as thrown (the stand-in for a real throw)
+unsigned g_dg_pick = 0, g_dg_drop = 0, g_dg_gone = 0, g_dg_sent = 0, g_dg_answers = 0, g_dg_first = 0, g_dg_first_deleted = 0, g_dg_resettle = 0, g_dg_freezes = 0,
+         g_dg_lines = 0;
+// cargo_story_lock (guest): her pick-up of story cargo refused (mule_theft's one detour on the can-move check)
+bool g_story_on = false;
+const char* g_story_off_why = "off (cargo_story_lock=0)";
+std::atomic<unsigned> g_story_refusals{0};
+std::atomic<std::uint32_t> g_story_code{0};
+std::atomic<bool> g_story_sam_ok{false};
+float g_story_sam[3] = {};  // her Sam, 4 Hz (the detour runs on the game thread, as the tick does)
+unsigned g_story_skipped = 0;
+unsigned g_story_logged = 0, g_story_lines = 0;
+double g_story_line_ms = -1e18;
+// guest_pack_clean (guest): her copy of his pack deleted at her first in-world load (no stored pack)
+bool g_pack_want = false, g_pack_done = false;
+const char* g_pack_off_why = "off (guest_pack_clean=0)";
+double g_pack_wait_ms = -1;
+unsigned g_pack_deleted = 0, g_pack_kept = 0, g_pack_failed = 0;
+bool DropPeer();  // host: cargo_drop here and her CAPS3 say kCap3CargoDrop
 
 struct Pending {
     std::uint32_t id = 0;
@@ -425,8 +577,17 @@ unsigned ReadNear(const float sam[3], unsigned* in_use) {
             std::uint32_t code = 0;
             if (!mem::Rd(li + kLiCode, code)) continue;
             if (g_follow_on && g_follows.Parked(static_cast<int>(base + j), code)) continue;  // issue #31: her hidden copy (the host carries his)
-            if (n >= kLocalMax) continue;
-            Near& x = g_near[n++];
+            unsigned at = n;
+            if (n >= kLocalMax) {  // r15 review fix: more than kLocalMax: the nearest kept (her pick-ups are read from the nearest)
+                unsigned fi = 0;
+                for (unsigned k = 1; k < n; ++k)
+                    if (g_near[k].s.dist > g_near[fi].s.dist) fi = k;
+                if (g_near[fi].s.dist <= d) continue;
+                at = fi;
+            } else {
+                ++n;
+            }
+            Near& x = g_near[at];
             x = Near{};
             x.s.idx = static_cast<std::uint16_t>(base + j), x.s.code = code, x.s.ground = ground, x.s.on_sam = on_sam, x.s.dist = d;
             x.bag = mgr + kArray + kStride * (base + j);
@@ -466,7 +627,23 @@ bool BuildCensus(double now, unsigned* in_use) {
     g_have_sam = true;
     const unsigned n = ReadNear(g_sam, in_use);
     static R::Seen seen[kLocalMax];
-    for (unsigned i = 0; i < n; ++i) seen[i] = g_near[i].s;
+    // r15 (B1): her census lists at most kMaxHeld picked-up pieces (kHeld); the pieces the host already answered "held" for go
+    // last there (her CARRY carries them), so a new pick-up always finds room (her 5th pick-up was never seen before)
+    static unsigned ord[kLocalMax];
+    {
+        unsigned k = 0;
+        auto mine = [](const R::Seen& x) {
+            if (g_role != 2 || !g_lt_on || !x.on_sam) return false;
+            for (const LtMine& m : g_lt_mine)
+                if (m.idx == static_cast<int>(x.idx) && m.code == x.code) return true;
+            return false;
+        };
+        for (unsigned i = 0; i < n; ++i)
+            if (!mine(g_near[i].s)) ord[k++] = i;
+        for (unsigned i = 0; i < n; ++i)
+            if (mine(g_near[i].s)) ord[k++] = i;
+    }
+    for (unsigned i = 0; i < n; ++i) seen[i] = g_near[ord[i]].s;
     unsigned pick[R::kMaxPieces];
     std::uint8_t fl[R::kMaxPieces];
     double radius = 0;
@@ -481,7 +658,7 @@ bool BuildCensus(double now, unsigned* in_use) {
     c.radius = static_cast<float>(radius);
     c.n = static_cast<std::uint8_t>(k);
     for (unsigned j = 0; j < k; ++j) {
-        FillPiece(g_near[pick[j]], fl[j], c.p[j]);
+        FillPiece(g_near[ord[pick[j]]], fl[j], c.p[j]);
         if (g_role == 2 && g_proxy_sid_fn) c.p[j].sid = g_proxy_sid_fn(c.p[j].idx, c.p[j].code);  // round 43 (G69): her proxy names his piece
         // GitHub issue #36 (cargo_give): her copy of one of his pieces that she took (it followed his piece, or was made for it)
         // names his piece too: when she puts it down, the host moves HIS piece there (never a second one made)
@@ -568,6 +745,7 @@ R::Answer HostClaim(const R::Request& r);
 
 bool LostTryHold(std::uint16_t sid, std::uint32_t code);
 void HerCopyClaims(const R::Events& ev) {
+    if (DropPeer()) return;  // r15 (B2): her PICK decides (census flicker is never a pick-up)
     for (unsigned i = 0; i < ev.n; ++i) {
         if (ev.e[i].kind != R::Event::her_copy_taken) continue;
         // round 50 (r14, lost_take): his piece of a piece both worlds have, held (hidden) for her: no claim, no refusal line
@@ -964,6 +1142,7 @@ bool SpawnDelete(int idx, std::uint32_t code, const char** why) {
 }
 
 // One pass over the follows (the 250 ms tick): the host's census learnt, each follow stepped and its action carried out.
+void DropFollowPick(int idx, std::uint32_t code, const float lay[3], double now);  // r15 (B2)
 void FollowTick(double now) {
     if (!g_follow_on) return;
     const bool fresh = g_have_rx && now - g_rx_ms < kStaleMs;
@@ -1119,6 +1298,7 @@ void FollowTick(double now) {
                     ++g_follow_releases;
                     FollowLog("she picked up her copy (slot #%d) of the host's piece #%u NameCode 0x%08X sid %u: hers (her sandbox only; his piece stays his, his world unchanged)",
                               idx, f.host_idx, f.code, f.sid);
+                    DropFollowPick(idx, f.code, her.pos, now);  // r15 (B2): her PICK (a hidden copy is out of her census)
                     break;
                 case R::FollowDo::gone:
                     g_follow_hidden[k] = nullptr;
@@ -1476,6 +1656,7 @@ void GiveNote(const R::Piece& q, R::GiveWhy w) {
     GiveLog("her piece #%u NameCode 0x%08X sid %u at (%.2f, %.2f, %.2f): no real piece in his world: %s", q.idx, q.code, q.sid, static_cast<double>(q.pos[0]),
             static_cast<double>(q.pos[1]), static_cast<double>(q.pos[2]), R::GiveWhyText(w));
 }
+void DropMade(unsigned k, int idx, double now);  // r15 (B2)
 // The host's 250 ms pass (after the drain: her newest census is in g_rx).
 void GiveTick(double now) {
     if (!g_give_on || g_role != 1) return;
@@ -1495,10 +1676,12 @@ void GiveTick(double now) {
             ++g_give_made;
             GiveLog("her piece #%u NameCode 0x%08X: a real piece made in his world at her piece's place: his slot #%d, %.0f ms after the ask", g.her_idx, g.code, idx,
                     now - g.ask_ms);
+            DropMade(k, idx, now);  // r15 (B2): her DROP's condition / amount on it, DROPPED made
         } else if (now - g.ask_ms > R::kGiveWaitMs) {
             ++g.fails, ++g_give_fail;
             R::GiveEnd(g, now);
             GiveLog("her piece #%u NameCode 0x%08X: the made piece did not arrive in his world within %.0f s (%u failure(s))", g.her_idx, g.code, R::kGiveWaitMs / 1000, g.fails);
+            DropMade(k, -1, now);
         }
     }
     // lying: his pick-up, her pick-up, her piece moved on
@@ -1508,7 +1691,8 @@ void GiveTick(double now) {
         if (his == R::Where::ground) g.seen_ground = true;
         const R::Piece* q = HerPiece(g.her_idx, g.code, now);
         const bool fresh = g_have_rx && now - g_rx_ms < kStaleMs;
-        const R::HerSide her = R::GiveHerSide(g, q, fresh && (g_rx.flags & R::kComplete), fresh ? g_rx.sam : nullptr, fresh ? g_rx.radius : 0);
+        // r15 (B2): with her PICK / DROP her census never decides (her PICK unmakes, her DROP puts his piece again)
+        const R::HerSide her = DropPeer() ? R::HerSide::unknown : R::GiveHerSide(g, q, fresh && (g_rx.flags & R::kComplete), fresh ? g_rx.sam : nullptr, fresh ? g_rx.radius : 0);
         const R::GiveStep st = R::GiveHostStep(g, his, her);
         switch (st) {
             case R::GiveStep::none: break;
@@ -1567,8 +1751,8 @@ void GiveTick(double now) {
         }
         if (g_peer) SendTake(g, now);
     }
-    // new: her pieces put down near his Sam
-    if (!peer_takes || !g_have_rx || now - g_rx_ms >= kStaleMs || !g_have_sam) return;
+    // new: her pieces put down near his Sam (r15 B2: her DROP instead, any piece at any distance, when her CAPS3 say kCap3CargoDrop)
+    if (DropPeer() || !peer_takes || !g_have_rx || now - g_rx_ms >= kStaleMs || !g_have_sam) return;
     unsigned acts = 0;
     for (unsigned i = 0; i < g_rx.n && acts < 2; ++i) {
         const R::Piece& q = g_rx.p[i];
@@ -1641,7 +1825,9 @@ void GiveTick(double now) {
 }
 // The host: his own world was loaded again (`forget`: his slots are not valid: nothing is deleted, every give forgotten; the
 // given marks stay, her pieces are still hers). Without `forget` (not used since the round 12 review): made pieces still lying go.
+void DropMetaClear(const char* why);  // r15 review fix (B2): a make in flight ends with its give
 void GiveReset(const char* why, bool forget) {
+    DropMetaClear(why);
     unsigned unmade = 0, n = 0;
     for (R::Give& g : g_gives.g) {
         if (!g.used || g.st == R::GiveSt::ended) continue;
@@ -1668,6 +1854,7 @@ void GivePeerLost(const char* why) {
 // not valid any more: every give ends and the given marks go. A made piece still lying on his ground STAYS in his world: her
 // piece went with her old world (or her new world has it too, from his save): his is a piece of his world, never deleted here.
 void GiveHerWorld(const char* why) {
+    DropMetaClear(why);
     unsigned n = 0, kept = 0;
     for (R::Give& g : g_gives.g) {
         if (!g.used || g.st == R::GiveSt::ended) continue;
@@ -1749,6 +1936,173 @@ void LtLog(const char* fmt, ...) {
     std::vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
     Log("[wcargo] %s: lost take: %s", RoleName(), line);
+}
+// ---------------------------------------------------------------- r15 (B1): CARRY (lost_take_rules.hpp)
+// The host: her CAPS3 say kCap3CargoCarry (her CARRY decides her holds; an older guest: her census, as before).
+bool CarryPeer() { return g_role == 1 && g_lt_on && scene::PeerCaps3(scenerules::kCap3CargoCarry); }
+// Where her piece at slot idx is from her own read (fault-free reads), or none: not hers to carry (not in use with that NameCode,
+// on the ground, in a storage or on a terminal, delivered).
+L::CarryWhere HerWhere(int idx, std::uint32_t code, std::uint8_t* carrier_out = nullptr) {
+    const std::uintptr_t bag = BagAt(idx);
+    std::uint8_t b[kBagFlags + 4];
+    if (!bag || !mem::Read(bag, b, sizeof(b)) || !b[kUse]) return L::CarryWhere::none;
+    std::uintptr_t li = 0, holder = 0;
+    std::memcpy(&li, b + kItem, 8);
+    std::memcpy(&holder, b + kHolder, 8);
+    std::uint32_t k = 0, bflags = 0;
+    if (!ListItemOk(li) || !mem::Rd(li + kLiCode, k) || k != code) return L::CarryWhere::none;
+    std::memcpy(&bflags, b + kBagFlags, 4);
+    L::HolderIn in;
+    in.held = b[kHeld] == 1, in.has_holder = holder != 0, in.delivered = (bflags & kBagDelivered) != 0;
+    if (holder) in.holder_read = mem::Rd(holder + 0, in.carrier) && mem::Rd(holder + 1, in.slot);
+    if (carrier_out) *carrier_out = in.carrier;
+    return L::CarryWhereOf(in);
+}
+bool HerCarries(int idx, std::uint32_t code) { return HerWhere(idx, code) != L::CarryWhere::none; }
+// The guest: every piece in her holders now (her Sam always; a piece in a vehicle or on a carrier when the host holds it for her,
+// or within 30 m of her Sam: her own vehicle). Held-for-her pieces first, then her Sam's, then the rest; complete when all fit.
+constexpr double kCarryVehicleM = 30;
+// r15 review fix: per slot, the last list item / holder / held seen and what they resolved to (NameCode, where): a late-game
+// save keeps thousands of pieces in storages (lockers, terminals); each is read through ReadProcessMemory once, not every call.
+struct CarryMemo {
+    std::uint64_t holder = 0;
+    std::uintptr_t li = 0;
+    std::uint8_t held = 0xFF, carrier = 0, slot = 0, where = 0;
+    bool holder_read = false, ok = false;  // ok: the list item read (code valid)
+    std::uint32_t code = 0;
+};
+CarryMemo g_carry_memo[kBagMax];
+bool BuildCarry(L::Carry& c) {
+    c = L::Carry{};
+    float sam[3] = {};
+    if (!LocalSam(sam)) return false;
+    const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+    if (!mgr) return false;
+    constexpr unsigned kChunk = 256;
+    static std::uint8_t buf[kChunk * kStride];
+    constexpr unsigned kCand = 160;
+    static L::CarryItem cand[kCand];
+    static std::uint8_t rank[kCand];
+    unsigned nc = 0, over = 0;
+    for (unsigned base = 0; base < kBagMax; base += kChunk) {
+        const unsigned cnt = kBagMax - base < kChunk ? kBagMax - base : kChunk;
+        if (!mem::Read(mgr + kArray + kStride * base, buf, kStride * cnt)) continue;
+        for (unsigned j = 0; j < cnt; ++j) {
+            const std::uint8_t* b = buf + kStride * j;
+            if (!b[kUse]) continue;
+            std::uint64_t holder = 0;
+            std::memcpy(&holder, b + kHolder, 8);
+            const bool held = b[kHeld] == 1;
+            if (!held && !holder) continue;  // on the ground (her census' business)
+            std::uint32_t bflags = 0;
+            std::memcpy(&bflags, b + kBagFlags, 4);
+            if (bflags & kBagDelivered) continue;
+            std::uintptr_t li = 0;
+            std::memcpy(&li, b + kItem, 8);
+            const int idx = static_cast<int>(base + j);
+            CarryMemo& mo = g_carry_memo[idx];
+            if (mo.li != li || mo.holder != holder || mo.held != b[kHeld]) {
+                mo = CarryMemo{};
+                mo.li = li, mo.holder = holder, mo.held = b[kHeld];
+                mo.ok = ListItemOk(li) && mem::Rd(li + kLiCode, mo.code);
+                L::HolderIn hi;
+                hi.held = held, hi.has_holder = holder != 0;
+                if (mo.ok && holder) {
+                    std::uint8_t cs[2] = {};
+                    hi.holder_read = mem::Read(static_cast<std::uintptr_t>(holder), cs, sizeof(cs));
+                    if (hi.holder_read) hi.carrier = cs[0], hi.slot = cs[1];
+                }
+                mo.holder_read = hi.holder_read, mo.carrier = hi.carrier, mo.slot = hi.slot;
+                mo.where = static_cast<std::uint8_t>(L::CarryWhereOf(hi));
+            }
+            if (!mo.ok) continue;
+            const std::uint32_t code = mo.code;
+            L::HolderIn in;
+            in.held = held, in.has_holder = holder != 0, in.holder_read = mo.holder_read, in.carrier = mo.carrier, in.slot = mo.slot;
+            const L::CarryWhere w = static_cast<L::CarryWhere>(mo.where);
+            if (w == L::CarryWhere::none) continue;
+            std::uint16_t sid = 0;
+            bool mine = false;
+            for (const LtMine& m : g_lt_mine)
+                if (m.idx == idx && m.code == code) mine = true, sid = m.sid;
+            if (!mine && (w == L::CarryWhere::hands || w == L::CarryWhere::vehicle || w == L::CarryWhere::carrier)) {
+                double p[3];
+                std::memcpy(p, b + kPos, sizeof(p));
+                const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
+                if (!R::Finite3(pf) || R::Dist(pf, sam) > (w == L::CarryWhere::hands ? R::kOnSamM : kCarryVehicleM)) continue;
+            }
+            if ((w == L::CarryWhere::vehicle || w == L::CarryWhere::carrier) && in.holder_read && g_carry_car_n < 16) {
+                bool seen = false;
+                for (unsigned k = 0; k < g_carry_car_n; ++k) seen = seen || g_carry_car_seen[k] == in.carrier;
+                if (!seen) {
+                    g_carry_car_seen[g_carry_car_n++] = in.carrier;
+                    LtLog("CARRY: a piece of hers (slot #%d, NameCode 0x%08X) in a holder of carrier type %u (slot type %u): listed as %s", idx, code, in.carrier,
+                          in.slot, L::CarryWhereText(w));
+                }
+            }
+            if (nc >= kCand) {
+                ++over;
+                continue;
+            }
+            L::CarryItem& x = cand[nc];
+            x = L::CarryItem{};
+            x.slot = static_cast<std::uint16_t>(idx), x.code = code, x.where = static_cast<std::uint8_t>(w);
+            const std::uint16_t proxy = (!mine && g_proxy_sid_fn) ? g_proxy_sid_fn(x.slot, code) : 0;
+            x.sid = mine ? sid : proxy;
+            x.flags = mine ? L::kCarryHeld : proxy ? L::kCarryProxy : L::kCarryHers;
+            if (g_life_ok) {
+                float life = 0;
+                std::uint32_t dur = 0;
+                std::memcpy(&life, b + kLife, 4);
+                if (mem::Rd(li + kLiLifeDur, dur)) x.life = cargorules::CondByte(life, dur);
+            }
+            rank[nc] = mine ? 0 : (w == L::CarryWhere::back || w == L::CarryWhere::hands || w == L::CarryWhere::hips) ? 1 : 2;
+            ++nc;
+        }
+    }
+    for (std::uint8_t r = 0; r < 3; ++r)
+        for (unsigned i = 0; i < nc && c.n < L::kCarryMax; ++i)
+            if (rank[i] == r) c.it[c.n++] = cand[i];
+    c.complete = over == 0 && c.n == nc;
+    c.serial = coop::LocalWorldSerial(), c.epoch = g_epoch.epoch;
+    return true;
+}
+bool CarrySame(const L::Carry& a, const L::Carry& b) {
+    if (a.n != b.n || a.complete != b.complete || a.serial != b.serial || a.epoch != b.epoch) return false;
+    for (unsigned i = 0; i < a.n; ++i)
+        if (a.it[i].slot != b.it[i].slot || a.it[i].code != b.it[i].code || a.it[i].where != b.it[i].where || a.it[i].flags != b.it[i].flags) return false;
+    return true;
+}
+// The guest: her CARRY to a host whose CAPS3 say kCap3CargoCarry (at once when it changed, else once a second).
+void SendCarry(double now, bool force, const char* why) {
+    if (g_role != 2 || !g_lt_on || !g_peer || !scene::PeerCaps3(scenerules::kCap3CargoCarry)) return;
+    L::Carry c;
+    if (!BuildCarry(c)) return;
+    const bool changed = !CarrySame(c, g_carry_tx);
+    if (!force && !changed && now - g_carry_tx_ms < L::kCarryEveryMs) return;
+    c.seq = ++g_carry_seq;
+    std::uint8_t b[L::kCarryMaxSize];
+    if (!Send(b, L::EncodeCarry(c, b, sizeof(b)), "BAG1 carry")) return;
+    ++g_carry_sent;
+    if ((changed || why) && g_carry_lines < 120) {
+        ++g_carry_lines;
+        LtLog("CARRY #%u sent (%s): %u piece(s) in her holders%s (%u held for her, %u proxies), world serial %u, epoch %u", c.seq, why ? why : "changed", c.n,
+              c.complete ? ", complete" : ", not complete (more than 64)", c.Count(L::kCarryHeld), c.Count(L::kCarryProxy), c.serial, c.epoch);
+    }
+    g_carry_tx = c, g_carry_tx_ms = now;
+}
+void SendCarryNow(double now, const char* why) { SendCarry(now, true, why); }
+// The guest, every 250 ms: once a second a full CARRY; between, the pieces of her last CARRY and her held pick-ups are read
+// again (a drop, a delivery, a deletion is told at once).
+void CarryTick(double now) {
+    if (g_role != 2 || !g_lt_on) return;
+    if (now - g_carry_tx_ms >= L::kCarryEveryMs) return SendCarry(now, false, nullptr);
+    bool moved = false;
+    for (unsigned i = 0; i < g_carry_tx.n && !moved; ++i)
+        moved = static_cast<std::uint8_t>(HerWhere(g_carry_tx.it[i].slot, g_carry_tx.it[i].code)) != g_carry_tx.it[i].where;
+    for (const LtMine& m : g_lt_mine)
+        if (!moved && m.idx >= 0 && !g_carry_tx.Find(static_cast<std::uint16_t>(m.idx), m.code) && HerCarries(m.idx, m.code)) moved = true;
+    if (moved) SendCarry(now, false, nullptr);
 }
 // The host's detour on the game's baggage can-move check 0x142CD2390 (list*, dst slot*, extra*; mule_theft.cpp has the RE): a
 // move list naming a piece held for her is refused with the game's own plain refusal (reason 3 in [0x147BF4950]). Every other
@@ -1851,6 +2205,20 @@ int FindHisAt(std::uint32_t code, const float at[3]) {
     }
     return best;
 }
+// r15 review fix: slot `idx` is in use with `code`, lying on his ground within kTwinM of `at` (fault-free reads only).
+bool HisSameAt(int idx, std::uint32_t code, const float at[3]) {
+    const std::uintptr_t bag = BagAt(idx);
+    std::uint8_t use = 0, held = 0;
+    std::uint64_t holder = 0;
+    std::uintptr_t li = 0;
+    std::uint32_t k = 0;
+    double p[3];
+    if (!bag || !mem::Rd(bag + kUse, use) || !use || !mem::Rd(bag + kHeld, held) || held == 1 || !mem::Rd(bag + kHolder, holder) || holder ||
+        !mem::Read(bag + kPos, p, sizeof(p)) || !mem::Rd(bag + kItem, li) || !ListItemOk(li) || !mem::Rd(li + kLiCode, k) || k != code)
+        return false;
+    const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
+    return R::Finite3(pf) && R::Dist(pf, at) <= R::kTwinM;
+}
 void LtVisible(int idx, bool on) {
     game::Entity* e = BagEntity(idx);
     if (!e) return;
@@ -1875,9 +2243,18 @@ bool LostTryHold(std::uint16_t sid, std::uint32_t code) {
     in.kase = x->kase;
     int idx = x->idx[R::kHostW];
     bool found_far = false;
-    if (idx < 0 && in.on && in.peer && in.kase == L::kCaseNormal) {
+    if (idx < 0 && in.on && in.peer && L::Holdable(in.kase, 0)) {  // r15: the far search for every case but story cargo
         idx = FindHisAt(code, x->pos);  // her pick-up outside his census: his whole world
         found_far = idx >= 0;
+    }
+    // r15 (the case fix): HIS piece's own list item decides (case +0x3B, contents byte +0x3C: cargorules::StoryOf); only story
+    // cargo is refused. Not read: the census' case and no contents.
+    bool case_read = false;
+    if (idx >= 0) {
+        std::uintptr_t li = 0;
+        std::uint8_t kc[2] = {};
+        if (BagAt(idx) && mem::Rd(BagAt(idx) + kItem, li) && ListItemOk(li) && mem::Read(li + kLiCase, kc, sizeof(kc)))
+            in.kase = kc[0], in.contents = kc[1], case_read = true;
     }
     // order cargo by HIS piece's order key (+0xB0): her copy may gain one in her sandbox at her pick-up (a dynamic lost-cargo
     // mission of her game), his piece lying in his world has none then; no piece of his found: the table's flag
@@ -1901,8 +2278,9 @@ bool LostTryHold(std::uint16_t sid, std::uint32_t code) {
     if (w != L::Why::ok) {
         if (w == L::Why::not_found) ++g_lt_not_his;
         else ++g_lt_refused;
-        LtLog("her pick-up of piece sid %u (NameCode 0x%08X, her slot #%u) at (%.2f, %.2f, %.2f): his piece NOT held: %s", sid, code, her_idx,
-              static_cast<double>(x->pos[0]), static_cast<double>(x->pos[1]), static_cast<double>(x->pos[2]), L::WhyText(w));
+        LtLog("her pick-up of piece sid %u (NameCode 0x%08X, her slot #%u) at (%.2f, %.2f, %.2f): his piece NOT held: %s (case %u, contents %u%s)", sid, code, her_idx,
+              static_cast<double>(x->pos[0]), static_cast<double>(x->pos[1]), static_cast<double>(x->pos[2]), L::WhyText(w), in.kase, in.contents,
+              case_read ? ", his piece's list item" : ", the census' case: his piece not read");
         LtSend(w == L::Why::not_found ? L::Picked::not_his : L::Picked::refused, her_idx, sid, code);
         return false;
     }
@@ -1926,15 +2304,21 @@ bool LostTryHold(std::uint16_t sid, std::uint32_t code) {
     ++g_lt_held;
     if (found_far) ++g_lt_far;
     LtLog("her pick-up of piece sid %u (NameCode 0x%08X, her slot #%u): HIS piece #%d at (%.2f, %.2f, %.2f)%s HELD for her: hidden where it lies, owner the guest, "
-          "nothing deleted%s (his piece's order key 0x%llX%s)",
+          "nothing deleted%s (his piece's order key 0x%llX%s; case %u, contents %u; %u held now)",
           sid, code, her_idx, idx, static_cast<double>(h->at[0]), static_cast<double>(h->at[1]), static_cast<double>(h->at[2]),
           found_far ? " (outside his census: found by the far search)" : "", g_lt_guard ? "; his pick-up of it is refused" : "", static_cast<unsigned long long>(order),
-          order_read ? "" : ", not read");
+          order_read ? "" : ", not read", in.kase, in.contents, g_holds.Count());
     LtSend(L::Picked::held, her_idx, sid, code);
     return true;
 }
+// r15: a hold that ended with his piece shown again where it lay (world_cargo 7 after the hold).
+void LtNoteShown(const L::Hold& h) {
+    LtShown& z = g_lt_shown_at[g_lt_shown_next++ % 4];
+    z.used = true, z.host_idx = h.host_idx, z.sid = h.sid, z.code = h.code;
+    std::memcpy(z.at, h.at, sizeof(z.at));
+}
 // One hold ends (`step` says why); his piece shown (moved first for `move`).
-void LtEnd(L::Hold& h, L::Step step, const R::Piece* q, double now) {
+bool LtEnd(L::Hold& h, L::Step step, const R::Piece* q, double now) {
     const char* why = "";
     bool moved = false;
     if (step == L::Step::move && q) {
@@ -1977,14 +2361,21 @@ void LtEnd(L::Hold& h, L::Step step, const R::Piece* q, double now) {
               g ? "TAKE asks her game to delete her copy (one owner: the one who holds it)" : "cargo_give is off: her copy stays (two pieces)");
     } else {
         ++g_lt_shown;
+        LtNoteShown(h);
         LtLog("piece sid %u: %s: his piece #%d shown again where it lay (%.2f, %.2f, %.2f)", h.sid,
-              step == L::Step::show ? "her copy left her Sam (delivered, stored, or her census lost it) or his piece is not readable" : "the hold ends", h.host_idx,
+              step != L::Step::show ? "the hold ends"
+              : CarryPeer()         ? "her CARRY no longer lists her copy (delivered or deleted in her sandbox) or his piece is not readable"
+                                    : "her copy left her Sam (delivered, stored, or her census lost it) or his piece is not readable",
+              h.host_idx,
               static_cast<double>(h.at[0]), static_cast<double>(h.at[1]), static_cast<double>(h.at[2]));
     }
     LtSend(L::Picked::released, h.her_idx, h.sid, h.code);
     h = L::Hold{};
     LtPublish();
+    return moved;
 }
+void LostReholdTick(double now);  // r15 review fix
+L::Hold* HoldOfHer(std::uint16_t her_idx, std::uint32_t code, std::uint16_t sid);
 // The host's 250 ms pass (after the drain: her newest census is in g_rx; before the give).
 void LostTick(double now) {
     if (g_role == 2) {  // her 5 s re-reads of her piece's order key
@@ -2000,6 +2391,10 @@ void LostTick(double now) {
         }
         return;
     }
+    LostReholdTick(now);
+    // r15 review fix: a held ledger entry whose hold went (shown, released, moved, re-checked away) is not pinned any more
+    for (D::Entry& x : g_ledger.e)
+        if (x.st == D::St::held && !HoldOfHer(x.her_idx, x.code, 0)) x.st = D::St::ended, x.t_ms = now;
     if (!g_lt_on || !g_holds.Count()) {
         const unsigned r = g_lt_refusals.load();
         if (r != g_lt_refusals_logged) g_lt_refusals_logged = r;
@@ -2013,12 +2408,28 @@ void LostTick(double now) {
         g_lt_refusal_log_ms = now + 10000;
     }
     const bool fresh = g_have_rx && now - g_rx_ms < kStaleMs;
+    const bool carry = CarryPeer();  // r15: her CARRY decides held / missing (an older guest: her census, as before)
     for (L::Hold& h : g_holds.h) {
         if (!h.used) continue;
         const R::Where his = LiveWhereAt(h.host_idx, h.code);
         const R::Piece* q = HerPiece(h.her_idx, h.code, now);
-        const L::Her her = L::HerOf(fresh, q != nullptr, q && (q->flags & R::kHeld));
-        const L::Step st = L::StepOf(h, her, his, now);
+        L::Her her = L::Her::unknown;
+        if (h.recheck && !carry) {
+            h.recheck = false;  // r15 review fix: no CARRY from her build (any more): her census decides, as before
+        }
+        if (h.recheck) {
+            her = L::Her::unknown;  // her world changed: hidden until her first CARRY after it (LostResolveRecheck)
+        } else if (carry) {
+            L::CarryView cv;
+            cv.fresh = g_have_carry && now - g_carry_rx_ms <= L::kCarryFreshMs;
+            cv.complete = g_carry_rx.complete;
+            cv.listed = g_have_carry && g_carry_rx.Find(h.her_idx, h.code) != nullptr;
+            cv.newer_than_census = !g_have_rx || g_carry_rx_ms >= g_rx_ms;
+            her = L::HerFrom(cv, fresh, !DropPeer() && q && !(q->flags & R::kHeld));  // r15 (B2): her DROP moves it, not her census
+        } else {
+            her = L::HerOf(fresh, q != nullptr, q && (q->flags & R::kHeld));
+        }
+        const L::Step st = L::StepOf(h, her, his, now, DropPeer() ? L::kDropGraceMs : L::kGoneGraceMs);
         if (st == L::Step::none) continue;
         if (st == L::Step::hide) {
             h.hide_ms = now + L::kHideEveryMs;
@@ -2037,23 +2448,171 @@ void LostReleaseAll(const char* why) {
         LtVisible(h.host_idx, true);
         if (R::Entry* x = g_table.Find(h.sid))
             if (x->owner == R::Owner::guest) x->owner = R::Owner::none, x->owner_req = 0;
+        LtNoteShown(h);
         ++n, ++g_lt_shown;
         h = L::Hold{};
     }
     LtPublish();
     LtLog("%s: %u held piece(s) of his shown again where they lay (nothing was deleted)", why, n);
 }
+// r15 (B1), the host: her world changed (her CARRY's serial / epoch, or her census' serial): every hold stays hidden until her
+// first CARRY after the change (LostResolveRecheck): a world-ready edge without a reload (the private room, a pull, a
+// cutscene's end) keeps her pieces on her Sam, and releasing then would show his piece while she still carries hers.
+void LostMarkRecheck(const char* why) {
+    if (g_role != 1 || !g_holds.Count()) return;
+    unsigned n = 0;
+    for (L::Hold& h : g_holds.h)
+        if (h.used && !h.recheck) h.recheck = true, h.missing_ms = -1, ++n;
+    if (!n) return;
+    ++g_lt_rechecks;
+    LtLog("%s: %u hold(s) kept hidden until her first CARRY after it (re-check: kept when it still lists the piece held for her, else shown again)", why, n);
+}
+// Her CARRY lists the pieces she carries that the host holds for her FIRST (at most kHoldMax = 32 of its 64), so even a CARRY cut
+// at 64 pieces (not complete) lists every one of them: the re-check takes her first CARRY after the change, complete or not.
+void LostResolveRecheck(const L::Carry& c, bool serial_changed) {
+    if (g_role != 1) return;
+    bool any = false;
+    for (const L::Hold& h : g_holds.h) any = any || (h.used && h.recheck);
+    if (!any) return;
+    if (g_recheck_serial_set && c.serial != g_recheck_serial) return;  // a CARRY from before her load (her census has the new serial)
+    g_recheck_serial_set = false;
+    bool used[L::kCarryMax] = {};
+    unsigned kept = 0, shown = 0;
+    for (L::Hold& h : g_holds.h) {
+        if (!h.used || !h.recheck) continue;
+        const int i = L::RecheckMatch(c, h.her_idx, h.code, used);
+        if (i >= 0) {
+            if (c.it[i].slot != h.her_idx)
+                LtLog("piece sid %u: her copy is her slot #%u now (was #%u): the hold follows it", h.sid, c.it[i].slot, h.her_idx);
+            h.recheck = false, h.her_idx = c.it[i].slot, h.missing_ms = -1;
+            ++kept;
+            continue;
+        }
+        LtVisible(h.host_idx, true);
+        if (R::Entry* x = g_table.Find(h.sid))
+            if (x->owner == R::Owner::guest) x->owner = R::Owner::none, x->owner_req = 0;
+        LtNoteShown(h);
+        ++shown, ++g_lt_shown;
+        LtLog("piece sid %u: her first CARRY after her world changed no longer lists her copy (NameCode 0x%08X) held: his piece #%d shown again where it lay "
+              "(%.2f, %.2f, %.2f)", h.sid, h.code, h.host_idx, static_cast<double>(h.at[0]), static_cast<double>(h.at[1]), static_cast<double>(h.at[2]));
+        LtSend(L::Picked::released, h.her_idx, h.sid, h.code);
+        h = L::Hold{};
+    }
+    g_lt_kept += kept;
+    LtPublish();
+    if (shown)
+        LtLog("%s: %u held piece(s) of his shown again where they lay (her first CARRY after it, serial %u epoch %u, no longer lists them held; nothing was "
+              "deleted); %u hold(s) kept",
+              serial_changed ? "her world was loaded again" : "her world changed (a world-ready edge)", shown, c.serial, c.epoch, kept);
+    else
+        LtLog("her world changed (serial %u, epoch %u): %u hold(s) kept (her first CARRY after it still lists them held for her), 0 shown again", c.serial,
+              c.epoch, kept);
+}
+// The host: her CARRY.
+void OnCarry(const L::Carry& c, double now) {
+    ++g_carry_rx_n;
+    const bool first = !g_have_carry;
+    const std::uint32_t was_serial = g_her_watch.serial, was_epoch = g_her_watch.epoch;
+    g_carry_rx = c, g_have_carry = true, g_carry_rx_ms = now;
+    if (first) LtLog("her first CARRY #%u: %u piece(s) in her holders (%u held for her)%s, world serial %u, epoch %u", c.seq, c.n, c.Count(L::kCarryHeld),
+                     c.complete ? "" : ", not complete", c.serial, c.epoch);
+    const bool changed = g_her_watch.See(c.serial, c.epoch);
+    const bool serial_changed = changed && c.serial != was_serial;
+    if (changed) {
+        char why[160];
+        std::snprintf(why, sizeof(why), "her world changed (her CARRY: serial %u -> %u, epoch %u -> %u)", was_serial, c.serial, was_epoch, c.epoch);
+        LostMarkRecheck(why);
+    }
+    LostResolveRecheck(c, serial_changed || g_recheck_serial_set);
+}
 // His world was loaded again: his slots are not valid any more; nothing to show (his pieces lie where his save has them).
 void LostForget(const char* why) {
-    if (g_role != 1 || !g_holds.Count()) return;
-    const unsigned n = g_holds.Count();
-    g_holds.Clear();
+    if (g_role != 1) return;
+    for (LtShown& z : g_lt_shown_at) z = LtShown{};  // r15: his slots and places after a hold are not valid any more either
+    if (!g_holds.Count()) return;
+    // r15 review fix: releasing here left her copy on her Sam and his piece free to pick up (two pieces). A slot that still holds
+    // that piece where it lay (his world counter moved without a reload: a late join's offer) keeps its hold; any other is looked
+    // for again where it lay once his world is in (LostReholdTick: held again, or 'released' after kReholdMs). A slot that is
+    // another piece now is never touched (its entity is not ours to show).
+    const double now = link::NowMsPrecise();
+    unsigned kept = 0, again = 0;
+    for (L::Hold& h : g_holds.h) {
+        if (!h.used) continue;
+        if (HisSameAt(h.host_idx, h.code, h.at)) {
+            h.recheck = true, h.missing_ms = -1, h.hide_ms = now;  // hidden again at once; her next CARRY re-checks it
+            ++kept;
+            continue;
+        }
+        Rehold* r = nullptr;
+        for (Rehold& x : g_rehold)
+            if (!r && !x.used) r = &x;
+        if (r) {
+            *r = Rehold{};
+            r->used = true, r->her_idx = h.her_idx, r->sid = h.sid, r->code = h.code, r->until = now + kReholdMs;
+            std::memcpy(r->at, h.at, sizeof(r->at));
+            ++again;
+        } else {
+            LtSend(L::Picked::released, h.her_idx, h.sid, h.code);
+        }
+        if (R::Entry* x = g_table.Find(h.sid))
+            if (x->owner == R::Owner::guest) x->owner = R::Owner::none, x->owner_req = 0;
+        h = L::Hold{};
+    }
     LtPublish();
-    LtLog("%s: %u hold(s) forgotten (his pieces lie where his save has them)", why, n);
+    LtLog("%s: %u hold(s) kept (the same piece where it lay: her next CARRY re-checks them), %u looked for again where they lay (held again when found)", why,
+          kept, again);
+}
+// r15 review fix, the host: the link went with holds and her CARRY known: every hold stays hidden (his pick-up still refused)
+// and is re-checked by her first CARRY after the link is back; LostLinkDownTick releases them after kLinkKeepMs.
+void LostKeepAcrossLink(const char* why, double now) {
+    const unsigned before = g_lt_rechecks;
+    LostMarkRecheck(why);
+    if (g_lt_rechecks != before) ++g_lt_link_kept;
+    g_lt_link_down_ms = now;
+}
+void LostLinkDownTick(double now) {
+    if (g_role != 1 || g_lt_link_down_ms < 0) return;
+    if (!g_holds.Count()) {
+        g_lt_link_down_ms = -1;
+        return;
+    }
+    if (now - g_lt_link_down_ms >= kLinkKeepMs) {
+        g_lt_link_down_ms = -1;
+        LostReleaseAll("the link stayed down for 5 minutes");
+        return;
+    }
+    for (L::Hold& h : g_holds.h)
+        if (h.used && now >= h.hide_ms) h.hide_ms = now + L::kHideEveryMs, LtVisible(h.host_idx, false);
+}
+// r15 (B1), the guest: her world changed (a world-ready rising edge: a reload, a native retry, a Knot Space return, but also the
+// private room, a pull: world_cargo 9 stands in for those). Only the remembered held pick-ups (guest_state's pack filter, the
+// held flag in her CARRY) whose piece her holders no longer carry are forgotten; a piece she still carries stays hers, and the
+// host keeps its hold (his re-check: her first CARRY after the change). The 5 s order-key re-reads and her ground
+// pieces' order keys of slots that no longer hold that piece go too (a stale slot could match an unrelated piece).
+bool HerCarries(int idx, std::uint32_t code);
+void SendCarryNow(double now, const char* why);
+void LostHerWorld(const char* why) {
+    unsigned n = 0, kept = 0;
+    for (LtMine& m : g_lt_mine) {
+        if (m.idx < 0) continue;
+        if (HerCarries(m.idx, m.code)) ++kept;
+        else ++n, m = LtMine{};
+    }
+    for (LtOrder& o : g_lt_due)
+        if (o.used && !HerCarries(o.idx, o.code)) o = LtOrder{};
+    for (LtOrder& o : g_lt_ground)
+        if (o.used && !HerRead(o.idx, o.code).known) o = LtOrder{};
+    if (n || kept)
+        LtLog("%s (world epoch %u): %u remembered held pick-up(s) forgotten here (her holders no longer carry them: the host shows his pieces again where they lay), "
+              "%u kept (she still carries them: the host keeps their holds)",
+              why, g_epoch.epoch, n, kept);
 }
 // The guest: the host's answer to her pick-up. Her piece's order key now and before (the census' read); re-read in 5 s.
+void DropOnPicked(const L::PickedMsg& m);
 void OnPicked(const L::PickedMsg& m, double now) {
     ++g_lt_rx;
+    DropOnPicked(m);  // r15 (B2): her PICK answered (the outbox); his_first deletes her copy
+    if (m.verdict == L::Picked::his_first) return;
     const std::uintptr_t bag = BagAt(m.her_idx);
     std::uint64_t ord = 0;
     const bool rd = m.verdict == L::Picked::held && bag && HerRead(m.her_idx, m.code).known && mem::Rd(bag + kMission, ord);
@@ -2062,19 +2621,1107 @@ void OnPicked(const L::PickedMsg& m, double now) {
     for (const LtOrder& o : g_lt_ground)
         if (o.used && o.idx == m.her_idx && o.code == m.code) before_known = true, before = o.mission;
     if (m.verdict != L::Picked::held) {
-        LtLog("the host's answer for her piece #%u NameCode 0x%08X (sid %u): %s", m.her_idx, m.code, m.sid, L::PickedText(m.verdict));
+        unsigned forgot = 0;
+        if (m.verdict == L::Picked::released)  // r15: the hold ended: not hers to leave out of her saved pack any more
+            for (LtMine& x : g_lt_mine)
+                if (x.idx == static_cast<int>(m.her_idx) && x.code == m.code) x = LtMine{}, ++forgot;
+        LtLog("the host's answer for her piece #%u NameCode 0x%08X (sid %u): %s%s", m.her_idx, m.code, m.sid, L::PickedText(m.verdict),
+              forgot ? " (her remembered held pick-up forgotten)" : "");
         return;
     }
     LtLog("the host's answer for her pick-up of her piece #%u NameCode 0x%08X (sid %u): %s; her piece's order key %s0x%llX (before her pick-up %s0x%llX): %s", m.her_idx,
           m.code, m.sid, L::PickedText(m.verdict), rd ? "" : "NOT read ", static_cast<unsigned long long>(ord), before_known ? "" : "not read, ",
           static_cast<unsigned long long>(before), rd ? L::OrderKeyText(before, before_known, ord) : "-");
     if (rd && ord && ord != before) ++g_lt_gained;
-    g_lt_mine[g_lt_mine_next++ % 16] = LtMine{static_cast<int>(m.her_idx), m.code};  // round 50 (r14): guest_state leaves it out of her saved pack
+    {  // round 50 (r14): guest_state leaves it out of her saved pack; r15: her CARRY flags it held (a resend is not a second entry)
+        LtMine* slot = nullptr;
+        for (LtMine& x : g_lt_mine)
+            if (x.idx == static_cast<int>(m.her_idx) && x.code == m.code) slot = &x;
+        if (!slot)
+            for (LtMine& x : g_lt_mine)
+                if (!slot && x.idx < 0) slot = &x;
+        if (!slot) slot = &g_lt_mine[g_lt_mine_next++ % L::kHoldMax];
+        *slot = LtMine{static_cast<int>(m.her_idx), m.code, m.sid};
+    }
+    SendCarryNow(now, "the host's held answer");
     for (LtOrder& o : g_lt_due)
         if (!o.used) {
             o.used = true, o.idx = m.her_idx, o.code = m.code, o.mission = ord, o.due_ms = now + L::kOrderCheckMs;
             break;
         }
+}
+
+// ---------------------------------------------------------------- r15 (B2): cargo_drop (cargo_drop_rules.hpp)
+// The game's fields read and written here, beyond the census': +0x30 the coating, +0x34 the contents life (their durations in
+// the list item at +0x58 / +0x54; the getters 0x142CD1F90 / 0x142CD1FE0 byte-checked), +0x100 the material amount (f32; a
+// piece whose list item's +0x40 descriptor derives from DSGameRawMaterialtListItem: res_ledger's read site 0x142D10D74
+// 'vaddss xmm0, xmm0, [rsi+0x100]' byte-checked), +0x204 / +0x208 / +0x20C the flags (logged on a made piece: the wasted-cargo
+// report needs +0x204 0x100 / 0x200 or +0x20C 0x4000, the predicate 0x142CCE950 byte-checked; 0x800000 marks a piece made from
+// server data, never deleted by cargo_gone_delete).
+constexpr std::uintptr_t kCoat = 0x30, kAmount = 0x100, kBagXf2 = 0x20C, kLiMat = 0x40, kLiCoatDur = 0x58;
+constexpr std::uint32_t kBagOnline = 0x800000;
+constexpr std::uintptr_t kMatAmountSite = 0x2D10D74, kCoatGetterSite = 0x2CD1F90, kWastedPredSite = 0x2CCE950;
+constexpr const char* kMatAmountSig = "C5 FA 58 86 00 01 00 00";
+constexpr const char* kCoatGetterSig = "48 8B 41 28 C5 E8 57 D2 C5 F8 57 C0 8B 50 58 C4 E1 EA 2A D2 C5 F8 2E D0 7A 02 74 1B C5 FA 10 49 30";
+constexpr const char* kWastedPredSig = "F7 81 04 02 00 00 00 03 00 00 75 0F F7 81 0C 02 00 00 00 40 00 00 75 03 32 C0 C3";
+
+bool DropPeer() { return g_role == 1 && g_drop_on && scene::PeerCaps3(scenerules::kCap3CargoDrop); }
+bool GuestDropOn() { return g_role == 2 && g_drop_on && scene::PeerCaps3(scenerules::kCap3CargoDrop); }
+void DrLog(const char* fmt, ...) {
+    if (g_dr_lines >= 400) return;
+    ++g_dr_lines;
+    char line[600];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    Log("[wcargo] %s: drop: %s", RoleName(), line);
+}
+
+// A material list item (its +0x40 descriptor's RTTI; cached by the descriptor's vtable).
+bool MaterialItem(std::uintptr_t li) {
+    static std::uintptr_t yes[8] = {}, no[8] = {};
+    static unsigned ny = 0, nn = 0;
+    const std::uintptr_t mat = li ? mem::Q(li + kLiMat) : 0;
+    const std::uintptr_t vt = mat ? mem::Q(mat) : 0;
+    if (!vt) return false;
+    for (unsigned i = 0; i < ny; ++i)
+        if (yes[i] == vt) return true;
+    for (unsigned i = 0; i < nn; ++i)
+        if (no[i] == vt) return false;
+    const bool ok = mem::DerivesFrom(mem::RttiOf(mat), "DSGameRawMaterialtListItem");
+    if (ok && ny < 8) yes[ny++] = vt;
+    else if (!ok && nn < 8) no[nn++] = vt;
+    return ok;
+}
+// One piece read now (fault-free reads only).
+struct BagInfo {
+    std::uintptr_t bag = 0, li = 0;
+    std::uint32_t code = 0;
+    std::uint8_t use = 0, held = 0, kase = 0, contents = 0, vol = 0;
+    std::uint64_t holder = 0, order = 0;
+    std::int32_t ent = -1;
+    std::uint32_t f204 = 0, f208 = 0, f20c = 0, life_dur = 0, coat_dur = 0;
+    float pos[3] = {}, q[4] = {0, 0, 0, 1};
+    float life = 0, coat = 0, amount = 0;
+    bool material = false;
+    bool Ground() const { return !holder && held != 1; }
+    std::uint8_t LifeByte() const { return g_life_ok ? cargorules::CondByte(life, life_dur) : cargorules::kCondUnknown; }
+    std::uint8_t CoatByte() const { return g_coat_ok ? cargorules::CondByte(coat, coat_dur) : cargorules::kCondUnknown; }
+};
+bool ReadBag(int idx, BagInfo& o) {
+    o = BagInfo{};
+    o.bag = BagAt(idx);
+    std::uint8_t b[kBagXf2 + 4];
+    if (!o.bag || !mem::Read(o.bag, b, sizeof(b)) || !b[kUse]) return false;
+    o.use = b[kUse], o.held = b[kHeld];
+    std::memcpy(&o.li, b + kItem, 8);
+    if (!ListItemOk(o.li) || !mem::Rd(o.li + kLiCode, o.code)) return false;
+    std::memcpy(&o.holder, b + kHolder, 8);
+    std::memcpy(&o.order, b + kMission, 8);
+    std::memcpy(&o.ent, b + kEntity, 4);
+    std::memcpy(&o.f204, b + kBagFlags, 4);
+    std::memcpy(&o.f208, b + kBagXfFlags, 4);
+    std::memcpy(&o.f20c, b + kBagXf2, 4);
+    std::memcpy(&o.coat, b + kCoat, 4);
+    std::memcpy(&o.life, b + kLife, 4);
+    double p[3];
+    std::memcpy(p, b + kPos, sizeof(p));
+    for (int a = 0; a < 3; ++a) o.pos[a] = static_cast<float>(p[a]);
+    float rot[3][3];
+    std::memcpy(rot, b + kRot, sizeof(rot));
+    R::QuatFromRows(rot, o.q);
+    std::uint8_t lf[4] = {};
+    if (mem::Read(o.li + kLiCase, lf, sizeof(lf))) o.kase = lf[0], o.contents = lf[1], o.vol = lf[3];
+    mem::Rd(o.li + kLiLifeDur, o.life_dur);
+    mem::Rd(o.li + kLiCoatDur, o.coat_dur);
+    o.material = MaterialItem(o.li);
+    if (o.material) std::memcpy(&o.amount, b + kAmount, 4);
+    if (!std::isfinite(o.amount) || o.amount < 0) o.amount = 0;
+    return R::Finite3(o.pos);
+}
+bool WriteF32(std::uintptr_t a, float v) {
+    SIZE_T done = 0;
+    return a && WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(a), &v, sizeof(v), &done) && done == sizeof(v);
+}
+// Her drop's condition and amount on his piece `idx` (made: hers; moved: the amount only lowered). Logged; counts.
+void ApplyDropState(int idx, bool made, std::uint8_t life, std::uint8_t coat, float amount, const char* what) {
+    BagInfo h;
+    if (!ReadBag(idx, h)) return;
+    unsigned set = 0;
+    const double lv = handrules::ValueOf(life, h.life_dur), cv = handrules::ValueOf(coat, h.coat_dur);
+    if (g_life_ok && lv >= 0 && WriteF32(h.bag + kLife, static_cast<float>(lv))) ++set;
+    if (g_coat_ok && cv >= 0 && WriteF32(h.bag + kCoat, static_cast<float>(cv))) ++set;
+    if (set) ++g_dr_conds;
+    const double am = D::AmountFor(made, h.amount, amount);
+    bool am_set = false;
+    if (h.material && am >= 0 && g_amount_ok && WriteF32(h.bag + kAmount, static_cast<float>(am))) am_set = true, ++g_dr_amounts;
+    float back = 0;
+    if (h.material) mem::Rd(h.bag + kAmount, back);
+    DrLog("%s piece #%d (NameCode 0x%08X): condition from her piece (%u field(s): contents %.1f%%, coating %.1f%%); %s", what, idx, h.code, set,
+          cargorules::CondPercent(life), cargorules::CondPercent(coat), h.material ? "a material" : "not a material");
+    if (h.material)
+        DrLog("%s piece #%d (NameCode 0x%08X): material amount: his %.1f, hers %.1f -> %s, read back %.1f", what, idx, h.code, static_cast<double>(h.amount),
+              static_cast<double>(amount),
+              am_set ? "set" : (am >= 0 && !g_amount_ok) ? "NOT set (res_ledger's read site 0x142D10D74 does not match)" : am >= 0 ? "NOT set" : "left (never raised)",
+              static_cast<double>(back));
+}
+
+// ---- the host
+void DrSendPicked(D::Entry* e, std::uint16_t her_idx, std::uint16_t sid, std::uint32_t code, L::Picked v, std::uint8_t why) {
+    L::PickedMsg m;
+    m.verdict = v, m.why = why, m.her_idx = her_idx, m.sid = sid, m.code = code;
+    std::uint8_t b[L::kPickedSize];
+    if (g_peer) Send(b, L::EncodePicked(m, b, sizeof(b)), "BAG1 picked");
+    if (e) e->ans_type = L::kTypePicked, e->ans_verdict = static_cast<std::uint8_t>(v), e->ans_why = why;
+}
+void DrSendDropped(D::Entry* e, std::uint32_t id, std::uint16_t sid, int host_idx, std::uint32_t code, D::Dropped v, D::DropWhy why) {
+    D::DroppedMsg m;
+    m.verdict = v, m.id = id, m.sid = sid, m.host_idx = host_idx >= 0 ? static_cast<std::uint16_t>(host_idx) : 0xFFFF, m.code = code, m.why = why;
+    std::uint8_t b[D::kDroppedSize];
+    if (g_peer) Send(b, D::EncodeDropped(m, b, sizeof(b)), "BAG1 dropped");
+    if (e) e->ans_type = D::kTypeDropped, e->ans_verdict = static_cast<std::uint8_t>(v), e->ans_why = static_cast<std::uint8_t>(why), e->ans_id = id;
+}
+L::Hold* HoldOfHer(std::uint16_t her_idx, std::uint32_t code, std::uint16_t sid) {
+    for (L::Hold& h : g_holds.h)
+        if (h.used && h.her_idx == her_idx && h.code == code) return &h;
+    if (sid)
+        for (L::Hold& h : g_holds.h)
+            if (h.used && h.sid == sid && h.code == code) return &h;
+    return nullptr;
+}
+// His piece `idx` held for her (lost_take's hold: hidden where it lies, his pick-up refused). False: no free hold.
+bool HoldPiece(int idx, std::uint16_t sid, std::uint16_t her_idx, std::uint32_t code, bool far_find, double now) {
+    if (R::Give* g = g_give_on ? g_gives.ByHost(idx, code) : nullptr) {
+        if (g->made) return false;
+        R::GiveEnd(*g, now);
+        LtLog("piece sid %u: the give of his moved piece #%d ends (she took her piece back): the hold takes over", sid, idx);
+    }
+    L::Hold* h = g_holds.New();
+    if (!h) return false;
+    *h = L::Hold{};
+    h->used = true, h->sid = sid, h->host_idx = idx, h->her_idx = her_idx, h->code = code, h->since_ms = now, h->hide_ms = now + L::kHideEveryMs;
+    BagInfo b;
+    if (ReadBag(idx, b)) std::memcpy(h->at, b.pos, sizeof(h->at));
+    LtVisible(idx, false);
+    if (R::Entry* x = sid ? g_table.Find(sid) : nullptr) x->owner = R::Owner::guest, x->owner_req = 0;
+    LtPublish();
+    ++g_lt_held;
+    if (far_find) ++g_lt_far;
+    LtLog("her pick-up of piece sid %u (NameCode 0x%08X, her slot #%u): HIS piece #%d at (%.2f, %.2f, %.2f)%s HELD for her: hidden where it lies, owner the guest, "
+          "nothing deleted%s (his piece's order key 0x%llX; case %u, contents %u; %u held now; her PICK)",
+          sid, code, her_idx, idx, static_cast<double>(h->at[0]), static_cast<double>(h->at[1]), static_cast<double>(h->at[2]),
+          far_find ? " (outside his census: found by the far search)" : "", g_lt_guard ? "; his pick-up of it is refused" : "", static_cast<unsigned long long>(b.order), b.kase,
+          b.contents, g_holds.Count());
+    return true;
+}
+// r15 review fix, the host: his world was loaded again: each piece of his that was held for her is found again where it lay
+// (FindHisAt) and held again (re-checked by her next CARRY); not found within kReholdMs: 'released' (her copy stays hers).
+void LostReholdTick(double now) {
+    for (Rehold& r : g_rehold) {
+        if (!r.used) continue;
+        const int idx = FindHisAt(r.code, r.at);
+        if (idx >= 0 && HoldPiece(idx, 0, r.her_idx, r.code, false, now)) {
+            if (L::Hold* h = HoldOfHer(r.her_idx, r.code, 0)) h->recheck = true, h->missing_ms = -1;
+            ++g_lt_reheld;
+            LtLog("his world was loaded again: his piece #%d (NameCode 0x%08X) found again where it lay (%.2f, %.2f, %.2f): HELD for her again (her slot #%u; her next "
+                  "CARRY re-checks it)",
+                  idx, r.code, static_cast<double>(r.at[0]), static_cast<double>(r.at[1]), static_cast<double>(r.at[2]), r.her_idx);
+            r = Rehold{};
+            continue;
+        }
+        if (now < r.until) continue;
+        LtSend(L::Picked::released, r.her_idx, r.sid, r.code);
+        LtLog("his world was loaded again: no piece of his (NameCode 0x%08X) where it lay (%.2f, %.2f, %.2f) within %.0f s: 'released' (her copy stays hers)", r.code,
+              static_cast<double>(r.at[0]), static_cast<double>(r.at[1]), static_cast<double>(r.at[2]), kReholdMs / 1000);
+        r = Rehold{};
+    }
+}
+// Her PICK (the host).
+void OnPickMsg(const D::Pick& p, double now) {
+    ++g_dr_rx_pick;
+    D::Entry* e = g_ledger.Get(p.her_idx, p.code, now);
+    D::PickIn in;
+    // r15 review fix: a sequence counts only within one game process of hers (the id's nonce; her counter is per process, never
+    // per track), and a recorded 'held' is repeated only while the hold exists
+    const D::Resend rs = D::PickResend(e, p.id, p.seq, HoldOfHer(p.her_idx, p.code, 0) != nullptr, L::kTypePicked, static_cast<std::uint8_t>(L::Picked::held));
+    if (rs == D::Resend::stale) {
+        ++g_dr_stale;
+        DrLog("her PICK #%u of her piece #%u (NameCode 0x%08X) is older than the newest message for that slot (seq %u < %u): answered 'not held', nothing done", p.id,
+              p.her_idx, p.code, p.seq, e->seq);
+        DrSendPicked(nullptr, p.her_idx, p.sid, p.code, L::Picked::refused, 0);
+        return;
+    }
+    in.duplicate = rs == D::Resend::again;
+    if (in.duplicate) {
+        ++g_dr_dups;
+        const L::Picked v = static_cast<L::Picked>(e->ans_verdict ? e->ans_verdict : 3);
+        DrLog("her PICK #%u of her piece #%u (NameCode 0x%08X) again: answered from the record (%s)", p.id, p.her_idx, p.code, L::PickedText(v));
+        DrSendPicked(nullptr, p.her_idx, p.sid, p.code, v, e->ans_why);
+        return;
+    }
+    // his piece for it: her slot's hold, her slot's give (made / moved), the table (her census' sid or slot), the far_find search
+    int idx = -1;
+    bool far_find = false;
+    std::uint16_t sid = p.sid;
+    L::Hold* same = HoldOfHer(p.her_idx, p.code, 0);
+    R::Give* g = g_give_on ? g_gives.Find(p.her_idx, p.code) : nullptr;
+    if (g && g->st == R::GiveSt::making) {
+        // r15 review fix: her DROP's piece is being made (not found in his world yet) and she picked hers back up: the made piece
+        // is deleted when it arrives (DropMade), her copy is hers only; his world is never searched now (the new piece could be
+        // found there and held)
+        const unsigned k = static_cast<unsigned>(g - g_gives.g);
+        if (g_give_meta[k].used) g_give_meta[k].unmake = true;
+        ++g_dr_unmade;
+        DrLog("her PICK #%u of her piece #%u (NameCode 0x%08X): the piece made for her DROP is not in his world yet: deleted when it arrives; hers only", p.id, p.her_idx,
+              p.code);
+        DrSendPicked(e, p.her_idx, 0, p.code, L::Picked::not_his, 0);
+        if (e) e->st = D::St::hers, e->host_idx = -1, e->seq = p.seq, e->seq_known = true, e->nonce = p.id & D::kNonceMask, e->ans_id = p.id, e->t_ms = now;
+        return;
+    }
+    if (same) idx = same->host_idx, sid = same->sid, in.held_same = true;
+    if (idx < 0 && g && g->host_idx >= 0) {
+        idx = g->host_idx;
+        if (g->st == R::GiveSt::taken) in.his = R::Where::on_sam;  // he picked it up: TAKE in flight
+        if (g->made && g->st == R::GiveSt::lying && LiveWhereAt(idx, p.code) == R::Where::ground) in.made_untouched = true;
+    }
+    if (idx < 0 && sid)
+        if (const R::Entry* x = g_table.Find(sid))
+            if (x->code == p.code && x->idx[R::kHostW] >= 0) idx = x->idx[R::kHostW];
+    if (idx < 0)
+        for (const R::Entry& x : g_table.e)
+            if (x.used && x.code == p.code && x.idx[R::kGuestW] == static_cast<int>(p.her_idx) && x.idx[R::kHostW] >= 0) idx = x.idx[R::kHostW], sid = x.sid;
+    // r15 review fix (run 20261214-171320): her census dropped her slot from the table entry before her PICK arrived and his
+    // piece is already on his Sam (the far search reads only his ground): the table's piece of that NameCode where hers lay
+    if (idx < 0)
+        for (const R::Entry& x : g_table.e)
+            if (idx < 0 && x.used && x.code == p.code && x.idx[R::kHostW] >= 0 && R::Dist(x.pos, p.pos) <= R::kTwinM) idx = x.idx[R::kHostW], sid = x.sid;
+    if (idx < 0) {
+        idx = FindHisAt(p.code, p.pos);
+        far_find = idx >= 0;
+    }
+    if (idx >= 0 && !sid)
+        for (const R::Entry& x : g_table.e)
+            if (x.used && x.code == p.code && x.idx[R::kHostW] == idx) sid = x.sid;
+    if (idx >= 0 && !sid)  // his piece outside his census: her census' entry for her piece names it
+        for (const R::Entry& x : g_table.e)
+            if (x.used && x.code == p.code && x.idx[R::kGuestW] == static_cast<int>(p.her_idx) && x.idx[R::kHostW] < 0) sid = x.sid;
+    BagInfo hb;
+    const bool hrd = idx >= 0 && ReadBag(idx, hb) && hb.code == p.code;
+    in.found = idx >= 0 && hrd;
+    if (in.found && in.his == R::Where::unknown) in.his = LiveWhereAt(idx, p.code);
+    in.held_other = in.found && !same && g_holds.BySlot(idx) != nullptr;
+    in.story = cargorules::StoryOf(hrd ? hb.kase : p.kase, hrd ? hb.contents : p.contents) != cargorules::Story::none;
+    in.order = hrd && hb.order != 0 && !in.made_untouched;
+    in.full = e == nullptr;
+    const D::PickDo d = D::PickDecide(in);
+    std::uint8_t why = 0;
+    switch (d) {
+        case D::PickDo::hold:
+            if (same || HoldPiece(idx, sid, p.her_idx, p.code, far_find, now)) {
+                ++g_dr_held;
+                DrSendPicked(e, p.her_idx, sid, p.code, L::Picked::held, 0);
+                if (e) e->st = D::St::held, e->host_idx = idx, e->sid = sid;
+                break;
+            }
+            why = L::kPickedWhyFull;  // no free hold (32): his first, never two pieces
+            [[fallthrough]];
+        case D::PickDo::his_first:
+            ++g_dr_first;
+            if (in.full) why = L::kPickedWhyFull;
+            DrLog("her PICK #%u of her piece #%u (NameCode 0x%08X) at (%.2f, %.2f, %.2f): HIS FIRST (%s): her copy is asked to go", p.id, p.her_idx, p.code,
+                  static_cast<double>(p.pos[0]), static_cast<double>(p.pos[1]), static_cast<double>(p.pos[2]),
+                  why == L::kPickedWhyFull ? "his world is tracking too many shared pieces"
+                  : in.held_other          ? "his piece is held for another piece of hers"
+                                           : R::WhereText(in.his));
+            DrSendPicked(e, p.her_idx, sid, p.code, L::Picked::his_first, why);
+            if (e) e->st = D::St::ended, e->host_idx = idx;
+            break;
+        case D::PickDo::not_his:
+            ++g_dr_hers;
+            DrLog("her PICK #%u of her piece #%u (NameCode 0x%08X) at (%.2f, %.2f, %.2f): no piece of his there: hers only", p.id, p.her_idx, p.code,
+                  static_cast<double>(p.pos[0]), static_cast<double>(p.pos[1]), static_cast<double>(p.pos[2]));
+            DrSendPicked(e, p.her_idx, 0, p.code, L::Picked::not_his, 0);
+            if (e) e->st = D::St::hers, e->host_idx = -1;
+            break;
+        case D::PickDo::unmake:
+            ++g_dr_unmade;
+            if (g && GiveUnmake(*g, " (she picked her own piece back up: her PICK)")) g_given.Drop(g->her_idx, g->code);
+            if (g) R::GiveEnd(*g, now), ++g_give_unmade;
+            DrSendPicked(e, p.her_idx, 0, p.code, L::Picked::not_his, 0);
+            if (e) e->st = D::St::hers, e->host_idx = -1;
+            break;
+        case D::PickDo::claim: {
+            ++g_dr_claim;
+            DrLog("her PICK #%u of her piece #%u (NameCode 0x%08X): his piece #%d is ORDER cargo (order key 0x%llX): the hand-over's claim", p.id, p.her_idx, p.code, idx,
+                  static_cast<unsigned long long>(hb.order));
+            R::Request r;
+            r.kind = R::ReqKind::her_copy, r.id = g_synth_req++, r.sid = sid, r.code = p.code;
+            std::memcpy(r.pos, p.pos, sizeof(r.pos));
+            const R::Answer a = HostClaim(r);
+            if (g_peer) SendAnswer(a);
+            DrSendPicked(e, p.her_idx, sid, p.code, L::Picked::refused, 0);
+            if (e) e->st = D::St::h_ground, e->host_idx = idx;
+            break;
+        }
+        case D::PickDo::refuse:
+            ++g_dr_pick_refused;
+            DrLog("her PICK #%u of her piece #%u (NameCode 0x%08X): story cargo (case %u, contents %u): not held (her game refuses that pick-up with cargo_story_lock)", p.id,
+                  p.her_idx, p.code, hrd ? hb.kase : p.kase, hrd ? hb.contents : p.contents);
+            DrSendPicked(e, p.her_idx, sid, p.code, L::Picked::refused, 0);
+            break;
+        case D::PickDo::again: break;
+    }
+    if (e) {
+        e->seq = p.seq, e->seq_known = true, e->nonce = p.id & D::kNonceMask, e->ans_id = p.id, e->t_ms = now;
+        std::memcpy(e->at, p.pos, sizeof(e->at));
+    }
+}
+// Her drop as a census piece (LtEnd's / FollowPlace's input).
+R::Piece PieceOfDrop(const D::Drop& m) {
+    R::Piece q;
+    q.idx = m.her_idx, q.code = m.code, q.sid = m.sid, q.kase = m.kase, q.vol = m.vol, q.life = m.life;
+    std::memcpy(q.pos, m.pos, sizeof(q.pos));
+    std::memcpy(q.q, m.q, sizeof(q.q));
+    return q;
+}
+// Her DROP (the host).
+void OnDropMsg(const D::Drop& m, double now) {
+    ++g_dr_rx_drop;
+    for (const DropMeta& x : g_give_meta)
+        if (x.used && x.id == m.id) {
+            ++g_dr_dups;  // being made: answered when it is found
+            return;
+        }
+    if (D::Entry* e0 = g_ledger.ById(m.id)) {
+        if (e0->ans_type == D::kTypeDropped && e0->ans_verdict) {
+            ++g_dr_dups;
+            DrSendDropped(nullptr, m.id, e0->sid, e0->host_idx, m.code, static_cast<D::Dropped>(e0->ans_verdict), static_cast<D::DropWhy>(e0->ans_why));
+            return;
+        }
+    }
+    D::Entry* e = g_ledger.Find(m.her_idx, m.code);
+    if (D::DropStale(e, m.id, m.seq)) {
+        ++g_dr_stale;
+        DrLog("her DROP #%u of her piece #%u (NameCode 0x%08X) is older than the newest message for that slot (seq %u < %u): answered 'already'", m.id, m.her_idx, m.code,
+              m.seq, e->seq);
+        DrSendDropped(nullptr, m.id, m.sid, -1, m.code, D::Dropped::already, D::DropWhy::none);
+        return;
+    }
+    if (!e) e = g_ledger.New(m.her_idx, m.code, now);
+    D::DropIn in;
+    in.story = cargorules::StoryOf(m.kase, m.contents) != cargorules::Story::none;
+    L::Hold* h = HoldOfHer(m.her_idx, m.code, (m.flags & D::kDropBound) ? m.sid : 0);
+    in.held = h != nullptr;
+    R::Give* g = g_give_on ? g_gives.Find(m.her_idx, m.code) : nullptr;
+    in.lying_for_slot = g && g->st == R::GiveSt::lying && g->host_idx >= 0 && LiveWhereAt(g->host_idx, m.code) == R::Where::ground;
+    const R::Entry* x = (m.flags & D::kDropBound) ? g_table.Find(m.sid) : nullptr;
+    const int xidx = x && x->code == m.code ? x->idx[R::kHostW] : -1;
+    in.bound = xidx >= 0 && !GiveSlotTaken(xidx) && !g_holds.BySlot(xidx);
+    if (in.bound) in.his = LiveWhereAt(xidx, m.code);
+    in.her_order = !(m.flags & D::kDropBound) && cargorules::OrderIdOf(m.order) != 0;
+    in.full = e == nullptr;
+    in.can_make = g_give_on && mem::Q(B(kMgrGlobal)) != 0;
+    D::DropWhy why = D::DropWhy::none;
+    const D::DropDo d = D::DropDecide(in, &why);
+    const double dist = g_have_sam ? R::Dist(m.pos, g_sam) : -1;
+    char head[240];
+    std::snprintf(head, sizeof(head), "her DROP #%u (%s) of her piece #%u NameCode 0x%08X sid %u at (%.2f, %.2f, %.2f), %.1f m from his Sam", m.id, D::HowText(m.how), m.her_idx,
+                  m.code, m.sid, static_cast<double>(m.pos[0]), static_cast<double>(m.pos[1]), static_cast<double>(m.pos[2]), dist);
+    R::Piece q = PieceOfDrop(m);
+    D::Dropped v = D::Dropped::refused;
+    int his_idx = -1;
+    switch (d) {
+        case D::DropDo::move_held: {
+            his_idx = h->host_idx;
+            const std::uint16_t hsid = h->sid;
+            if (LtEnd(*h, L::Step::move, &q, now)) {
+                v = D::Dropped::moved, ++g_dr_moved;
+                ApplyDropState(his_idx, false, m.life, m.coat, m.amount, "his moved");
+            } else {
+                why = D::DropWhy::failed, ++g_dr_fail;
+            }
+            DrLog("%s: his held piece #%d (sid %u) %s", head, his_idx, hsid, v == D::Dropped::moved ? "moved there and shown" : "NOT moved (shown where it lay)");
+            break;
+        }
+        case D::DropDo::again: {
+            his_idx = g->host_idx;
+            const char* w = "";
+            if (FollowPlace(g->host_idx, m.code, q, &w)) {
+                std::memcpy(g->at, m.pos, sizeof(g->at));
+                ++g_give_again, ++g_dr_again;
+                v = g->made ? D::Dropped::made : D::Dropped::moved;
+                ApplyDropState(his_idx, g->made, m.life, m.coat, m.amount, g->made ? "his made" : "his moved");
+                GiveLog("her piece #%u NameCode 0x%08X moved on: his piece #%d put at its place again (%.2f, %.2f, %.2f) (her DROP)", g->her_idx, g->code, g->host_idx,
+                        static_cast<double>(g->at[0]), static_cast<double>(g->at[1]), static_cast<double>(g->at[2]));
+            } else {
+                why = D::DropWhy::failed, ++g_dr_fail;
+                GiveLog("her piece #%u NameCode 0x%08X moved on: his piece #%d NOT put there again: %s (her DROP)", g->her_idx, g->code, g->host_idx, w);
+            }
+            break;
+        }
+        case D::DropDo::move_his: {
+            R::Give* n = g_gives.New();
+            if (!n) {
+                why = D::DropWhy::full;
+                break;
+            }
+            const char* w = "";
+            *n = R::Give{};
+            n->used = true, n->her_idx = m.her_idx, n->code = m.code, n->sid = m.sid, n->made = false, n->host_idx = xidx;
+            std::memcpy(n->at, m.pos, sizeof(n->at));
+            his_idx = xidx;
+            if (FollowPlace(xidx, m.code, q, &w)) {
+                n->st = R::GiveSt::lying, ++n->moves, n->seen_ground = true;
+                ++g_give_moved, ++g_dr_moved;
+                v = D::Dropped::moved;
+                GiveLog("her piece #%u NameCode 0x%08X sid %u (%s) put down at (%.2f, %.2f, %.2f), %.1f m from his Sam: HIS piece #%d moved there with the game's baggage setter (the "
+                        "same piece, nothing made; her DROP)",
+                        m.her_idx, m.code, m.sid, cargorules::OrderIdOf(m.order) ? "his order cargo" : "his piece", static_cast<double>(m.pos[0]), static_cast<double>(m.pos[1]),
+                        static_cast<double>(m.pos[2]), dist, xidx);
+                ApplyDropState(xidx, false, m.life, m.coat, m.amount, "his moved");
+            } else {
+                ++n->fails, ++g_give_fail, ++g_dr_fail;
+                R::GiveEnd(*n, now);
+                why = D::DropWhy::failed;
+                GiveLog("her piece #%u NameCode 0x%08X sid %u: his piece #%d NOT moved there: %s (her DROP)", m.her_idx, m.code, m.sid, xidx, w);
+            }
+            break;
+        }
+        case D::DropDo::make: {
+            R::Give* n = g_gives.New();
+            if (!n) {
+                why = D::DropWhy::full;
+                break;
+            }
+            const unsigned k = static_cast<unsigned>(n - g_gives.g);
+            *n = R::Give{};
+            n->used = true, n->her_idx = m.her_idx, n->code = m.code, n->made = true, n->sid = 0;
+            std::memcpy(n->at, m.pos, sizeof(n->at));
+            BeforeInto(g_give_before[k], &g_give_nbefore[k], m.code);
+            WorldTransform t = AtOf(q);
+            bool ok = false;
+            {
+                gate::ScopeMirroring sm;
+                ok = CallCreate(m.code, &t);
+            }
+            if (!ok) {
+                ++n->fails, ++g_give_fail, ++g_dr_fail;
+                R::GiveEnd(*n, now);
+                why = D::DropWhy::failed;
+                GiveLog("her piece #%u NameCode 0x%08X: the CreateBaggage call faulted (her DROP)", m.her_idx, m.code);
+                break;
+            }
+            n->st = R::GiveSt::making, n->ask_ms = now;
+            DropMeta& mt = g_give_meta[k];
+            mt = DropMeta{};
+            mt.used = true, mt.id = m.id, mt.her_idx = m.her_idx, mt.sid = m.sid, mt.code = m.code, mt.life = m.life, mt.coat = m.coat, mt.amount = m.amount;
+            mt.how = static_cast<std::uint8_t>(m.how);
+            GiveLog("her piece #%u NameCode 0x%08X (%s) put down at (%.2f, %.2f, %.2f), %.1f m from his Sam: a real piece of that NameCode asked at its place in his world (the "
+                    "game's CreateBaggage; her DROP, %s)",
+                    m.her_idx, m.code, m.amount > 0 ? "a material" : "her piece", static_cast<double>(m.pos[0]), static_cast<double>(m.pos[1]), static_cast<double>(m.pos[2]),
+                    dist, D::HowText(m.how));
+            if (e) {
+                e->st = D::St::made, e->seq = m.seq, e->seq_known = true, e->nonce = m.id & D::kNonceMask, e->ans_id = m.id, e->ans_type = D::kTypeDropped,
+                e->ans_verdict = 0, e->t_ms = now;
+                std::memcpy(e->at, m.pos, sizeof(e->at));
+            }
+            return;  // answered when the made piece is found (DropMade)
+        }
+        case D::DropDo::refuse: break;
+        case D::DropDo::duplicate: return;
+    }
+    if (v == D::Dropped::refused) {
+        ++g_dr_drop_refused;
+        DrLog("%s: REFUSED: %s (her piece stays a prop in his world)", head, D::DropWhyText(why));
+    }
+    DrSendDropped(e, m.id, (m.flags & D::kDropBound) ? m.sid : 0, his_idx, m.code, v, why);
+    if (e) {
+        e->seq = m.seq, e->seq_known = true, e->nonce = m.id & D::kNonceMask, e->t_ms = now, e->host_idx = his_idx, e->sid = m.sid;
+        std::memcpy(e->at, m.pos, sizeof(e->at));
+        if (v == D::Dropped::refused) e->st = (e->st == D::St::made || e->st == D::St::held) ? D::St::ended : D::St::hers;
+        else e->st = v == D::Dropped::made ? D::St::made : D::St::h_ground;
+    }
+}
+// r15 review fix: the gives were cleared (his world or hers loaded again) while a DROP's make was in flight: its record goes with
+// them (a later give in that slot never takes the old drop's condition / amount) and her DROP is answered refused.
+void DropMetaClear(const char* why) {
+    for (DropMeta& mt : g_give_meta) {
+        if (!mt.used) continue;
+        const DropMeta x = mt;
+        mt = DropMeta{};
+        if (D::Entry* e = g_ledger.ById(x.id)) e->st = D::St::ended;
+        DrSendDropped(nullptr, x.id, 0, -1, x.code, D::Dropped::refused, D::DropWhy::failed);
+        DrLog("her DROP #%u (her piece #%u NameCode 0x%08X): its make was in flight when %s: answered refused", x.id, x.her_idx, x.code, why);
+    }
+}
+// GiveTick's making pass found the piece made for a DROP (idx >= 0) or gave up (-1): her condition / amount, DROPPED.
+void DropMade(unsigned k, int idx, double now) {
+    if (k >= R::kGiveMax || !g_give_meta[k].used) return;
+    const DropMeta mt = g_give_meta[k];
+    g_give_meta[k] = DropMeta{};
+    if (mt.unmake) {  // r15 review fix: she picked hers back up while it was being made: never two pieces
+        R::Give& g = g_gives.g[k];
+        bool gone = idx < 0;
+        if (idx >= 0 && g.used && g.host_idx == idx) {
+            gone = GiveUnmake(g, " (she picked hers back up before it was found)");
+            if (gone) g_given.Drop(g.her_idx, g.code);
+            R::GiveEnd(g, now), ++g_give_unmade;
+        }
+        DrLog("her DROP #%u (her piece #%u NameCode 0x%08X): she picked hers back up before the made piece was found: %s; answered refused", mt.id, mt.her_idx, mt.code,
+              idx < 0 ? "the made piece never arrived" : gone ? "the made piece DELETED from his world" : "the made piece could NOT be deleted");
+        DrSendDropped(nullptr, mt.id, 0, -1, mt.code, D::Dropped::refused, D::DropWhy::failed);
+        return;
+    }
+    D::Entry* e = g_ledger.ById(mt.id);
+    if (idx < 0) {
+        ++g_dr_fail;
+        DrLog("her DROP #%u (her piece #%u NameCode 0x%08X): the made piece did not arrive: REFUSED (her piece stays a prop)", mt.id, mt.her_idx, mt.code);
+        DrSendDropped(e, mt.id, 0, -1, mt.code, D::Dropped::refused, D::DropWhy::failed);
+        if (e) e->st = D::St::hers;
+        return;
+    }
+    ++g_dr_made;
+    ApplyDropState(idx, true, mt.life, mt.coat, mt.amount, "his made");
+    BagInfo b;
+    if (ReadBag(idx, b))
+        DrLog("her DROP #%u: made piece #%d NameCode 0x%08X flags +0x204 0x%08X +0x208 0x%08X +0x20C 0x%08X (wasted-report bits 0x300 / 0x4000: %s; server origin 0x800000: %s; "
+              "the predicate 0x142CCE950 %s)",
+              mt.id, idx, b.code, b.f204, b.f208, b.f20c, ((b.f204 & 0x300) || (b.f20c & 0x4000)) ? "SET" : "clear", (b.f204 & kBagOnline) ? "SET" : "clear",
+              g_wasted_pred_ok ? "byte-checked" : "does NOT match");
+    DrSendDropped(e, mt.id, 0, idx, mt.code, D::Dropped::made, D::DropWhy::none);
+    if (e) e->st = D::St::made, e->host_idx = idx, e->t_ms = now;
+}
+// Her GONE (the host).
+void OnGoneMsg(const D::GoneMsg& m, double now) {
+    ++g_dr_rx_gone;
+    L::Hold* h = HoldOfHer(m.her_idx, m.code, m.sid);
+    BagInfo b;
+    const bool rd = h && ReadBag(h->host_idx, b) && b.code == m.code;
+    const D::GoneDo d = D::GoneDecide(m.reason, h != nullptr, g_gone_delete, rd && (b.f204 & kBagOnline), g_sandbox_lost);
+    D::DropWhy why = D::DropWhy::gone_kept;
+    switch (d) {
+        case D::GoneDo::nothing:
+            ++g_dr_gone_nothing;
+            DrLog("her GONE #%u (her piece #%u NameCode 0x%08X sid %u: %s): %s", m.id, m.her_idx, m.code, m.sid, D::GoneText(m.reason),
+                  h ? "his own paths take care of his piece" : "no piece of his is held for it");
+            break;
+        case D::GoneDo::remove: {
+            const int idx = h->host_idx;
+            const std::uint16_t sid = h->sid;
+            const char* w = nullptr;
+            bool ok = false;
+            {
+                gate::ScopeMirroring sm;
+                ok = cargostrip::ProxyDelete(static_cast<std::uint32_t>(idx), m.code, &w);
+            }
+            if (ok) {
+                ++g_dr_gone_deleted;
+                why = D::DropWhy::gone_deleted;
+                if (R::Entry* x = g_table.Find(sid))
+                    if (x->owner == R::Owner::guest) x->owner = R::Owner::none, x->owner_req = 0;
+                LtSend(L::Picked::released, h->her_idx, sid, m.code);
+                *h = L::Hold{};
+                LtPublish();
+                DrLog("her GONE #%u (her piece #%u NameCode 0x%08X: %s): his held piece #%d DELETED from his world (DeleteBaggage; the host pays)", m.id, m.her_idx, m.code,
+                      D::GoneText(m.reason), idx);
+                break;
+            }
+            DrLog("her GONE #%u: his held piece #%d NOT deleted (%s): shown again instead", m.id, idx, w ? w : "?");
+            [[fallthrough]];
+        }
+        case D::GoneDo::show:
+            ++g_dr_gone_shown;
+            why = D::DropWhy::gone_shown;
+            DrLog("her GONE #%u (her piece #%u NameCode 0x%08X: %s): his held piece #%d shown again where it lay%s", m.id, m.her_idx, m.code, D::GoneText(m.reason), h->host_idx,
+                  m.reason == D::Gone::unknown ? " (a possible duplicate: the reason is not known)" : "");
+            LtEnd(*h, L::Step::show, nullptr, now);
+            break;
+    }
+    if (D::Entry* e = g_ledger.Find(m.her_idx, m.code)) e->st = D::St::ended, e->t_ms = now;
+    DrSendDropped(nullptr, m.id, m.sid, -1, m.code, D::Dropped::gone_noted, why);
+}
+
+// ---- the guest
+std::uint32_t NextOutId() { return R::NextRequestId(g_req_nonce, g_req_count); }
+Track* TrackOf(std::uint16_t idx, std::uint32_t code) {
+    for (Track& t : g_tracks)
+        if (t.used && t.idx == idx && t.code == code) return &t;
+    return nullptr;
+}
+Track* TrackNew(std::uint16_t idx, std::uint32_t code, double now) {
+    Track* slot = nullptr;
+    for (Track& t : g_tracks)
+        if (!t.used) {
+            slot = &t;
+            break;
+        }
+    if (!slot)  // the oldest lying one goes
+        for (Track& t : g_tracks)
+            if (t.st == TkSt::lying && (!slot || t.since < slot->since)) slot = &t;
+    if (!slot) return nullptr;
+    *slot = Track{};
+    slot->used = true, slot->idx = idx, slot->code = code, slot->since = now;
+    return slot;
+}
+// The host's piece her copy at `idx` stands for (her held pick-up, her proxy, her follow copy), 0 none.
+std::uint16_t HerSidOf(std::uint16_t idx, std::uint32_t code) {
+    for (const LtMine& m : g_lt_mine)
+        if (m.idx == static_cast<int>(idx) && m.code == code && m.sid) return m.sid;
+    if (g_proxy_sid_fn)
+        if (const std::uint16_t s = g_proxy_sid_fn(idx, code)) return s;
+    for (const R::Follow& f : g_follows.f)
+        if (f.used && f.sid && f.her_idx == static_cast<int>(idx) && f.code == code) return f.sid;
+    return 0;
+}
+void QueueOut(std::uint8_t type, std::uint32_t id, std::uint16_t idx, std::uint32_t code, const std::uint8_t* b, std::size_t n, double now, const char* what) {
+    if (!n) {
+        DrLog("a %s for her piece #%u (NameCode 0x%08X) did NOT encode", what, idx, code);
+        return;
+    }
+    g_out.Put(type, id, idx, code, b, n, now);
+}
+void SendPick(Track& t, const float lay[3], double now) {
+    BagInfo b;
+    ReadBag(t.idx, b);
+    D::Pick p;
+    p.id = NextOutId(), p.her_idx = t.idx, p.sid = HerSidOf(t.idx, t.code), p.code = t.code, p.kase = b.kase, p.contents = b.contents, p.seq = t.seq = NextOutSeq();
+    std::memcpy(p.pos, lay, sizeof(p.pos));
+    std::uint8_t buf[D::kPickSize];
+    QueueOut(D::kTypePick, p.id, t.idx, t.code, buf, D::EncodePick(p, buf, sizeof(buf)), now, "PICK");
+    ++g_dg_pick;
+    if (g_dg_lines < 300) {
+        ++g_dg_lines;
+        DrLog("her pick-up of her piece #%u NameCode 0x%08X (case %u) where it lay (%.2f, %.2f, %.2f): PICK #%u (seq %u, sid %u) to the host", t.idx, t.code, b.kase,
+              static_cast<double>(lay[0]), static_cast<double>(lay[1]), static_cast<double>(lay[2]), p.id, p.seq, p.sid);
+    }
+}
+void SendDrop(Track& t, const BagInfo& b, D::How how, double now) {
+    D::Drop m;
+    m.how = how, m.id = NextOutId(), m.her_idx = t.idx, m.code = t.code, m.seq = t.seq = NextOutSeq();
+    m.sid = HerSidOf(t.idx, t.code);
+    if (!m.sid) m.sid = t.sid;
+    m.flags = m.sid ? D::kDropBound : 0;
+    std::memcpy(m.pos, b.pos, sizeof(m.pos));
+    std::memcpy(m.q, b.q, sizeof(m.q));
+    m.kase = b.kase, m.contents = b.contents, m.vol = b.vol, m.life = b.LifeByte(), m.coat = b.CoatByte(), m.amount = b.material ? b.amount : 0, m.order = b.order;
+    m.life_dur = D::Clip16(b.life_dur), m.coat_dur = D::Clip16(b.coat_dur);
+    std::uint8_t buf[D::kDropSize];
+    QueueOut(D::kTypeDrop, m.id, t.idx, t.code, buf, D::EncodeDrop(m, buf, sizeof(buf)), now, "DROP");
+    t.pending = m.id, t.bound = false;
+    ++g_dg_drop;
+    if (how == D::How::resettled) ++g_dg_resettle;
+    if (g_dg_lines < 300) {
+        ++g_dg_lines;
+        DrLog("her piece #%u NameCode 0x%08X %s at (%.2f, %.2f, %.2f): DROP #%u (seq %u, sid %u, case %u, contents %.1f%%, coating %.1f%%%s, order key 0x%llX) to the host", t.idx,
+              t.code, D::HowText(how), static_cast<double>(m.pos[0]), static_cast<double>(m.pos[1]), static_cast<double>(m.pos[2]), m.id, m.seq, m.sid, m.kase,
+              cargorules::CondPercent(m.life), cargorules::CondPercent(m.coat), b.material ? ", a material" : "", static_cast<unsigned long long>(m.order));
+        if (b.material) DrLog("her piece #%u NameCode 0x%08X: material amount %.1f in her DROP #%u", t.idx, t.code, static_cast<double>(m.amount), m.id);
+    }
+}
+void SendGone(Track& t, D::Gone r, double now) {
+    D::GoneMsg m;
+    m.reason = r, m.her_idx = t.idx, m.sid = HerSidOf(t.idx, t.code), m.code = t.code, m.id = NextOutId();
+    if (!m.sid) m.sid = t.sid;
+    std::uint8_t buf[D::kGoneSize];
+    QueueOut(D::kTypeGone, m.id, t.idx, t.code, buf, D::EncodeGone(m, buf, sizeof(buf)), now, "GONE");
+    ++g_dg_gone;
+    if (g_dg_lines < 300) {
+        ++g_dg_lines;
+        DrLog("her piece #%u NameCode 0x%08X (sid %u) left her holders without a drop: %s: GONE #%u to the host", t.idx, t.code, m.sid, D::GoneText(r), m.id);
+    }
+}
+bool Consumable(std::uint32_t code) {
+    for (const auto& x : giverules::kThrowables)
+        if (x.code == code) return true;
+    for (const auto& x : giverules::kSupplies)
+        if (x.code == code) return true;
+    for (const auto& x : giverules::kTools)
+        if (x.code == code) return true;
+    return false;
+}
+D::Gone GoneNow(const Track& t, const BagInfo& b, bool rd) {
+    D::GoneIn in;
+    in.pack_window = gstate::PackApplyWindow();
+    in.delivered = (rd && b.code == t.code && (b.f204 & kBagDelivered)) || SandboxNoted(t.idx, t.code);  // r15 B3: her terminal took it
+    in.last_life = t.life;
+    in.slot_gone = !rd || b.code != t.code;
+    in.consumable = Consumable(t.code);
+    return D::GoneOf(in);
+}
+// Her world steady: in the world, 4 s after its last change, the order-cargo strip and the kit pass over (their deletions and
+// gives are the mod's, never her drops / pick-ups).
+bool DropSteady(double now, bool in_world) {
+    const std::uint32_t w = coop::LocalWorldSerial();
+    if (!in_world || !g_drop_world_known || w != g_drop_world || g_epoch.epoch != g_drop_epoch) {
+        if (g_drop_steady) {
+            ++g_dg_freezes;
+            DrLog("her world changed (world serial %u -> %u, epoch %u -> %u, in the world: %s): her pick-up / drop reads frozen until it is steady again", g_drop_world, w,
+                  g_drop_epoch, g_epoch.epoch, in_world ? "yes" : "no");
+        }
+        g_drop_steady = false, g_drop_world_known = in_world, g_drop_world = w, g_drop_epoch = g_epoch.epoch, g_drop_steady_ms = now + 4000;
+        for (Track& t : g_tracks) t = Track{};
+        g_gnear_n = 0;
+        return false;
+    }
+    if (g_drop_steady) return true;
+    if (now < g_drop_steady_ms || !cargostrip::PassSettled(w) || !guestkit::AfterLoadDone(w) || (g_pack_want && !g_pack_done)) return false;  // the mod's own deletions first
+    // steady: what her holders carry now is the start (no message for it)
+    L::Carry c;
+    if (!BuildCarry(c)) return false;
+    unsigned n = 0;
+    for (unsigned i = 0; i < c.n; ++i)
+        if (Track* t = TrackNew(c.it[i].slot, c.it[i].code, now)) {
+            t->where = static_cast<L::CarryWhere>(c.it[i].where), t->sid = c.it[i].sid, t->life = c.it[i].life;
+            ++n;
+        }
+    g_drop_steady = true, g_drop_carry_ms = now;
+    DrLog("her world is steady (world serial %u, epoch %u): her pick-ups and drops are read from now (%u piece(s) in her holders)", w, g_epoch.epoch, n);
+    return true;
+}
+// The guest's 250 ms pass: the outbox, then her edges.
+void DropGuestTick(double now, bool in_world) {
+    if (!GuestDropOn()) return;
+    if (g_peer)
+        for (int k = 0; k < 4; ++k) {
+            D::Out* o = g_out.Due(now);
+            if (!o) break;
+            o->sent_ms = now, ++o->tries;
+            if (Send(o->bytes, o->len, o->type == D::kTypePick ? "BAG1 pick" : o->type == D::kTypeDrop ? "BAG1 drop" : "BAG1 gone")) ++g_dg_sent;
+            if (o->tries == 2 || o->tries == 10)
+                DrLog("%s #%u for her piece #%u (NameCode 0x%08X) is not answered yet: sent again (%u tries)",
+                      o->type == D::kTypePick ? "PICK" : o->type == D::kTypeDrop ? "DROP" : "GONE", o->id, o->her_idx, o->code, o->tries);
+        }
+    if (!DropSteady(now, in_world)) return;
+    // her ground pieces near her Sam, first: a piece of the last list found carried is a PICK (before the list is refreshed from
+    // the 1 Hz census read, so a census read just after her pick-up never hides it)
+    for (unsigned j = 0; j < g_gnear_n;) {
+        const GNear gn = g_gnear[j];
+        const L::CarryWhere w = HerWhere(gn.idx, gn.code);
+        if (w == L::CarryWhere::none) {
+            ++j;
+            continue;
+        }
+        g_gnear[j] = g_gnear[--g_gnear_n];
+        Track* t = TrackOf(gn.idx, gn.code);
+        if (t && t->st != TkSt::lying) continue;  // already carried (the lying pass below says PICK for its own tracks)
+        if (!t) t = TrackNew(gn.idx, gn.code, now);
+        if (!t) continue;
+        t->st = TkSt::carried, t->where = w, t->bound = false, t->pending = 0;
+        std::memcpy(t->lay, gn.pos, sizeof(t->lay));
+        SendPick(*t, gn.pos, now);
+    }
+    if (g_gnear_reads != g_reads && g_have_sam) {
+        g_gnear_reads = g_reads;
+        g_gnear_n = 0;
+        for (unsigned i = 0; i < g_n_local && g_gnear_n < kGNearMax; ++i) {
+            const R::Piece& p = g_local[i];
+            if ((p.flags & R::kHeld) || R::Dist(p.pos, g_sam) > kGNearM) continue;
+            const Track* t = TrackOf(p.idx, p.code);
+            if (t && t->st != TkSt::lying) continue;
+            GNear& gn = g_gnear[g_gnear_n++];
+            gn.idx = p.idx, gn.code = p.code;
+            std::memcpy(gn.pos, p.pos, sizeof(gn.pos));
+        }
+    }
+    // new pieces in her holders (gives, her terminal, the hand-over's proxies): tracked silently; a copy the follow still watches
+    // (not yet "hers") is left to the follow, whose release says PICK (DropFollowPick)
+    if (now - g_drop_carry_ms >= 1000) {
+        g_drop_carry_ms = now;
+        L::Carry c;
+        if (BuildCarry(c))
+            for (unsigned i = 0; i < c.n; ++i) {
+                if (TrackOf(c.it[i].slot, c.it[i].code) || DeadNow(c.it[i].slot, c.it[i].code, now)) continue;
+                bool followed = false;
+                for (const R::Follow& f : g_follows.f)
+                    if (f.used && f.st != R::FollowSt::hers && f.her_idx == static_cast<int>(c.it[i].slot) && f.code == c.it[i].code) followed = true;
+                if (followed) continue;
+                if (Track* t = TrackNew(c.it[i].slot, c.it[i].code, now)) t->where = static_cast<L::CarryWhere>(c.it[i].where), t->sid = c.it[i].sid;
+            }
+    }
+    // her tracked pieces
+    float sam[3] = {};
+    const bool have_sam = LocalSam(sam);
+    for (Track& t : g_tracks) {
+        if (!t.used) continue;
+        if (DeadNow(t.idx, t.code, now)) {
+            t = Track{};
+            continue;
+        }
+        if (t.st == TkSt::carried) {
+            const L::CarryWhere w = HerWhere(t.idx, t.code);
+            BagInfo b;
+            const bool rd = ReadBag(t.idx, b);
+            if (w != L::CarryWhere::none) {
+                t.where = w;
+                if (rd && b.code == t.code) t.life = b.LifeByte();
+                if (have_sam) std::memcpy(t.from, sam, sizeof(t.from));
+                continue;
+            }
+            if (rd && b.code == t.code && b.Ground() && !(b.f204 & kBagDelivered)) {
+                t.st = TkSt::settling, t.settle = D::Settle{};
+                D::SettleStep(t.settle, b.pos, now);
+                continue;
+            }
+            SendGone(t, GoneNow(t, b, rd), now);
+            t = Track{};
+            continue;
+        }
+        BagInfo b;
+        const bool rd = ReadBag(t.idx, b);
+        const L::CarryWhere w = rd && b.code == t.code ? HerWhere(t.idx, t.code) : L::CarryWhere::none;
+        if (t.st == TkSt::settling) {
+            if (w != L::CarryWhere::none) {  // back in her holders before it settled: nothing happened
+                t.st = TkSt::carried, t.where = w;
+                continue;
+            }
+            if (!rd || b.code != t.code || !b.Ground()) {
+                SendGone(t, GoneNow(t, b, rd), now);
+                t = Track{};
+                continue;
+            }
+            if (!D::SettleStep(t.settle, b.pos, now)) continue;
+            D::How how = D::HowOf(t.where, R::Dist(t.from, b.pos));
+            if (g_force_throw_code && g_force_throw_code == t.code) {
+                how = D::How::thrown;
+                DrLog("world cargo 11: her drop of NameCode 0x%08X goes as THROWN (the stand-in for a real throw)", t.code);
+                g_force_throw_code = 0;
+            }
+            SendDrop(t, b, how, now);
+            t.st = TkSt::lying;
+            std::memcpy(t.lay, b.pos, sizeof(t.lay));
+            t.settle = D::Settle{};
+            continue;
+        }
+        // lying: picked up again, gone (his TAKE, her census), or moved on the ground (re-settled)
+        if (!rd || b.code != t.code) {
+            t = Track{};
+            continue;
+        }
+        if (w != L::CarryWhere::none) {
+            t.st = TkSt::carried, t.where = w;
+            const float lay[3] = {t.lay[0], t.lay[1], t.lay[2]};
+            SendPick(t, lay, now);
+            t.bound = false, t.pending = 0;
+            continue;
+        }
+        if (t.bound && R::Dist(b.pos, t.lay) > D::kResettleM && D::SettleStep(t.settle, b.pos, now)) {
+            SendDrop(t, b, D::How::resettled, now);
+            std::memcpy(t.lay, b.pos, sizeof(t.lay));
+            t.settle = D::Settle{};
+        }
+    }
+}
+// The follow saw her pick up her copy of a piece of his (hidden while he carries his: out of her census, so the ground read
+// above never lists it): her PICK, unless a track already says carried.
+void DropFollowPick(int idx, std::uint32_t code, const float lay[3], double now) {
+    if (!GuestDropOn() || !g_drop_steady || idx < 0 || idx > 0xFFFF) return;
+    if (DeadNow(static_cast<std::uint16_t>(idx), code, now)) return;
+    Track* t = TrackOf(static_cast<std::uint16_t>(idx), code);
+    if (t && t->st != TkSt::lying) return;
+    if (!t) t = TrackNew(static_cast<std::uint16_t>(idx), code, now);
+    if (!t) return;
+    t->st = TkSt::carried, t->where = HerWhere(static_cast<std::uint16_t>(idx), code), t->bound = false, t->pending = 0;
+    std::memcpy(t->lay, lay, sizeof(t->lay));
+    SendPick(*t, lay, now);
+}
+// The host's answer to her PICK (the guest): the outbox; his_first deletes her copy (DeleteBaggage) and posts one line.
+void DropOnPicked(const L::PickedMsg& m) {
+    if (g_role != 2) return;
+    const std::uint32_t id = g_out.AnswerBy(D::kTypePick, m.her_idx, m.code);
+    if (id) ++g_dg_answers;
+    if (Track* t = TrackOf(m.her_idx, m.code))
+        if (m.sid && m.verdict == L::Picked::held) t->sid = m.sid;
+    if (m.verdict != L::Picked::his_first) return;
+    ++g_dg_first;
+    const char* why = nullptr;
+    bool ok = false;
+    const R::HerView v = HerRead(m.her_idx, m.code);
+    if (v.known) {
+        gate::ScopeMirroring sm;
+        ok = cargostrip::ProxyDelete(m.her_idx, m.code, &why);
+    } else {
+        why = "her slot is not that piece any more";
+    }
+    if (ok) ++g_dg_first_deleted, guestkit::GivenAway(m.code);
+    if (Track* t = TrackOf(m.her_idx, m.code)) *t = Track{};
+    g_dead[g_dead_next++ % 8] = Dead{m.her_idx, m.code, link::NowMsPrecise() + 5000};
+    char host[64] = "";
+    link::PeerName(host, sizeof(host), nullptr, nullptr);
+    char line[160];
+    if (m.why == L::kPickedWhyFull) D::LineFull(host, line, sizeof(line));
+    else D::LineHisFirst(host, line, sizeof(line));
+    const nativeui::PostVerdict pv = nativeui::PostFrom("cargo-drop", line);
+    DrLog("the host's answer to her PICK #%u of her piece #%u NameCode 0x%08X: HIS FIRST (%s): her copy %s%s%s; native line \"%s\" %s", id, m.her_idx, m.code,
+          m.why == L::kPickedWhyFull ? "his world is tracking too many shared pieces" : "he had it first", ok ? "deleted" : "NOT deleted", why ? ": " : "", why ? why : "",
+          line, pv == nativeui::PostVerdict::queued ? "posted" : "not posted (rate limit)");
+}
+void OnDroppedMsg(const D::DroppedMsg& m) {
+    if (g_role != 2) return;
+    const bool waiting = g_out.Answer(m.id);
+    if (waiting) ++g_dg_answers;
+    Track* t = nullptr;
+    for (Track& x : g_tracks)
+        if (x.used && x.pending == m.id) t = &x;
+    if (t) {
+        t->pending = 0;
+        t->bound = m.verdict == D::Dropped::moved || m.verdict == D::Dropped::made;
+        if (m.sid && t->bound) t->sid = m.sid;
+    }
+    if (g_dg_lines < 300) {
+        ++g_dg_lines;
+        DrLog("the host's answer to %s #%u (NameCode 0x%08X%s): %s%s%s%s", m.verdict == D::Dropped::gone_noted ? "her GONE" : "her DROP", m.id, m.code,
+              t || m.verdict == D::Dropped::gone_noted ? "" : ", no piece of hers waits for it", D::DroppedText(m.verdict), m.why != D::DropWhy::none ? " (" : "",
+              m.why != D::DropWhy::none ? D::DropWhyText(m.why) : "", m.why != D::DropWhy::none ? ")" : "");
+        if (m.host_idx != 0xFFFF && (m.verdict == D::Dropped::moved || m.verdict == D::Dropped::made))
+            DrLog("his piece is his slot #%u: he can pick it up with his game's own pick-up", m.host_idx);
+    }
+}
+
+// ---- cargo_story_lock (the guest): mule_theft's detour asks this first (the game thread; mem::Rd reads only)
+bool StoryPre(void* list, void* dst) noexcept {
+    // r15 review fix: only in a linked co-op session, never in her own New Game Together opening (story_lock::Refuse's gates):
+    // with no host to carry it a refused body bag would soft-lock her
+    if (!g_peer || !coop::Active() || ngt::GuestCoStarted()) return false;
+    std::uint8_t car = 0;
+    if (!mem::Rd(reinterpret_cast<std::uintptr_t>(dst), car) || !D::StoryLockRefuses(car, true)) return false;
+    std::uintptr_t pcs[16];
+    unsigned n = 0;
+    if (!LtReadList(list, pcs, 16, &n)) return false;
+    for (unsigned i = 0; i < n; ++i) {
+        if (!pcs[i]) continue;
+        std::uint64_t holder = 0;
+        std::uint8_t held = 0, kc[2] = {};
+        std::uintptr_t li = 0;
+        if (!mem::Rd(pcs[i] + kHolder, holder) || holder || !mem::Rd(pcs[i] + kHeld, held) || held == 1) continue;  // not lying on her ground
+        // a piece lying by her Sam with an entity (a fresh piece the game adds to her Sam has none yet and lies elsewhere: run
+        // 20261214-143147 refused a dev give before this check)
+        std::int32_t ent = -1;
+        double pd[3] = {};
+        if (!g_story_sam_ok.load(std::memory_order_relaxed) || !mem::Rd(pcs[i] + kEntity, ent) || ent < 0 || !mem::Read(pcs[i] + kPos, pd, sizeof(pd))) {
+            ++g_story_skipped;
+            continue;
+        }
+        const float pf[3] = {static_cast<float>(pd[0]), static_cast<float>(pd[1]), static_cast<float>(pd[2])};
+        if (!R::Finite3(pf) || R::Dist(pf, g_story_sam) > 8.0) {
+            ++g_story_skipped;
+            continue;
+        }
+        if (!mem::Rd(pcs[i] + kItem, li) || !li || !mem::Read(li + kLiCase, kc, sizeof(kc))) continue;
+        if (cargorules::StoryOf(kc[0], kc[1]) == cargorules::Story::none) continue;
+        std::uint32_t code = 0;
+        mem::Rd(li + kLiCode, code);
+        g_story_code.store(code, std::memory_order_relaxed);
+        g_story_refusals.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    return false;
+}
+void StoryTick(double now) {
+    if (!g_story_on) return;
+    {
+        float s[3] = {};
+        const bool ok = LocalSam(s);
+        if (ok) std::memcpy(g_story_sam, s, sizeof(s));
+        g_story_sam_ok.store(ok, std::memory_order_relaxed);
+    }
+    const unsigned r = g_story_refusals.load(std::memory_order_relaxed);
+    // the game asks the can-move check every frame while her pick-up prompt could show (run 20261214-143346: 1448 refusals by
+    // one piece): one line per piece, again only after 120 s
+    static std::uint32_t last_code = 0;
+    const std::uint32_t code = g_story_code.load(std::memory_order_relaxed);
+    if (r == g_story_logged || (code == last_code && now < g_story_line_ms)) return;
+    last_code = code;
+    char host[64] = "";
+    link::PeerName(host, sizeof(host), nullptr, nullptr);
+    char line[160];
+    D::LineStory(host, line, sizeof(line));
+    const nativeui::PostVerdict pv = nativeui::PostFrom("cargo-story", line);
+    ++g_story_lines;
+    Log("[wcargo] guest: story lock: her game's can-move check refused %u pick-up(s) of story cargo (NameCode 0x%08X; %u in all): native line \"%s\" %s",
+        r - g_story_logged, g_story_code.load(), r, line, pv == nativeui::PostVerdict::queued ? "posted" : "not posted (rate limit)");
+    g_story_logged = r, g_story_line_ms = now + 120000;
+}
+
+// ---- guest_pack_clean (the guest): her copy of his pack at her first in-world load (no stored pack)
+void PackCleanTick(double now, bool in_world) {
+    if (!g_pack_want || g_pack_done || g_role != 2) return;
+    if (!in_world || !automation::SavesRedirected()) return;
+    const std::uint32_t w = coop::LocalWorldSerial();
+    if (!cargostrip::PassSettled(w)) return;
+    if (g_pack_wait_ms < 0) g_pack_wait_ms = now;
+    const int stored = gstate::StoredPack();
+    const bool peer = scene::PeerCaps3(scenerules::kCap3CargoDrop);
+    if ((stored < 0 || !peer) && now - g_pack_wait_ms < 20000) return;  // her state's answer / the host's CAPS3: 20 s at most
+    const D::PackGate gate = D::PackGateOf(true, true, true, stored == 1, peer, false);
+    g_pack_done = true;
+    if (gate != D::PackGate::run) {
+        g_pack_off_why = gate == D::PackGate::stored_pack ? "not run (her stored pack)" : "not run (no kCap3CargoDrop from the host)";
+        Log("[wcargo] guest: pack clean: not run at her first load (%s)",
+            gate == D::PackGate::stored_pack ? "her stored pack is put back instead (guest_state)"
+                                             : "the host's CAPS3 do not say kCap3CargoDrop (an older host, cargo_drop off there, or a second guest)");
+        return;
+    }
+    static cargostrip::HeldPiece held[160];
+    int n = 0, total = 0;
+    if (!cargostrip::ReadSamPieces(held, 160, &n, &total)) {
+        Log("[wcargo] guest: pack clean: her Sam's pieces could not be read: not run");
+        return;
+    }
+    for (int i = 0; i < n; ++i) {
+        const cargostrip::HeldPiece& h = held[i];
+        if (!h.item_ok) continue;
+        const bool kit = giverules::Find(h.code) != nullptr;
+        const bool held_or_proxy = HerSidOf(static_cast<std::uint16_t>(h.idx), h.code) != 0;
+        const cargorules::Verdict v = cargorules::Classify(h.attr, h.kase, h.mission, h.contents);
+        const bool story = cargorules::StoryOf(h.kase, h.contents) != cargorules::Story::none;
+        const D::PackDo d = D::PackChoice(kit, held_or_proxy, v, story);
+        if (d != D::PackDo::remove) {
+            ++g_pack_kept;
+            continue;
+        }
+        const char* why = nullptr;
+        bool ok = false;
+        {
+            gate::ScopeMirroring sm;
+            ok = cargostrip::KitDelete(h.idx, h.code, &why);
+        }
+        if (ok) ++g_pack_deleted, guestkit::GivenAway(h.code);
+        else ++g_pack_failed;
+        Log("[wcargo] guest: pack clean: her piece #%u NameCode 0x%08X (%s, case %u%s) %s%s%s", h.idx, h.code, cargorules::VerdictName(v), h.kase,
+            h.amount > 0 ? ", a material" : "", ok ? "deleted (her copy of the host's pack: he carries it)" : "NOT deleted", why ? ": " : "", why ? why : "");
+    }
+    Log("[wcargo] guest: pack clean at her first load (world serial %u, no stored pack): %u piece(s) of his pack deleted from her Sam, %u kept (her kit, her gear, order / "
+        "story cargo, held or proxied pieces), %u failed (%d piece(s) on her Sam)",
+        w, g_pack_deleted, g_pack_kept, g_pack_failed, total);
+}
+
+unsigned TracksUsed() {
+    unsigned n = 0;
+    for (const Track& t : g_tracks) n += t.used ? 1u : 0u;
+    return n;
+}
+const char* DropStatus(char* out, std::size_t cap) {
+    if (g_role == 1)
+        Put(out, cap,
+            "cargo_drop: %s (her build %s); ledger %u used (%u held, %u hers, %u made, %u on his ground), %u evicted, %u full; PICK rx %u (%u held, %u his first, %u hers, "
+            "%u made deleted, %u claims, %u refused); DROP rx %u (%u moved, %u made, %u put again, %u refused); GONE rx %u (%u shown, %u deleted, %u nothing); %u duplicate(s), "
+            "%u stale; %u condition(s), %u amount(s) set; %u failed; amount writes %s, coating %s, the wasted-report predicate %s; gone_delete %s",
+            g_drop_on ? "on" : g_drop_off_why, DropPeer() ? "sends PICK / DROP / GONE" : "does not (her census decides, as before)", g_ledger.Used(),
+            g_ledger.Count(D::St::held), g_ledger.Count(D::St::hers), g_ledger.Count(D::St::made), g_ledger.Count(D::St::h_ground), g_ledger.evicted, g_ledger.full,
+            g_dr_rx_pick, g_dr_held, g_dr_first, g_dr_hers, g_dr_unmade, g_dr_claim, g_dr_pick_refused, g_dr_rx_drop, g_dr_moved, g_dr_made, g_dr_again, g_dr_drop_refused,
+            g_dr_rx_gone, g_dr_gone_shown, g_dr_gone_deleted, g_dr_gone_nothing, g_dr_dups, g_dr_stale, g_dr_conds, g_dr_amounts, g_dr_fail,
+            g_amount_ok ? "byte-checked" : "OFF", g_coat_ok ? "byte-checked" : "OFF", g_wasted_pred_ok ? "byte-checked" : "does NOT match", g_gone_delete ? "on" : "off");
+    else
+        Put(out, cap,
+            "cargo_drop: %s (the host %s); %s; %u tracked; PICK %u, DROP %u (%u re-settled), GONE %u; %u sent, %u answered, %u waiting, %u dropped (too old), %u overflow; "
+            "%u his first (%u deleted); %u freeze(s); story lock %s (%u refusal(s), %u line(s)); pack clean %s (%u deleted, %u kept, %u failed)",
+            g_drop_on ? "on" : g_drop_off_why, scene::PeerCaps3(scenerules::kCap3CargoDrop) ? "takes it" : "does not take it",
+            g_drop_steady ? "her world steady" : "frozen (her world not steady)", TracksUsed(), g_dg_pick, g_dg_drop, g_dg_resettle, g_dg_gone, g_dg_sent, g_dg_answers,
+            g_out.Count(), g_out.dropped, g_out.overflow, g_dg_first, g_dg_first_deleted, g_dg_freezes, g_story_on ? "on" : g_story_off_why, g_story_refusals.load(),
+            g_story_lines, !g_pack_want ? g_pack_off_why : g_pack_done ? (g_pack_deleted || g_pack_kept ? "done" : g_pack_off_why) : "waiting", g_pack_deleted, g_pack_kept,
+            g_pack_failed);
+    return out;
 }
 
 void Drain(double now) {
@@ -2102,7 +3749,16 @@ void Drain(double now) {
                 if (world_changed) ClearProps("the partner's world was loaded again");
                 if (world_changed && g_role == 2) FollowReset("the host's world was loaded again");
                 if (g_role == 1) {  // GitHub issue #36 (review fix, round 12: seen across a link drop too)
-                    if (g_give_her_world_known && c.world != g_give_her_world) LostReleaseAll("her world was loaded again"), GiveHerWorld("her world was loaded again");
+                    if (g_give_her_world_known && c.world != g_give_her_world) {
+                        // r15 (B1): with her CARRY the holds are re-checked (her first CARRY with that serial), never released by
+                        // the serial alone; an older guest: released as before
+                        if (!CarryPeer()) LostReleaseAll("her world was loaded again");
+                        else if (!(g_her_watch.known && g_her_watch.serial == c.world)) {
+                            g_recheck_serial_set = true, g_recheck_serial = c.world;
+                            LostMarkRecheck("her world was loaded again (her census' world serial)");
+                        }
+                        GiveHerWorld("her world was loaded again");
+                    }
                     g_give_her_world = c.world, g_give_her_world_known = true;
                 }
                 const bool first = !g_have_rx || world_changed;
@@ -2165,6 +3821,51 @@ void Drain(double now) {
                 OnPicked(m, now);
                 break;
             }
+            case L::kTypeCarry: {  // r15 (B1): her CARRY (every piece in her holders)
+                L::Carry c;
+                if (g_role != 1 || !g_lt_on || !L::DecodeCarry(b, n, c)) {
+                    ++g_rx_bad;
+                    break;
+                }
+                OnCarry(c, now);
+                break;
+            }
+            case D::kTypePick: {  // r15 (B2, cargo_drop): her pick-up of a piece lying in her world
+                D::Pick p;
+                if (!DropPeer() || !D::DecodePick(b, n, p)) {
+                    ++g_rx_bad;
+                    break;
+                }
+                OnPickMsg(p, now);
+                break;
+            }
+            case D::kTypeDrop: {  // r15 (B2): her piece put down / thrown / unloaded / re-settled
+                D::Drop m;
+                if (!DropPeer() || !D::DecodeDrop(b, n, m)) {
+                    ++g_rx_bad;
+                    break;
+                }
+                OnDropMsg(m, now);
+                break;
+            }
+            case D::kTypeDropped: {  // r15 (B2): the host's answer to her DROP / GONE
+                D::DroppedMsg m;
+                if (g_role != 2 || !D::DecodeDropped(b, n, m)) {
+                    ++g_rx_bad;
+                    break;
+                }
+                OnDroppedMsg(m);
+                break;
+            }
+            case D::kTypeGone: {  // r15 (B2): her piece left her holders without a drop
+                D::GoneMsg m;
+                if (!DropPeer() || !D::DecodeGone(b, n, m)) {
+                    ++g_rx_bad;
+                    break;
+                }
+                OnGoneMsg(m, now);
+                break;
+            }
             case R::kTypeGiveHello: {
                 if (g_role != 1 || !R::DecodeGiveHello(b, n, nullptr)) {
                     ++g_rx_bad;
@@ -2187,7 +3888,14 @@ void PeerLost(const char* why) {
     ClearProps(why);
     if (g_role == 2) FollowReset(why);
     if (g_role == 1) GivePeerLost(why);  // GitHub issue #36 (review fix, round 12): gives kept across a link drop
-    if (g_role == 1) LostReleaseAll(why);  // round 50 (r14, lost_take): his held pieces shown again where they lay
+    // round 50 (r14, lost_take): his held pieces shown again where they lay; r15 review fix: with her CARRY known they stay held
+    // (hidden, re-checked by her first CARRY after the link is back; released after 5 minutes without it)
+    if (g_role == 1) {
+        if (g_have_carry && g_holds.Count()) LostKeepAcrossLink(why, link::NowMsPrecise());
+        else LostReleaseAll(why);
+    }
+    g_have_carry = false, g_her_watch = L::HerWorldWatch{}, g_recheck_serial_set = false;  // r15: her next CARRY starts over
+    g_carry_tx = L::Carry{}, g_carry_tx_ms = -1e18;
     g_give_hello_rx = -1e18, g_give_hello_tx = -1e18;
     g_have_rx = false;
     g_have_sent = false;
@@ -2213,7 +3921,8 @@ const char* StatusLine(char* out, std::size_t cap) {
         "refused), %u revoke(s), %u host pick-up(s); test grant %s; link: %llu BAG1 received, %llu dropped; follow (issue #31): %s, %u parked / %u placed / %u hers / %u "
         "lost now, %u park(s), %u place(s), %u release(s), %u failed, read-back error max %.3f m; made copies (cargo_spawn): %s, %u making, %u asked, %u made, %u late, "
         "%u refused, %u deleted, %u kept, %u adopted; lost take: %s, %u held now, %u held, %u far, %u moved to her drop, %u shown again, %u taken by him, %u not his, "
-        "%u refused, %u can-move refusal(s), %u answer(s) rx, %u order key(s) gained",
+        "%u refused, %u can-move refusal(s), %u answer(s) rx, %u order key(s) gained; CARRY (r15): %s, %u sent, %u received (newest: %u piece(s), %u held for her, %s, "
+        "serial %u, epoch %u, %.1f s old), %u re-check(s), %u hold(s) kept by a re-check, world epoch %u",
         RoleName(), g_on ? "on" : g_off_why, g_peer ? "yes" : "no", g_reads, g_sent, g_local_census.n, g_rx_census, g_have_rx ? g_rx.n : 0,
         g_have_rx ? "current" : "none", g_rx_bad, live, g_props_made, g_props_failed, g_props_removed, g_place_err_max, g_props_off ? "; OFF: " : "",
         g_props_off ? g_props_off_why : "", g_table.Count(), ho, go, gr, g_table.full, g_requests, g_granted, g_refused, g_revokes, g_host_pickups,
@@ -2222,7 +3931,13 @@ const char* StatusLine(char* out, std::size_t cap) {
         g_follows.Count(R::FollowSt::lost), g_follow_parks, g_follow_places, g_follow_releases, g_follow_fail, g_follow_err_max, g_spawn_on ? "on" : g_spawn_off_why,
         g_follows.Count(R::FollowSt::making), g_spawn_asked, g_spawn_made, g_spawn_late, g_spawn_refused, g_spawn_unmade, g_spawn_kept, g_spawn_adopted,
         g_lt_on ? (g_role == 1 ? (g_lt_guard ? "on (his pick-up refused)" : "on (no can-move refusal)") : "on") : g_lt_off_why, g_holds.Count(), g_lt_held, g_lt_far,
-        g_lt_moved, g_lt_shown, g_lt_took, g_lt_not_his, g_lt_refused, g_lt_refusals.load(), g_lt_rx, g_lt_gained);
+        g_lt_moved, g_lt_shown, g_lt_took, g_lt_not_his, g_lt_refused, g_lt_refusals.load(), g_lt_rx, g_lt_gained,
+        !g_lt_on ? "off" : (g_role == 1 ? (CarryPeer() ? "her build sends it" : "her build does not send it (her census decides)")
+                                        : (scene::PeerCaps3(scenerules::kCap3CargoCarry) ? "the host takes it" : "the host does not take it")),
+        g_carry_sent, g_carry_rx_n, g_role == 1 ? g_carry_rx.n : g_carry_tx.n, g_role == 1 ? g_carry_rx.Count(L::kCarryHeld) : g_carry_tx.Count(L::kCarryHeld),
+        (g_role == 1 ? g_carry_rx.complete : g_carry_tx.complete) ? "complete" : "not complete", g_role == 1 ? g_carry_rx.serial : g_carry_tx.serial,
+        g_role == 1 ? g_carry_rx.epoch : g_carry_tx.epoch, (link::NowMsPrecise() - (g_role == 1 ? g_carry_rx_ms : g_carry_tx_ms)) / 1000.0, g_lt_rechecks, g_lt_kept,
+        g_epoch.epoch);
     return out;
 }
 
@@ -2291,13 +4006,59 @@ void Install(const Config& cfg) noexcept {
         : g_role == 1 ? (g_lt_guard ? "on (his piece hidden where it lies, nothing deleted; his pick-up of it refused by the game's can-move check 0x142CD2390; her drop moves it there)"
                                     : "on, WITHOUT the can-move refusal (see above: his pick-up of a held piece ends the hold and asks her game to delete hers)")
                       : "on (the host's answers and her piece's order key are logged)");
+    // r15 (B2, cargo_drop, both games): her explicit PICK / DROP / GONE and the host's ledger (CAPS3 kCap3CargoDrop). It needs
+    // lost_take (the holds) here; the host makes / moves with cargo_give's checked setter and CreateBaggage.
+    g_drop_want = cfg.cargo_drop;
+    g_drop_off_why = !cfg.cargo_drop ? "off (cargo_drop=0)" : !g_on ? "off (world cargo off)" : !g_lt_on ? "off (lost_take is off)" : "";
+    g_drop_on = g_drop_want && g_on && g_lt_on;
+    g_gone_delete = g_role == 1 && cfg.cargo_gone_delete;
+    g_sandbox_lost = g_role == 1 && cfg.delivery_lost == 2;  // r15 B3
+    if (g_drop_on && g_role == 1) {
+        const std::uintptr_t b = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+        g_amount_ok = mem::CodeMatches(b + kMatAmountSite, kMatAmountSig);
+        g_coat_ok = mem::CodeMatches(b + kCoatGetterSite, kCoatGetterSig);
+        g_wasted_pred_ok = mem::CodeMatches(b + kWastedPredSite, kWastedPredSig);
+        Log("[wcargo] host: cargo drop byte checks: the material amount read site 0x142D10D74 %s, the coating getter 0x142CD1F90 %s, the contents-life getter %s, the "
+            "wasted-report predicate 0x142CCE950 %s (only logged: a piece made for her drop has none of its bits set by the mod)",
+            g_amount_ok ? "matches" : "does NOT match (amounts not written)", g_coat_ok ? "matches" : "does NOT match (coating not written)",
+            g_life_ok ? "matches" : "does NOT match", g_wasted_pred_ok ? "matches" : "does NOT match");
+    } else if (g_drop_on) {
+        const std::uintptr_t b = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+        g_coat_ok = mem::CodeMatches(b + kCoatGetterSite, kCoatGetterSig);
+        g_amount_ok = mem::CodeMatches(b + kMatAmountSite, kMatAmountSig);
+    }
+    Log("[wcargo] %s: cargo drop (her pick-ups / drops / losses sent explicitly, the host's 192-entry ledger, cargo_drop): %s%s", RoleName(),
+        !g_drop_on ? g_drop_off_why
+        : g_role == 1 ? "on (any piece she puts down, at any distance: his own piece moved there or a real one made there, her condition and amount on it; her pick-up of a "
+                        "piece of his holds it; with an older guest her census decides, as before)"
+                      : "on (her PICK / DROP / GONE kept until the host answers; frozen while her world is not steady)",
+        g_drop_on && g_role == 1 ? (g_gone_delete ? "; her GONE (used / destroyed) deletes his held piece (cargo_gone_delete)" : "; her GONE shows his held piece again (cargo_gone_delete=0)")
+                                 : "");
+    // r15 (B2, cargo_story_lock, the guest): her pick-up of story cargo lying in her world refused (mule_theft's one detour)
+    g_story_off_why = !cfg.cargo_story_lock ? "off (cargo_story_lock=0)" : g_role != 2 ? "the host's own" : !g_on ? "off (world cargo off)" : "";
+    if (g_role == 2 && cfg.cargo_story_lock && g_on) {
+        const char* why = nullptr;
+        g_story_on = mtheft::ShareCanMove(&StoryPre, &why);
+        if (!g_story_on) g_story_off_why = why ? why : "off (the can-move detour failed)";
+    }
+    if (g_role == 2)
+        Log("[wcargo] guest: story lock (her pick-up of story cargo refused by her game's can-move check 0x142CD2390, cargo_story_lock): %s",
+            g_story_on ? "on (the host carries story cargo; her game says no and one native line names him)" : g_story_off_why);
+    // r15 (B2, guest_pack_clean, the guest): her copy of his pack deleted at her first load when her state has no stored pack
+    g_pack_want = g_role == 2 && cfg.guest_pack_clean && g_on;
+    g_pack_off_why = !cfg.guest_pack_clean ? "off (guest_pack_clean=0)" : g_role != 2 ? "the guest's only" : !g_on ? "off (world cargo off)" : "";
+    if (g_role == 2)
+        Log("[wcargo] guest: pack clean (her copy of the host's pack deleted at her first load with no stored pack, guest_pack_clean): %s",
+            g_pack_want ? "on (her kit, her gear, order / story cargo and held / proxied pieces kept)" : g_pack_off_why);
     Log("[wcargo] %s: world cargo %s%s", RoleName(), g_on ? "on" : "off: ", g_on ? (g_role == 1 ? " (cargo on the ground near each Sam drawn in the other world; the host keeps the cargo table)"
                                                                                         : " (cargo on the ground near each Sam drawn in the other world; pick-ups of the host's pieces are requests to him)")
                                                                      : g_off_why);
 }
 
 bool Takes() noexcept { return g_on; }
+bool DropOn() noexcept { return g_drop_on; }  // r15 (B2): scene CAPS3 kCap3CargoDrop
 bool LostTakeOn() noexcept { return g_lt_on; }
+bool CarryOn() noexcept { return g_lt_on; }  // r15 (B1): CARRY comes with lost_take (CAPS3 kCap3CargoCarry)
 // Round 50 (r14, guest_state.cpp): her pieces the host holds for her (lost_take), still taken by her (fault-free reads).
 int HeldForHer(std::uint32_t* codes, std::uint32_t* idxs, int cap) noexcept {
     int n = 0;
@@ -2310,11 +4071,20 @@ int HeldForHer(std::uint32_t* codes, std::uint32_t* idxs, int cap) noexcept {
     return n;
 }  // round 50 (r14): lost_take on here (scene CAPS3 kCap3LostTake)
 
+void NoteSandboxDelivered(std::uint32_t idx, std::uint32_t code) noexcept {
+    if (g_role != 2 || !code) return;
+    SandboxNote& n = g_sandbox_notes[g_sandbox_next++ % 16];
+    n.idx = static_cast<std::int32_t>(idx), n.code = code, n.t = g_wc_now;
+    ++g_sandbox_noted;
+    Log("[wcargo] guest: her terminal delivered her piece #%u (NameCode 0x%08X) in her sandbox: its GONE says so (delivery_lost)", idx, code);
+}
+
 void Tick(double now_ms) noexcept {
+    g_wc_now = now_ms;
     if (!g_on) return;
     const bool peer = scene::PeerTakesWorldCargo();
     if (peer != g_peer) {
-        if (peer) Log("[wcargo] %s: %s takes BAG1 (scene CAPS kCap2WorldCargo): the census goes out", RoleName(), Partner());
+        if (peer) Log("[wcargo] %s: %s takes BAG1 (scene CAPS kCap2WorldCargo): the census goes out", RoleName(), Partner()), g_lt_link_down_ms = -1;
         else PeerLost("the partner no longer takes BAG1 (the link went)");
         g_peer = peer;
         g_peer_said_no = false;
@@ -2330,21 +4100,30 @@ void Tick(double now_ms) noexcept {
     }
     std::uint32_t load = 0;
     const bool in_world = coop::WorldReady(&load);
+    // r15 (B1), the guest: her world epoch counts every world-ready rising edge (not only the mod's own loads: a native retry, a
+    // Knot Space return, anything that drops WorldReady for a moment); her CARRY carries it, the host re-checks her holds on it
+    const bool epoch_rise = g_role == 2 && g_epoch.Step(in_world) && g_epoch.epoch > 1;
     if (!in_world) {
         if (g_have_rx || g_n_local) {
             ClearProps("this game left the world (loading, the title)");
             g_have_rx = false, g_n_local = 0;
         }
+        if (g_role == 2 && now_ms >= g_next_tick) DropGuestTick(now_ms, false);  // r15 (B2): her reads freeze; her outbox still goes
         return;
     }
     const std::uint32_t world = coop::LocalWorldSerial();
-    if (g_world_known && world != g_world) {
+    const bool world_changed = g_world_known && world != g_world;
+    if (world_changed) {
         ClearProps("this game's world was loaded again");
         g_memo.Clear();
         g_have_sent = false;
         if (g_role == 2) FollowHerWorld();  // issue #31: her copies lie where her save has them again
         if (g_role == 1) GiveReset("his world was loaded again", true);  // issue #36: his slots are not valid any more
         if (g_role == 1) LostForget("his world was loaded again");        // round 50 (r14, lost_take): his slots are not valid any more
+    }
+    if (g_role == 2 && g_lt_on && (epoch_rise || world_changed)) {  // r15 (B1): only what her holders no longer carry is forgotten
+        LostHerWorld(world_changed ? "her world was loaded again" : "her world changed (a world-ready edge without a new world serial)");
+        g_carry_tx_ms = -1e18;  // her CARRY with the new epoch goes out at once (the host's re-check)
     }
     g_world = world, g_world_known = true;
     if (now_ms >= g_next_census) {
@@ -2355,6 +4134,10 @@ void Tick(double now_ms) noexcept {
     g_next_tick = now_ms + kTickMs;
     if (peer) Drain(now_ms);
     if (peer) LostTick(now_ms);  // round 50 (r14, lost_take): before the give (her drop of a held piece becomes #36's moved piece)
+    else if (g_role == 1) LostLinkDownTick(now_ms), LostReholdTick(now_ms);  // r15 review fix: holds kept across a link drop
+    if (peer) CarryTick(now_ms);  // r15 (B1): the guest's CARRY (1 Hz and on change)
+    if (g_role == 2 && peer) DropGuestTick(now_ms, true);  // r15 (B2, cargo_drop): her PICK / DROP / GONE and her outbox
+    if (g_role == 2) StoryTick(now_ms), PackCleanTick(now_ms, true);  // r15 (B2): the story lock's line; her pack clean
     if (peer) GiveHello(now_ms), GiveTick(now_ms);  // issue #36 (cargo_give): the guest's hello; the host's real pieces for her drops
     if (g_role == 2 && peer) FollowTick(now_ms);  // issue #31: before the props (a followed piece gets no prop)
     PropsTick(now_ms);
@@ -2474,7 +4257,7 @@ bool TableEntry(std::uint16_t sid, wcargorules::Entry* out) noexcept {
 
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     const int op = static_cast<int>(v[0]);
-    char line[1400];
+    char line[2000];  // r15: the status line grew (CARRY); the log line takes 2047
     if (op == 0) {
         Log("[wcargo] status (%s)", StatusLine(line, sizeof(line)));
         if (g_role == 1)
@@ -2495,6 +4278,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         else
             Log("[wcargo] status: give (issue #36): %s; TAKE(s) from the host: %u (%u deleted, %u her proxy left to the hand-over, %u not there, %u refused, %u failed)",
                 g_give_on ? "on" : g_give_off_why, g_take_rx, g_take_deleted, g_take_proxy, g_take_gone, g_take_refused, g_take_failed);
+        Log("[wcargo] status: %s", DropStatus(line, sizeof(line)));  // r15 (B2)
         unsigned ho = 0, go = 0, gr = 0;
         g_table.Owners(&ho, &go, &gr);
         return Put(msg, cap, "world cargo: %u sent, %u received, %u prop(s) made; table %u (owners %u host, %u guest)", g_sent, g_rx_census, g_props_made, g_table.Count(),
@@ -2621,7 +4405,17 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         const L::Hold* best = nullptr;
         for (const L::Hold& h : g_holds.h)
             if (h.used && (!want || h.code == want) && (!best || R::Dist(h.at, sam) < R::Dist(best->at, sam))) best = &h;
-        if (!best) return Put(msg, cap, "world cargo 7: no piece of his is held for her"), false;
+        L::Hold after;  // r15: no hold of that NameCode now: the newest hold that ended with his piece shown again where it lay
+        if (!best)
+            for (unsigned k = 0; k < 4 && !best; ++k) {
+                const LtShown& z = g_lt_shown_at[(g_lt_shown_next + 3 - k) % 4];
+                if (!z.used || (want && z.code != want)) continue;
+                after.used = true, after.host_idx = z.host_idx, after.sid = z.sid, after.code = z.code;
+                std::memcpy(after.at, z.at, sizeof(after.at));
+                best = &after;
+            }
+        if (!best) return Put(msg, cap, "world cargo 7: no piece of his is held for her (nor shown again after a hold)"), false;
+        const bool held_now = best != &after;
         double dx = sam[0] - best->at[0], dy = sam[1] - best->at[1];
         double len = std::sqrt(dx * dx + dy * dy);
         if (len < 0.05) dx = 1, dy = 0, len = 1;
@@ -2630,12 +4424,117 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         const int gr = dev::GroundUnder(x, y, best->at[2] + 2.0, best->at[2] - 5.0, &gz);
         const double tz = gr > 0 && std::isfinite(gz) ? (gz == 0 ? 0.001 : gz) : static_cast<double>(best->at[2]);
         char why[200] = {};
-        const bool ok = dev::GotoFacing(x, y, tz, best->at[0] - x, best->at[1] - y, "next to his held piece", why, sizeof(why));
-        Log("[wcargo] host: to his held piece (slot #%d, sid %u) NameCode 0x%08X at (%.2f, %.2f, %.2f): his Sam to (%.2f, %.2f, %.2f), %.1f m from it, facing it (%s); "
+        const bool ok = dev::GotoFacing(x, y, tz, best->at[0] - x, best->at[1] - y, held_now ? "next to his held piece" : "next to his piece shown again", why, sizeof(why));
+        Log("[wcargo] host: to his %s (slot #%d, sid %u) NameCode 0x%08X at (%.2f, %.2f, %.2f): his Sam to (%.2f, %.2f, %.2f), %.1f m from it, facing it (%s); "
             "pieces of that NameCode lying there now: %u: %s",
-            best->host_idx, best->sid, best->code, static_cast<double>(best->at[0]), static_cast<double>(best->at[1]), static_cast<double>(best->at[2]), x, y, tz, away,
+            held_now ? "held piece" : "piece shown again after its hold", best->host_idx, best->sid, best->code, static_cast<double>(best->at[0]), static_cast<double>(best->at[1]), static_cast<double>(best->at[2]), x, y, tz, away,
             gr > 0 ? "the ground there" : "the piece's height", CountAt(best->code, best->at), why);
         return Put(msg, cap, "world cargo 7: %s", why), ok;
+    }
+    if (op == 8) {  // r15 (lost_take on by default): this world's pieces of one NameCode (read only; fault-free reads), either game
+        const std::uint32_t want = v[1] > 0 && v[1] <= 4294967295.0 ? static_cast<std::uint32_t>(v[1]) : 0;
+        const double radius = v[2] > 0 && v[2] <= 2000 ? v[2] : 30.0;
+        if (!want) return Put(msg, cap, "world cargo 8 <NameCode> [m]"), false;
+        if (!coop::WorldReady(nullptr)) return Put(msg, cap, "world cargo 8: not in the world"), false;
+        float sam[3] = {};
+        if (!LocalSam(sam)) return Put(msg, cap, "world cargo 8: no local Sam"), false;
+        const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+        if (!mgr) return Put(msg, cap, "world cargo 8: no baggage manager"), false;
+        unsigned held = 0, holder_n = 0, lying = 0, beyond = 0;
+        char list[700] = {};
+        std::size_t at = 0;
+        for (unsigned i = 0; i < kBagMax; ++i) {
+            const std::uintptr_t bag = mgr + kArray + kStride * i;
+            std::uint8_t use = 0, hd = 0;
+            std::uintptr_t li = 0;
+            std::uint32_t k = 0;
+            if (!mem::Rd(bag + kUse, use) || !use || !mem::Rd(bag + kItem, li) || !ListItemOk(li) || !mem::Rd(li + kLiCode, k) || k != want) continue;
+            std::uint64_t holder = 0, order = 0;
+            std::uint32_t bflags = 0;
+            double p[3] = {};
+            float amount = -1;  // r15 (B2): a material piece's amount (+0x100)
+            if (MaterialItem(li)) mem::Rd(bag + kAmount, amount);
+            mem::Rd(bag + kHeld, hd);
+            mem::Rd(bag + kHolder, holder);
+            mem::Rd(bag + kMission, order);
+            mem::Rd(bag + kBagFlags, bflags);
+            const bool pos_ok = mem::Read(bag + kPos, p, sizeof(p));
+            const char* kind = nullptr;
+            if (hd == 1) kind = "held", ++held;
+            else if (holder) kind = "in a holder", ++holder_n;
+            else {
+                const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
+                if (!pos_ok || !R::Finite3(pf) || R::Dist(pf, sam) > radius) {
+                    ++beyond;
+                    continue;
+                }
+                kind = "lying", ++lying;
+            }
+            const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
+            if (at + 120 < sizeof(list)) {
+                char am[32] = "";
+                if (amount >= 0) std::snprintf(am, sizeof(am), ", amount %.1f", static_cast<double>(amount));
+                const int w = std::snprintf(list + at, sizeof(list) - at, "%s#%u %s at (%.2f, %.2f, %.2f) %.1f m, order key 0x%llX%s%s%s", at ? "; " : "", i, kind, p[0], p[1], p[2],
+                                            pos_ok && R::Finite3(pf) ? R::Dist(pf, sam) : -1.0, static_cast<unsigned long long>(order), am,
+                                            (bflags & kBagDelivered) ? ", delivered" : "", g_role == 1 && g_holds.BySlot(static_cast<int>(i)) ? ", held for her (hidden)" : "");
+                if (w > 0) at += static_cast<std::size_t>(w);
+                if (at >= sizeof(list)) at = sizeof(list) - 1;  // r15: a cut entry never moves the counter past the buffer
+            }
+        }
+        Log("[wcargo] %s: pieces of NameCode 0x%08X in this world: %u held, %u in a holder, %u lying within %.0f m of this Sam (%u lying farther): %s", RoleName(), want, held,
+            holder_n, lying, radius, beyond, at ? list : "none listed");
+        return Put(msg, cap, "world cargo 8: NameCode 0x%08X: %u held, %u in a holder, %u lying within %.0f m", want, held, holder_n, lying, radius), true;
+    }
+    if (op == 9) {  // r15 (B1)'s run: her world epoch raised without a reload (a world-ready edge that is not a load), CARRY now
+        if (g_role != 2) return Put(msg, cap, "world cargo 9: the guest's world epoch (this is the host)"), false;
+        if (!g_lt_on) return Put(msg, cap, "world cargo 9: lost take is %s", g_lt_off_why), false;
+        if (!dev::Enabled()) return Put(msg, cap, "world cargo 9: dev tools only"), false;
+        ++g_epoch.epoch;
+        Log("[wcargo] guest: world cargo 9: her world epoch raised to %u without a reload (as a private room exit or a pull: a world-ready edge, no new world)",
+            g_epoch.epoch);
+        LostHerWorld("her world changed (world cargo 9: an edge without a reload)");
+        SendCarryNow(link::NowMsPrecise(), "world cargo 9: her world epoch raised");
+        return Put(msg, cap, "world cargo 9: epoch %u, CARRY %s", g_epoch.epoch, g_carry_tx.epoch == g_epoch.epoch ? "sent" : "NOT sent"), true;
+    }
+    if (op == 11) {  // r15 (B2)'s run: the guest's next drop of a NameCode goes as thrown (the stand-in for a real throw; dev tools)
+        if (g_role != 2) return Put(msg, cap, "world cargo 11: the guest's drops (this is the host)"), false;
+        if (!g_drop_on) return Put(msg, cap, "world cargo 11: cargo drop is %s", g_drop_off_why), false;
+        if (!dev::Enabled()) return Put(msg, cap, "world cargo 11: dev tools only"), false;
+        g_force_throw_code = v[1] > 0 && v[1] <= 4294967295.0 ? static_cast<std::uint32_t>(v[1]) : 0;
+        Log("[wcargo] guest: world cargo 11: her next drop of NameCode 0x%08X goes as thrown", g_force_throw_code);
+        return Put(msg, cap, "world cargo 11: next drop of 0x%08X goes as thrown", g_force_throw_code), true;
+    }
+    if (op == 12) {  // r15 (B2): the host's ledger / the guest's tracks and outbox in the log
+        const double now = link::NowMsPrecise();
+        unsigned n = 0;
+        if (g_role == 1) {
+            for (const D::Entry& e : g_ledger.e) {
+                if (e.st == D::St::free || n >= 60) continue;
+                ++n;
+                Log("[wcargo] host: ledger: her piece #%u NameCode 0x%08X sid %u: %s, his slot %d, seq %u, answer type %u verdict %u why %u, %.0f s ago", e.her_idx, e.code, e.sid,
+                    D::StText(e.st), e.host_idx, e.seq, e.ans_type, e.ans_verdict, e.ans_why, (now - e.t_ms) / 1000);
+            }
+            return Put(msg, cap, "world cargo 12: ledger %u used, %u listed", g_ledger.Used(), n), true;
+        }
+        for (const Track& t : g_tracks) {
+            if (!t.used || n >= 60) continue;
+            ++n;
+            Log("[wcargo] guest: track: her piece #%u NameCode 0x%08X sid %u: %s (%s), seq %u, %s%s", t.idx, t.code, t.sid,
+                t.st == TkSt::carried ? "carried" : t.st == TkSt::settling ? "settling" : "lying", L::CarryWhereText(t.where), t.seq, t.bound ? "his piece lies there" : "not bound",
+                t.pending ? ", DROP waiting" : "");
+        }
+        return Put(msg, cap, "world cargo 12: %u tracked, %u waiting in the outbox", n, g_out.Count()), true;
+    }
+    if (op == 10) {  // r15 (B1): the newest CARRY (the host's received one, the guest's sent one) in the log
+        if (!g_lt_on) return Put(msg, cap, "world cargo 10: lost take is %s", g_lt_off_why), false;
+        const L::Carry& c = g_role == 1 ? g_carry_rx : g_carry_tx;
+        Log("[wcargo] %s: CARRY #%u (%s): %u piece(s)%s, world serial %u, epoch %u", RoleName(), c.seq, g_role == 1 ? "her newest" : "her newest sent", c.n,
+            c.complete ? ", complete" : ", not complete", c.serial, c.epoch);
+        for (unsigned i = 0; i < c.n; ++i)
+            Log("[wcargo] %s:   CARRY slot #%u NameCode 0x%08X sid %u %s, life %u, %s", RoleName(), c.it[i].slot, c.it[i].code, c.it[i].sid,
+                L::CarryWhereText(static_cast<L::CarryWhere>(c.it[i].where)), c.it[i].life,
+                (c.it[i].flags & L::kCarryHeld) ? "held for her" : (c.it[i].flags & L::kCarryProxy) ? "the hand-over's proxy" : "hers");
+        return Put(msg, cap, "world cargo 10: CARRY #%u, %u piece(s), %u held for her", c.seq, c.n, c.Count(L::kCarryHeld)), true;
     }
     if (op == 6) {  // GitHub issue #36's run: the host is put next to his real piece lying at her piece's place, facing it (a dev goto)
         if (g_role != 1) return Put(msg, cap, "world cargo 6: the host's pieces at her drops (this is the guest)"), false;
@@ -2677,7 +4576,9 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     }
     return Put(msg, cap,
                "world cargo: 0 status, 1 census, 2 [sid] request (guest), 3 <0|1> test grant (host), 4 the follows (guest), 5 [NameCode] [m] next to her copy (guest), 6 "
-               "[NameCode] [m] next to his piece at her drop (host), 7 [NameCode] [m] next to his piece held for her (host, lost_take)"),
+               "[NameCode] [m] next to his piece at her drop (host), 7 [NameCode] [m] next to his piece held for her, else shown again after its hold (host, lost_take), 8 <NameCode> [m] this world's pieces of a NameCode, "
+               "9 her world epoch raised without a reload (guest, dev tools), 10 the newest CARRY, 11 <NameCode> her next drop of it goes as thrown (guest, dev tools), 12 the "
+               "host's cargo drop ledger / the guest's tracks"),
            false;
 }
 

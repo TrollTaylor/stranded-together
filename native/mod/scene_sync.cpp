@@ -755,7 +755,11 @@ void SendHello(double now) {
                                 (ecombat::TakesVitals() ? R::kCap3EnemyVitals : 0) |                                       // round 49 (r12-health)
                                 (bt::HpTakes() ? R::kCap3BtHealth : 0) |                                                   // round 49 (r12-health)
                                 (wcargo::LostTakeOn() ? R::kCap3LostTake : 0) |                                            // round 50 (r14)
+                                (wcargo::CarryOn() ? R::kCap3CargoCarry : 0) |                                             // r15 (B1): CARRY
+                                (wcargo::DropOn() ? R::kCap3CargoDrop : 0) |                                               // r15 (B2): PICK / DROP
                                 (gstate::On() ? R::kCap3GuestState : 0) |                                                  // round 50 (r14)
+                                (gstate::PackOnHere() ? R::kCap3GuestPack : 0) |                                           // r15 (B4)
+                                (delivery::TakesGroup() ? R::kCap3DeliveryGroup : 0) |                                     // r15 (B3): DLV2
                                 // round 50 (r14): the guest takes the delivery receipt (LIKE kLikeFlagDelivery); the host takes CRD1
                                 ((g_cfg.role == 2 ? likes::TakesDeliveryLikes() : delivery::TakesCredit()) ? R::kCap3DeliveryLikes : 0) |
                                 ff::Caps3();  // friendly fire: the Rule bit (both), the On bit (the host's friendly_fire=1)
@@ -4220,6 +4224,7 @@ bool PeerCaps3(std::uint32_t bit) noexcept {
 }
 // Round 50 (r14): the host's count for her delivery, only to a guest whose CAPS3 say kCap3DeliveryLikes (like_relay.cpp).
 bool PeerTakesDeliveryLike() noexcept { return g_cfg.role == 1 && PeerCaps3(R::kCap3DeliveryLikes); }
+bool PeerTakesDeliveryGroup() noexcept { return PeerTakesDelivery() && PeerCaps3(R::kCap3DeliveryGroup); }  // r15 (B3)
 bool SendDeliveryLike(const scenerules::LikeMsg& m) noexcept {
     if (!PeerTakesDeliveryLike()) return false;
     std::uint8_t b[R::kScnLikeSize];

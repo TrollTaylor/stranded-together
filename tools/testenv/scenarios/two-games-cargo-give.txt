@@ -12,7 +12,8 @@
 #    his order cargo's proxy), walks on and puts it down (dev_cargo 2). His OWN morphine is moved to her proxy's place (the
 #    game's baggage setter: the same piece, nothing made); he picks it up with the pad; his pick-up revokes her grant, the
 #    hand-over deletes her proxy (TAKE answered "her proxy"). Counts: 1 on his Sam, 0 in her world.
-# A3 (review fix, round 12): her ladder leaves her kit snapshot; a Normal M case she puts down stays a prop (not gear).
+# A3 (review fix, round 12): her ladder leaves her kit snapshot. r15 (B2, cargo_drop=1 by default): a Normal M case she puts
+#    down is made in his world too (her DROP; before r15 it stayed a prop: not gear).
 # Pass: every step; no NOT / FAILED lines; nothing made for the morphine in his world; the run's own checks (host saves
 # unchanged, 0 game-server writes, steam stats guard).
 # covers: world-cargo handover
@@ -79,8 +80,8 @@ waitnew 10 \[hand\] host: count: NameCode 1458972140 \(0x56F625EC\) in this worl
 wait 1000
 screenshot A2-host-took-the-ladder
 @guest screenshot A2-guest-ladder-gone
-# ---- A3 (review fix, round 12): her ladder went to him: out of her kit snapshot; a piece of hers that is not gear from her
-# kit (a Normal M case: her copy of the save could have such a piece elsewhere in his world) is never made in his world: it stays a prop
+# ---- A3 (review fix, round 12): her ladder went to him: out of her kit snapshot. r15 (B2): a piece of hers that is not gear
+# from her kit (a Normal M case) is made in his world at its place too (her DROP: any piece, any distance)
 log A3: HER CASE (NOT GEAR) PUT DOWN
 @guest log A3: HER CASE (NOT GEAR) PUT DOWN
 @guest waitlog 10 \[kit\] guest: NameCode 0x56F625EC went to the host \(he picked up the real piece for her drop\)
@@ -89,7 +90,8 @@ log A3: HER CASE (NOT GEAR) PUT DOWN
 @guest wait 3000
 @guest action dev_cargo 2
 @guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
-waitlog 20 \[wcargo\] host: give: her piece #[0-9]+ NameCode 0x[0-9A-F]+ sid 0 at .*: no real piece in his world: not gear from her kit
+waitlog 20 \[wcargo\] host: give: her piece #[0-9]+ NameCode 0x[0-9A-F]+ \(her piece\) put down at .*: a real piece of that NameCode asked at its place in his world \(the game's CreateBaggage; her DROP
+waitlog 10 \[wcargo\] host: drop: her DROP #[0-9]+: made piece #[0-9]+ NameCode 0x[0-9A-F]+ flags
 # ---- B. a piece of his (his order cargo): her proxy put down, HIS piece moved there, his pad pick-up removes her proxy
 log B: HIS MORPHINE, HER PROXY PUT DOWN
 @guest log B: HIS MORPHINE, HER PROXY PUT DOWN
@@ -145,7 +147,7 @@ wait 1000
 screenshot B2-host-carries-it
 @guest screenshot B2-guest-nothing-left
 action world_cargo 0
-waitnew 5 \[wcargo\] status: give \(issue #36\): on; her GIVE hello fresh; 0 making / 0 lying / 0 taken now; 1 made, 1 moved, [0-9]+ put again, 2 taken by him, [0-9]+ TAKE\(s\) sent, 2 answered, 0 made deleted
+waitnew 5 \[wcargo\] status: give \(issue #36\): on; her GIVE hello fresh; 0 making / [01] lying / 0 taken now; 2 made, 1 moved, [0-9]+ put again, 2 taken by him, [0-9]+ TAKE\(s\) sent, 2 answered, 0 made deleted
 @guest action world_cargo 0
 @guest waitnew 5 \[wcargo\] status: give \(issue #36\): on; TAKE\(s\) from the host: [0-9]+ \(1 deleted, 1 her proxy left to the hand-over,
 nolog \[wcargo\] host: give: .*NameCode 0x2A49BC9E.*a real piece of that NameCode asked

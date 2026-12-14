@@ -793,12 +793,61 @@ struct Config {
     // it (then #36's moved piece: his pick-up of it deletes hers); a link drop or her world loaded again shows it where it lay;
     // his world loaded again forgets it. Nothing is deleted. 0: her pick-up stays in her sandbox (his piece lies there,
     // pickable). The launcher writes none.
-    // Default 0 although hidden run 20261213-221453-two-games-lost-take passed (far and near holds, the drop move and his TAKE,
-    // the can-move refusal; regressions 20261213-221743-two-games-cargo-give and 20261213-221953-two-games-cargo-follow pass with
-    // it off): it widens the user's cargo model ("only ORDER cargo is host-owned") to every world piece, his game still draws the
-    // held piece's floating "Lost Cargo" label, and her copy gains an order key in her sandbox at the pick-up (her game's dynamic
-    // lost-cargo order); the user decides (docs/open-work.md "Lost cargo").
-    bool lost_take = false;
+    // Default 1: the user decided (2026-12-14, "Turn it on"); r14 runs 20261213-221453 / 20261214-005242-two-games-lost-take
+    // set lost_take=1 in the scenario. r15 (B1) proves the default with the launcher's Local test files and no ini lines:
+    // 20261214-115201-two-games-lost-take PASS (far and near holds, the drop move and his TAKE, the can-move refusal; her epoch
+    // raised without a reload: the hold kept; her real reload: his piece shown again and picked up by him; 5 more holds open at
+    // once, ToxicGas case 18 among them, kept while she walked 250 m away) and 20261214-115631-two-games-cargo-follow PASS (her
+    // pick-up of a MaterialSmall, case 9, held for her; her drop moves his piece). r15 also: only story cargo is refused (the case
+    // fix), her CARRY (BAG1 type 17, CAPS3 kCap3CargoCarry) decides each hold, a change of her world epoch or serial re-checks the
+    // holds on her next CARRY instead of releasing them. Her sandbox delivery of a held copy deletes his held piece (B3,
+    // delivery_lost=2). Known gaps: his game still draws the held piece's
+    // floating "Lost Cargo" label, and her copy gains an order key in her sandbox at the pick-up (her game's dynamic lost-cargo
+    // order). It widens the user's cargo model ("only ORDER cargo is host-owned") to every world piece (docs/open-work.md "Lost cargo").
+    bool lost_take = true;
+    // r15 (B2, the tester's report "player 2 drops things but player one cant pick it up"; docs/coop-session.md "Cargo she drops,
+    // picks up or loses"; a host_save=1 session with world_cargo=1, set on both games; CAPS3 kCap3CargoDrop; cargo_drop_rules.hpp):
+    // cargo_drop=1: her game says each pick-up of a ground piece (PICK, BAG1 13), each put-down / landed throw / unload (DROP, 18:
+    // the place, rotation, case, contents, condition, material amount, order key) and each carried piece that left her holders
+    // otherwise (GONE, 20), from her 4 Hz read of her holders and of the ground pieces near her Sam (frozen while her world is not
+    // steady), kept in an outbox until answered. The host's game decides: her PICK holds his piece (PICKED held), or answers
+    // his_first (verdict 5: his piece was on his Sam / held already, or his 192-entry ledger is full: her game deletes her copy
+    // and posts "<host> picked that up first" / "<host>'s world is tracking too many shared pieces"), or deletes her own made
+    // piece he never touched; her DROP of EVERY non-story piece, at any distance, moves his held piece there (the amount only
+    // lowered, the condition copied), moves the piece her proxy / copy names, or MAKES one there (CreateBaggage 0x142CD1450, then
+    // condition and the material amount: the f32 at +0x100 written with WriteProcessMemory, guarded by res_ledger's read-site
+    // check 0x142D10D74 "C5 FA 58 86 00 01 00 00": no game setter of the amount was found, it is ordinary game state his game
+    // saves). Her own order's cargo (a small order id, not bound to his piece) stays a prop, story cargo too. While her CAPS3 say
+    // kCap3CargoDrop the census-inferred paths step aside (her_copy_taken, cargo_give's census make, the hold's census drop).
+    // Neither save is written by the mod; a piece made or moved in his world is game state his game later saves (as for her
+    // builds). RE (step 0, docs/world-sync.md "Cargo she drops (r15 B2)"): a made piece lying, moved, picked
+    // up, saved or quit never reaches otgc_put_wasted_baggages (only the game's destroy handler 0x142C692C0 appends, and only for
+    // a piece with +0x204 0x100 / 0x200 or +0x20C 0x4000); DeleteBaggage never sends otgc_delete_wasted_baggages.
+    // The launcher writes none. Default 1: run 20261214-142835-two-games-cargo-drop PASS (far drop made and taken, a material's
+    // amount, thrown, her pick-up held and dropped elsewhere, his_first, GONE destroyed), reruns cargo-give / handover / guest-kit
+    // / lost-take PASS (docs/hidden-testing.md "r15: cargo ledger").
+    bool cargo_drop = true;
+    // r15 (B2, guest; cargo_drop_rules.hpp StoryLockRefuses): cargo_story_lock=1: her pick-up of story cargo (a body bag, a bomb,
+    // living cargo) lying in her sandbox is refused by her can-move check 0x142CD2390 (the one detour mule_theft installs there,
+    // an ordered dispatch: the story lock first, then the MULE suppression), with one native line "Only <host> can carry this
+    // cargo" (one line per piece, again only after 120 s: the game asks the check every frame its prompt could show). Only a
+    // piece lying within 8 m of her Sam with an entity counts (a fresh piece the game adds to her Sam has none: run
+    // 20261214-143147 refused a dev give before that check). Story cargo stays the host's: one piece without touching story
+    // beats. Default 1: run 20261214-143346-two-games-cargo-story-lock PASS (her DROP refused, her pad pick-up refused).
+    bool cargo_story_lock = true;
+    // r15 (B2, guest; cargo_drop_rules.hpp PackChoice / PackGateOf): guest_pack_clean=1: at her first in-world load of the session
+    // with no stored pack (guest_state), and only after the host's CAPS3 say kCap3CargoDrop (never on a second guest), the pieces
+    // on her Sam that are not her kit (give_rules' list), not order / story cargo and not held / proxied for her are deleted
+    // with the game's DeleteBaggage (her copy of HIS pack: the #37 duplicate source); a stored pack is restored instead.
+    // Default 1: run 20261214-142835-two-games-cargo-drop leg G (4 materials deleted, 18 kit pieces kept), guest-kit rerun PASS.
+    bool guest_pack_clean = true;
+    // r15 (B2, host; cargo_drop_rules.hpp GoneDecide): cargo_gone_delete=1: her GONE of a piece he holds for her deletes his held
+    // piece (DeleteBaggage, the host pays) when she used it up (1) or it was destroyed (2), unless it was made from server data
+    // (+0x204 bit 0x800000: shown again instead). Every other reason shows his piece again where it lay (no silent loss).
+    // 'destroyed' needs the slot gone too (a worn piece she stored in her sandbox is not destroyed). Default 0 (r15 review: it
+    // deletes real pieces from the host's world and only a dev stand-in proved it: run 20261214-142835-two-games-cargo-drop leg F,
+    // dev wear to 1 % and a dev delete; no run with a real use-up or destruction). 0: his piece is shown again where it lay.
+    bool cargo_gone_delete = false;
     // Round 43 (M9 G69, docs/coop-session.md "Hand-over"; a host or guest with host_save=1 and world_cargo=1, set on both games):
     // handover=1 (default): a piece of the host's order cargo lying on the ground can be granted to the guest (her pick-up request,
     // world_cargo's table): his piece stays where it lies in his world (never deleted, moved or made by the mod), her sandbox gets a
@@ -835,6 +884,34 @@ struct Config {
     // NOT BUILT in round 50 (time-boxed): the key is parsed and logged, the code behind it is a stub (delivery.cpp CreditTakes()
     // returns false, so neither game says kCap3DeliveryLikes for it); no hidden run (docs/open-work.md "Likes for her own orders").
     bool delivery_likes_credit = false;
+    // r15 B3 (the tester's "player 2 cant deliver the cargo"; docs/coop-session.md "Deliveries (r15 B3)"; both games; CAPS3
+    // kCap3DeliveryGroup; delivery_rules.hpp DecideEntry / DecideJoin): delivery_group=1: her terminal's selected entry that
+    // holds any proxy of his order is taken out WHOLE (her proxies and her own kept copies of that order's cargo, F10) and asked
+    // of his game as ONE request (DLV2, BAG1 21); his game runs ONE terminal request with every piece of that order he holds for
+    // her, joined by the order's pieces on his Sam when his Sam is within 30 m of its delivery point (both players at the
+    // terminal), and refuses only when a piece of the order is elsewhere in his world (on his ground and not hers, in a vehicle
+    // or storage) or on his Sam away from the point. Her refusals say why in one native line ("<host> carries the rest of this
+    // order: deliver it together at the terminal", "<host>'s order needs all its cargo delivered together", "This order is
+    // delivered in a story scene: <host> delivers it", "Deliver this at the order's destination", "<host> isn't in the world
+    // right now"); her first proxy of an order says "<host>'s order: deliver it at <destination>"; an entry of hers the guest
+    // lock would refuse after consuming its cargo is taken out ("<host> leads the story: <host> delivers this order"). The
+    // hand-over carries up to 32 pieces (was 4), 8 deliveries wait at once (was 4). 0: one DLV1 per proxy as before (a
+    // multi-piece order is refused "wants more"). The launcher writes none.
+    // Default 1: runs listed in docs/hidden-testing.md "r15: guest delivery" (two-games-delivery-group).
+    bool delivery_group = true;
+    // r15 B3 (critique 22; both games; delivery_rules.hpp DecideEntry, cargo_drop_rules.hpp GoneDecide): delivery_lost=2: lost
+    // cargo she carries that the host holds for her (lost_take: her copy has her game's dynamic lost-cargo order) is delivered
+    // in her sandbox as her game does (her terminal), and his held piece is DELETED from his world (her GONE "delivered in her
+    // sandbox", the evaluation detour marks each piece her terminal took, so the reason is never lost to the post's delete):
+    // exactly one delivery, no duplicate. A piece made from server data (+0x204 0x800000: another player's online lost cargo)
+    // is never delivered in her sandbox: her terminal's entry is taken out with "<host> delivers this lost cargo" (his piece
+    // shows again when she drops it). Not built: mode 1 (his game delivering his held piece through his own dynamic lost-cargo
+    // order: the order is made by his own pick-up, not reached safely from outside) and the Likes credit (CRD1: a lost-cargo
+    // completion credits the order's client through 0x142E12C80, or an online player's account through 0x142E12DE0; a host-side
+    // add has no client and the like counter's add 0x142E07580 also writes the likes stat 0x1A): the Likes stay in her sandbox.
+    // 0: as before (her sandbox delivers, his held piece is shown again: a duplicate). The launcher writes none.
+    // Default 2: runs listed in docs/hidden-testing.md "r15: guest delivery" (two-games-delivery-lost).
+    int delivery_lost = 2;
     // Round 43 (M9 G70 + G72 phase 1, docs/coop-session.md "Lockers, posts and recycling"; the guest of a host_save=1 session):
     // store_guard=1 (default): her private locker, the shared locker, a postbox, a MULE post (camp loot) and the terminal's
     // recycling are refused in her sandbox (a detour on the cargo menu's move: nothing moves; one line in her game's own info log)
@@ -1026,10 +1103,24 @@ struct Config {
     // back 118 m from the host after her cold rejoin, with a fade).
     bool guest_state_pos = true;
     double guest_state_pos_max_m = 2000.0;
-    // guest_state_backpack: reserved (read, unused) for the pack's customization (colours, patches, the pack's own equipment, the
-    // cover; the block [equipment +0x4CB8] +0x3E0 committed by 0x142937010). Nothing of it is kept or written yet: which fields
-    // are which is not known (docs/coop-session.md "The guest's saved state"); action guest_state 2 logs the block read only. 0.
-    int guest_state_backpack = 0;
+    // r15 (B4; the Discord "Backpack Customization Persistence"; docs/coop-session.md "The guest's saved state"; set on both games,
+    // with guest_state=1, host_save=1; CAPS3 kCap3GuestPack): guest_state_backpack=1: the guest's pack customization (the paint
+    // colour, the patches, the pack's pouches / chargers / balancers, the hanging figure and the rain cover: the block [equipment
+    // +0x4CB8] +0x3E0) is kept with the rest of her state on the HOST's machine (GST1 "bpack" / "bopt" lines; one layout per guest,
+    // not per character) and put back on her pack after EVERY load of the host's save (a story follow, her death reload, a rejoin):
+    // a copy of the live block with her cells and globals, fresh option ids from the game's counter, the game's own commit
+    // 0x142937010 and bit 4 (as the game's load does), before guest_kit's after-load pass (it waits 10 s at most). Each world
+    // takes only what it has unlocked (the menu's own test: an option or figure not unlocked there is left off, a locked cover
+    // level or colour stays the world's; logged "not unlocked in this world") while her stored layout keeps it for a later save.
+    // Her change in the private room's menu is taken when the menu closes and every 2 s while settled. Never the menu's editor,
+    // never a save, never the server. Open question for the user (critique 28, next to the "grey starting suits" decision): a
+    // guest with NO stored layout keeps the host's save's pack (his patches, figure, pouches) unchanged until she changes it
+    // herself; nothing is reset to a plain pack. 0: off (nothing kept; the old read-only probe guest_state 2 stays).
+    // Default 1 (r15): 20261214-124504-solo-pack-probe (the block, colour, figure, a patch moved with a fresh id, a pouch removed,
+    // a reload), 20261214-125720-two-games-guest-pack (the launcher's files with no ini line: stored, put back on a cold rejoin and
+    // a story follow, her kit unchanged), 20261214-130543-two-games-guest-pack-earlier (an earlier save: every locked piece left
+    // off and logged, the file keeps it; back on the later save the full layout); saves unchanged, 0 game-server writes.
+    int guest_state_backpack = 1;
     // Round 42 (M8 G63, docs/coop-session.md "The host pays for what she spends"; host_save=1, set on both games):
     // resource_ledger=1 (default; the launcher writes it for every host_save host and guest): each payment the guest makes in
     // her sandbox (chiral crystals and material pieces at a structure's terminal: a contribution or a repair; a PCC she builds

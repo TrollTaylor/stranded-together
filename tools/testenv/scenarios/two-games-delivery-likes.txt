@@ -15,6 +15,10 @@ timeout 360
 launcherini local-test
 # his dropped piece stays a prop here (her request path, world_cargo 2); cargo_spawn (default 1) has its own run
 @guest ini cargo_spawn=0
+# r15 B3: this scenario proves the one-proxy delivery (DLV1, BAG1 6 / 7): the path an older partner or delivery_group=0 takes;
+# the default (delivery_group=1, DLV2) has its own run (two-games-delivery-group)
+ini delivery_group=0
+@guest ini delivery_group=0
 ini delivery_likes_show=1
 @guest ini delivery_likes_show=1
 start story 13 control 200

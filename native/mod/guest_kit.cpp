@@ -11,10 +11,13 @@
 #include "cargo_rules.hpp"
 #include "cargo_strip.hpp"
 #include "coop_session.hpp"
+#include "guest_state.hpp"
+#include "guest_state_rules.hpp"
 #include "handover.hpp"
 #include "kit_rules.hpp"
 #include "log.hpp"
 #include "partner_source.hpp"
+#include "world_cargo.hpp"
 
 namespace st::guestkit {
 namespace {
@@ -87,6 +90,7 @@ bool g_pass_due = false;
 std::uint32_t g_pass_serial = 0;
 double g_pass_since = 0;
 int g_pass_tries = 0;
+std::uint32_t g_pack_wait_told = 0;  // r15 (B4): the load whose pass waited for her pack's apply (logged once)
 double g_pass_retry_at = 0;
 double g_next_snap = 0;
 
@@ -179,8 +183,18 @@ bool ReadKit(K::Kit* kit, cargostrip::HeldPiece* pieces, int* n_pieces, int* tot
     if (!cargostrip::ReadSamPieces(p, kMaxHeld, &n, &t)) return false;
     kit->read = true;
     if (pack) pack->read = true;
+    // r15 (B1, lost_take on by default): a piece the host holds for her (his piece hidden in his world) is never her kit or her pack
+    // (her snapshots never have it, so no restore after a load gives her a second copy of it: his is shown again by then)
+    std::uint32_t held_codes[32], held_idx[32];
+    const int nh = wcargo::HeldForHer(held_codes, held_idx, 32);
     for (int i = 0; i < n; ++i) {
         if (handover::IsProxy(p[i].idx, p[i].code)) {  // round 43 (G69): a proxy of the host's piece is never her kit (never restored)
+            ++kit->other;
+            continue;
+        }
+        bool held_for_her = false;
+        for (int h = 0; h < nh && !held_for_her; ++h) held_for_her = held_idx[h] == p[i].idx && held_codes[h] == p[i].code;
+        if (held_for_her) {
             ++kit->other;
             continue;
         }
@@ -524,6 +538,16 @@ void Tick(double now_ms) noexcept {
         } else if (now_ms >= g_pass_retry_at) {
             const bool settled = cargostrip::PassSettled(serial);
             if (!settled && now_ms - g_pass_since < kStripWaitMs) return;
+            // r15 (B4, critique 29): her pack's customization goes on first: its capacity recompute (bit 4) would move or delete the
+            // grenades this pass puts back. 10 s at most (gstaterules::bp::KitWaits), then the pass runs anyway (logged).
+            const bool pack_busy = gstate::PackBusy(serial);
+            if (gstaterules::bp::KitWaits(pack_busy, now_ms - g_pass_since)) {
+                if (g_pack_wait_told != serial) Log("[kit] guest: load #%u: her pass waits for her pack's customization to go on first", serial);
+                g_pack_wait_told = serial;
+                return;
+            }
+            if (pack_busy) Log("[kit] guest: load #%u: her pack's customization is still not on after %.0f s: her pass runs now", serial, (now_ms - g_pass_since) / 1000.0);
+            else if (g_pack_wait_told == serial) Log("[kit] guest: load #%u: her pack's customization is done: her pass runs", serial), g_pack_wait_told = 0;
             g_pass_due = false;
             Pass(now_ms, settled ? "her world ready, G50's strip settled" : "her world ready, G50's strip NOT settled after 20 s");
         }

@@ -1155,7 +1155,8 @@ inline int PickHerCopy(const HerCand* c, unsigned n, std::uint32_t code, const f
 // (a TAKE not answered goes again when the link is back); her world loaded again ends the gives and a made piece still lying stays
 // in his world (her piece went with her old world, or her new world has it from his save: his is a piece of his world either
 // way), it is never deleted then. Pure part; world_cargo.cpp does the game side.
-inline constexpr unsigned kGiveMax = 24;
+// r15 (B2, cargo_drop): 192 (was 24), the ledger's size: every piece she drops anywhere is a give (made or moved) until he takes it.
+inline constexpr unsigned kGiveMax = 192;
 inline constexpr double kGiveM = kCensusRadiusM;    // only a piece of hers this close to his Sam gets a real piece in his world
 inline constexpr double kGiveWaitMs = 6000;         // a made piece must be in his baggage array within this
 inline constexpr unsigned kGiveFailMax = 3;         // makes / moves that failed for one piece of hers (then it stays a prop)

@@ -111,32 +111,31 @@ struct MoveRead {
     std::uintptr_t piece = 0;  // the piece that decided it (a take), else the first
 };
 // Every read of the game's list, pieces and slots here (the menu's own data; a bad pointer must not reach the game's VEH).
+// r15 (B2, step 0): mem::Rd / mem::Q (ReadProcessMemory on our own process) instead of raw reads under __try: ds.exe's own VEH
+// crash-reports a first-chance access violation even when SEH would catch it. False: a read failed (the game's own move then).
 bool ReadMove(std::uintptr_t list, std::uintptr_t dst, MoveRead* out) noexcept {
-    __try {
-        out->n = *reinterpret_cast<const std::int32_t*>(list);
-        if (out->n <= 0 || out->n > static_cast<std::int32_t>(S::kListMax) || !dst) return true;
-        out->dst.carrier = *reinterpret_cast<const std::uint8_t*>(dst);
-        out->dst.slot = *reinterpret_cast<const std::uint8_t*>(dst + 1);
-        const std::uintptr_t* pieces = reinterpret_cast<const std::uintptr_t*>(list + kListPieces);
-        out->piece = pieces[0];
-        out->v = S::Classify(nullptr, 0, out->dst);
-        if (out->v.Refused()) return true;
-        for (std::int32_t i = 0; i < out->n; ++i) {
-            const std::uintptr_t p = pieces[i];
-            if (!p) continue;
-            const std::uintptr_t s = *reinterpret_cast<const std::uintptr_t*>(p + kPieceSlot);
-            if (!s) continue;
-            const S::Loc at{*reinterpret_cast<const std::uint8_t*>(s), *reinterpret_cast<const std::uint8_t*>(s + 1)};
-            const S::Verdict v = S::Classify(&at, 1, out->dst);
-            if (v.Refused()) {
-                out->v = v, out->piece = p;
-                return true;
-            }
+    if (!mem::Rd(list, out->n)) return false;
+    if (out->n <= 0 || out->n > static_cast<std::int32_t>(S::kListMax) || !dst) return true;
+    if (!mem::Rd(dst, out->dst.carrier) || !mem::Rd(dst + 1, out->dst.slot)) return false;
+    if (!mem::Rd(list + kListPieces, out->piece)) return false;
+    out->v = S::Classify(nullptr, 0, out->dst);
+    if (out->v.Refused()) return true;
+    for (std::int32_t i = 0; i < out->n; ++i) {
+        std::uintptr_t p = 0;
+        if (!mem::Rd(list + kListPieces + static_cast<std::uintptr_t>(i) * sizeof(std::uintptr_t), p)) return false;
+        if (!p) continue;
+        std::uintptr_t s = 0;
+        if (!mem::Rd(p + kPieceSlot, s)) return false;
+        if (!s) continue;
+        S::Loc at;
+        if (!mem::Rd(s, at.carrier) || !mem::Rd(s + 1, at.slot)) return false;
+        const S::Verdict v = S::Classify(&at, 1, out->dst);
+        if (v.Refused()) {
+            out->v = v, out->piece = p;
+            return true;
         }
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
     }
+    return true;
 }
 
 void PostLine(const char* line) {

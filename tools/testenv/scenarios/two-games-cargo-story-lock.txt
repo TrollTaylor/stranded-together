@@ -1,0 +1,60 @@
+# r15 (B2, cargo_story_lock; docs/coop-session.md "Cargo she drops, picks up or loses"): story cargo (a body bag, a bomb,
+# living cargo) is the host's. Her DROP of a story piece is refused by the host (it stays a prop in his world), and her game's
+# can-move check 0x142CD2390 refuses her pick-up of story cargo lying in her world (mule_theft's one detour asks world_cargo
+# first); one native line names the host. The launcher's own Local test files with NO ini lines (host_save=1, dev_tools=1):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-story-lock -SeedSaves story-pack -GuestSeed profile-only
+# H. She is given living cargo (dev_cargo 8 3: case 16, 28 kg, from the game's own list) and puts it down: DROP; the host
+#    answers refused (story). She presses the pad's Y next to it: her game refuses the pick-up (the detour's pre-test) and her
+#    info log says "Only <host> can carry this cargo" (one line per piece, again after 120 s); the piece still lies there.
+# r15 run 20261214-143346-two-games-cargo-story-lock PASS (44 steps).
+# Pass: every step; no FAILED lines; nothing made for the living cargo in his world; the run's own checks (host saves
+# unchanged, 0 game-server writes, steam stats guard).
+# covers: world-cargo
+role host
+graphics low
+timeout 480
+launcherini local-test
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+waitlog 5 \[config\] cargo_drop=1 cargo_story_lock=1
+@guest waitlog 5 \[config\] cargo_drop=1 cargo_story_lock=1
+@guest waitlog 5 \[wcargo\] guest: story lock \(her pick-up of story cargo refused by her game's can-move check 0x142CD2390, cargo_story_lock\): on
+waitlog 30 \[wcargo\] host: the guest takes BAG1
+@guest waitlog 30 \[wcargo\] guest: the host takes BAG1
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 90 \[wcargo\] guest: drop: her world is steady
+# ---- H. her living cargo: DROP refused (story); her pick-up refused by her game
+log H: STORY CARGO
+@guest log H: STORY CARGO
+@guest action dev_cargo 8 3
+@guest waitlog 5 \[dev\] cargo story: living cargo 1 of [0-9]+ \(code [0-9]+, [0-9.]+ kg\) picked from the game's list
+@guest waitlog 15 \[dev\] cargo living cargo 1 of .*: 1/1 arrived
+@guest wait 3000
+@guest action dev_cargo 2
+@guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 15 \[wcargo\] guest: drop: her piece #[0-9]+ NameCode 0x[0-9A-F]+ put down at .*: DROP #[0-9]+ \(seq [0-9]+, sid 0, case 16
+waitlog 15 \[wcargo\] host: drop: her DROP #[0-9]+ \(put down\) of her piece #[0-9]+ NameCode 0x[0-9A-F]+ sid 0 at .*: REFUSED: story cargo
+@guest waitlog 10 \[wcargo\] guest: drop: the host's answer to her DROP #[0-9]+ \(NameCode 0x[0-9A-F]+\): refused \(a prop in his world\) \(story cargo
+@guest wait 1500
+@guest screenshot H1-guest-living-cargo-down
+@guest until 20 1500 \[wcargo\] guest: story lock: her game's can-move check refused [0-9]+ pick-up\(s\) of story cargo \(NameCode 0x[0-9A-F]+; [0-9]+ in all\): native line "Only .* can carry this cargo" posted => pad Y 400
+@guest wait 2000
+@guest screenshot H2-guest-pick-up-refused
+@guest action dev_cargo 4
+@guest action world_cargo 0
+@guest waitnew 5 \[wcargo\] status: cargo_drop: on .*story lock on \([1-9][0-9]* refusal\(s\), 1 line\(s\)\)
+action world_cargo 0
+waitnew 5 \[wcargo\] status: cargo_drop: on .*DROP rx [1-9][0-9]* \(0 moved, 0 made, 0 put again, [1-9][0-9]* refused\)
+nolog \[wcargo\] host: give: .*a real piece of that NameCode asked
+nolog \[wcargo\].*FAILED
+@guest nolog \[wcargo\].*FAILED
+@guest nolog \[wcargo\] guest: drop: her pick-up of her piece .*PICK #
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

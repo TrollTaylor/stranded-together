@@ -1,11 +1,18 @@
-# Open work after v1.0.10
+# Open work after v1.0.11
 
-What v1.0.10 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
-(v1.0.10, round 14 / round 50 r14: the Discord reports on carriers and sledding, the passenger's backpack, the guest's Odradek
+What v1.0.11 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(v1.0.11, round 15 / r15: the guest's drops become real pieces in the host's world (the cargo ledger, `cargo_drop`), the guest's
+deliveries (her whole entry as one delivery, `delivery_group`; lost cargo delivered once, `delivery_lost=2`), lost cargo on by
+default with her CARRY (`lost_take`), the guest's backpack customization kept (`guest_state_backpack`), with the r15 review
+fixes; final regressions of 2026-12-14 in docs/hidden-testing.md "r15: the fixer's review runs". Keys off in v1.0.11:
+`cargo_gone_delete` (the r15 review: only a dev stand-in proves it), `cargo_hold_keep` / `guest_order_relay` /
+`delivery_likes_credit` (not built), `carrier_ride`, `carrier_copy` (not built), `carrier_spares`. Vehicle beds and floating
+carriers: "Later" below.
+v1.0.10, round 14 / round 50 r14: the Discord reports on carriers and sledding, the passenger's backpack, the guest's Odradek
 scan, the delivery's Likes, lost cargo, the prepper's deliverables, and the user's request for the guest's saved state, with the
 round 14 review fixes; final regressions of 2026-12-14 in docs/hidden-testing.md "Round 50 r14: the fixer's review runs and the
-final regressions". Keys off in v1.0.10: `carrier_ride`, `carrier_copy` (not built), `carrier_spares`, `lost_take`,
-`delivery_likes_credit` (not built), `guest_state_backpack` (reserved).
+final regressions". Keys off in v1.0.10: `carrier_ride`, `carrier_copy` (not built), `carrier_spares`, `lost_take` (on by default since 2026-12-14,
+the user's decision, r15), `delivery_likes_credit` (not built), `guest_state_backpack` (reserved; built and on by default in r15, B4).
 v1.0.9, round 13: two Discord reports (the guest shown as the hologram or the marker on the host's screen; the guest's own
 character body throwing her Sam into the air), friendly-fire gunfire against a partner drawn as anyone but Sam
 (`shots_partner_aim`), and the round 13 review fixes; final regressions of 2026-12-12 in docs/hidden-testing.md "Round 13:
@@ -16,6 +23,74 @@ regressions of 2026-12-11 in docs/hidden-testing.md "Round 12 review fixes and f
 v1.0.7: GitHub #33, #34, #35, the cargo pick-up fix, the #27 follow-ups, three players (presence first), friendly visits,
 and the round 11 review fixes; final regressions of 2026-12-10 in docs/hidden-testing.md "Round 11 final regressions".)
 The research notes and run ids behind them are in the session notes; the run directories are under `build-testenv/runs/`.
+
+## Later (the user's decision, 2026-12-14): shared cargo on a vehicle's bed or a floating carrier
+
+- Not in v1.0.11: cargo either player puts on a vehicle's bed or a floating carrier is synced as in v1.0.10 (nothing new).
+  The user stopped this part of round 15 ("keep that for later"). The stopped work is saved outside the repo (session
+  scratchpad `r15/b5saved`: `b5-only.diff`, the holder probe scenario); the CAPS3 bits and BAG1 types it used are not
+  reserved. Her DROP how 3 / 4 (unloaded / off a carrier) exists on the wire but no run covers it.
+
+## r15 cargo ledger (B2: `cargo_drop`; coop-session.md "Cargo she drops, picks up or loses")
+
+Built and on (runs in docs/hidden-testing.md "r15: cargo ledger"): her PICK / DROP / GONE, the host's ledger, made / moved
+pieces for any drop at any distance with her condition and a material's amount, his_first, the story lock, the pack clean.
+Open:
+* **Not built**: the host's store guard on his own shared pieces and the guest's refusal of shared pieces into a vehicle,
+  locker, post or MULE (the line "Cargo you share with <host> can't go in there yet" exists, nothing posts it; mule_theft's
+  detour is shared and ready for a second pre-test); `cargo_hold_keep` (HOLDS re-sent, a grace on her reload; kCap3HoldKeep
+  0x20000 allocated, never set) and `cargo_hold_order`; GONE "spent by the resource ledger" (B3's ledger never tells B2); the
+  census' centre pass (her census still centres on her Sam).
+* **Not proven by a run**: a real throw (world_cargo 11 stands in), a vehicle unload / carrier take-off (DROP how 3 / 4 are
+  read from her holder at the drop), a material amount other than the fresh piece's (both were 200 in the run; a made piece
+  now takes at most his fresh piece's amount), the ledger full (192) and the outbox overflow (unit tests only), her pick-up of
+  a piece made for her drop (unmade; the census path did this before and is skipped now).
+* **Off by default** (r15 review): `cargo_gone_delete` (her GONE used up / destroyed deletes his held piece). Only a dev
+  stand-in proves it (run `20261214-142835` leg F: dev wear to 1 % and a dev delete); no hidden step really uses up or destroys
+  a held piece. Off: his piece is shown again where it lay (a used-up consumable can then exist twice). Needs the user's yes
+  and a run with a real use-up / destruction before it goes on. 'destroyed' now also needs her slot gone (a worn piece she
+  stored in her sandbox's locker is not destroyed).
+* **r15 review fixes not run in a game** (unit tests and code reading only): the host keeps her holds across a link drop
+  (hidden, his pick-up refused, re-checked by her first CARRY after the link is back, released after 5 minutes without it) and
+  across a reload of his world (his piece found again where it lay and held again, re-checked by her next CARRY); the per-slot
+  sequence now counts per game process of hers (a reused slot after her world changed is decided again, never answered from
+  an old record); held entries free themselves when the hold ends and a full ledger never deletes her copy when he has nothing;
+  her PICK while the piece for her DROP is being made deletes the made piece when it arrives; the 256 nearest ground pieces are
+  read (was: the first 256 in slot order); her CARRY reads each storage piece once (a per-slot memo). Run in a game: the
+  per-process sequence (her PICKs numbered 1, 2, 4, 5, 6 across tracks, run 20261214-170919) and the story lock's co-op gate
+  (run 20261214-172023). Not hit by a run: the PICK bound by the table's piece where hers lay (the leg D race of run
+  20261214-171320; the final leg D's PICK came while her census still listed her slot).
+* **Residual duplicate paths** (not fixed): a pick-up her 4 Hz read of the ground pieces within 8 m misses (a piece that came
+  that close between two 1 Hz census reads) is tracked silently, and her later DROP of it makes a second piece while his
+  original stays (fix: send a PICK with where it was first seen, or a twin check before a make). The copies of his
+  non-consumable kit each load gives her are made real for him when she drops them (B2 made this any distance; before 120 m).
+* **Server (not fixed, needs RE)**: whether his game later uploads a piece made for her drop as lost cargo
+  (`otgc_put_wasted_baggages`) when it is destroyed. RE (docs/world-sync.md "Cargo she drops"): only the destroy handler
+  0x142C692C0 appends, and only for a piece with +0x204 0x100 / 0x200 or +0x20C 0x4000; the mod sets none and every made piece's
+  bits are logged (none was set in the runs). Not known: whether the game sets those bits on a made piece it loses later (the
+  same as for his own lost cargo). The gate is not installed on a host in real use, so a host-side drop of that request needs
+  a gate change first; setting the exclusion bit +0x208 0x1000000 needs RE of its other uses. Not done for v1.0.11.
+
+## r15 guest delivery (B3: `delivery_group`, `delivery_lost`; coop-session.md "Deliveries (r15, B3)")
+
+Built and on (runs in docs/hidden-testing.md "r15: guest delivery"): her whole entry as one delivery (DLV2) with his Sam's
+pieces joined at the point, the reason lines and the order hint, lost cargo delivered in her sandbox with his held piece
+deleted, the proxy tag retry, 32 hand-over pieces, F11's give-up rules and job timeout, mem::Rd / WriteProcessMemory in
+delivery.cpp. Open:
+* **Not built**: `guest_order_relay` (her own orders counting for the host; OREQ / OANS BAG1 23 / 24 and CAPS3 0x80000
+  allocated, never set): his game would have to accept and run an order it does not have. `order_mirror_all` and the shelf
+  share (his order cargo taken straight from a shelf by her): she takes it from his ground. `delivery_lost` mode 1 (his game
+  delivering his held piece through his own lost-cargo order: that order is made by his own pick-up). The Likes credit for
+  lost cargo (`delivery_likes_credit` 0, CRD1 unbuilt): a lost-cargo completion credits the order's client (0x142E12C80) or an
+  online account (0x142E12DE0); a host-side add has no client and 0x142E07580 also writes the likes stat 0x1A. Standard
+  orders with keys past 32 bits are not proxied (`OrderIdOf`).
+* **Not proven by a run**: the real terminal menu (pad-driven; the dev ops call the same builder and evaluation through the
+  same detour), a DLV2 with her pieces from the default pick-up (the DLV2 run sets `cargo_spawn=0` on the guest, so her pieces
+  came through the request path), the online lost-cargo refusal ("<host> delivers this lost cargo") and the guest-lock deselect (unit tests
+  only), the 120 s job timeout, a late completion after she gave up, her own kept copies (sid 0) in a group,
+  `two-games-delivery-likes` after r15 (pinned to `delivery_group=0`, not rerun).
+* **Case B of the Likes report** (her own standard order completed in her sandbox gives the host nothing) stays open with the
+  relay above.
 
 ## GitHub #32: the host's "connecting" icon stays on (round 12: cause found and fixed; one case still open)
 
@@ -349,21 +424,29 @@ The research notes and run ids behind them are in the session notes; the run dir
 - Ask the tester: was it his order she delivered at the terminal (case A, now shown), or an order she took herself (case B);
   a Collect-logs bundle from both.
 
-## Lost cargo (round 50, Discord report: built, `lost_take` default 0, the user decides)
+## Lost cargo (round 50, Discord report: built, `lost_take` default 1 since 2026-12-14, the user's decision)
 
 - Cause: the table refused her claim for anything but his order cargo, so his copy stayed on his ground. `lost_take=1` holds
   his piece for her (hidden, his pick-up refused, her drop moves it there): run `20261213-221453` PASS; regressions cargo-give
   `221743` and cargo-follow `221953` pass.
-- Why default 0: it widens "only ORDER cargo is host-owned" to every world piece; his game still draws the held piece's floating
+- Default 1 (the user decided 2026-12-14: "Turn it on"; r15 runs in docs/hidden-testing.md "r15: lost_take on by
+  default"). Known gaps that stay: it widens "only ORDER cargo is host-owned" to every world piece; his game still draws the held piece's floating
   "Lost Cargo" label (the model is hidden, the label is a separate HUD element, not found); her copy gains an order key at her
   pick-up (her game's dynamic lost-cargo order: cargo_strip / order_cargo_once may treat it as order cargo at her next load, not
   run).
 - r14 fixer: the can-move detour reads the game's move list fault-free (mem::Rd / mem::Read) and stores the refusal with
   WriteProcessMemory (run `20261214-005242`). The guest's saved pack leaves out a held piece only when her piece in that slot is
   itself a pack piece (unit-tested; no run had a same-code pack piece).
-- Not built: her reload with a hold open (BAG1 type 15, the hold list), her pick-up from a MULE post / locker, deleting his
-  piece when hers is delivered (needs the user's yes and a measurement of `otgc_delete_wasted_baggages`), crediting her
-  dynamic lost-cargo order to him.
+- r15 (B1): the case fix (every case but story cargo is held: materials and toxic gas were refused before), her CARRY (BAG1
+  type 17, CAPS3 kCap3CargoCarry 0x8000) decides each hold, the world epoch re-check (her reload or a world-ready edge keeps a
+  hold she still carries; her reload with a hold open is handled, type 15 stays reserved), 32 holds, the second guest's CAPS3
+  masked (runs `20261214-115201-two-games-lost-take`, `20261214-115631-two-games-cargo-follow` PASS). Unverified: the carrier code 5 is never produced (vehicle and cart carrier types not known; each non-Sam carrier type
+  is logged once), a natural world-ready edge without a reload (only `world_cargo 9` stood in), whether WorldReady drops on a
+  native death retry, a held piece in her own vehicle.
+- Fixed in r15 (B3, `delivery_lost=2` default): her delivery of a held copy in her sandbox deletes his held piece (delivered
+  once; a piece made from server data is shown again instead): run `20261214-153928-two-games-delivery-lost` PASS.
+- r15 review fixes (run in "r15: the fixer's review runs"): a hold survives a link drop and his reload (see "r15 cargo ledger").
+- Not built: her pick-up from a MULE post / locker, crediting her dynamic lost-cargo order to him.
 - Two PCs: each game reads its own account's online lost cargo, so many of her pieces may not exist in his world (PICKED "not
   his": nothing to sync). No hidden run can show it (both games share one account).
 - Ask the tester: which piece (a lost-cargo case, a material, his order cargo); was the host near; a Collect-logs bundle.
@@ -394,10 +477,17 @@ The research notes and run ids behind them are in the session notes; the run dir
   the world's look from before its restore and put the world's colour back; no run has a suit-colour leg.
 - Her spot comes back only with exactly the same story key (episode, main and sub orders done): one order completed while she
   was away blocks it (by design; say so to testers).
-- Open: the pack's customization (colours, patches, the pack's own equipment, the cover). The block and its commit `0x142937010`
-  are found (`action guest_state 2` logs it); which field is which and the game's unlock checks are not. Needs a run that changes
-  the pack in the private room's menu (a person at a Local test, or the menu's setters `0x142936b50` / `0x14293d990` /
-  `0x142938c50` driven by a probe), then a write that leaves the rest of the block unchanged. `guest_state_backpack` stays 0.
+- Done (r15, B4; `guest_state_backpack` default 1): the pack's customization (the paint, the patches, the pouches / chargers /
+  balancers / loaders, the figure, the cover) is kept with her state on the host's PC and put back after every load of his save
+  through the game's own commit; an earlier save takes only what it has unlocked (coop-session.md "The guest's saved state",
+  her pack; docs/hidden-testing.md "r15: guest backpack"). r15 review fix: the commit runs only on a live block that reads as
+  a pack layout (a lifted option waits; anything else is not written). Still open: a change she makes in the real menu (the runs
+  drive the same commit from a debug action, not the menu; her menu close is the snapshot's trigger; ask testers), the partner's view of her paint and
+  patches on the host's screen (gear_look), a second guest (the CAPS3 bit is first-guest only), the rain cover's level 2 item
+  (the unlock test maps it to level 1's; not seen in a save).
+- Question for the user (critique 28, next to the "grey starting suits" decision): a guest with NO stored layout keeps the host's
+  save's pack (his patches, figure, pouches) until she changes it herself; nothing is reset to a plain pack. Keep that, or give
+  a first-time guest a plain pack (the game's starting layout) instead?
 - Not proven: guest 2, two PCs, health below full, a New Game, the host restarting his game between her sessions, the RETRY
   answer, a pack with pieces in it.
 - Ask the tester: which parts of the pack they changed (colour, patches, the cover, attachments) and on which character; a

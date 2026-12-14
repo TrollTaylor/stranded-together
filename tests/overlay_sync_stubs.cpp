@@ -510,7 +510,7 @@ namespace st::guestcos {  // GitHub issue #29 (guest_cosmetics.cpp)
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "guest cosmetics (stub)"), true; }
 }  // namespace st::guestcos
 namespace st::gstate {  // round 50 (r14, guest_state.cpp)
-bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "guest state (stub)"), true; }
+bool Command(const double (&)[3], double, char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "guest state (stub)"), true; }  // r15 (B4): the 4th number
 }  // namespace st::gstate
 namespace st::ledger {  // round 42 G63 (res_ledger.cpp)
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "resource ledger (stub)"), true; }

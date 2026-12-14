@@ -28,7 +28,10 @@
 #include "partner_source.hpp"
 #include "scene_sync.hpp"
 #include "story_rules.hpp"
+#include "story_lock.hpp"
 #include "story_state.hpp"
+#include "cargo_strip.hpp"
+#include "handover_rules.hpp"
 #include "world_cargo.hpp"
 
 namespace st::delivery {
@@ -38,6 +41,18 @@ namespace mem = partner::mem;
 
 constexpr std::uintptr_t kImage = 0x140000000ull;
 std::uintptr_t A(std::uintptr_t va) noexcept { return mem::Base() + (va - kImage); }
+// r15 B3 (F13): game memory is read with mem::Rd (ReadProcessMemory: a bad page fails cleanly) and written with WriteProcessMemory,
+// never by a raw dereference under __try (ds.exe's own VEH crash-reports a first-chance AV even when SEH catches it). Only the
+// calls into the game's own functions stay under __try.
+template <class T>
+T Rv(std::uintptr_t a, T def = T{}) noexcept {
+    T v = def;
+    return a && mem::Rd(a, v) ? v : def;
+}
+bool W8(std::uintptr_t a, std::uint8_t v) noexcept {
+    SIZE_T put = 0;
+    return a && WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(a), &v, 1, &put) && put == 1;
+}
 
 // ---------------------------------------------------------------- the game's terminal delivery path (RE'd, round 43)
 // DSMissionSystem [0x147C0AFF8]: +0x68 the delivery object every call below takes first (the terminal's state machine 0x14289C9D0
@@ -159,12 +174,23 @@ struct Job {
     bool likes_ok = false, res_ok = false;
     std::int64_t likes_before = 0;
     std::int32_t res_before = 0;
+    // r15 B3 (delivery_group): her group (DLV2): his pieces held for her, delivered in one request with his Sam's of that order
+    bool group = false;
+    D::Dlv2 g;
+    unsigned nb = 0;
+    int slots[D::kGroupMax] = {};
+    std::uint16_t sids[D::kGroupMax] = {};
+    double t_accept = 0;
+    unsigned done = 0;
 };
+bool g_group = false;   // r15 B3: delivery_group=1 here (and the delivery on)
+int g_lost_mode = 0;    // r15 B3: delivery_lost (0 / 2)
 bool g_likes_show = false;  // round 50: delivery_likes_show=1 (session.ini)
 int g_res_sites = -1;       // the results manager's byte checks (-1 not checked)
 bool CreditTakes();         // round 50: the host takes CRD1 (below)
 Job g_job;
 unsigned g_completed = 0, g_delivered = 0, g_refused = 0, g_failed = 0;
+unsigned g_g_rx = 0, g_g_run = 0, g_g_refused = 0, g_job_timeouts = 0;  // r15 B3 (host): groups received / run / refused; jobs dropped
 
 const char* RoleName() { return g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo"; }
 void Put(char* msg, std::size_t cap, const char* fmt, ...) {
@@ -254,18 +280,32 @@ bool RecordLikes(std::uintptr_t rec, long long* likes, long long* bonus_out) {
 }
 
 // The order's delivery point (its resource's destination; the builder's own filter calls) and its state.
-bool CallDest(std::uintptr_t res, std::uint32_t* point, std::uintptr_t* obj_out = nullptr) noexcept {
+// r15 B3 (F13): the vtables are read with mem::Rd; only the game's own virtual calls run under __try.
+std::uintptr_t CallObj(std::uintptr_t fn, std::uintptr_t self) noexcept {
     __try {
-        const std::uintptr_t vt = *reinterpret_cast<std::uintptr_t*>(res);
-        const std::uintptr_t obj = reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(*reinterpret_cast<std::uintptr_t*>(vt + kVfDest))(res);
-        if (!obj) return false;
-        if (obj_out) *obj_out = obj;
-        const std::uintptr_t vt2 = *reinterpret_cast<std::uintptr_t*>(obj);
-        *point = reinterpret_cast<std::uint32_t (*)(std::uintptr_t)>(*reinterpret_cast<std::uintptr_t*>(vt2 + kVfPoint))(obj);
+        return reinterpret_cast<std::uintptr_t (*)(std::uintptr_t)>(fn)(self);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+bool CallU32(std::uintptr_t fn, std::uintptr_t self, std::uint32_t* out) noexcept {
+    __try {
+        *out = reinterpret_cast<std::uint32_t (*)(std::uintptr_t)>(fn)(self);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+bool CallDest(std::uintptr_t res, std::uint32_t* point, std::uintptr_t* obj_out = nullptr) noexcept {
+    const std::uintptr_t vt = Rv<std::uintptr_t>(res);
+    const std::uintptr_t f1 = vt ? Rv<std::uintptr_t>(vt + kVfDest) : 0;
+    if (!f1) return false;
+    const std::uintptr_t obj = CallObj(f1, res);
+    if (!obj) return false;
+    if (obj_out) *obj_out = obj;
+    const std::uintptr_t vt2 = Rv<std::uintptr_t>(obj);
+    const std::uintptr_t f2 = vt2 ? Rv<std::uintptr_t>(vt2 + kVfPoint) : 0;
+    return f2 && CallU32(f2, obj, point);
 }
 struct Order {
     bool read = false, point_ok = false;
@@ -344,11 +384,13 @@ struct PieceList {  // the builder's piece list: {i32 n, i32 cap, T* data}
 struct ExecOut {
     int stage = 0;  // 1 built, 2 evaluated, 3 posted, 4 reset
     bool fault = false, entry = false, sel = false, part = false, taken = false;
+    bool unread = false;  // r15 B3: a read of the request failed (nothing evaluated)
     std::uint8_t any = 0;
     unsigned entries = 0, others = 0, other_pieces = 0, deselected = 0, others_taken = 0;
-    bool wants_more = false;  // the order's entry holds pieces besides `bag` (this Sam's own of that order, added by the builder)
+    bool wants_more = false;  // the order's entry holds pieces besides the given ones (this Sam's own of that order, added by the builder)
     int elsewhere = 0;        // pieces of that order in this world outside the request (the order's completion would delete them)
     unsigned selected_more = 0;  // joined pieces the mod selected (the builder adds them unselected)
+    unsigned given = 0, taken_n = 0;  // r15 B3: the pieces given to the builder, and how many of them the evaluation took
     struct Ent {
         std::uint64_t key = 0;
         int pieces = 0;
@@ -358,83 +400,96 @@ struct ExecOut {
     std::uint32_t flags_after = 0;
 };
 alignas(16) std::uint8_t g_req[0x80];
-std::uintptr_t g_bag_slot = 0;
-// The request at `point` for `bag` (the builder adds the orders' pieces on this Sam too: every other entry, and every other piece
-// of the order's entry, is taken out first), the evaluation (through the detour on the guest), the post, the reset.
-// `join`: those other pieces stay in the delivery (the guest's dev op; the host's dev-only proof); else nothing is evaluated.
-// `part`: a partial entry (+0x44: her proxy is matched by NameCode, not by the order) is evaluated too (the guest's dev op only).
-void ExecRaw(std::uintptr_t dobj, std::uintptr_t bag, std::uint32_t point, std::uint64_t key, bool join, bool part, int order_total, ExecOut* o) {
+std::int32_t g_build_mode = 0;  // r15 B3: the builder's second argument (0: the orders running at the point; 1: dev op 5's probe)
+std::uintptr_t g_bag_slots[D::kGroupMax];
+bool Given(const std::uintptr_t* bags, unsigned nb, std::uintptr_t b) noexcept {
+    for (unsigned k = 0; k < nb; ++k)
+        if (bags[k] == b) return true;
+    return false;
+}
+// The request at `point` for the pieces `bags` (the builder adds the orders' pieces on this Sam too: every other entry is taken out
+// first), the evaluation (through the detour on the guest), the post, the reset. `join`: every piece in the order's entry is
+// delivered with the given ones (her group on the host since r15 B3; the guest's dev op; the host's dev-only proof); else an
+// entry with other pieces is not evaluated. `part`: a partial entry (+0x44) is evaluated too. r15 B3 (F13): every read with mem::Rd
+// and every write with WriteProcessMemory; only the game calls run under the caller's __try.
+void ExecRaw(std::uintptr_t dobj, const std::uintptr_t* bags, unsigned nb, std::uint32_t point, std::uint64_t key, bool join, bool part, int order_total, ExecOut* o) {
     const std::uintptr_t req = reinterpret_cast<std::uintptr_t>(g_req);
     std::memset(g_req, 0, sizeof(g_req));
     reinterpret_cast<FnReset>(A(kReset))(req);
-    g_bag_slot = bag;
+    nb = nb > D::kGroupMax ? D::kGroupMax : nb;
+    for (unsigned k = 0; k < nb; ++k) g_bag_slots[k] = bags[k];
+    o->given = nb;
     PieceList list;
-    list.n = 1, list.cap = 1, list.data = &g_bag_slot;
-    reinterpret_cast<FnBuild>(A(kBuild))(dobj, 0, &list, static_cast<std::int32_t>(point), req);
+    list.n = static_cast<std::int32_t>(nb), list.cap = static_cast<std::int32_t>(nb), list.data = g_bag_slots;
+    reinterpret_cast<FnBuild>(A(kBuild))(dobj, g_build_mode, &list, static_cast<std::int32_t>(point), req);
     o->stage = 1;
-    const int n = *reinterpret_cast<std::int32_t*>(req + kReqN);
-    const std::uintptr_t ent = *reinterpret_cast<std::uintptr_t*>(req + kReqEntries);
+    std::int32_t n = 0;
+    std::uintptr_t ent = 0;
+    if (!mem::Rd(req + kReqN, n) || !mem::Rd(req + kReqEntries, ent)) o->unread = true, n = 0;
     o->entries = n > 0 ? static_cast<unsigned>(n) : 0;
     std::uintptr_t mine = 0;
     for (int i = 0; i < n && i < 64 && ent; ++i) {
         const std::uintptr_t e = ent + kEntryStride * static_cast<unsigned>(i);
-        const bool ours = *reinterpret_cast<std::uint64_t*>(e) == key;
-        const int pn = *reinterpret_cast<std::int32_t*>(e + kEntryPieceN);
-        const std::uintptr_t pp = *reinterpret_cast<std::uintptr_t*>(e + kEntryPieces);
+        const std::uint64_t ekey = Rv<std::uint64_t>(e);
+        const bool ours = ekey == key;
+        const int pn = Rv<std::int32_t>(e + kEntryPieceN);
+        const std::uintptr_t pp = Rv<std::uintptr_t>(e + kEntryPieces);
         bool has = false;
         for (int j = 0; j < pn && j < 64 && pp; ++j) {
-            const std::uintptr_t pb = *reinterpret_cast<std::uintptr_t*>(pp + kPieceStride * static_cast<unsigned>(j) + kPieceBag);
-            if (pb == bag) has = true;
+            const std::uintptr_t pb = Rv<std::uintptr_t>(pp + kPieceStride * static_cast<unsigned>(j) + kPieceBag);
+            if (pb && Given(bags, nb, pb)) has = true;
             else if (ours && pb) ++o->other_pieces;  // a cargo slot of the order without a piece in this world (0) is no piece of his
         }
+        const std::uint8_t esel = Rv<std::uint8_t>(e + kEntrySel), epart = Rv<std::uint8_t>(e + kEntryPart);
         if (i < 4) {
             ExecOut::Ent& d = o->ent[i];
-            d.key = *reinterpret_cast<std::uint64_t*>(e), d.pieces = pn, d.has = has;
-            d.sel = *reinterpret_cast<std::uint8_t*>(e + kEntrySel), d.part = *reinterpret_cast<std::uint8_t*>(e + kEntryPart);
+            d.key = ekey, d.pieces = pn, d.has = has, d.sel = esel, d.part = epart;
         }
         if (ours && has) {
             mine = e;
             o->entry = true;
-            o->sel = *reinterpret_cast<std::uint8_t*>(e + kEntrySel) != 0;
-            o->part = *reinterpret_cast<std::uint8_t*>(e + kEntryPart) != 0;
+            o->sel = esel != 0;
+            o->part = epart != 0;
         } else {
-            *reinterpret_cast<std::uint8_t*>(e + kEntrySel) = 0;
-            *reinterpret_cast<std::uint8_t*>(e + kEntryPart) = 0;
+            W8(e + kEntrySel, 0);
+            W8(e + kEntryPart, 0);
             ++o->others;
         }
     }
-    // The order's entry, full (+0x40) or partial (+0x44, the game's own partial delivery), is run only when `bag` is its one piece,
-    // or with `join` (every piece of his in it delivered with hers). Never with pieces of that order elsewhere in his world: the
-    // order's completion queues its cargo for deletion (0x143348F70 -> MS+0x81540 -> 0x1433B55E0 deletes every piece of the order).
+    // The order's entry, full (+0x40) or partial (+0x44, the game's own partial delivery), is run only when the given pieces are its
+    // only ones, or with `join` (every piece of his in it delivered with hers). Never with pieces of that order elsewhere in his
+    // world: the order's completion queues its cargo for deletion (0x143348F70 -> MS+0x81540 -> 0x1433B55E0 deletes every piece of
+    // the order).
     bool run = false;
     if (mine && (o->sel || (o->part && part))) {
         o->wants_more = o->other_pieces > 0;
-        const int pn = static_cast<int>(o->other_pieces) + 1;  // the pieces of this world in the entry (hers and his others)
+        const int pn = static_cast<int>(o->other_pieces) + static_cast<int>(nb);  // the pieces of this world in the entry
         o->elsewhere = order_total > pn ? order_total - pn : 0;
         run = (join || !o->wants_more) && o->elsewhere == 0;
         // The builder adds his other pieces unselected (+0x17 bit 0: the terminal's own piece selection): joined, every one is
         // selected, so the order's completion takes them all (none left for its cargo deletion).
-        if (run && join && o->wants_more) {
-            const std::uintptr_t pp = *reinterpret_cast<std::uintptr_t*>(mine + kEntryPieces);
-            const int rows = *reinterpret_cast<std::int32_t*>(mine + kEntryPieceN);  // every row, the empty cargo slots too (pn counts pieces)
+        if (run && join) {
+            const std::uintptr_t pp = Rv<std::uintptr_t>(mine + kEntryPieces);
+            const int rows = Rv<std::int32_t>(mine + kEntryPieceN);  // every row, the empty cargo slots too (pn counts pieces)
             for (int j = 0; j < rows && j < 64 && pp; ++j) {
                 const std::uintptr_t pe = pp + kPieceStride * static_cast<unsigned>(j);
-                if (!*reinterpret_cast<std::uintptr_t*>(pe + kPieceBag)) continue;  // a cargo slot without a piece: never selected
-                std::uint8_t& f = *reinterpret_cast<std::uint8_t*>(pe + kPieceFlags);
-                if (!(f & 1)) f |= 1, ++o->selected_more;
+                if (!Rv<std::uintptr_t>(pe + kPieceBag)) continue;  // a cargo slot without a piece: never selected
+                const std::uint8_t f = Rv<std::uint8_t>(pe + kPieceFlags);
+                if (!(f & 1) && W8(pe + kPieceFlags, static_cast<std::uint8_t>(f | 1))) ++o->selected_more;
             }
         }
     }
     if (run) {
         reinterpret_cast<FnEval>(A(kEval))(dobj, req, 0);
         o->stage = 2;
-        o->flags_after = *reinterpret_cast<std::uint32_t*>(bag + kBagFlags);
-        o->taken = (o->flags_after & kBagDelivered) != 0;
-        const int pn = *reinterpret_cast<std::int32_t*>(mine + kEntryPieceN);
-        const std::uintptr_t pp = *reinterpret_cast<std::uintptr_t*>(mine + kEntryPieces);
+        o->flags_after = nb ? Rv<std::uint32_t>(bags[0] + kBagFlags) : 0;
+        for (unsigned k = 0; k < nb; ++k) o->taken_n += (Rv<std::uint32_t>(bags[k] + kBagFlags) & kBagDelivered) ? 1u : 0u;
+        o->taken = nb && o->taken_n == nb;
+        const int pn = Rv<std::int32_t>(mine + kEntryPieceN);
+        const std::uintptr_t pp = Rv<std::uintptr_t>(mine + kEntryPieces);
         for (int j = 0; j < pn && j < 64 && pp; ++j) {
-            const std::uintptr_t other = *reinterpret_cast<std::uintptr_t*>(pp + kPieceStride * static_cast<unsigned>(j) + kPieceBag);
-            if (other && other != bag && (*reinterpret_cast<std::uint32_t*>(other + kBagFlags) & kBagDelivered)) ++o->others_taken;
+            const std::uintptr_t other = Rv<std::uintptr_t>(pp + kPieceStride * static_cast<unsigned>(j) + kPieceBag);
+            if (other && !Given(bags, nb, other) && (Rv<std::uint32_t>(other + kBagFlags) & kBagDelivered)) ++o->others_taken;
         }
         reinterpret_cast<FnPost>(A(kPost))(dobj, req);
         o->stage = 3;
@@ -452,15 +507,15 @@ void LogEntries(const ExecOut& e) {
 // 0x1433B80A0 adds kind 1, an order's completion), +0x81520 order keys (8 bytes: the evaluation adds its completed orders).
 void QueuesRaw(std::uintptr_t ms, char* out, std::size_t cap) {
     int n[6] = {};
-    for (int i = 0; i < 6; ++i) n[i] = *reinterpret_cast<const std::int32_t*>(ms + kMsQueues + 0x10u * static_cast<unsigned>(i));
+    for (int i = 0; i < 6; ++i) n[i] = Rv<std::int32_t>(ms + kMsQueues + 0x10u * static_cast<unsigned>(i));
     int w = std::snprintf(out, cap, "counts %d %d %d %d %d %d", n[0], n[1], n[2], n[3], n[4], n[5]);
-    const std::uintptr_t ev = *reinterpret_cast<const std::uintptr_t*>(ms + kMsQueues + 8);
+    const std::uintptr_t ev = Rv<std::uintptr_t>(ms + kMsQueues + 8);
     for (int i = 0; i < n[0] && i < 4 && ev && w > 0 && static_cast<std::size_t>(w) < cap; ++i)
-        w += std::snprintf(out + w, cap - w, "; event %d: key %llu kind %u", i, static_cast<unsigned long long>(*reinterpret_cast<const std::uint64_t*>(ev + 0x10u * i)),
-                           *reinterpret_cast<const std::uint8_t*>(ev + 0x10u * i + 8));
-    const std::uintptr_t ks = *reinterpret_cast<const std::uintptr_t*>(ms + kMsQueues + 0x38);
+        w += std::snprintf(out + w, cap - w, "; event %d: key %llu kind %u", i, static_cast<unsigned long long>(Rv<std::uint64_t>(ev + 0x10u * i)),
+                           Rv<std::uint8_t>(ev + 0x10u * i + 8));
+    const std::uintptr_t ks = Rv<std::uintptr_t>(ms + kMsQueues + 0x38);
     for (int i = 0; i < n[3] && i < 4 && ks && w > 0 && static_cast<std::size_t>(w) < cap; ++i)
-        w += std::snprintf(out + w, cap - w, "; completed key %d: %llu", i, static_cast<unsigned long long>(*reinterpret_cast<const std::uint64_t*>(ks + 8u * i)));
+        w += std::snprintf(out + w, cap - w, "; completed key %d: %llu", i, static_cast<unsigned long long>(Rv<std::uint64_t>(ks + 8u * i)));
 }
 // The terminal's lists (MS+0x81520 / +0x81530 / +0x81540) hold another delivery now (his game at a terminal): the job waits.
 bool ListsBusy() noexcept {
@@ -479,11 +534,11 @@ struct SettleOut {
 // queued, the order lists emptied (the deletion of the pieces taken waits for the order's completion: CleanStep). Only after a
 // delivery of the mod's own that found these lists empty (ListsBusy).
 void SettleRaw(std::uintptr_t ms, std::uint64_t key, SettleOut* o) {
-    const std::int32_t n = *reinterpret_cast<const std::int32_t*>(ms + kMsQueues + 0x30);
-    const std::uintptr_t ks = *reinterpret_cast<const std::uintptr_t*>(ms + kMsQueues + 0x38);
-    for (std::int32_t i = 0; i < n && ks; ++i)
-        if (*reinterpret_cast<const std::uint64_t*>(ks + 8u * static_cast<unsigned>(i)) == key) o->listed = true;
-    o->taken_before = *reinterpret_cast<const std::int32_t*>(ms + kMsQueues + 0x50);
+    const std::int32_t n = Rv<std::int32_t>(ms + kMsQueues + 0x30);
+    const std::uintptr_t ks = Rv<std::uintptr_t>(ms + kMsQueues + 0x38);
+    for (std::int32_t i = 0; i < n && i < 4096 && ks; ++i)
+        if (Rv<std::uint64_t>(ks + 8u * static_cast<unsigned>(i)) == key) o->listed = true;
+    o->taken_before = Rv<std::int32_t>(ms + kMsQueues + 0x50);
     o->finished = 0;
     if (o->listed) {
         if (reinterpret_cast<FnFinish>(A(kFinish))(ms, key, 0, 0)) o->finished = 1;
@@ -506,22 +561,21 @@ void Queues(char* out, std::size_t cap) noexcept {
     out[0] = 0;
     const std::uintptr_t ms = mem::Q(A(kMissionSystem));
     if (!ms) return void(std::snprintf(out, cap, "no mission system"));
-    __try {
-        QueuesRaw(ms, out, cap);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        std::snprintf(out, cap, "FAULTED (caught)");
-    }
+    QueuesRaw(ms, out, cap);  // r15 B3: reads only (mem::Rd), no __try
 }
-bool Exec(std::uintptr_t bag, std::uint32_t point, std::uint64_t key, bool join, bool part, int order_total, ExecOut* o) noexcept {
+bool Exec(const std::uintptr_t* bags, unsigned nb, std::uint32_t point, std::uint64_t key, bool join, bool part, int order_total, ExecOut* o) noexcept {
     const std::uintptr_t ms = mem::Q(A(kMissionSystem));
     const std::uintptr_t dobj = ms ? mem::Q(ms + kMsDelivery) : 0;
-    if (!dobj) return false;
-    __try {
-        ExecRaw(dobj, bag, point, key, join, part, order_total, o);
+    if (!dobj || !nb) return false;
+    __try {  // the game's own builder / evaluation / post / reset (r15 B3: the reads around them are mem::Rd)
+        ExecRaw(dobj, bags, nb, point, key, join, part, order_total, o);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         o->fault = true;
     }
     return true;
+}
+bool Exec(std::uintptr_t bag, std::uint32_t point, std::uint64_t key, bool join, bool part, int order_total, ExecOut* o) noexcept {
+    return Exec(&bag, 1, point, key, join, part, order_total, o);
 }
 
 // ---------------------------------------------------------------- the wire
@@ -544,8 +598,17 @@ bool SendReq(const D::Req& r) {
     return SendRaw(b, D::EncodeReq(r, b, sizeof(b)), "BAG1 delivery request");
 }
 void SendAns(const D::Record& x) {
+    if (x.group) {  // r15 B3: her group's answer (BAG1 22)
+        D::Dlv2Ans a;
+        a.verdict = D::Verdict2Of(x.verdict), a.why = x.why, a.dlv = x.dlv, a.order = x.order, a.likes = x.likes, a.done = x.done;
+        std::uint8_t b[D::kDlv2AnsSize];
+        if (SendRaw(b, D::EncodeDlv2Ans(a, b, sizeof(b)), "BAG1 group delivery answer"))
+            Log("[dlv] host: group delivery #%08X (order %u, %u piece(s) taken, %u Likes): answered %s%s%s", x.dlv, x.order, x.done, x.likes, D::Verdict2Text(a.verdict),
+                x.why != D::Why::ok ? ": " : "", x.why != D::Why::ok ? D::WhyText(x.why) : "");
+        return;
+    }
     D::Ans a;
-    a.verdict = x.verdict, a.why = x.why, a.dlv = x.dlv, a.sid = x.sid, a.code = x.code, a.order = x.order, a.ostate = x.ostate;
+    a.verdict = x.verdict, a.why = D::WhyForDlv1(x.why), a.dlv = x.dlv, a.sid = x.sid, a.code = x.code, a.order = x.order, a.ostate = x.ostate;
     std::uint8_t b[D::kAnsSize];
     if (SendRaw(b, D::EncodeAns(a, b, sizeof(b)), "BAG1 delivery answer"))
         Log("[dlv] host: delivery #%08X (piece sid %u, NameCode 0x%08X, order %u): answered %s%s%s", x.dlv, x.sid, x.code, x.order, D::VerdictText(x.verdict),
@@ -642,17 +705,223 @@ void OnReq(const D::Req& r, double now) {
         return;
     }
     g_job = Job{};
-    g_job.on = true, g_job.dlv = r.dlv, g_job.req = r;
+    g_job.on = true, g_job.dlv = r.dlv, g_job.req = r, g_job.t_accept = now;
     Finish(*x, D::Verdict::accepted, D::Why::ok, o.ostate);
 }
 
+// ---------------------------------------------------------------- r15 B3: her group (DLV2) on the host
+// His pieces of the order `key` in his world now, sorted against her group: `slots` are his hold slots of the group's sids.
+struct HisScan {
+    bool read = false;
+    D::JoinIn in;
+    int total = 0;
+};
+bool SamPos(double out[3]) {
+    game::Entity* e = nullptr;
+    game::WorldTransform t{};
+    if (!game::TryGetLocalPlayer(&e) || !e || !game::TryGetTransform(e, &t)) return false;
+    out[0] = t.pos.x, out[1] = t.pos.y, out[2] = t.pos.z;
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+}
+bool DestPos(std::uint64_t order, double pos[3]);
+HisScan ScanOrder(std::uint64_t key, const int* slots, unsigned nb) {
+    HisScan h;
+    const std::uintptr_t mgr = Mgr();
+    if (!mgr || !key) return h;
+    handover::CarriedView cv[handrules::kMaxHolds];
+    const unsigned nc = handover::CarriedNow(cv, handrules::kMaxHolds);
+    constexpr unsigned kChunk = 128;
+    static std::uint8_t buf[kChunk * kStride];
+    for (unsigned base = 0; base < kBagMax; base += kChunk) {
+        const unsigned cnt = kBagMax - base < kChunk ? kBagMax - base : kChunk;
+        if (!mem::Read(mgr + kArray + kStride * base, buf, kStride * cnt)) continue;
+        h.read = true;
+        for (unsigned j = 0; j < cnt; ++j) {
+            const std::uint8_t* b = buf + kStride * j;
+            const int idx = static_cast<int>(base + j);
+            std::uint64_t m = 0;
+            std::uint32_t f = 0;
+            std::memcpy(&m, b + kMission, 8);
+            std::memcpy(&f, b + kBagFlags, 4);
+            if (!b[kUse] || m != key || (f & kBagDelivered)) continue;
+            ++h.total;
+            bool listed = false;
+            for (unsigned k = 0; k < nb && !listed; ++k) listed = slots[k] == idx;
+            if (listed) continue;
+            std::uint64_t holder = 0;
+            std::int32_t ent = -1;
+            std::memcpy(&holder, b + 0x90, 8);
+            std::memcpy(&ent, b + 0xD8, 4);
+            bool held_for_her = false;
+            for (unsigned k = 0; k < nc && !held_for_her; ++k) held_for_her = cv[k].host_slot == idx;
+            if (b[0x80] == 1) ++h.in.on_sam;
+            else if (held_for_her) ++h.in.held_unlisted;
+            else if (!holder && ent >= 0) ++h.in.ground;
+            else ++h.in.other;
+        }
+    }
+    double sam[3] = {}, pt[3] = {};
+    if (h.in.on_sam && SamPos(sam) && DestPos(key, pt)) {
+        const double dx = sam[0] - pt[0], dy = sam[1] - pt[1], dz = sam[2] - pt[2];
+        h.in.sam_near = std::sqrt(dx * dx + dy * dy + dz * dz) <= D::kJoinM;
+    }
+    return h;
+}
+
+void OnDlv2(const D::Dlv2& r, double now) {
+    ++g_rx, ++g_g_rx;
+    D::Record* x = nullptr;
+    const std::uint32_t oid = cargorules::OrderIdOf(r.key);
+    if (g_ledger.Check(r.dlv, 0, r.p[0].code, oid, now, &x) == D::LedgerAct::answer_again) {
+        Log("[dlv] host: group delivery #%08X again (her try %u): answered from his ledger, NOT run again: %s", r.dlv, r.Attempt(), D::VerdictText(x->verdict));
+        SendAns(*x);
+        return;
+    }
+    x->group = true;
+    const Order o = OrderNow(r.key);
+    D::GroupIn gi;
+    gi.on = g_on && g_group, gi.world_ready = coop::WorldReady(nullptr), gi.busy = g_job.on, gi.kind = r.kind;
+    const char* dev_why = nullptr;
+    gi.dev = r.Dev();
+    if (gi.dev) dev_why = dev::HostRefusesGuestDev();
+    if (gi.dev && !dev_why && !automation::SavesRedirected()) dev_why = "refused by the host: this game's saves are not redirected (his real save)";
+    gi.dev_allowed = gi.dev && !dev_why;
+    gi.info_read = o.read, gi.ostate = o.ostate, gi.running = storyrules::AttemptRunning(o.attempt), gi.terminal = o.point_ok;
+    gi.req_point = r.point, gi.order_point = o.point_ok ? o.point : 0xFFFFFFFFu;
+    D::Why w = D::DecideGroup(gi);
+    // her proxies: his holds, carried by her, the same NameCode and order, his piece read where it lies
+    int slots[D::kGroupMax] = {};
+    std::uint16_t sids[D::kGroupMax] = {};
+    unsigned nb = 0, copies = 0;
+    D::JoinIn ji;
+    for (unsigned i = 0; i < r.n && i < D::kGroupMax; ++i) {
+        if (!r.p[i].sid) {
+            ++copies;  // F10: her own kept copy of that cargo (deleted on her side when his game completes the order)
+            continue;
+        }
+        ++ji.listed;
+        handover::HoldView hv;
+        Piece p;
+        const bool ok = handover::HoldOf(r.p[i].sid, &hv) && hv.carried && hv.code == r.p[i].code && hv.order == oid && oid && ReadPiece(hv.host_slot, p) &&
+                        p.use && p.code == hv.code && p.mission == r.key && !(p.flags & kBagDelivered);
+        if (!ok) {
+            Log("[dlv] host: group delivery #%08X: her piece sid %u (NameCode 0x%08X, her slot %d): %s", r.dlv, r.p[i].sid, r.p[i].code,
+                r.p[i].slot == 0xFFFF ? -1 : r.p[i].slot, handover::HoldOf(r.p[i].sid, &hv) ? "his hold does not match (not carried, another NameCode or order, or his piece not read)"
+                                                                                           : "no hold of his for it");
+            continue;
+        }
+        ++ji.listed_ok;
+        slots[nb] = hv.host_slot, sids[nb] = r.p[i].sid, ++nb;
+    }
+    HisScan hs;
+    if (w == D::Why::ok) {
+        hs = ScanOrder(r.key, slots, nb);
+        hs.in.listed = ji.listed, hs.in.listed_ok = ji.listed_ok;
+        w = hs.read ? D::DecideJoin(hs.in) : D::Why::piece_gone;
+    }
+    char name[96] = "";
+    story::MissionName(r.key, name, sizeof(name));
+    Log("[dlv] host: the guest's group delivery #%08X (try %u%s, %s): order %llu (%s) at her point %d: %u piece(s) (%u proxy / %u her own copies), %u of his held for "
+        "her matched; his order %s (attempt %u, state %u, point %d); his world: %d piece(s) of the order, %u on his Sam (%s), %u on his ground not hers, %u held for her "
+        "but not in her group, %u elsewhere: %s%s%s%s",
+        r.dlv, r.Attempt(), gi.dev ? ", a dev op's" : ", her terminal's", D::Kind2Text(r.kind), static_cast<unsigned long long>(r.key), name[0] ? name : "no name read",
+        static_cast<int>(r.point), r.n, ji.listed, copies, nb, o.read ? "read" : "NOT read", o.attempt, o.ostate, o.point_ok ? static_cast<int>(o.point) : -1, hs.total,
+        hs.in.on_sam, hs.in.on_sam ? (hs.in.sam_near ? "at the point: they join" : "AWAY from the point") : "none", hs.in.ground, hs.in.held_unlisted, hs.in.other,
+        w == D::Why::ok ? "his game delivers them now" : D::WhyText(w), w == D::Why::dev_on_real_save && dev_why ? " (" : "",
+        w == D::Why::dev_on_real_save && dev_why ? dev_why : "", w == D::Why::dev_on_real_save && dev_why ? ")" : "");
+    if (w != D::Why::ok) {
+        ++g_g_refused;
+        Finish(*x, D::Verdict::refused, w, o.ostate);
+        if (D::Retry2(w)) x->used = false;  // asked again: run then
+        return;
+    }
+    g_job = Job{};
+    g_job.on = true, g_job.dlv = r.dlv, g_job.group = true, g_job.g = r, g_job.nb = nb, g_job.t_accept = now;
+    std::memcpy(g_job.slots, slots, sizeof(slots));
+    std::memcpy(g_job.sids, sids, sizeof(sids));
+    Finish(*x, D::Verdict::accepted, D::Why::ok, o.ostate);
+}
+
+// The group's job: his held pieces delivered in one request through the game's own terminal path (the builder adds his Sam's
+// pieces of that order: joined, every one selected), then the terminal's own end as for one piece.
+void RunGroup(double now, D::Record& x) {
+    const D::Dlv2& r = g_job.g;
+    const Order o = OrderNow(r.key);
+    std::uintptr_t bags[D::kGroupMax] = {};
+    unsigned nb = 0;
+    for (unsigned k = 0; k < g_job.nb; ++k) {
+        handover::HoldView hv;
+        Piece p;
+        if (!handover::HoldOf(g_job.sids[k], &hv) || hv.host_slot != g_job.slots[k] || !ReadPiece(hv.host_slot, p) || !p.use || p.mission != r.key ||
+            (p.flags & kBagDelivered)) {
+            g_job.on = false;
+            return Finish(x, D::Verdict::refused, D::Why::piece_gone, o.ostate);
+        }
+        bags[nb++] = p.bag;
+    }
+    if (!o.point_ok) return g_job.on = false, Finish(x, D::Verdict::failed, D::Why::no_point, o.ostate);
+    if (ListsBusy()) {
+        if (!g_job.wait_logged) {
+            g_job.wait_logged = true;
+            char q[400];
+            Queues(q, sizeof(q));
+            Log("[dlv] host: group delivery #%08X waits: his game holds a delivery of its own open (at a terminal: %s)", r.dlv, q);
+        }
+        return;
+    }
+    ExecOut e;
+    ++g_exec, ++g_g_run;
+    const int total = OrderPieces(r.key);
+    g_job.likes_ok = likes::ReadCounter(&g_job.likes_before);
+    g_job.res_ok = ReadResults(&g_job.res_before, nullptr);
+    const bool called = Exec(bags, nb, o.point, r.key, true, true, total, &e);
+    if (e.fault) ++g_exec_fault;
+    Log("[dlv] host: group delivery #%08X: %u piece(s) of his held for her (order %llu) at the order's point %u through the game's own path: %s; the request %u entr%s (%u "
+        "other order(s) taken out), his order's entry %s%s, %u other piece(s) of his in it (his Sam's: joined, %u selected by the mod); the evaluation %s (%u of the %u "
+        "held piece(s) taken, %u other piece(s) of his taken with them); %d piece(s) of that order in his world%s",
+        r.dlv, nb, static_cast<unsigned long long>(r.key), o.point, !called ? "NOT called (no delivery object)" : e.fault ? "FAULTED (caught)" : e.unread ? "called, the request NOT read" : "called",
+        e.entries, e.entries == 1 ? "y" : "ies", e.others, e.entry ? "built" : "NOT built",
+        e.entry ? (e.sel ? ", selected (every piece the order wants)" : e.part ? ", partial (the game's own partial delivery)" : ", NOT selected") : "", e.other_pieces, e.selected_more,
+        e.stage >= 2 ? (e.taken ? "took them (delivered)" : "did NOT take every one") : "not run", e.taken_n, nb, e.others_taken, total,
+        e.elsewhere ? " (some OUTSIDE the request: not run, the order's completion would delete them)" : " (all in the request)");
+    LogEntries(e);
+    if (e.stage >= 2) {
+        SettleOut so;
+        const bool settled = Settle(r.key, &so);
+        if (so.fault) ++g_exec_fault;
+        char q2[400];
+        Queues(q2, sizeof(q2));
+        Log("[dlv] host: group delivery #%08X: ended as the terminal ends one: %s; his order %s%s; the lists now: %s", r.dlv,
+            !settled ? "NOT run (no mission system)" : so.fault ? "FAULTED (caught)" : "run", so.listed ? "was in the completed list, its success " : "was NOT in the completed list",
+            so.listed ? (so.finished == 1 ? "queued (0x1433B79D0)" : so.finished == 2 ? "queued (0x1433B8C80)" : "NOT queued (the game refused it)") : "", q2);
+    }
+    if (!called || e.fault || e.unread) return g_job.on = false, Finish(x, D::Verdict::failed, D::Why::fault, o.ostate);
+    if (!e.entry || (!e.sel && !e.part)) return g_job.on = false, Finish(x, D::Verdict::failed, D::Why::not_deliverable, o.ostate);
+    if (e.elsewhere) return g_job.on = false, Finish(x, D::Verdict::failed, D::Why::cargo_elsewhere, o.ostate);
+    if (!e.taken) return g_job.on = false, Finish(x, D::Verdict::failed, D::Why::not_taken, o.ostate);
+    g_job.taken = true, g_job.t_taken = now, g_job.mission = r.key, g_job.done = e.taken_n + e.others_taken;
+    for (unsigned k = 0; k < g_job.nb; ++k) handover::EndForDelivery(g_job.sids[k]);
+}
+
 // The job: his piece delivered through the game's own terminal path (game thread, the tick after the request).
+void RunGroup(double now, D::Record& x);
 void RunJob(double now) {
     D::Record* x = g_ledger.Find(g_job.dlv);
     if (!x) {
         g_job.on = false;
         return;
     }
+    // r15 B3 (F11): a job his game could not run in 120 s (his own delivery held the terminal's lists) is dropped: answered failed,
+    // nothing of his changed; her accepted delivery ends on that answer (she never gives up after "accepted")
+    if (now - g_job.t_accept >= D::kJobMs) {
+        ++g_job_timeouts;
+        Log("[dlv] host: delivery #%08X: his game did not run it in %.0f s (his own delivery held the terminal's lists): dropped, nothing of his changed", g_job.dlv,
+            D::kJobMs / 1000.0);
+        g_job.on = false;
+        Finish(*x, D::Verdict::failed, D::Why::job_timeout, 0);
+        return;
+    }
+    if (g_job.group) return RunGroup(now, *x);
     const D::Req& r = g_job.req;
     handover::HoldView h;
     Piece p;
@@ -725,19 +994,19 @@ void RunJob(double now) {
 // order's cargo for deletion (MS+0x81540: its key); 0x1433B55E0 then deletes every piece of that order (only pieces the delivery
 // took: RunJob refuses an order with cargo outside the request). Run only while every key in those lists is the delivered order's.
 int CleanRaw(std::uintptr_t ms, std::uint64_t key) {
-    const std::int32_t nd = *reinterpret_cast<const std::int32_t*>(ms + kMsQueues + 0x30);
-    const std::int32_t nf = *reinterpret_cast<const std::int32_t*>(ms + kMsQueues + 0x40);
-    const std::int32_t nt = *reinterpret_cast<const std::int32_t*>(ms + kMsQueues + 0x50);
+    std::int32_t nd = 0, nf = 0, nt = 0;
+    if (!mem::Rd(ms + kMsQueues + 0x30, nd) || !mem::Rd(ms + kMsQueues + 0x40, nf) || !mem::Rd(ms + kMsQueues + 0x50, nt)) return -1;
     if (nd <= 0 && nf <= 0 && nt <= 0) return 0;
-    const std::uintptr_t kd = *reinterpret_cast<const std::uintptr_t*>(ms + kMsQueues + 0x38);
-    const std::uintptr_t kf = *reinterpret_cast<const std::uintptr_t*>(ms + kMsQueues + 0x48);
-    const std::uintptr_t kt = *reinterpret_cast<const std::uintptr_t*>(ms + kMsQueues + 0x58);
+    if (nd > 4096 || nf > 4096 || nt > 4096) return -1;
+    const std::uintptr_t kd = Rv<std::uintptr_t>(ms + kMsQueues + 0x38);
+    const std::uintptr_t kf = Rv<std::uintptr_t>(ms + kMsQueues + 0x48);
+    const std::uintptr_t kt = Rv<std::uintptr_t>(ms + kMsQueues + 0x58);
     for (std::int32_t i = 0; i < nd; ++i)
-        if (!kd || *reinterpret_cast<const std::uint64_t*>(kd + 8u * static_cast<unsigned>(i)) != key) return -1;
+        if (!kd || Rv<std::uint64_t>(kd + 8u * static_cast<unsigned>(i)) != key) return -1;
     for (std::int32_t i = 0; i < nf; ++i)
-        if (!kf || *reinterpret_cast<const std::uint64_t*>(kf + 16u * static_cast<unsigned>(i)) != key) return -1;
+        if (!kf || Rv<std::uint64_t>(kf + 16u * static_cast<unsigned>(i)) != key) return -1;
     for (std::int32_t i = 0; i < nt; ++i)
-        if (!kt || *reinterpret_cast<const std::uint64_t*>(kt + 8u * static_cast<unsigned>(i)) != key) return -1;
+        if (!kt || Rv<std::uint64_t>(kt + 8u * static_cast<unsigned>(i)) != key) return -1;
     if (nd > 0 && !reinterpret_cast<FnFinish>(A(kFinish))(ms, key, 0, 0)) reinterpret_cast<FnFinish>(A(kFinishB))(ms, key, 0, 0);
     reinterpret_cast<FnMs>(A(kDropDone))(ms);
     reinterpret_cast<FnMs>(A(kDropDeferred))(ms);
@@ -791,7 +1060,7 @@ void WatchJob(double now) {
             Log("[dlv] host: delivery #%08X: the terminal's leave not completed 5 s after the delivery (his taken pieces stay marked delivered)", g_job.dlv);
         g_job.cleaned = true;
     }
-    const Order o = OrderNow(g_job.req.order ? g_job.req.order : x->order);
+    const Order o = OrderNow(g_job.group ? g_job.g.key : g_job.req.order ? g_job.req.order : x->order);
     D::Why w = D::Why::ok;
     const D::Verdict v = D::WatchStep(now, g_job.t_taken, o.read, o.ostate, &w);
     if (v == D::Verdict::accepted) return;
@@ -803,6 +1072,7 @@ void WatchJob(double now) {
     // round 50 (r14, Discord "likes receipt"): what his game's completion counted (it adds the Likes silently: flags 0)
     long long likes = -1;
     if (v == D::Verdict::completed) likes = CompletionLikes(*x);
+    x->likes = static_cast<std::uint16_t>(likes > 0xFFFF ? 0xFFFF : likes > 0 ? likes : 0), x->done = static_cast<std::uint8_t>(g_job.done > 255 ? 255 : g_job.done);
     Finish(*x, v, w, o.ostate);
     G74(true, g_likes_show ? likes : -1);
 }
@@ -819,60 +1089,142 @@ bool ProxyOf(std::uint16_t sid, handover::ProxyView* out);
 // the order his piece belongs to) is taken out and asked of the host; a proxy in another order's entry (her own sandbox order) is
 // only deselected there (that order keeps its own delivery, his piece's proxy is never consumed by it).
 unsigned g_deselected = 0;
-void Filter(std::uintptr_t req) {
+// r15 B3: what the detour decided, handed to GuestTick (the detour runs on the game thread inside her evaluation).
+struct GroupQ {
+    D::Dlv2 r;
+};
+constexpr unsigned kGroupQ = 4;
+GroupQ g_gq[kGroupQ];
+unsigned g_gq_n = 0, g_gq_lost = 0;
+struct LineQ {
+    D::Reason reason = D::Reason::none;
+    std::uint64_t key = 0;
+};
+LineQ g_lq[4];
+unsigned g_lq_n = 0;
+struct LostNote {  // a lost-cargo twin left in her evaluation (delivery_lost=2): read after it
+    std::uintptr_t bag = 0;
+    std::uint32_t idx = 0, code = 0;
+};
+LostNote g_ln[16];
+unsigned g_ln_n = 0;
+unsigned g_groups = 0, g_lost_left = 0, g_lost_refused = 0, g_lock_out = 0, g_lost_taken = 0;
+// The detour: her terminal's (or the dev op's) delivery evaluation, entry by entry (delivery_rules.hpp DecideEntry). r15 B3 (F13):
+// every read with mem::Rd, every write with WriteProcessMemory. A proxy of his in another order's entry (her own sandbox order) is
+// only deselected there (that order keeps its own delivery, his piece's proxy is never consumed by it).
+bool Filter(std::uintptr_t req) {
     const std::uintptr_t mgr = Mgr();
-    const int n = *reinterpret_cast<std::int32_t*>(req + kReqN);
-    const std::uintptr_t ent = *reinterpret_cast<std::uintptr_t*>(req + kReqEntries);
-    const std::uint32_t point = *reinterpret_cast<std::uint32_t*>(req);
-    for (int i = 0; i < n && i < 64 && ent; ++i) {
-        const std::uintptr_t e = ent + kEntryStride * static_cast<unsigned>(i);
-        if (!*reinterpret_cast<std::uint8_t*>(e + kEntrySel) && !*reinterpret_cast<std::uint8_t*>(e + kEntryPart)) continue;
-        const std::uint64_t key = *reinterpret_cast<std::uint64_t*>(e);
-        const int pn = *reinterpret_cast<std::int32_t*>(e + kEntryPieceN);
-        const std::uintptr_t pp = *reinterpret_cast<std::uintptr_t*>(e + kEntryPieces);
-        bool out = false;
-        for (int j = 0; j < pn && j < 64 && pp; ++j) {
-            const std::uintptr_t pe = pp + kPieceStride * static_cast<unsigned>(j);
-            const std::uintptr_t bag = *reinterpret_cast<std::uintptr_t*>(pe + kPieceBag);
-            const int idx = IndexOf(mgr, bag);
-            if (idx < 0) continue;
-            const std::uintptr_t li = *reinterpret_cast<std::uintptr_t*>(bag + kItem);
-            const std::uint32_t code = li ? *reinterpret_cast<std::uint32_t*>(li + kLiCode) : 0;
-            const std::uint16_t sid = code ? handover::ProxySidAt(static_cast<std::uint32_t>(idx), code) : 0;
-            if (!sid) continue;
-            handover::ProxyView pv;
-            const std::uint32_t porder = ProxyOf(sid, &pv) ? pv.order : 0;
-            const D::EntryAct act = D::EntryActFor(key, porder);
-            if (act == D::EntryAct::take_out) out = true;
-            else *reinterpret_cast<std::uint8_t*>(pe + kPieceFlags) &= static_cast<std::uint8_t>(~1u), ++g_deselected;
-            if (g_q_n < kQueue) {
-                Refusal& q = g_q[g_q_n++];
-                q.dev = g_dev_eval, q.sid = sid, q.idx = static_cast<std::uint32_t>(idx), q.code = code, q.point = point;
-                q.deselected = act != D::EntryAct::take_out, q.key = key, q.order = act == D::EntryAct::take_out ? porder : 0;
-            } else {
-                ++g_queue_lost;
-            }
-        }
-        if (out) {
-            *reinterpret_cast<std::uint8_t*>(e + kEntrySel) = 0;
-            *reinterpret_cast<std::uint8_t*>(e + kEntryPart) = 0;
-            ++g_filtered;
-        }
-    }
-}
-bool FilterSafe(std::uintptr_t req) noexcept {
-    __try {
-        Filter(req);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    std::int32_t n = 0;
+    std::uintptr_t ent = 0;
+    std::uint32_t point = 0xFFFFFFFFu;
+    if (!mem::Rd(req + kReqN, n) || !mem::Rd(req + kReqEntries, ent) || !mem::Rd(req, point)) {
+        ++g_filter_fault;
         return false;
     }
+    handover::ProxyView pv[handrules::kMaxProxies];
+    const unsigned npv = handover::ProxiesNow(pv, handrules::kMaxProxies);
+    std::uint32_t hcodes[32] = {}, hidx[32] = {};
+    const int nh = wcargo::HeldForHer(hcodes, hidx, 32);
+    const bool group_on = g_group && scene::PeerTakesDeliveryGroup();
+    for (int i = 0; i < n && i < 64 && ent; ++i) {
+        const std::uintptr_t e = ent + kEntryStride * static_cast<unsigned>(i);
+        const std::uint8_t sel = Rv<std::uint8_t>(e + kEntrySel), part = Rv<std::uint8_t>(e + kEntryPart);
+        if (!sel && !part) continue;
+        const std::uint64_t key = Rv<std::uint64_t>(e);
+        const int pn = Rv<std::int32_t>(e + kEntryPieceN);
+        const std::uintptr_t pp = Rv<std::uintptr_t>(e + kEntryPieces);
+        D::EntryIn in;
+        in.selected = true, in.group = group_on, in.lost_mode = g_lost_mode;
+        D::Dlv2 g;
+        g.kind = D::Kind2::his_order, g.point = point, g.key = key, g.flags = (sel ? D::kDlv2Full : 0u) | (part ? D::kDlv2Part : 0u) | (g_dev_eval ? D::Dlv2::kDlv2Dev : 0u);
+        LostNote lost[16];
+        unsigned nlost = 0;
+        Refusal per[kQueue];
+        unsigned nper = 0;
+        for (int j = 0; j < pn && j < 64 && pp; ++j) {
+            const std::uintptr_t pe = pp + kPieceStride * static_cast<unsigned>(j);
+            const std::uintptr_t bag = Rv<std::uintptr_t>(pe + kPieceBag);
+            const int idx = IndexOf(mgr, bag);
+            if (idx < 0) continue;
+            const std::uintptr_t li = Rv<std::uintptr_t>(bag + kItem);
+            const std::uint32_t code = li ? Rv<std::uint32_t>(li + kLiCode) : 0;
+            if (!code) continue;
+            const std::uint16_t sid = handover::ProxySidAt(static_cast<std::uint32_t>(idx), code);
+            std::uint32_t porder = 0;
+            for (unsigned k = 0; sid && k < npv; ++k)
+                if (pv[k].sid == sid) porder = pv[k].order;
+            if (sid && D::EntryActFor(key, porder) == D::EntryAct::deselect) {  // his proxy in another order's entry: only deselected
+                const std::uint8_t f = Rv<std::uint8_t>(pe + kPieceFlags);
+                W8(pe + kPieceFlags, static_cast<std::uint8_t>(f & ~1u)), ++g_deselected;
+                if (g_q_n < kQueue) {
+                    Refusal& q = g_q[g_q_n++];
+                    q = Refusal{};
+                    q.dev = g_dev_eval, q.sid = sid, q.idx = static_cast<std::uint32_t>(idx), q.code = code, q.point = point, q.deselected = true, q.key = key;
+                } else {
+                    ++g_queue_lost;
+                }
+                continue;
+            }
+            if (sid) {
+                ++in.proxies_own;
+                if (nper < kQueue) {
+                    Refusal& q = per[nper++];
+                    q = Refusal{};
+                    q.dev = g_dev_eval, q.sid = sid, q.idx = static_cast<std::uint32_t>(idx), q.code = code, q.point = point, q.key = key, q.order = porder;
+                }
+            }
+            bool held = false;
+            for (int k = 0; k < nh && !held; ++k) held = hidx[k] == static_cast<std::uint32_t>(idx) && hcodes[k] == code;
+            if (held) {
+                ++in.held;
+                if (Rv<std::uint32_t>(bag + kBagFlags) & D::kBagOnline) in.online = true;
+                if (nlost < 16) lost[nlost++] = LostNote{bag, static_cast<std::uint32_t>(idx), code};
+            }
+            if (g.n < D::kGroupMax) {  // every piece of hers in the entry (her proxies; her own copies of that cargo: F10)
+                D::GPiece& gp = g.p[g.n++];
+                gp.sid = sid, gp.slot = static_cast<std::uint16_t>(idx), gp.code = code;
+            }
+        }
+        if (!in.proxies_own && !in.held) in.locked = storylock::WouldRefuseSuccess(key);
+        const D::EntryDo d = D::DecideEntry(in);
+        if (d == D::EntryDo::leave) continue;
+        if (d == D::EntryDo::sandbox_lost) {
+            ++g_lost_left;
+            for (unsigned k = 0; k < nlost && g_ln_n < 16; ++k) g_ln[g_ln_n++] = lost[k];
+            continue;
+        }
+        W8(e + kEntrySel, 0);  // taken out of her evaluation (nothing of hers in it is consumed here)
+        W8(e + kEntryPart, 0);
+        ++g_filtered;
+        switch (d) {
+            case D::EntryDo::group:
+                ++g_groups;
+                if (g_gq_n < kGroupQ) g_gq[g_gq_n++].r = g;
+                else ++g_gq_lost;
+                break;
+            case D::EntryDo::per_proxy:
+                for (unsigned k = 0; k < nper; ++k) {
+                    if (g_q_n < kQueue) g_q[g_q_n++] = per[k];
+                    else ++g_queue_lost;
+                }
+                break;
+            case D::EntryDo::refuse_lost:
+                ++g_lost_refused;
+                if (g_lq_n < 4) g_lq[g_lq_n++] = LineQ{D::Reason::lost_host, key};
+                break;
+            case D::EntryDo::deselect_lock:
+                ++g_lock_out;
+                if (g_lq_n < 4) g_lq[g_lq_n++] = LineQ{D::Reason::lock, key};
+                break;
+            default: break;
+        }
+    }
+    return true;
 }
 void H_Eval(std::uintptr_t dobj, std::uintptr_t req, std::uint8_t flag) {
-    if (g_on && req && !FilterSafe(req)) {
-        ++g_filter_fault;
-        // the filter faulted part-way: while she carries a proxy of his, nothing is evaluated (nothing of hers is delivered this
-        // time) rather than a request that may still hold his piece's proxy selected
+    // r15 B3 (F13): mem::Rd / WriteProcessMemory only. The request not read while she carries a proxy of his: nothing is evaluated
+    // this time (nothing of hers is delivered) rather than a request that may still hold his piece's proxy selected
+    if (g_on && req && !Filter(req)) {
         handover::ProxyView v[1];
         if (handover::ProxiesNow(v, 1)) {
             ++g_eval_skipped;
@@ -880,13 +1232,19 @@ void H_Eval(std::uintptr_t dobj, std::uintptr_t req, std::uint8_t flag) {
         }
     }
     o_eval(dobj, req, flag);
+    // r15 B3 (delivery_lost=2): the lost-cargo twins her evaluation took (+0x204 0x80) are noted for their GONE before the post
+    // deletes them
+    for (unsigned k = 0; k < g_ln_n; ++k)
+        if (Rv<std::uint32_t>(g_ln[k].bag + kBagFlags) & kBagDelivered) ++g_lost_taken, wcargo::NoteSandboxDelivered(g_ln[k].idx, g_ln[k].code);
+    g_ln_n = 0;
 }
 
-bool Delivering(std::uint16_t sid) noexcept { return g_pend.BySid(sid) != nullptr; }
+bool InGroup(std::uint16_t sid) noexcept;
+bool Delivering(std::uint16_t sid) noexcept { return g_pend.BySid(sid) != nullptr || InGroup(sid); }
 
 bool ProxyOf(std::uint16_t sid, handover::ProxyView* out) {
-    handover::ProxyView v[4];
-    const unsigned n = handover::ProxiesNow(v, 4);
+    handover::ProxyView v[handrules::kMaxProxies];
+    const unsigned n = handover::ProxiesNow(v, handrules::kMaxProxies);
     for (unsigned i = 0; i < n; ++i)
         if (!sid || v[i].sid == sid) return *out = v[i], true;
     return false;
@@ -945,6 +1303,13 @@ void OnAns(const D::Ans& a) {
             Log("[dlv] guest: the host's answer to delivery #%08X (piece sid %u): %s: no delivery of hers waits for it (answered before): nothing changes", a.dlv, a.sid,
                 D::VerdictText(a.verdict));
             return;
+        case D::AnsAct::remove_stale: {  // r15 B3 (F11): his game consumed his piece after she stopped asking: her proxy goes too
+            bool removed = false;
+            const bool had = handover::ProxyDelivered(a.sid, &removed);
+            Log("[dlv] guest: the host's answer to delivery #%08X (piece sid %u): %s: no delivery of hers waits for it (a late answer), but his piece is consumed: her proxy %s", a.dlv,
+                a.sid, D::VerdictText(a.verdict), had ? (removed ? "removed (the game's DeleteBaggage)" : "could NOT be removed") : "was gone already");
+            return;
+        }
         case D::AnsAct::wait:
             Log("[dlv] guest: delivery #%08X (piece sid %u): the host's game took it (%s)", a.dlv, a.sid, D::VerdictText(a.verdict));
             return;
@@ -981,6 +1346,174 @@ void OnAns(const D::Ans& a) {
     }
 }
 
+// ---------------------------------------------------------------- r15 B3: her groups (DLV2)
+D::GPendings g_gp;
+bool InGroup(std::uint16_t sid) noexcept {
+    for (const D::GPending& p : g_gp.p)
+        for (unsigned i = 0; sid && p.st != D::PendState::free && i < p.req.n; ++i)
+            if (p.req.p[i].sid == sid) return true;
+    return false;
+}
+D::Hints g_hints;
+unsigned g_hint_posted = 0, g_reason_lines = 0;
+void PostReason(D::Reason r) {
+    char host[64], line[200];
+    PeerName(host, sizeof(host));
+    D::ReasonLine(r, host, line, sizeof(line));
+    if (!line[0]) return;
+    const nativeui::PostVerdict v = nativeui::PostFrom("dlv-why", line);
+    ++g_reason_lines, ++g_lines;
+    Log("[dlv] guest: native info log: \"%s\": %s", line, nativeui::PostVerdictText(v));
+}
+bool SendGroup(const D::Dlv2& r) {
+    std::uint8_t b[D::kDlv2Max];
+    return SendRaw(b, D::EncodeDlv2(r, b, sizeof(b)), "BAG1 group delivery");
+}
+void AskGroup(const D::Dlv2& in, const char* from) {
+    if (D::GPending* old = g_gp.Overlap(in)) {
+        Log("[dlv] guest: %s: order %llu: group delivery #%08X already waits for the host (try %u): not asked twice", from, static_cast<unsigned long long>(in.key),
+            old->req.dlv, old->sent);
+        return;
+    }
+    D::GPending* p = g_gp.New();
+    if (!p) {
+        Log("[dlv] guest: %s: order %llu: %u deliveries wait already: not asked (her cargo stays with her)", from, static_cast<unsigned long long>(in.key), D::kMaxPending);
+        PostReason(D::Reason::refused);
+        return;
+    }
+    p->st = D::PendState::asking;
+    p->req = in;
+    p->req.dlv = D::NextId(g_id_base, g_id_counter);
+    char pieces[400] = "";
+    int w = 0;
+    for (unsigned i = 0; i < in.n && w >= 0 && static_cast<std::size_t>(w) < sizeof(pieces); ++i)
+        w += std::snprintf(pieces + w, sizeof(pieces) - w, "%s%s #%u 0x%08X", i ? "," : "", in.p[i].sid ? "proxy" : "her copy", in.p[i].slot, in.p[i].code);
+    char name[96] = "";
+    story::MissionName(in.key, name, sizeof(name));
+    Log("[dlv] guest: %s: her delivery of order %llu (%s) at point %d taken out whole: group delivery #%08X asked of the host's game with %u piece(s) (%u proxies of his: "
+        "%s); nothing of it is consumed in her sandbox, her order does not complete here",
+        from, static_cast<unsigned long long>(in.key), name[0] ? name : "no name read", static_cast<int>(in.point), p->req.dlv, in.n, in.Proxies(), pieces);
+    char host[64], line[160];
+    PeerName(host, sizeof(host));
+    D::SentLine(host, line, sizeof(line));
+    PostLine(line);
+}
+// His game completed her group: every piece of hers in it leaves her (proxies: the hand-over's delete; her own copies: DeleteBaggage
+// after a check that the slot still holds that NameCode).
+unsigned RemoveGroup(const D::Dlv2& r) {
+    unsigned gone = 0;
+    for (unsigned i = 0; i < r.n; ++i) {
+        const D::GPiece& p = r.p[i];
+        bool removed = false;
+        if (p.sid) {
+            handover::ProxyDelivered(p.sid, &removed);
+        } else {
+            Piece now;
+            const char* why = nullptr;
+            if (ReadPiece(p.slot, now) && now.use && now.code == p.code) removed = cargostrip::ProxyDelete(p.slot, p.code, &why);
+            Log("[dlv] guest: her own copy #%u (NameCode 0x%08X) of the delivered order: %s", p.slot, p.code, removed ? "removed (the game's DeleteBaggage)" : why ? why : "gone already");
+        }
+        gone += removed ? 1u : 0u;
+    }
+    return gone;
+}
+void OnDlv2Ans(const D::Dlv2Ans& a) {
+    ++g_rx;
+    D::GPending* p = g_gp.Find(a.dlv);
+    const D::Dlv2* late = p ? nullptr : g_gp.GaveUp(a.dlv);
+    switch (D::OnGroupAnswer(p, late != nullptr, a)) {
+        case D::GAnsAct::stale:
+            Log("[dlv] guest: the host's answer to group delivery #%08X: %s: no delivery of hers waits for it: nothing changes", a.dlv, D::Verdict2Text(a.verdict));
+            return;
+        case D::GAnsAct::wait:
+            Log("[dlv] guest: group delivery #%08X: the host's game took it (%s)", a.dlv, D::Verdict2Text(a.verdict));
+            return;
+        case D::GAnsAct::retry:
+            Log("[dlv] guest: group delivery #%08X: the host says %s: asked again", a.dlv, D::WhyText(a.why));
+            if (a.why == D::Why::not_ready && !p->told_wait) p->told_wait = true, PostReason(D::Reason::not_in_world);
+            return;
+        case D::GAnsAct::remove_late: {
+            const unsigned n = RemoveGroup(*late);
+            ++g_gp.stale_removed;
+            Log("[dlv] guest: the host's late answer to group delivery #%08X: completed after she stopped asking: %u piece(s) of hers removed", a.dlv, n);
+            g_gp.ForgetGaveUp(a.dlv);
+            return;
+        }
+        case D::GAnsAct::remove: {
+            const unsigned n = RemoveGroup(p->req);
+            ++g_gp.completed;
+            Log("[dlv] guest: group delivery #%08X (order %u): the host's game %s (%u piece(s) taken there, %u Likes); %u of her %u piece(s) removed", a.dlv, a.order,
+                D::Verdict2Text(a.verdict), a.done, a.likes, n, p->req.n);
+            *p = D::GPending{};
+            G74(false);
+            return;
+        }
+        case D::GAnsAct::keep: {
+            ++g_gp.refused;
+            Log("[dlv] guest: group delivery #%08X (order %u): the host's game %s: %s; she keeps her %u piece(s)", a.dlv, a.order, D::Verdict2Text(a.verdict), D::WhyText(a.why),
+                p->req.n);
+            *p = D::GPending{};
+            PostReason(D::ReasonOf(a.why));
+            return;
+        }
+    }
+}
+// Discoverability (critique 23): her first proxy of each order of his: "<host>'s order: deliver it at <destination>".
+double g_hint_next = 0;
+void HintTick(double now) {
+    if (!g_group || now < g_hint_next) return;
+    g_hint_next = now + 1000;
+    handover::ProxyView v[handrules::kMaxProxies];
+    const unsigned n = handover::ProxiesNow(v, handrules::kMaxProxies);
+    for (unsigned i = 0; i < n; ++i) {
+        if (!v[i].order || g_hints.Has(v[i].order)) continue;
+        char name[96] = "", host[64], line[200];
+        story::MissionName(v[i].order, name, sizeof(name));
+        PeerName(host, sizeof(host));
+        D::OrderHintLine(host, name, line, sizeof(line));
+        const nativeui::PostVerdict pv = nativeui::PostFrom("dlv-hint", line);
+        if (pv != nativeui::PostVerdict::queued && pv != nativeui::PostVerdict::off) return;  // the shared limit: again next second
+        g_hints.Add(v[i].order);
+        ++g_hint_posted, ++g_lines;
+        Log("[dlv] guest: her first piece of the host's order %u (%s): native info log \"%s\": %s", v[i].order, name[0] ? name : "no name read", line,
+            nativeui::PostVerdictText(pv));
+        return;  // one per second
+    }
+}
+void GroupTick(double now, bool peer) {
+    GroupQ q[kGroupQ];
+    const unsigned n = g_gq_n;
+    std::memcpy(q, g_gq, sizeof(GroupQ) * n);
+    g_gq_n = 0;
+    if (g_gq_lost) Log("[dlv] guest: %u group(s) not listed (the queue was full)", g_gq_lost), g_gq_lost = 0;
+    for (unsigned i = 0; i < n; ++i) AskGroup(q[i].r, q[i].r.Dev() ? "her terminal path (dev op)" : "her terminal");
+    LineQ l[4];
+    const unsigned nl = g_lq_n;
+    std::memcpy(l, g_lq, sizeof(LineQ) * nl);
+    g_lq_n = 0;
+    for (unsigned i = 0; i < nl; ++i) {
+        Log("[dlv] guest: her delivery evaluation: the entry of order %llu taken out: %s", static_cast<unsigned long long>(l[i].key),
+            l[i].reason == D::Reason::lost_host ? D::EntryDoText(D::EntryDo::refuse_lost) : D::EntryDoText(D::EntryDo::deselect_lock));
+        PostReason(l[i].reason);
+    }
+    for (D::GPending& p : g_gp.p) {
+        switch (D::StepGroup(p, peer, now)) {
+            case D::PendAct::none: break;
+            case D::PendAct::send:
+                ++g_gp.sent;
+                if (SendGroup(p.req) && p.sent > 1)
+                    Log("[dlv] guest: group delivery #%08X asked again (try %u%s)", p.req.dlv, p.sent, p.st == D::PendState::accepted ? ", his game took it" : "");
+                break;
+            case D::PendAct::give_up:
+                Log("[dlv] guest: group delivery #%08X: no answer from the host in %.0f s of link time: she stops asking (she keeps her pieces; a late completion still "
+                    "removes them)", p.req.dlv, D::kGiveUpMs / 1000.0);
+                g_gp.GiveUp(p);
+                PostReason(D::Reason::refused);
+                break;
+        }
+    }
+}
+
 void GuestTick(double now) {
     Refusal q[kQueue];
     const unsigned n = g_q_n;
@@ -1000,6 +1533,8 @@ void GuestTick(double now) {
         Ask(q[i].sid, q[i].point, q[i].dev, q[i].dev ? "her terminal path (dev op)" : "her terminal", q[i].order);
     }
     const bool peer = scene::PeerTakesDelivery();
+    HintTick(now);                                                         // r15 B3
+    GroupTick(now, scene::PeerTakesDeliveryGroup() && !cutdiff::RelaysHeld());  // r15 B3: her groups (DLV2)
     // GitHub issue #2 r5 stage 3: a followed cutscene's diverged copy is contained (cut_diff.cpp): her requests wait (not sent,
     // their give-up clock stopped) until its end + 10 s
     const bool held = cutdiff::RelaysHeld();
@@ -1048,6 +1583,18 @@ bool OnBag(const std::uint8_t* b, std::size_t n, double now) noexcept {
         D::Ans a;
         if (g_role != 2 || !D::DecodeAns(b, n, a)) return ++g_rx_bad, false;
         OnAns(a);
+        return true;
+    }
+    if (t == D::kTypeDlv2) {  // r15 B3
+        D::Dlv2 r;
+        if (g_role != 1 || !D::DecodeDlv2(b, n, r)) return ++g_rx_bad, false;
+        OnDlv2(r, now);
+        return true;
+    }
+    if (t == D::kTypeDlv2Ans) {
+        D::Dlv2Ans a;
+        if (g_role != 2 || !D::DecodeDlv2Ans(b, n, a)) return ++g_rx_bad, false;
+        OnDlv2Ans(a);
         return true;
     }
     return false;
@@ -1174,6 +1721,7 @@ void Install(const Config& cfg) noexcept {
     if (g_role == 0) return;
     std::snprintf(g_local, sizeof(g_local), "%s", cfg.player_name.c_str());
     g_likes_show = cfg.delivery_likes_show;  // round 50 (r14)
+    g_lost_mode = cfg.delivery_lost;         // r15 B3
     g_dn_on = cfg.deliverable_notice;          // round 50 (r14): with the delivery on (its byte checks read the delivery point)
     if (g_gate == D::Gate::on) {
         g_sites_ok = true;
@@ -1186,6 +1734,7 @@ void Install(const Config& cfg) noexcept {
         g_on = g_sites_ok && (g_role == 1 || Hook());
         g_hook = g_on && g_role == 2;
     }
+    g_group = g_on && cfg.delivery_group;  // r15 B3
     if (g_on) {
         wcargo::SetDeliveryHandler(&OnBag);
         if (g_role == 2) handover::SetDeliveringFn(&Delivering);
@@ -1197,6 +1746,13 @@ void Install(const Config& cfg) noexcept {
                         "delivery id)"
                       : " (10/10 byte checks ok; the detour on the delivery evaluation 0x1433B28E0 keeps the host's pieces out of her deliveries: his game delivers them)");
     if (!g_on) g_dn_on = false;
+    Log("[dlv] %s: guest delivery (r15 B3): delivery_group %s; delivery_lost %s", RoleName(),
+        g_group ? (g_role == 1 ? "on (her whole entry as one request: every piece of his order held for her, his Sam's joined at the point)"
+                               : "on (her whole entry as one request; reasons said in one native line; her first piece of each order says where it goes)")
+                : cfg.delivery_group ? "off (the delivery is off)" : "off (delivery_group=0: one request per proxy)",
+        g_lost_mode == 2 ? (g_role == 1 ? "2 (her sandbox delivers lost cargo he holds for her: his held piece is deleted)"
+                                        : "2 (her sandbox delivers lost cargo the host holds for her; his piece is deleted; online lost cargo is his to deliver)")
+                         : "0 (her sandbox delivers, his held piece shows again)");
     Log("[dlv] %s: deliverable notices (deliverable_notice): %s", RoleName(),
         g_dn_on ? (g_role == 1 ? "on (arriving near the delivery point of an order whose cargo the guest carries for him: one native info-log line)"
                                : "on (arriving near the delivery point of an order whose cargo the host carries: one native info-log line)")
@@ -1205,6 +1761,7 @@ void Install(const Config& cfg) noexcept {
 
 bool Takes() noexcept { return g_on; }
 bool TakesCredit() noexcept { return CreditTakes(); }
+bool TakesGroup() noexcept { return g_group; }
 
 void Tick(double now_ms) noexcept {
     if (!g_on) return;
@@ -1224,8 +1781,18 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             g_completed, g_delivered, g_refused, g_failed, g_exec, g_exec_fault, g_job.on ? (g_job.taken ? "watching his order" : "queued") : "none", g_pend.Active(),
             g_pend.sent, g_pend.completed, g_pend.delivered, g_pend.refused, g_pend.failed, g_pend.given_up, g_filtered, g_filtered == 1 ? "y" : "ies", g_filter_fault,
             g_eval_skipped, g_deselected, g_old_peer, g_rx, g_rx_bad, g_tx, g_tx_fail, g_lines);
+        Log("[dlv] status (r15 B3): delivery_group %s (the partner takes it: %s), delivery_lost %d; host: %u group(s) received, %u run, %u refused, %u job(s) dropped "
+            "after %.0f s; guest: %u group(s) listed, %u waiting, %u asked, %u completed, %u refused, %u given up, %u late completion(s) removed; lost cargo: %u entr%s "
+            "left to her sandbox (%u piece(s) taken there), %u taken out (online: the host's); %u entr%s taken out by the guest lock; %u order hint(s), %u reason line(s)",
+            g_group ? "on" : "off", scene::PeerTakesDeliveryGroup() ? "yes" : "no", g_lost_mode, g_g_rx, g_g_run, g_g_refused, g_job_timeouts, D::kJobMs / 1000.0, g_groups,
+            g_gp.Active(), g_gp.sent, g_gp.completed, g_gp.refused, g_gp.given_up, g_gp.stale_removed, g_lost_left, g_lost_left == 1 ? "y" : "ies", g_lost_taken,
+            g_lost_refused, g_lock_out, g_lock_out == 1 ? "y" : "ies", g_hint_posted, g_reason_lines);
+        for (const D::GPending& gp : g_gp.p)
+            if (gp.st != D::PendState::free)
+                Log("[dlv] status:   group #%08X order %llu, %u piece(s) (%u sent%s)", gp.req.dlv, static_cast<unsigned long long>(gp.req.key), gp.req.n, gp.sent,
+                    gp.st == D::PendState::accepted ? ", accepted" : "");
         for (const D::Record& x : g_ledger.r)
-            if (x.used) Log("[dlv] status:   delivery #%08X sid %u NameCode 0x%08X order %u: %s", x.dlv, x.sid, x.code, x.order, D::VerdictText(x.verdict));
+            if (x.used) Log("[dlv] status:   delivery #%08X sid %u NameCode 0x%08X order %u: %s%s", x.dlv, x.sid, x.code, x.order, D::VerdictText(x.verdict), x.group ? " (a group)" : "");
         for (const D::Pending& p : g_pend.p)
             if (p.st != D::PendState::free) Log("[dlv] status:   waiting #%08X sid %u (%u sent%s)", p.req.dlv, p.req.sid, p.sent, p.st == D::PendState::accepted ? ", accepted" : "");
         char q[400];
@@ -1272,7 +1839,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         return true;
     }
     if (!g_on) return Put(msg, cap, "delivery: %s", D::GateText(g_gate)), false;
-    if (op == 1 || op == 2 || op == 4) {
+    if (op == 1 || op == 2 || op == 4 || op == 5) {
         if (g_role != 2) return Put(msg, cap, "delivery %d: the guest only", op), false;
         if (!dev::Enabled() || dev::RealSaveRefusal() || !automation::SavesRedirected()) return Put(msg, cap, "delivery %d: dev tools and redirected saves only", op), false;
         if (!coop::WorldReady(nullptr)) return Put(msg, cap, "delivery %d: not in the world", op), false;
@@ -1295,18 +1862,28 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         if (!ReadPiece(pv.slot, p) || p.code != pv.code) return Put(msg, cap, "delivery 2: her proxy was not read at its slot"), false;
         if (!o.point_ok) return Put(msg, cap, "delivery 2: her order %u's delivery point was not read", pv.order), false;
         const unsigned before = g_filtered;
+        // r15 B3: every proxy of hers of that order is given to the builder, as her terminal gives it every piece on her Sam
+        std::uintptr_t bags[D::kGroupMax] = {p.bag};
+        unsigned nb = 1;
+        handover::ProxyView all[handrules::kMaxProxies];
+        const unsigned na = handover::ProxiesNow(all, handrules::kMaxProxies);
+        for (unsigned k = 0; k < na && nb < D::kGroupMax; ++k) {
+            Piece q;
+            if (all[k].sid == pv.sid || all[k].order != pv.order || !ReadPiece(all[k].slot, q) || q.code != all[k].code || !q.use) continue;
+            bags[nb++] = q.bag;
+        }
         ExecOut e;
         ++g_exec;
         g_dev_eval = true;
-        const bool called = Exec(p.bag, o.point, pv.order, true, true, 0, &e);
+        const bool called = Exec(bags, nb, o.point, pv.order, true, true, 0, &e);
         g_dev_eval = false;
         if (e.fault) ++g_exec_fault;
         Piece after;
         ReadPiece(pv.slot, after);
         const bool still = after.read && after.use && after.code == pv.code && !(after.flags & kBagDelivered);
-        Log("[dlv] guest: dev op: her own terminal path for her proxy of piece sid %u (NameCode 0x%08X, her slot #%d, her order %u: attempt %u state %u) at point %u: "
-            "%s; the request %u entr%s (%u other(s) taken out), her order's entry %s%s; the evaluation %s; the detour took %u entr%s out; afterwards her proxy %s",
-            pv.sid, pv.code, pv.slot, pv.order, o.attempt, o.ostate, o.point, !called ? "NOT called" : e.fault ? "FAULTED (caught)" : "called", e.entries,
+        Log("[dlv] guest: dev op: her own terminal path for her proxy of piece sid %u (NameCode 0x%08X, her slot #%d, her order %u: attempt %u state %u; %u proxy piece(s) "
+            "of that order given to the builder) at point %u: %s; the request %u entr%s (%u other(s) taken out), her order's entry %s%s; the evaluation %s; the detour took %u entr%s out; afterwards her proxy %s",
+            pv.sid, pv.code, pv.slot, pv.order, o.attempt, o.ostate, nb, o.point, !called ? "NOT called" : e.fault ? "FAULTED (caught)" : "called", e.entries,
             e.entries == 1 ? "y" : "ies", e.others, e.entry ? "built" : "NOT built (her game does not take that piece for her order there)",
             e.entry ? (e.sel ? ", selected" : e.part ? ", partial (her proxy is matched by its NameCode)" : ", NOT selected") : "", e.stage >= 2 ? (e.taken ? "TOOK her proxy (consumed in her sandbox)" : "did not take her proxy") : "not run",
             g_filtered - before, g_filtered - before == 1 ? "y" : "ies", still ? "is still on her (not consumed)" : "is NOT there any more");
@@ -1323,7 +1900,51 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         Put(msg, cap, "delivery 4: #%08X %s", r.dlv, ok ? "sent again" : "not sent");
         return ok;
     }
-    Put(msg, cap, "delivery: 0 status, 1 [sid] ask the host (guest), 2 [sid] her terminal path (guest), 3 <order id> the order's point, 4 the last request again (guest)");
+    if (op == 5) {  // r15 B3: her terminal path for a piece of hers at her slot (a lost-cargo twin the host holds for her), at `point`
+        int slot = v[1] >= 0 && v[1] < kBagMax ? static_cast<int>(v[1]) : -1;
+        if (v[1] < 0) {  // -1: her first piece the host holds for her (lost_take)
+            std::uint32_t hc[32] = {}, hi[32] = {};
+            if (wcargo::HeldForHer(hc, hi, 32) > 0) slot = static_cast<int>(hi[0]);
+        }
+        Piece p;
+        if (slot < 0 || !ReadPiece(slot, p) || !p.use || !p.code) return Put(msg, cap, "delivery 5 <her slot | -1: her first held piece> [point]: no piece of hers there"), false;
+        const Order o = OrderNow(p.mission);
+        const std::uint32_t point = v[2] >= 1 && v[2] <= 4294967295.0 ? static_cast<std::uint32_t>(v[2]) : o.point_ok ? o.point : 0xFFFFFFFFu;
+        if (o.read)
+            Log("[dlv] guest: dev op: her piece #%d's order 0x%llX: attempt %u, state %u, resource kind %u, delivery point %d", slot, static_cast<unsigned long long>(p.mission),
+                o.attempt, o.ostate, o.kind, o.point_ok ? static_cast<int>(o.point) : -1);
+        if (point == 0xFFFFFFFFu) return Put(msg, cap, "delivery 5: no delivery point (give one: delivery 5 <slot> <point>)"), false;
+        const unsigned before = g_filtered, lost_before = g_lost_taken;
+        ExecOut e;
+        ++g_exec;
+        g_dev_eval = true;
+        g_build_mode = v[2] < 0 ? 1 : 0;  // r15 B3 probe: delivery 5 <slot> -1: the builder's mode 1 (its list of every running order)
+        bool called = Exec(p.bag, point, p.mission, true, true, 0, &e);
+        if (called && !e.fault && !e.entries && !g_build_mode) {  // no entry in mode 0: mode 1 tried once
+            Log("[dlv] guest: dev op: the builder (mode 0) made no entry for her piece #%d at point %u: mode 1 tried", slot, point);
+            e = ExecOut{}, g_build_mode = 1;
+            called = Exec(p.bag, point, p.mission, true, true, 0, &e);
+        }
+        const int mode = g_build_mode;
+        g_build_mode = 0;
+        g_dev_eval = false;
+        if (e.fault) ++g_exec_fault;
+        Piece after;
+        ReadPiece(slot, after);
+        const bool still = after.read && after.use && after.code == p.code && !(after.flags & kBagDelivered);
+        Log("[dlv] guest: dev op: her own terminal path for her piece #%d (NameCode 0x%08X, order key 0x%llX%s, flags 0x%X) at point %u (builder mode %d): %s; the request %u entr%s (%u "
+            "other(s) taken out), the piece's entry %s%s; the evaluation %s; the detour took %u entr%s out, %u lost-cargo piece(s) noted delivered in her sandbox; "
+            "afterwards the piece %s",
+            slot, p.code, static_cast<unsigned long long>(p.mission), D::IsLostKey(p.mission) ? ": a lost-cargo order" : "", p.flags, point, mode,
+            !called ? "NOT called" : e.fault ? "FAULTED (caught)" : "called", e.entries, e.entries == 1 ? "y" : "ies", e.others, e.entry ? "built" : "NOT built",
+            e.entry ? (e.sel ? ", selected" : e.part ? ", partial" : ", NOT selected") : "", e.stage >= 2 ? (e.taken ? "TOOK it (delivered in her sandbox)" : "did not take it") : "not run",
+            g_filtered - before, g_filtered - before == 1 ? "y" : "ies", g_lost_taken - lost_before, still ? "is still on her" : "is NOT there any more");
+        LogEntries(e);
+        Put(msg, cap, "delivery 5: %s", e.stage >= 2 ? (e.taken ? "delivered in her sandbox" : "kept") : "not evaluated");
+        return called && !e.fault;
+    }
+    Put(msg, cap, "delivery: 0 status, 1 [sid] ask the host (guest), 2 [sid] her terminal path (guest), 3 <order id> the order's point, 4 the last request again (guest), "
+                  "5 <her slot | -1> [point] her terminal path for that piece (guest)");
     return false;
 }
 

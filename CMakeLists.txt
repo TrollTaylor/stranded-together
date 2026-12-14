@@ -858,6 +858,14 @@ target_compile_options(st_lost_take_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_lost_take_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_lost_take_rules_tests COMMAND st_lost_take_rules_tests)
 
+# ---- cargo_drop, the pure part (native/mod/cargo_drop_rules.hpp; r15 B2): her PICK / DROP / GONE, the host's ledger and decisions,
+# the outbox, the settle rule, guest_pack_clean's and cargo_story_lock's choices
+add_executable(st_cargo_drop_rules_tests tests/cargo_drop_rules_tests.cpp)
+target_include_directories(st_cargo_drop_rules_tests PRIVATE native/mod)
+target_compile_options(st_cargo_drop_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_cargo_drop_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_cargo_drop_rules_tests COMMAND st_cargo_drop_rules_tests)
+
 # ---- The guest's saved state on the host's machine, the pure part (native/mod/guest_state_rules.hpp; round 50, r14): the
 # file text, the save's play time, which part applies after a load, unlock filtering, the vitals, the position rule, GST1.
 add_executable(st_guest_state_rules_tests tests/guest_state_rules_tests.cpp)

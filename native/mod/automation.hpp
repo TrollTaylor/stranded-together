@@ -311,8 +311,11 @@ inline bool ParseCommand(const std::string& raw, Command* out, std::string* erro
             if (!detail::Number(w[i], -4294967295.0, 4294967295.0, &v)) return *error = "action: argument '" + w[i] + "' is not a number", false;
             out->numbers.push_back(v);
         }
-        if (out->numbers.size() > (out->text == "bt_probe" ? 5u : 3u))
-            return *error = out->text == "bt_probe" ? "action: bt_probe takes at most 5 numbers" : "action: at most 3 numbers", false;
+        // r15 (B4): guest_state 3 <op> <a> <b> takes a 4th number (Request::x[0])
+        const std::size_t most = out->text == "bt_probe" ? 5u : out->text == "guest_state" ? 4u : 3u;
+        if (out->numbers.size() > most)
+            return *error = out->text == "bt_probe" ? "action: bt_probe takes at most 5 numbers"
+                            : out->text == "guest_state" ? "action: guest_state takes at most 4 numbers" : "action: at most 3 numbers", false;
         out->kind = Kind::action;
     } else if (verb == "waitplayer") {
         std::uint32_t s = 0;

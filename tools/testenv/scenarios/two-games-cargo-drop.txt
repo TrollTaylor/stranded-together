@@ -1,0 +1,194 @@
+# r15 (B2, cargo_drop; Discord "player 2 drops things but player one cant pick it up"; docs/coop-session.md "Cargo she drops,
+# picks up or loses"): her pick-ups / drops are sent explicitly (BAG1 PICK 13 / DROP 18 / GONE 20, answered by PICKED 14 /
+# DROPPED 19) and the host keeps a 192-entry ledger. The launcher's own Local test files with one host ini line
+# (cargo_gone_delete=1, leg F; host_save=1, dev_tools=1; both games sandboxed; every other cargo key at its default):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-drop -SeedSaves complete-100 -GuestSeed profile-only
+# Pieces lying in complete-100's world (so in both worlds): a NormalSmall (NameCode 0x1929C0AE = 422166702) at
+# (-1290.43, 263.81, 364.25) and a NormalMiddle (0x07F1BC97 = 133282967) at (-1278.43, 343.01, 349.87).
+# G. Her first load with no stored pack (guest_pack_clean): her copy of his pack is deleted from her Sam (her kit kept).
+# A. FAR DROP OF HER OWN PIECE (the report): the host waits at mknot (about 190 m away, outside every census); she is given a
+#    Ladder (dev_give, her kit) and puts it down: DROP; his game makes a real ladder there (CreateBaggage), DROPPED made; he is
+#    put next to it (world_cargo 6) and picks it up with the pad (Y): TAKE deletes hers. (12 m from the NormalSmall: his pad
+#    Y must never reach it.) Before r15 it stayed a prop (120 m).
+# C. A MATERIAL: she is given a metals piece (dev_cargo 11 2) and puts it down: made in his world with her amount (+0x100,
+#    written only when res_ledger's read site 0x142D10D74 matches) read back.
+# E. THROWN: world_cargo 11 marks her next drop of a ladder as thrown (the stand-in for a real throw): DROP (thrown), made.
+# B. HER PICK-UP OF HIS PIECE, DROPPED ELSEWHERE: she picks up the NormalSmall (PICK: his piece found by the far search, HELD);
+#    she walks 40 m and puts it down: his held piece is moved there and shown (DROPPED moved).
+# D. HIS FIRST: both at the NormalMiddle; he picks his up first (dev_cargo 3); then she picks up her copy: PICK; the host
+#    answers his_first: her copy is deleted and one native line names him.
+# F. GONE (cargo_gone_delete): she goes back to the NormalSmall she put down in B and picks it up again (PICK: his moved piece
+#    held again); dev_cargo 7 1 wears it to 1% and dev_cargo 9 deletes it (the stand-in for cargo destroyed in her hands):
+#    GONE destroyed; the host deletes his held piece (DeleteBaggage: the host pays), DROPPED gone_noted. cargo_gone_delete is
+#    off by default since the r15 review (only this dev stand-in proves it): the host's ini line below turns it on for leg F.
+# r15 run 20261214-142835-two-games-cargo-drop PASS (161 steps).
+# Pass: every step; no FAILED / NOT / REFUSED lines; the run's own checks (host saves unchanged, 0 game-server writes, steam
+# stats guard).
+# covers: world-cargo
+role host
+graphics low
+timeout 720
+launcherini local-test
+ini cargo_gone_delete=1
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cargo_drop=1 cargo_story_lock=[01] guest_pack_clean=[01] cargo_gone_delete=[01]
+@guest waitlog 5 \[config\] cargo_drop=1 cargo_story_lock=[01] guest_pack_clean=[01] cargo_gone_delete=[01]
+waitlog 5 \[wcargo\] host: cargo drop \(her pick-ups / drops / losses sent explicitly, the host's 192-entry ledger, cargo_drop\): on
+@guest waitlog 5 \[wcargo\] guest: cargo drop \(her pick-ups / drops / losses sent explicitly, the host's 192-entry ledger, cargo_drop\): on
+waitlog 30 \[wcargo\] host: the guest takes BAG1
+@guest waitlog 30 \[wcargo\] guest: the host takes BAG1
+waitlog 60 \[wcargo\] host: give: the guest's game takes TAKE \(her GIVE hello\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+# ---- G. her first load: her copy of his pack (guest_pack_clean)
+log G: PACK CLEAN
+@guest log G: PACK CLEAN
+@guest waitlog 60 \[wcargo\] guest: pack clean (at her first load \(world serial [0-9]+, no stored pack\): [0-9]+ piece\(s\) of his pack deleted|: not run at her first load)
+@guest waitlog 30 \[wcargo\] guest: drop: her world is steady
+# ---- A. far: he waits at mknot; she puts down her own ladder
+log A: FAR DROP OF HER OWN PIECE
+@guest log A: FAR DROP OF HER OWN PIECE
+goto mknot
+@guest goto -1285.0 275.0
+wait 5000
+@guest action dev_give 0 1458972140 1
+@guest waitnew 20 \[dev\] give Ladder: 1/1 arrived
+@guest wait 3000
+@guest action dev_cargo 10 1458972140
+@guest waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 1458972140
+@guest action dev_cargo 2
+@guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 15 \[wcargo\] guest: drop: her piece #[0-9]+ NameCode 0x56F625EC put down at \(-12[0-9][0-9]\.[0-9]+, 2[0-9][0-9]\.[0-9]+, [-0-9.]+\): DROP #[0-9]+
+waitlog 15 \[wcargo\] host: give: her piece #[0-9]+ NameCode 0x56F625EC \(her piece\) put down at \(.*\), [0-9]{3,}\.[0-9] m from his Sam: a real piece of that NameCode asked at its place in his world
+waitlog 10 \[wcargo\] host: give: her piece #[0-9]+ NameCode 0x56F625EC: a real piece made in his world at her piece's place: his slot #[0-9]+
+waitlog 5 \[wcargo\] host: drop: her DROP #[0-9]+: made piece #[0-9]+ NameCode 0x56F625EC flags
+@guest waitlog 10 \[wcargo\] guest: drop: the host's answer to her DROP #[0-9]+ \(NameCode 0x56F625EC\): a real piece made there in his world
+action world_cargo 6 1458972140
+waitnew 5 \[wcargo\] host: to his made piece \(slot #[0-9]+\) NameCode 0x56F625EC at her piece #[0-9]+'s place
+waitworld 45 goto
+wait 1000
+screenshot A-host-next-to-her-far-ladder
+@guest screenshot A-guest-her-ladder
+until 20 1500 \[wcargo\] host: give: the host picked up his made piece #[0-9]+ NameCode 0x56F625EC => pad Y 400
+waitlog 10 \[wcargo\] host: give: the guest's answer to TAKE #[0-9]+ \(her piece #[0-9]+ NameCode 0x56F625EC\): her piece deleted from her world
+@guest waitlog 10 \[wcargo\] guest: give: the host's TAKE #[0-9]+ for her piece #[0-9]+ NameCode 0x56F625EC .*: her piece deleted from her world
+goto mknot
+# ---- C. a material: her amount on his made piece
+log C: A MATERIAL
+@guest log C: A MATERIAL
+@guest action dev_cargo 11 2 1
+@guest waitlog 20 \[dev\] give metals .*: 1/1 arrived
+@guest wait 3000
+@guest action dev_cargo 10 28921446
+@guest waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 28921446
+@guest action dev_cargo 2
+@guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 15 \[wcargo\] guest: drop: her piece #[0-9]+ NameCode 0x[0-9A-F]+: material amount [0-9.]+ in her DROP #[0-9]+
+waitlog 15 \[wcargo\] host: give: her piece #[0-9]+ NameCode 0x[0-9A-F]+ \(a material\) put down at .*: a real piece of that NameCode asked
+waitlog 10 \[wcargo\] host: drop: his made piece #[0-9]+ \(NameCode 0x[0-9A-F]+\): material amount: his [0-9.]+, hers [0-9.]+ -> set, read back [0-9.]+
+@guest waitlog 10 \[wcargo\] guest: drop: the host's answer to her DROP #[0-9]+ \(NameCode 0x[0-9A-F]+\): a real piece made there in his world
+# ---- E. thrown (world_cargo 11 stands in for a real throw)
+log E: THROWN
+@guest log E: THROWN
+@guest action dev_give 0 1458972140 1
+@guest waitnew 20 \[dev\] give Ladder: 1/1 arrived
+@guest wait 3000
+@guest action world_cargo 11 1458972140
+@guest waitnew 5 \[wcargo\] guest: world cargo 11: her next drop of NameCode 0x56F625EC goes as thrown
+@guest action dev_cargo 10 1458972140
+@guest waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 1458972140
+@guest action dev_cargo 2
+@guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 15 \[wcargo\] guest: drop: her piece #[0-9]+ NameCode 0x56F625EC thrown at .*: DROP #[0-9]+
+waitlog 15 \[wcargo\] host: give: her piece #[0-9]+ NameCode 0x56F625EC \(her piece\) put down at .*: a real piece of that NameCode asked at its place in his world \(the game's CreateBaggage; her DROP, thrown\)
+@guest waitlog 10 \[wcargo\] guest: drop: the host's answer to her DROP #[0-9]+ \(NameCode 0x56F625EC\): a real piece made there in his world
+# ---- B. her pick-up of his NormalSmall (PICK, held), put down 40 m on (his held piece moved there)
+log B: HER PICK-UP OF HIS PIECE, DROPPED ELSEWHERE
+@guest log B: HER PICK-UP OF HIS PIECE, DROPPED ELSEWHERE
+@guest goto -1290.0 263.5
+@guest wait 4000
+@guest action dev_cargo 10 422166702 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 422166702 = 0x1929C0AE, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+@guest waitlog 10 \[wcargo\] guest: drop: her pick-up of her piece #[0-9]+ NameCode 0x1929C0AE .*: PICK #[0-9]+
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x1929C0AE, her slot #[0-9]+\): HIS piece #[0-9]+ at .* HELD for her
+@guest waitlog 10 \[wcargo\] guest: lost take: the host's answer for her pick-up of her piece #[0-9]+ NameCode 0x1929C0AE \(sid [0-9]+\): his piece is hidden and held for her
+@guest goto -1262.0 292.0
+@guest wait 3000
+@guest action dev_cargo 10 422166702
+@guest waitnew 10 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 422166702
+@guest action dev_cargo 2
+@guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 15 \[wcargo\] guest: drop: her piece #[0-9]+ NameCode 0x1929C0AE put down at .*: DROP #[0-9]+ \(seq [0-9]+, sid [1-9][0-9]*
+waitlog 15 \[wcargo\] host: drop: her DROP #[0-9]+ \(put down\) of her piece #[0-9]+ NameCode 0x1929C0AE sid [1-9][0-9]* at .*: his held piece #[0-9]+ \(sid [0-9]+\) moved there and shown
+@guest waitlog 10 \[wcargo\] guest: drop: the host's answer to her DROP #[0-9]+ \(NameCode 0x1929C0AE\): his piece moved there
+waitlog 5 \[wcargo\] host: lost take: piece sid [0-9]+: she put hers down at \(-126[0-9]\.[0-9]+, 29[0-9]\.[0-9]+, [-0-9.]+\): HIS piece #[0-9]+ moved there with the game's baggage setter and shown
+# ---- D. his first: he picks up the NormalMiddle, then she picks up her copy
+log D: HIS FIRST
+@guest log D: HIS FIRST
+goto -1270.0 339.0
+@guest goto -1276.6 341.9
+wait 6000
+action dev_cargo 10 133282967 1
+waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 133282967 = 0x07F1BC97, on the ground near Sam\) remembered
+action dev_cargo 3
+waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+wait 3000
+@guest action dev_cargo 10 133282967 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 133282967 = 0x07F1BC97, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: drop: her PICK #[0-9]+ of her piece #[0-9]+ \(NameCode 0x07F1BC97\) at .*: HIS FIRST
+@guest waitlog 15 \[wcargo\] guest: drop: the host's answer to her PICK #[0-9]+ of her piece #[0-9]+ NameCode 0x07F1BC97: HIS FIRST \(he had it first\): her copy deleted; native line ".* picked that up first" posted
+@guest wait 2500
+@guest action world_cargo 8 133282967 10
+@guest waitnew 5 \[wcargo\] guest: pieces of NameCode 0x07F1BC97 in this world: 0 held, 0 in a holder, 0 lying within 10 m
+wait 1000
+@guest screenshot D-guest-her-copy-gone
+# ---- F. her held NormalSmall destroyed in her hands: GONE destroyed, his held piece deleted
+log F: GONE DESTROYED
+@guest log F: GONE DESTROYED
+@guest goto -1262.0 292.0
+@guest wait 4000
+@guest action dev_cargo 10 422166702 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 422166702 = 0x1929C0AE, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+# (r15 review run 20261214-172409: a waitlog here matched leg B's pick-up line and the PICK below came before the waitnew; both
+# now match leg F's own lines: the new "on Sam", and the PICK where B's drop lay)
+@guest waitnew 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+@guest waitlog 10 \[wcargo\] guest: drop: her pick-up of her piece #[0-9]+ NameCode 0x1929C0AE \(case [0-9]+\) where it lay \(-126[0-9.]+, 29[0-9.]+, .*: PICK #[0-9]+
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x1929C0AE, her slot #[0-9]+\): HIS piece #[0-9]+ at \(-126[0-9.]+, 29[0-9.]+, .* HELD for her
+@guest waitnew 12 \[wcargo\] guest: lost take: her piece #[0-9]+ NameCode 0x1929C0AE 5 s after her pick-up: order key
+@guest wait 1500
+@guest action dev_cargo 7 1
+@guest waitnew 5 \[dev\] cargo wear: piece #[0-9]+ \(.*\) to 1%
+@guest wait 1500
+@guest action dev_cargo 9
+@guest waitnew 5 \[dev\] cargo dispose: piece #[0-9]+ .* deleted with the game's DeleteBaggage
+@guest waitlog 10 \[wcargo\] guest: drop: her piece #[0-9]+ NameCode 0x1929C0AE \(sid [0-9]+\) left her holders without a drop: destroyed: GONE #[0-9]+
+waitlog 15 \[wcargo\] host: drop: her GONE #[0-9]+ \(her piece #[0-9]+ NameCode 0x1929C0AE: destroyed\): his held piece #[0-9]+ DELETED from his world
+@guest waitlog 10 \[wcargo\] guest: drop: the host's answer to her GONE #[0-9]+ \(NameCode 0x1929C0AE\): her GONE noted \(his held piece deleted
+# ---- the status lines
+action world_cargo 0
+waitnew 5 \[wcargo\] status: cargo_drop: on \(her build sends PICK / DROP / GONE\); .*PICK rx [3-9][0-9]* \(2 held, 1 his first, .*DROP rx [4-9][0-9]* \([1-9][0-9]* moved, [3-9][0-9]* made, .*[0-9]+ refused\); GONE rx 1 \(0 shown, 1 deleted, 0 nothing\)
+@guest action world_cargo 0
+@guest waitnew 5 \[wcargo\] status: cargo_drop: on \(the host takes it\); her world steady; .*, 0 waiting
+action world_cargo 12
+waitnew 5 \[wcargo\] host: ledger: her piece
+@guest action world_cargo 12
+nolog \[wcargo\].*FAILED
+nolog \[wcargo\].* NOT
+nolog \[wcargo\].*REFUSED
+nolog \[wcargo\].*off for this game run
+@guest nolog \[wcargo\].*FAILED
+@guest nolog \[wcargo\].* NOT
+@guest nolog \[wcargo\].*REFUSED
+@guest nolog \[wcargo\].*off for this game run
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit
