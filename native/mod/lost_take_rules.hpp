@@ -102,6 +102,16 @@ struct Hold {
     float at[3] = {};           // where his piece lies (hidden)
     double since_ms = 0, hide_ms = 0, missing_ms = -1;
     bool recheck = false;       // r15: her world changed (epoch / serial): kept hidden until her first CARRY after it
+    // r16 (B2, cargo_menu_ground): her DROP's move of this piece waits (his piece sits in his cargo menu's ground carrier: the
+    // move goes when the game releases it, her outbox sends the DROP again every 2 s): until then StepOf never shows it where
+    // it lay (her CARRY no longer lists her copy: missing would show it after the grace) and never moves it
+    double menu_wait_ms = -1;   // the wait holds until then (each resend of her DROP renews it), < 0 none
+    // r16 (B3, delivery_lost=3): her sandbox delivered her copy and his game's lost job (delivery.cpp: his own lost-cargo order
+    // made, his held piece delivered at its point) is queued or running for this hold: pinned (C4). Her CARRY no longer lists
+    // her delivered copy, so without the pin `missing` would show his piece after the grace while the job still waits (on his
+    // own terminal's lists, typically). StepOf then gives only `took` (he picked it up anyway) or the re-hide.
+    bool job = false;
+    std::uint8_t her_life = 0xFF;  // r16 (B3): her copy's contents condition from her newest CARRY that listed it (0xFF unknown)
 };
 struct Holds {
     Hold h[kHoldMax];
@@ -144,6 +154,7 @@ enum class Step : std::uint8_t {
     show,   // her piece left her Sam some other way (or his piece cannot be read): shown again where it lay
     took,   // he picked his piece up anyway: the hold ends, her copy is asked to go (TAKE)
     hide,   // still held: his piece's entity hidden again (the 2 s re-hide)
+    delivered,  // r16 (B3): his game delivered his held piece (delivery_lost=3's lost job): the hold ends, nothing shown
 };
 inline const char* StepText(Step s) noexcept {
     switch (s) {
@@ -152,6 +163,7 @@ inline const char* StepText(Step s) noexcept {
         case Step::show: return "her piece left her Sam: his piece shown again where it lay";
         case Step::took: return "he picked his piece up: the hold ends, her copy is asked to go";
         case Step::hide: return "hidden again";
+        case Step::delivered: return "his game delivered his held piece: the hold ends, nothing shown";
     }
     return "?";
 }
@@ -179,6 +191,8 @@ inline Her HerFrom(const CarryView& c, bool census_fresh, bool census_ground) no
 inline constexpr double kDropGraceMs = 20000;
 inline Step StepOf(Hold& x, Her her, W::Where his, double now, double grace_ms = kGoneGraceMs) noexcept {
     if (his == W::Where::on_sam || his == W::Where::shared_vehicle) return Step::took;
+    if (now < x.menu_wait_ms) return now >= x.hide_ms ? Step::hide : Step::none;  // r16 (B2): her DROP's move waits: pinned
+    if (x.job) return now >= x.hide_ms ? Step::hide : Step::none;                 // r16 (B3): his game's lost job: pinned (C4)
     if (his != W::Where::ground) return Step::show;  // not readable / elsewhere: nothing more to hold
     if (her == Her::dropped) return Step::move;
     if (her == Her::missing) {
@@ -394,6 +408,204 @@ inline int RecheckMatch(const Carry& c, std::uint16_t old_slot, std::uint32_t co
         }
     return -1;
 }
+
+// ---------------------------------------------------------------- r16 (B1): cargo_hold_keep (the guest)
+// The Discord report "Fragile's screen sometimes goes black, she gets teleported back behind Sam ... the lost cargo on her back
+// disappears": the black screen is her load of the host's save (a story follow, his reload or Retry, her Retry, a Game Over, a
+// rejoin). Before r16 a piece the host holds for her was left out of her pack on purpose, so the load never gave it back: it was
+// gone from her back and the host showed his piece again where it lay. Now, on a change of her WORLD SERIAL (a real load: never a
+// world-ready edge without one, which keeps her pieces anyway), every remembered held pick-up goes into her keep list (the old
+// slot is never trusted: after a load of his save her slots start over), and her new world's copy of the SAME piece (the twin his
+// save has lying where she picked hers up) is taken back onto her Sam; a fresh copy only when no twin is found. Her CARRY waits
+// for the restore (kKeepMaxMs), so the host's hold (kept hidden until her first CARRY after the change: RecheckMatch) follows
+// the new slot. Her new world has no lying twin left: one piece in each world, as before the load.
+inline constexpr double kKeepMaxMs = 45000;      // her CARRY waits at most this long after the serial change
+inline constexpr double kKeepConfirmMs = 10000;  // a re-take not on her Sam within this: the give fallback
+inline constexpr double kKeepGiveMs = 15000;     // a give not seen on her Sam within this: failed
+inline constexpr unsigned kKeepPerTick = 4;      // game calls per tick (guest_kit's limit)
+// A lost-cargo id (+0x18 / an order key with bit 61: a dynamic lost-cargo piece; delivery_rules IsLostKey).
+inline bool LostId(std::uint64_t id) noexcept { return (id >> 61) == 1; }
+
+// Which remembered held pick-up goes into the keep (KeepPlan).
+enum class KeepWhy : std::uint8_t { keep = 0, empty, off, no_serial, released, left, full };
+inline const char* KeepWhyText(KeepWhy w) noexcept {
+    switch (w) {
+        case KeepWhy::keep: return "to take back";
+        case KeepWhy::empty: return "no entry";
+        case KeepWhy::off: return "cargo_hold_keep=0";
+        case KeepWhy::no_serial: return "no new world serial (her slots are kept: the v1.0.11 re-check)";
+        case KeepWhy::released: return "the host ended the hold meanwhile";
+        case KeepWhy::left: return "she dropped or delivered it before the load (her DROP / GONE sent)";
+        case KeepWhy::full: return "the keep list is full";
+    }
+    return "?";
+}
+struct KeepIn {
+    bool on = false;              // cargo_hold_keep=1 (and lost_take on)
+    bool serial_changed = false;  // her world serial changed (a real load)
+    bool used = false;            // the memo entry is in use
+    bool released = false;        // the host answered released / his_first for it since
+    bool left = false;            // her DROP or GONE for it went into her outbox (critique C3)
+    unsigned kept = 0;            // entries already in the keep list
+};
+// HerCarries(old slot) plays no part (critique C2): after a load of his save an old slot can hold an unrelated piece of the same
+// NameCode from his pack.
+inline KeepWhy KeepPlan(const KeepIn& in) noexcept {
+    if (!in.used) return KeepWhy::empty;
+    if (!in.on) return KeepWhy::off;
+    if (!in.serial_changed) return KeepWhy::no_serial;
+    if (in.released) return KeepWhy::released;
+    if (in.left) return KeepWhy::left;
+    if (in.kept >= kHoldMax) return KeepWhy::full;
+    return KeepWhy::keep;
+}
+
+// Her new world's pieces that could be the twin: in use with that NameCode, lying (no holder, not held, not delivered) or in the
+// cargo menu's ground carrier (+0x80 0xC: `menu_ground`, r16 B2). Never a piece on her Sam or in any other holder (the caller
+// does not list them).
+struct TwinCand {
+    int idx = -1;
+    std::uint32_t code = 0;
+    std::uint64_t cargo_id = 0;  // +0x18
+    float pos[3] = {};
+    bool menu_ground = false;
+};
+struct KeepTwin {
+    int cand = -1;            // the candidate (index into the list), -1 none
+    bool by_id = false;       // the same lost-cargo id (else the same NameCode near her pick-up place)
+    bool waits_menu = false;  // it sits in the cargo menu's ground carrier: not taken yet (critique C9: the entry waits)
+    float dist = -1;          // from her pick-up place (-1 not known)
+};
+// The twin: the same lost-cargo id first (exact, anywhere: the lost id is unique), else the nearest piece of that NameCode within
+// kTwinM of where she picked hers up. `used[n]` marks candidates already given to an earlier entry (one twin per entry).
+inline KeepTwin KeepMatch(const TwinCand* c, unsigned n, std::uint32_t code, std::uint64_t cargo_id, const float pick[3], bool pick_known,
+                          bool* used) noexcept {
+    KeepTwin t;
+    if (!c) return t;
+    if (LostId(cargo_id))
+        for (unsigned i = 0; i < n; ++i) {
+            if ((used && used[i]) || c[i].code != code || c[i].cargo_id != cargo_id) continue;
+            t.cand = static_cast<int>(i), t.by_id = true;
+            break;
+        }
+    if (t.cand < 0 && pick_known && pick) {
+        double bd = W::kTwinM;
+        for (unsigned i = 0; i < n; ++i) {
+            if ((used && used[i]) || c[i].code != code) continue;
+            const double d = W::Dist(c[i].pos, pick);
+            if (d <= bd) bd = d, t.cand = static_cast<int>(i);
+        }
+    }
+    if (t.cand < 0) return t;
+    if (used) used[t.cand] = true;
+    t.waits_menu = c[t.cand].menu_ground;
+    if (pick_known && pick) t.dist = static_cast<float>(W::Dist(c[t.cand].pos, pick));
+    return t;
+}
+
+// One keep entry's restore (the caller reads, calls and confirms).
+enum class KeepSt : std::uint8_t { waiting = 0, taking, giving, taken, given, failed };
+inline const char* KeepStText(KeepSt s) noexcept {
+    switch (s) {
+        case KeepSt::waiting: return "waiting";
+        case KeepSt::taking: return "taking (her twin asked onto her Sam)";
+        case KeepSt::giving: return "giving (a fresh copy asked onto her Sam)";
+        case KeepSt::taken: return "re-taken";
+        case KeepSt::given: return "given";
+        case KeepSt::failed: return "failed";
+    }
+    return "?";
+}
+inline bool KeepDone(KeepSt s) noexcept { return s == KeepSt::taken || s == KeepSt::given || s == KeepSt::failed; }
+enum class KeepDo : std::uint8_t { wait = 0, take, give, taken, given, fail };
+struct KeepView {
+    KeepSt st = KeepSt::waiting;
+    double now = 0, since = 0, st_ms = 0;  // now, the serial change, this state's start
+    bool ready = false;        // her world's passes are over (the G50 strip, the kit / pack pass)
+    bool twin = false;         // a twin found (waiting)
+    bool twin_menu = false;    // that twin sits in the cargo menu's ground carrier (waiting: not taken yet)
+    bool on_sam = false;       // taking: the twin's slot is on her Sam now; giving: a new slot of that NameCode is on her Sam
+    bool take_off = false;     // the take path is off (its byte checks / a fault): straight to the give
+};
+// waiting -> take (twin) | give (no twin) | wait (passes not over, or the twin in the menu's ground carrier); taking -> taken (on
+// her Sam) | give (not within kKeepConfirmMs); giving -> given | fail (not within kKeepGiveMs); anything not done at kKeepMaxMs
+// after the serial change: fail (her CARRY goes; the host shows his piece where it lay: today's behaviour, nothing lost).
+inline KeepDo KeepNext(const KeepView& v) noexcept {
+    if (KeepDone(v.st)) return KeepDo::wait;
+    if (v.st == KeepSt::taking && v.on_sam) return KeepDo::taken;
+    if (v.st == KeepSt::giving && v.on_sam) return KeepDo::given;
+    if (v.now - v.since >= kKeepMaxMs) return KeepDo::fail;
+    switch (v.st) {
+        case KeepSt::waiting:
+            if (!v.ready) return KeepDo::wait;
+            if (v.twin && v.twin_menu) return KeepDo::wait;
+            if (v.twin && !v.take_off) return KeepDo::take;
+            return KeepDo::give;
+        case KeepSt::taking: return v.now - v.st_ms >= kKeepConfirmMs ? KeepDo::give : KeepDo::wait;
+        case KeepSt::giving: return v.now - v.st_ms >= kKeepGiveMs ? KeepDo::fail : KeepDo::wait;
+        default: return KeepDo::wait;
+    }
+}
+// Her CARRY waits while any entry is not done, at most kKeepMaxMs after the serial change (critique C10: the gate is in her CARRY
+// send itself, so every caller waits).
+inline bool KeepHoldsCarry(unsigned pending, double now, double since) noexcept { return pending > 0 && now - since < kKeepMaxMs; }
+// A 'released' answer for a slot the keep restored deletes her copy only when that slot still holds the restored, undelivered
+// piece on her Sam (critique C11: a 'released' also follows her own drop or delivery of it: then the slot is free or reused).
+struct KeepRelIn {
+    bool restored = false;    // the slot is a restored entry's (re-taken or given)
+    bool same_code = false;   // in use with the entry's NameCode
+    bool same_id = false;     // the same cargo id +0x18 as when it was restored
+    bool on_sam = false;      // held by her Sam (+0x80 == 1)
+    bool delivered = false;   // +0x204 0x80
+};
+inline bool KeepReleasedDeletes(const KeepRelIn& in) noexcept { return in.restored && in.same_code && in.same_id && in.on_sam && !in.delivered; }
+// r16 fixer (review): which of her entries a 'released' names. The host's 'released' after a reload of his world (LostForget's
+// Rehold, LostReholdTick) carries her slot from BEFORE her own load, while the keep registered the piece under its NEW slot: the
+// host's session id (sid, with the NameCode) names it whatever the slot; the slot alone only when the sids do not disagree (a
+// sid of 0: not known on one side).
+inline bool ReleasedNames(int slot, std::uint16_t sid, std::uint32_t code, int msg_slot, std::uint16_t msg_sid, std::uint32_t msg_code) noexcept {
+    if (code != msg_code) return false;
+    if (msg_sid && sid == msg_sid) return true;
+    return slot == msg_slot && (!msg_sid || !sid || sid == msg_sid);
+}
+// r16 fixer (review): a take or give the game queued can land on her Sam after the keep gave up on it (a far twin streaming in
+// late after the switch to the give; a give after the 15 s / 45 s fail or after the host's 'released'). Each such request is
+// watched until kKeepLateMs past the keep's cap: a piece that lands is deleted from her sandbox when the host ended the hold or
+// the entry already has its copy on her Sam (never two), else adopted as the restored piece (her next CARRY lists it).
+inline constexpr double kKeepLateMs = 60000;
+enum class KeepLateDo : std::uint8_t { none = 0, adopt, del, stop };
+inline KeepLateDo KeepLateNext(bool landed, bool released, bool have_copy, bool expired) noexcept {
+    if (landed) return released || have_copy ? KeepLateDo::del : KeepLateDo::adopt;
+    return expired ? KeepLateDo::stop : KeepLateDo::none;
+}
+// r16 fixer (review): her array scan keeps only candidates some waiting entry can use (the same lost-cargo id anywhere, or that
+// NameCode within kTwinM of where she picked hers up), so the scan's cap is never spent on far pieces of a common NameCode.
+struct KeepWant {
+    std::uint32_t code = 0;
+    std::uint64_t cid = 0;
+    float pick[3] = {};
+    bool pick_known = false;
+};
+inline bool KeepCandWanted(std::uint32_t code, std::uint64_t cid, const float pos[3], const KeepWant* w, unsigned n) noexcept {
+    if (!w || !pos) return false;
+    for (unsigned i = 0; i < n; ++i) {
+        if (w[i].code != code) continue;
+        if (LostId(w[i].cid) && cid == w[i].cid) return true;
+        if (w[i].pick_known && W::Dist(pos, w[i].pick) <= W::kTwinM) return true;
+    }
+    return false;
+}
+// r16 fixer (review): no baggage call during a cutscene in her game (after a story follow she is often pulled into his): the keep
+// waits, and its 45 s cap (and her CARRY's wait) moves on by the time the cutscene took, at most kKeepCutMaxMs in all. The shift
+// for one tick of `dt` ms with `shifted` ms used so far.
+inline constexpr double kKeepCutMaxMs = 180000;
+inline double KeepCutShift(double dt, double shifted) noexcept {
+    if (dt <= 0 || dt > 2000 || shifted >= kKeepCutMaxMs) return 0;
+    return dt < kKeepCutMaxMs - shifted ? dt : kKeepCutMaxMs - shifted;
+}
+// A slot the keep restored never sends a PICK (her follow's release, her ground read's lying-to-carried edge): it is her steady
+// start after the load, not a pick-up. `restored`: the slot and NameCode are a restored entry's this world.
+inline bool KeepNoPick(bool restored) noexcept { return restored; }
 
 // Her piece's order key before and after her pick-up (the critique's check: a dynamic lost-cargo mission may give her piece an
 // order key in her sandbox after the pick-up; cargo_strip / order_cargo_once would then treat it as order cargo).

@@ -446,9 +446,48 @@ void TestOnce() {
     CHECK(std::strcmp(OnceActName(OnceAct::remove), "deleted (DeleteBaggage)") == 0);
 }
 
+// r16 (B2, cargo_menu_ground): the cargo menu's ground carrier counts as the ground; the mod's moves of such a piece wait.
+void TestMenuGround() {
+    CHECK(MenuGround(0xC, true, true, 0xC));
+    CHECK(!MenuGround(0xC, true, false, 0xC));  // its slot not read: never
+    CHECK(!MenuGround(0xC, false, true, 0xC));  // no holder slot
+    CHECK(!MenuGround(0xC, true, true, 1));     // the slot is Sam's
+    CHECK(!MenuGround(1, true, true, 0xC));     // on Sam
+    CHECK(!MenuGround(0, false, false, 0));     // a loose piece is not the menu's
+    // Lying: loose, or in the menu's ground carrier with the key on; never on Sam or in another holder
+    CHECK(Lying(false, 0, false, false));
+    CHECK(!Lying(false, 1, true, false));  // held with no holder seen: Sam's
+    CHECK(!Lying(true, 0xC, false, true));  // cargo_menu_ground=0: today's read exactly
+    CHECK(Lying(true, 0xC, true, true));
+    CHECK(!Lying(true, 5, true, false));    // a vehicle
+    CHECK(!Lying(true, 1, true, false));
+    // the move's wait: none with the key off or a loose piece; caps by the menu-open bit
+    CHECK(MenuWaitStep(false, true, -1, 0, true) == MenuWait::go);
+    CHECK(MenuWaitStep(true, false, 100, 1e9, true) == MenuWait::go);
+    CHECK(MenuWaitStep(true, true, -1, 5000, true) == MenuWait::wait);
+    // r16 fixer: never a move on a piece still in the carrier: the open menu waits however long; closed, the game's release
+    CHECK(MenuWaitStep(true, true, 0, kMenuWaitOpenMs - 1, true) == MenuWait::wait);
+    CHECK(MenuWaitStep(true, true, 0, kMenuWaitOpenMs * 10, true) == MenuWait::wait);
+    CHECK(!MenuWaitLong(0, kMenuWaitOpenMs - 1) && MenuWaitLong(0, kMenuWaitOpenMs) && !MenuWaitLong(-1, 1e9));
+    CHECK(MenuWaitStep(true, true, 0, kMenuWaitClosedMs - 1, false) == MenuWait::wait);
+    CHECK(MenuWaitStep(true, true, 0, kMenuWaitClosedMs, false) == MenuWait::release);
+    CHECK(MenuWaitStep(true, true, 0, kMenuWaitClosedMs, true) == MenuWait::wait);  // the menu is open: its close releases it
+    CHECK(MenuWaitStep(true, true, 0, kMenuWaitClosedMs + 1, false, 1, kMenuWaitClosedMs) == MenuWait::wait);  // retried 10 s apart
+    CHECK(MenuWaitStep(true, true, 0, kMenuWaitClosedMs + kMenuReleaseRetryMs, false, 1, kMenuWaitClosedMs) == MenuWait::release);
+    CHECK(MenuWaitStep(true, true, 0, 1e9, false, kMenuReleaseTries, 0) == MenuWait::wait);  // tries used up: it waits
+    // the carrier check: the slot's carrier must be the menu's ground carrier when its address is known
+    CHECK(MenuGroundCarrier(false, 0, false, 0));                 // not known: the type test alone
+    CHECK(MenuGroundCarrier(true, 0x1000, true, 0x1000));
+    CHECK(!MenuGroundCarrier(true, 0x2000, true, 0x1000));        // another carrier of type 12 (the terminal shelf?)
+    CHECK(!MenuGroundCarrier(true, 0x1000, false, 0x1000));       // the slot's carrier not read
+    CHECK(!MenuGroundCarrier(true, 0, true, 0));                  // the ground carrier not read
+    static_assert(kCarGround == 0xC, "the ground carrier type");
+}
+
 }  // namespace
 
 int main() {
+    TestMenuGround();
     TestModels();
     TestSend();
     TestReceive();

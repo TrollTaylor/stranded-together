@@ -1137,6 +1137,12 @@ void SandboxRules() {
     for (const char* k : {"delivery_group", "delivery_lost", "story_guest_order_mirror"})
         Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r15 (B3): the guest delivery keys may be set on the launcher's files and in a scenario ini");
     Check(!te::ScenarioIniKeyAllowed("delivery_grou") && !te::LauncherIniOverrideAllowed("delivery_los"), "r15 (B3): only the exact guest delivery keys");
+    for (const char* k : {"cargo_hold_keep", "follow_tp_beside"})
+        Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r16 (B1): the keep / side teleport keys may be set on the launcher's files and in a scenario ini");
+    Check(!te::ScenarioIniKeyAllowed("cargo_hold") && !te::LauncherIniOverrideAllowed("follow_tp"), "r16 (B1): only the exact keep / side teleport keys");
+    Check(te::LauncherIniOverrideAllowed("cargo_menu_ground") && te::ScenarioIniKeyAllowed("cargo_menu_ground") && !te::ScenarioIniKeyAllowed("cargo_menu") &&
+              !te::LauncherIniOverrideAllowed("cargo_menu_groun"),
+          "r16 (B2): cargo_menu_ground (exactly) may be set on the launcher's files and in a scenario ini");
     for (const char* k : {"vehicle_cargo_seat", "ride_pass_pack", "ride_cargo_guard", "odradek_scan_watch"})
         Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "round 50: the vehpack / odradek keys may be set on the launcher's files and in a scenario ini");
     Check(te::ScenarioIniKeyAllowed("cut_relay") && te::LauncherIniOverrideAllowed("cut_relay") && !te::LauncherIniOverrideAllowed("cut_relay_wait"),

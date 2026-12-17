@@ -31,5 +31,10 @@ bool Hooked() noexcept;
 // the detour; sandboxed saves and dev tools only; nothing moves): 1 a take from her private locker, 2 a store into it, 3 a
 // recycle, 4 a take from a postbox, 5 a take from a MULE post.
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// r16 (B2, world_cargo 14's H5 proof; game thread; the caller checks dev tools and redirected saves): the cargo menu's own move
+// 0x142D1A590 of one piece onto this Sam's backpack (a menu take; through the detour when it is hooked, so his game's can-move
+// refusals apply). *res the move's reason (0 moved, 3 refused), *moved whether the piece's slot changed. False (with *why): the
+// move's bytes were not checked in this game, no backpack slot, or a fault.
+bool MenuTakeToPack(std::uintptr_t piece, std::uint64_t* res, bool* moved, const char** why) noexcept;
 
 }  // namespace st::storeguard

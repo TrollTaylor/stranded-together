@@ -2418,6 +2418,47 @@ inline void BesideHost(const double (&pos)[3], float yaw, bool riding, double (&
     else FollowTransform(pos, yaw, out, rot);
     out[2] = pos[2];
 }
+// r16 (B1, follow_tp_beside; the Discord report "teleported back behind Sam"): where the teleport to the host after a load (a
+// story follow, a Game Over, his Retry) puts her by his newest pose: on foot kSideM to his RIGHT (along his right row, so
+// perpendicular to his facing: never behind him, unlike BesideHost's FollowTransform), riding kVehicleSideM beside his vehicle
+// (VehicleSideTransform: the driver's door side); z his (the placement's own ground probe takes it from there).
+inline constexpr double kSideM = 1.5;
+inline void SideOfHost(const double (&pos)[3], float yaw, bool riding, double (&out)[3]) {
+    if (riding) {
+        float rot[9];
+        VehicleSideTransform(pos, yaw, out, rot);
+    } else {
+        const double c = std::cos(static_cast<double>(yaw)), s = std::sin(static_cast<double>(yaw));
+        out[0] = pos[0] + c * kSideM;  // right row (c, s, 0)
+        out[1] = pos[1] + s * kSideM;
+    }
+    out[2] = pos[2];
+}
+// r16 fixer (review: the area follow and the arrival snap still landed her 1 m behind him): the area follow's on-foot landing at
+// his side with follow_tp_beside=1: kSideM to his right (SideOfHost), kFollowLiftM up, turned his way (FollowTransform's rows).
+inline void FollowSideTransform(const double (&pos)[3], float yaw, double (&out_pos)[3], float (&out_rot)[9]) {
+    double side[3];
+    SideOfHost(pos, yaw, false, side);
+    FollowTransform(pos, yaw, out_pos, out_rot);
+    out_pos[0] = side[0], out_pos[1] = side[1], out_pos[2] = pos[2] + kFollowLiftM;
+}
+// The arrival snap's place by his live pose: at his side (SideOfHost) with follow_tp_beside=1, else BesideHost (1 m behind on foot).
+inline void ArrivalPlace(const double (&pos)[3], float yaw, bool riding, bool beside, double (&out)[3]) {
+    if (beside) SideOfHost(pos, yaw, riding, out);
+    else BesideHost(pos, yaw, riding, out);
+}
+// The angle in degrees (0..180) between his facing (the forward row (-s, c)) and the direction from him to `at` (the run's
+// check that she landed at his side: about 90, never behind him: about 180). -1: `at` is on him.
+inline double SideAngleDeg(const double (&pos)[3], float yaw, const double (&at)[3]) {
+    const double dx = at[0] - pos[0], dy = at[1] - pos[1];
+    const double len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1e-6) return -1.0;
+    const double c = std::cos(static_cast<double>(yaw)), s = std::sin(static_cast<double>(yaw));
+    double dot = (dx * -s + dy * c) / len;
+    if (dot > 1) dot = 1;
+    if (dot < -1) dot = -1;
+    return std::acos(dot) * 180.0 / 3.14159265358979323846;
+}
 // The arrival snap (the guest, after a follow landing of ArrivalSnapAfter's kinds, for kArrivalSnapMs): once the spawn has
 // settled (kArrivalSettleMs) and she can be placed, farther than kArrivalNearM from the host's fresh pose in her area: placed
 // beside him (to_host: the vehicle drove on, or the facility was far from him); else, when a ray under her says she is under

@@ -824,9 +824,12 @@ struct WhereIn {
     bool has_entity = false;      // +0xD8 >= 0
     bool seat_pack = false;       // round 50 (r14, vehicle_cargo_seat=1): the holder slot is the vehicle's PassengerSeat (slot type 69):
                                   // the driver's own backpack while he drives, so the piece counts as on his Sam (no grant from it)
+    bool menu_ground = false;     // r16 (B2, cargo_menu_ground=1): in the cargo menu's ground carrier (+0x80 0xC, its slot's +0 0xC;
+                                  // cargorules::MenuGround): it lies on the ground (opening the menu adopts the loose pieces near Sam)
 };
 inline Where WhereOf(const WhereIn& in) noexcept {
     if (!in.read || !in.valid_state) return Where::unknown;
+    if (in.menu_ground) return Where::ground;  // r16 (B2): never "elsewhere" (no TAKE, no his_first, no 'shown again' for it)
     if (in.has_holder) {
         if (!in.holder_read) return in.held == 1 ? Where::on_sam : Where::unknown;  // held, its carrier unknown: never hers
         if (in.carrier_type == kCarrierSam) return Where::on_sam;                    // Sam's carrier wins

@@ -689,3 +689,19 @@
 20261214-172657-two-games-lost-take             # PASS: r15 fixer, final DLL
 20261214-173054-two-games-delivery-lost         # PASS: r15 fixer, final DLL
 20261214-173253-two-games-cargo-drop            # PASS: r15 fixer, final DLL (cargo_gone_delete=1 in the scenario for leg F)
+20261217-105210-two-games-lost-take            # FAIL kept as evidence: r16 B1, every leg to F passed; E3's story-change regex (world-progress follow armed), fixed
+20261217-105734-two-games-lost-take            # PASS: r16 B1, cargo_hold_keep / follow_tp_beside at default 1 (launcher Local test ini)
+20261217-114152-two-games-cargo-menudrop       # FAIL kept as evidence: r16 B2, P G D O1 passed; L: the stand-in add left her held lost NormalSmall loose (once; it stayed in the column in later runs)
+20261217-115250-two-games-cargo-menudrop       # FAIL kept as evidence: r16 B2, the menu's close freed his held piece with no entity for a moment: the hold ended (now MenuLyingAt)
+20261217-120004-two-games-cargo-menudrop       # PASS: r16 B2, cargo_menu_ground at default 1 (launcher Local test ini): menu drops both roles, R2-A order key, H5 refused
+20261217-135144-two-games-delivery-lost        # PASS kept as evidence: r16 B3, delivery_lost=3: his game delivered his held piece; the lost order's result record read a junk Like count (now the counter's growth)
+20261217-135619-two-games-delivery-lost        # PASS: r16 B3, delivery_lost=3 at default (launcher Local test ini): his lost-cargo order made, delivered, 60 Likes, her receipt
+20261217-112925-two-games-cargo-menudrop       # FAIL (scenario) cited in hidden-testing r16: P's probe of her menu put-down (+0x21 2, +0x80 0xC, slot +0 0xC)
+20261217-113237-two-games-cargo-menudrop       # FAIL (scenario) cited in hidden-testing r16: P's release (+0x80 0, moved 0.00 m)
+20261217-113653-two-games-cargo-menudrop       # FAIL (scenario) cited in hidden-testing r16: as 113237
+20261217-114734-two-games-cargo-menudrop       # FAIL (scenario) cited in hidden-testing r16: every leg passed; L's order key 0x200000000098EDAC
+20261217-134834-two-games-delivery-lost        # FAIL (scenario) cited in hidden-testing r16: D, R, L's code passed (the order made, 60 Likes)
+20261217-143218-two-games-cargo-menudrop       # PASS: r16 fixer, final DLL 3862a995: every leg, the carrier check, new H6 (her DROP kept by his game, the mod's release after 61 s)
+20261217-143835-two-games-lost-take            # PASS: r16 fixer, final DLL 3862a995: E 1 of 1 re-taken, E3 6 of 6 re-taken, holds kept, side teleports
+20261217-144314-two-games-delivery-lost        # PASS: r16 fixer, final DLL 3862a995: his lost-cargo order delivered, 60 Likes, her receipt
+20261217-144557-two-games-region-follow        # PASS: r16 fixer, final DLL 3862a995: both area follows landed 1.5 m to the host's right (follow_tp_beside)

@@ -544,7 +544,18 @@ save carries the story.
   <host>: once you are clear (<reason>)`, `Syncing story with <host>...`, `Syncing story with <host>: loading their save`.
 * **After the load**: `[coop] guest: story follow: in the host's world #W again (save #L)`; 2 s later, once the host's
   position is known, `story follow: teleport to the host (debug action #N: Teleport to partner)` (15 s at most: `no
-  position of the host within 15 s: no teleport`); the verify against STORY at 1 Hz for 20 s: `story follow verified
+  position of the host within 15 s: no teleport`). r16 (B1, `follow_tp_beside`, the guest, default 1; the Discord report
+  "teleported back behind Sam"): the teleport (story follow, the host's Retry, Game Over, a late join, New Game together) goes
+  to his NEWEST received pose (under 1 s old) at his side, 1.5 m to his right (`scenerules::SideOfHost`; beside his vehicle
+  when he rides), through the debug queue's Teleport to a place: `teleport to the host (debug action #N: Teleport, at his
+  side, his newest pose T ms old, 1.5 m to his right, to (x, y, z))`; his partner body, drawn interp_delay_ms late, stood
+  behind him while he walked. A refused place: his partner body once (`the place at the host's side was refused (...)`).
+  r16 fixer (the round's review): with `follow_tp_beside=1` the section / area follow's on-foot landing at his pose and at his
+  last position (`scenerules::FollowSideTransform`; `section follow: the landing goes 1.5 m to the host's right ...`) and the
+  arrival snap after a far landing (`ArrivalPlace`: `arrival: placed at the host's side`) also go to his side; before the fix
+  they still landed her 1 m behind him (a loading screen, then behind Sam: the report's other path).
+  1.5 s later: `after the teleport: d m from the host's newest pose, A degrees from his facing (90: at his side, 180: behind
+  him)`. No fresh pose: his partner body as before; the verify against STORY at 1 Hz for 20 s: `story follow verified
   (episode E, main M, sub S done, done crc 0x..); orders in progress here: Order N (main|sub, id I), ...` (round 39: her
   orders, which an order start or fail of the host's changes while done_crc stays), `story follow MISMATCH (host ..., ours ...): the host offers its next
   save` (GSTATE refused, reason 7, for 3 s: the host arms again, twice at most: `the partner's story differs after the
@@ -4057,7 +4068,7 @@ each had the piece. With **lost_take=1** (both games, CAPS3 kCap3LostTake 0x400,
 * She puts it down: his piece is moved to her piece's place with the game's baggage setter and shown (read back 0.00 m); from
   then on it is #36's moved piece (his pick-up of it asks her game to delete hers: TAKE). He picks it up anyway (the refusal
   did not apply): the hold ends and TAKE deletes her copy. Her copy leaves her Sam some other way (stored): shown again where
-  it lay; delivered in her sandbox: his held piece is deleted (r15 B3, `delivery_lost=2`). Her world loaded again: re-checked
+  it lay; delivered in her sandbox: his game delivers his held piece (r16 B3, `delivery_lost=3`; r15's mode 2 deleted it). Her world loaded again: re-checked
   on her next CARRY (r15). r15 review: the link went: kept hidden (his pick-up still refused) and re-checked on her first CARRY
   after the link is back, released after 5 minutes without it; his world loaded again: his piece found again where it lay and
   held again (re-checked on her next CARRY), 'released' when it is not found within 60 s.
@@ -4094,12 +4105,55 @@ each had the piece. With **lost_take=1** (both games, CAPS3 kCap3LostTake 0x400,
     on-Sam pieces already held last for its kHeld picks, so a new pick-up is always seen; the CAPS3 frame the host sends a
     second (and later) guest has kCap3CargoCarry and the bits above it cleared (`players::MaskCaps3ForLaterGuest`: the holds
     and CARRY are the first guest's only).
-  * **Her sandbox delivery of a held copy** (a terminal, a postbox): r15 B3 (`delivery_lost=2`, default) deletes his held
-    piece (delivered once; a piece made from server data is shown again instead). Before B3 his piece was shown again.
+  * **Her sandbox delivery of a held copy** (a terminal, a postbox): r16 B3 (`delivery_lost=3`, default) has his game deliver
+    his held piece (his own lost-cargo order, his Likes; "Deliveries (r16, B3)"); r15 B3's mode 2 deleted it; a piece made
+    from server data is shown again instead. Before r15 his piece was shown again.
 * **Not done**: his game still draws the held piece's floating "Lost Cargo" label (the run's screenshot B); her pick-up from a
   MULE post or locker (her reload with a hold open is r15's re-check; type 15 stays reserved); online lost cargo on two accounts (each game
   reads its own wasted cargo: many of her pieces may not exist in his world: PICKED "not his"); what her game's dynamic
   lost-cargo order credits.
+* **r16: her held cargo across a load** (B1, `cargo_hold_keep`, the guest, default 1; the Discord report "Fragile's screen
+  sometimes goes black, and she gets teleported back behind Sam ... the lost cargo on Fragile's back disappears"). The black
+  screen and teleport were her game loading the host's newest save (her story follow, her Retry, a Game Over, a rejoin): her
+  new world has no held copy (her saved pack never lists one, on purpose) and r15's re-check then showed his piece again. Now
+  (`lostrules::KeepPlan` / `KeepMatch` / `KeepNext`, `st_lost_take_rules_tests`):
+  * A memo per remembered held pick-up, read at 1 Hz while she carries it: its cargo id (+0x18: a dynamic lost-cargo piece has
+    bit 61), contents (+0x34), coating (+0x30), a material's amount (+0x100) and her pick-up place (the follow's track or
+    origin).
+  * Her world serial changes (a real load; an epoch edge without a load keeps r15's behaviour): every held pick-up not dropped
+    or gone before the load goes on the keep list (`[wcargo] guest: keep: her world was loaded again (world serial S, epoch E):
+    n held piece(s) to take back (...), m skipped (...)`), her remembered pick-ups start over. Her CARRY waits until the list is
+    done (45 s at most: `kKeepMaxMs`), so the host's re-check sees the restored pieces.
+  * Once her world's passes are over (`cargostrip::PassSettled`, the kit's after-load pass, the saved pack's restore): one scan
+    of her baggage array for twins, lying or in the cargo menu's ground column (+0x80 0xC); the same lost-cargo id first, else
+    the nearest piece of that NameCode within 1.5 m of her pick-up place. The twin is taken onto her Sam with the game's
+    AddBaggageToPlayerByGameActorId (thunk 0x142CD1360, body 0x142CD6400; dev_tools' checked bytes; `guestkit::TakeToSam`), at
+    any distance (`... re-taken (her twin slot #j, cargo id 0x..., d m from her PICK place, at D m) onto her Sam ... order key
+    +0xB0 0x...`). Not on her Sam within 10 s, or no twin: a fresh copy (`guestkit::GiveToSam`, CreateAndAddBaggageToPlayer;
+    `given back: ...`) and the twin hidden in her world (refused by her can-move detour when `cargo_story_lock` is on). A twin
+    in the cargo menu's ground column waits.
+  * Restored: its contents, coating and amount written back, shown on her Sam (SetVisible true; the visibility is not
+    readable), remembered again as a held pick-up at its new slot (the host's re-check follows the new slot: `her copy is her
+    slot #j now (was #i): the hold follows it`). Then `keep: her world serial S: n of m held piece(s) back on her Sam (t
+    re-taken, g given), f not (...)` and her CARRY goes at once. A piece not back: the host shows his again where it lay (r15)
+    and her info log reads `<host>'s save loaded: the cargo you carried is back where you found it` (nativeui::PostFrom).
+  * The host ends a hold ('released') while a piece waits: it is not taken back; one already restored is deleted from her
+    sandbox only while that slot still holds it, undelivered, on her Sam (never two). The guest kit's remove loops skip held
+    slots (`kitrules::HeldSlot`).
+  * r16 fixer (the round's review; `st_lost_take_rules_tests`): a 'released' names her restored piece by the host's session
+    id with the NameCode, not only by her slot (`lostrules::ReleasedNames`: his 'released' after a reload of HIS world carries
+    her slot from before her own load); the keep runs only for a host whose CAPS3 said kCap3CargoCarry this session (a v1.0.10
+    host with `lost_take=1` by hand has no CARRY re-check: `keep: ...: no keep: the host's build has no CARRY re-check`); a take
+    or give the game ran after the keep stopped waiting for it (a far twin landing after the switch to the give, a give after
+    the 15 s / 45 s fail or after 'released') is watched 60 s past the keep's cap (`KeepLateNext`): adopted as the restored
+    piece, or deleted from her sandbox when the hold ended or the entry has its copy already (`its twin / fresh copy landed on
+    her Sam late ...`); her array scan keeps only candidates a waiting entry can use (`KeepCandWanted`: the same lost id
+    anywhere, or the NameCode within 1.5 m of her pick-up place), so its cap of 128 is never spent on far pieces of a common
+    NameCode; a refused twin's refusal is tied to its cargo id and ends when the twin leaves that slot (a reused slot is never
+    refused); no baggage call while a cutscene plays in her game (the game's stop gates): the keep waits and its cap moves on by
+    the cutscene's time, at most 3 minutes (`KeepCutShift`); a re-taken twin's lost-cargo order is made only with the delivery
+    feature on (`delivery::LostOrderMake` checks it).
+  * `world_cargo 16` (the guest): the keep's status, read only. Run: docs/hidden-testing.md "r16".
 
 ### Deliverable notices (round 50, r14; Discord "Entering a Prepper's region should highlight available deliverables on both players")
 
@@ -4152,8 +4206,8 @@ kCap3CargoDrop 0x10000; `native/mod/cargo_drop_rules.hpp`, `st_cargo_drop_rules_
   her drop that she takes back is deleted from his world (unmade); his order cargo goes through the hand-over's claim; no piece
   of his there: hers only. Her **GONE**: his piece held for her is shown again where it lay, or, with **cargo_gone_delete=1**
   (default 0 since the r15 review) and a reason "used up" / "destroyed" (destroyed: worn to 1 % AND her slot gone), deleted
-  (DeleteBaggage: the host pays; never a piece made from server data, +0x204 0x800000); delivered in her sandbox deletes it with
-  `delivery_lost=2` (B3); spent / unknown never delete.
+  (DeleteBaggage: the host pays; never a piece made from server data, +0x204 0x800000); delivered in her sandbox: his game
+  delivers it with `delivery_lost=3` (r16 B3; deleted with 2); spent / unknown never delete.
 * **r15 review fixes**: her game numbers PICK / DROP from one counter per game process (was per track, which restarted at 0
   when her world changed) and the host compares a sequence only with a message of the same process (the id's nonce), so a
   slot reused after her reload is decided again; a recorded "held" is repeated only while the hold exists; a held ledger
@@ -4186,6 +4240,65 @@ kCap3CargoDrop 0x10000; `native/mod/cargo_drop_rules.hpp`, `st_cargo_drop_rules_
   only reached from the destroy handler for pieces with +0x204 0x100 / 0x200 or +0x20C 0x4000 and no order key (RE in
   docs/world-sync.md "Cargo she drops (r15 B2)"); the mod sets none of them and logs the flags of every piece it makes.
 
+#### Menu drops (r16, B2: `cargo_menu_ground`, both games, default see docs/hidden-testing.md "r16")
+
+The user's report ("if the guest drops cargo from the menu it doesnt let the host pick it up ... if it does fix it both!"):
+the cargo menu's put-down (a single drop, drop all, from a case or an equipment slot) does not leave the piece loose. While
+the menu is open the piece sits in the menu carrier set's **ground carrier** (`[[0x147BF5148] +0x90]`, carrier type 0xC:
+the piece's +0x80 is 0xC, +0x90 its slot, whose +0 is 0xC, +0x21 2), and opening the menu also adopts every loose piece near
+Sam into it; closing it releases them where they lie (RE: docs/world-sync.md "The cargo menu's ground carrier"). Every
+world_cargo "on the ground" read wanted no holder, so in v1.0.11:
+
+* her menu drop was "left her holders without a drop: GONE unknown": the host drew a prop he could not pick up (no DROP, no
+  made piece), and a held lost piece she put down through the menu was shown again where it first lay (two pieces later);
+* the host's menu drop was missing from his census while his menu stayed open (her copy not made yet);
+* an open menu in either game turned a lying piece into "elsewhere": his menu adopting the piece made for her drop sent a TAKE
+  that deleted hers; her menu adopting her copy of his piece read as her pick-up; her PICK of a piece his menu had adopted was
+  answered his_first; his menu adopting his held piece ended the hold with "shown again" while she still carried hers.
+
+With **cargo_menu_ground=1** (`cargorules::MenuGround`, `Lying`; world_cargo.cpp `MenuGroundOf` / `LyingOf`) such a piece
+lies on the ground in every read: the census (an entity is not needed), `LiveWhereAt` (`WhereIn::menu_ground` → ground),
+her copy's read (`HerRead`: not taken), the searches (`SearchHer`, `FindNew`, `FindHisAt`, `HisSameAt`, `CountAt`), the
+ledger's `BagInfo::Ground`, the story lock's ground check, the keep's memo and twin scan, and `world_cargo 8` ("lying, in the
+cargo menu's ground column"). So her menu drop is a DROP like a hand drop (the host makes or moves a real piece; his pad
+pick-up TAKEs hers, which DeleteBaggage takes out of the carrier cleanly), his menu drop is in his census at once, and an
+open menu changes nothing for the other game. The release frees a piece with no entity for a moment (+0x21 1, no holder,
+entity index -1 until the game makes a new one): a piece seen in the column within the last 3 s still lies on the ground
+while it has no entity (`MenuLyingAt`; run 20261217-115250 ended his held piece's hold with "shown again" at that moment).
+
+The mod's **moves** of such a piece (the baggage setter 0x142CB2E00: her follow copy placed, his piece moved for her drop or
+put again, his held piece moved to her drop) wait until the game releases it (`MenuWaitMove`: one line when the wait starts,
+one when the piece left the column). The setter only writes the place: the piece would stay in the carrier and the release
+would put it back where the menu keeps it. r16 fixer (the round's review): a move never goes ahead on a piece still in the
+carrier (`cargorules::MenuWaitStep`): while the menu is open the wait lasts (one line after 10 min); with the menu closed for
+60 s (a piece the game's overflow paths put there) the mod calls the game's own release of that carrier (0x142C4FFE0, the close
+path's call: `... the game's release of that carrier (0x142C4FFE0) called (try 1 of 3)`), at most 3 times 10 s apart, and the
+move goes once the piece is loose and has its entity again. Deletes and pick-ups by id are not deferred (DeleteBaggage's and
+AddBaggageToPlayer's type-2 branches take the piece off its holder slot with the executor's own removal; static check), nor
+are visibility changes (the periodic re-hide covers a release). Her DROP for a piece of his still in his menu's column waits
+unanswered and pins the hold (`Hold::menu_wait_ms`); r16 fixer: his game keeps that DROP and runs it again every second until
+the move goes (her outbox gives up after 180 s, his menu may stay open longer), then answers it (the status line's `DROPs
+waiting for his menu: n`). A piece counts as in the menu's column only when its holder slot's carrier (slot +0x28) is the
+menu's ground carrier itself (`cargorules::MenuGroundCarrier`; type 12 alone was not shown to be unique). With 0, as v1.0.11.
+Both players need the new version for her menu drops. The open bit is `+0x11B8 & 0x02` of the menu carrier set (read with
+mem::Rd; its global is checked through two of its callers' RIP targets).
+
+R2-A ("Sam doesn't receive the delivery notification or any likes"): his pick-up of the piece moved for her drop logs his
+piece's order key (+0xB0) at the pick-up and 3 s later (`give: his piece #n NameCode ...: order key +0xB0 0x...`): a
+non-zero key is his game's own lost-cargo order on that piece, so his delivery of it should be his own (the notification and
+likes his game's). Not proven at his terminal: no run delivered such a handed piece there (run 20261217-120004 shows only the
+order key 0x200000000098EDAC after his pick-up). The Discord report's case (she hands the lost piece to him) is that path once
+her menu drop is a DROP.
+
+Debug (dev tools and redirected saves; the game's own carrier calls, byte-checked at Install): `world_cargo 13 [NameCode]`
+the menu put-down of the newest such piece on this Sam, `14 [slot | NameCode]` the menu-open adoption of a piece lying within
+4 m (on his held piece also the menu's own take onto his backpack 0x142D1A590, which the hold's can-move refusal answers 3),
+`15` the menu-close release, `15 1` the game's own close path (its +0x11B8 bits 0x42 set; put back if it did not run). Each
+logs the piece's +0x21 / +0x80 / +0x84 / +0x88 / slot +0 / +1 / place / entity / WorldReady / +0x11B8; the status line has
+a "menu ground (r16)" part. Not proven: the real pad-driven menu (the ops call the game's own carrier functions; the menu UI is
+not driven), the menu's own drop-all and a drop from a case or an equipment slot (the run's "drop all" is two single put-downs),
+the menu's adoption radius, a vehicle unload through the menu.
+
 ### Deliveries (r15, B3: `delivery_group`, `delivery_lost`; the tester's "player 2 cant deliver the cargo")
 
 What was wrong: a multi-piece order of his (most of them) was refused "wants more" whenever she carried only some of its
@@ -4209,14 +4322,14 @@ of his pieces, and lost cargo the host held for her was delivered in her sandbox
   delivered in a story scene: <host> delivers it", "Deliver this at the order's destination", "<host> isn't in the world
   right now", "<host>'s game did not take the delivery: you keep the cargo"); her first proxy of each order of his says
   "<host>'s order: deliver it at <destination>" (the part of the order's name after its last ": ").
-- **Lost cargo** (`delivery_lost=2`, default): a lost-cargo twin the host holds for her (lost_take; her copy has her game's
+- **Lost cargo** (`delivery_lost=2`; r16's default is 3, below): a lost-cargo twin the host holds for her (lost_take; her copy has her game's
   dynamic lost-cargo order, key 0x2000...) is left to her terminal: her sandbox delivers it as her game does, the detour notes
   each such piece the evaluation took (`wcargo::NoteSandboxDelivered`), so her GONE says "delivered in her sandbox" even when
   the post deleted the slot before her 250 ms read, and his game deletes his held piece (`GoneDecide(..., sandbox_lost)`;
   DeleteBaggage: the host pays): one delivery, no duplicate. A piece made from server data (+0x204 0x800000, another
   player's online lost cargo) is never delivered in her sandbox: the entry is taken out with "<host> delivers this lost
-  cargo". 0: as before (a duplicate when his held piece is shown again). Mode 1 (his game delivering his held piece through
-  his own dynamic order) is not built: that order is made by his own pick-up and is not reached safely from outside.
+  cargo". 0: as before (a duplicate when his held piece is shown again). r16 B3's mode 3 (below) has his game deliver his
+  held piece through his own dynamic order instead of deleting it.
 - **Her own sandbox orders the guest lock would refuse** (`storylock::WouldRefuseSuccess`): the entry is deselected with
   "<host> leads the story: <host> delivers this order" instead of consuming her cargo and then refusing the success.
 - **Always on** (F9 / F10 / F11 / F13): the proxy's order tag (+0xB0 / +0x18) is retried every second until it holds (another
@@ -4237,6 +4350,56 @@ of his pieces, and lost cargo the host held for her was delivered in her sandbox
   entry: a lost-cargo order is listed by mode 1 only, run 20261214-153639). The pad-driven terminal menu is not driven by
   the hidden runs: these ops call the same builder and evaluation (through the same detour).
 - Runs: docs/hidden-testing.md "r15: guest delivery".
+
+### Deliveries (r16, B3: `delivery_lost=3`; the Discord report "Sam doesn't receive the delivery notification or any likes")
+
+What was wrong: with `delivery_lost=2` her sandbox delivered her held lost-cargo copy and his game DELETED his held piece:
+nothing completed in his world, no Likes, no line; the only record was her throwaway sandbox (v1.0.10, mode 0: her sandbox
+delivered and his piece stayed where it lay, two pieces, nothing for him).
+
+- **Her side** (unchanged from mode 2): her terminal delivers her held copy in her sandbox (the detour notes it), her GONE says
+  "delivered in her sandbox"; online lost cargo (+0x204 0x800000) is refused at her terminal ("<host> delivers this lost cargo").
+- **His side** (world_cargo.cpp `OnGoneMsg` -> `GoneDecide(..., lost_job)` = `job`; delivery.cpp the lost job;
+  delivery_rules.hpp "delivery_lost=3"): his game delivers HIS held piece.
+  * The GONE queues a lost job (`dlvrules::LostQueue`: 8 wait, once per GONE id or hold, 120 s each from the GONE; one job at a
+    time on the job slot DLV1 / DLV2 use). The hold is pinned while it waits (`Hold::job`: hidden, his pick-up refused; her
+    CARRY no longer lists her delivered copy, but `StepOf` never shows or moves it; her world's re-check keeps it). Her GONE is
+    acknowledged at once (`gone_noted`, "nothing of his to change": no wire change); a resent GONE is only noted.
+  * The job waits while his world is not ready, a DLV job runs, or his game holds a terminal delivery of its own open
+    (`ListsBusy`). It checks his piece (`LostPieceCheck`, mem::Rd: in use, that NameCode, not delivered, +0x204 0x400000 set,
+    0x800000 and 0x2000000 clear, a lost-cargo id at +0x18, not type 600, no other order in +0xB0).
+  * His lost-cargo order: with +0xB0 0, the game's own handler 0x1433AF510 (MS, piece, counted 0; byte-checked, under
+    `gate::ScopeMirroring`, on the game thread outside the mission update) makes it, keyed by the piece's cargo id; read back
+    +0xB0 == +0x18. It must run with a delivery point within 5 s (it ran at once with point 208 in the run). r16 fixer: the
+    handler takes the mission system's SRW lock before it reads through the piece, so the piece is checked again with mem::Rd
+    right before the call (item pointer readable, the same lost id, +0xB0 still 0), and a caught fault turns the call off for
+    the session (a lock left held must never be taken a second time).
+  * Her copy's contents condition (her newest CARRY) is written on his piece; then the terminal path at that point with the
+    builder in mode 1 (`g_build_mode`), the evaluation, the post, Settle, with the hold's can-move refusal lifted for that piece
+    around it (`wcargo::LtSuspendRefusal`; the counter around it stayed 0 -> 0: the terminal path never asked).
+  * Taken (+0x204 0x80): the hold ends in the same call (`LtEnd` step `delivered`: nothing shown) and 'released' goes to her
+    (her memo forgets the slot; B1's guarded delete leaves her delivered slot alone). Then RunJob's leave (`CleanStep`), his
+    order's completion (or its removal from his registry: a dynamic lost order is gone 1.5 s later), the Likes his game counted
+    (the counter's growth; the pop and her receipt with `delivery_likes_show`), one native line "<guest> delivered lost cargo for
+    <host>: N Likes". Her receipt: "<host>'s game counted N Likes for your delivery". r16 fixer: a growth of more than 2000
+    Likes (more than one lost piece earns: another batch of likes landed in those seconds) shows no count, no pop and no receipt
+    (`dlvrules::LostLikesShown`; the line reads "<guest> delivered lost cargo for <host>").
+  * Refused or failed before his game took the piece: his piece is shown again where it lay (never deleted), the hold ends,
+    'released', one native line "<guest> delivered lost cargo in their game, but yours could not count it: it lies where it
+    was". With his order made, he can pick it up and deliver it himself (0x1433AF510 with +0xB0 set makes no second order:
+    static read, critique C17). A taken piece is never shown.
+- **After a load (B1's keep)**: a re-taken lost twin without her lost-cargo order would not be listed by her terminal: with
+  `delivery_lost=3` her game makes it in her sandbox (`delivery::LostOrderMake`; r16 fixer: only with the delivery feature on in
+  her game, its byte checks ok). In the run the re-taken twin had its order
+  already (the add-by-id runs the first pick-up's handler). A fresh copy given instead has no lost-cargo id: one line on her
+  screen, "Put it down for <host> to deliver" (her DROP moves his held piece to her: R2-A).
+- **Settle** on a dynamic lost order: the result screen's success 0x1433B79D0 / 0x1433B8C80 returns 0 ("NOT queued (the game
+  refused it)"); the order still completes and the leave deletes his taken piece (the run).
+- Status: `delivery 0` logs "status (r16 B3): ... lost jobs (host): started, delivered by his game, fell back (last why), orders
+  made, waiting"; `world_cargo 0`'s cargo_drop part ends with "lost jobs (r16 B3, delivery_lost=3): queued, GONE(s) again, not
+  queued; hold(s) delivered by his game". `delivery_lost` takes 0 / 2 / 3 (1 stays reserved).
+- Works with a v1.0.11 guest (her GONE is unchanged on the wire). A v1.0.11 host with a new guest gets mode 2's delete.
+- Runs: docs/hidden-testing.md "r16: lost cargo delivered by his game".
 
 ### Vehicle cargo (round 43, M9 G71)
 

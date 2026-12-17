@@ -503,4 +503,52 @@ inline int ChunkedCount(int n, unsigned chunks_read, unsigned chunks_total) noex
     return chunks_total > 0 && chunks_read == chunks_total ? n : -1;
 }
 
+// r16 (B2, cargo_menu_ground; the user's "if the guest drops cargo from the menu it doesnt let the host pick it up"): the cargo
+// menu's put-down (a single drop, drop all, a drop from a case or an equipment slot) attaches the piece to the menu carrier set's
+// GROUND carrier ([[0x147BF5148] +0x90], EDSBaggage2CarrierType 12, carrier id 0x36000, one Default slot): DSBaggage2 +0x80
+// (its holder's carrier type) 0xC, +0x90 that slot (+0 its carrier type 0xC), +0x21 2. Opening the menu adopts every loose
+// piece near Sam into the same carrier, and closing it releases them where they lie (+0x80 0, +0x90 0, +0x21 1). The piece lies
+// on the ground all along (the game's own pick-up checks accept +0x80 0 or 0xC): with cargo_menu_ground=1 every "on the ground"
+// read of world_cargo counts it as lying. `holder_type` +0x80, `slot_carrier` its holder slot's +0 (read only when +0x90 is set).
+inline constexpr std::uint8_t kCarGround = 0xC;
+inline constexpr bool MenuGround(std::uint8_t holder_type, bool has_slot, bool slot_read, std::uint8_t slot_carrier) noexcept {
+    return holder_type == kCarGround && has_slot && slot_read && slot_carrier == kCarGround;
+}
+// r16 fixer (review: carrier type 12 alone is not shown to be the menu's ground carrier only): when the ground carrier's address
+// is known ([[0x147BF5148] +0x90], its global byte-checked), the piece's holder slot's carrier (slot +0x28, docs/world-sync.md
+// "The cargo menu's ground carrier") must be that one; `car_known` false (the global not checked or not read): the type test
+// alone, as before.
+inline constexpr bool MenuGroundCarrier(bool car_known, std::uint64_t slot_car, bool slot_car_read, std::uint64_t ground_car) noexcept {
+    return !car_known || (ground_car != 0 && slot_car_read && slot_car == ground_car);
+}
+// A piece lies on the ground: loose (no holder, not on Sam) or, with cargo_menu_ground, in the cargo menu's ground carrier.
+inline constexpr bool Lying(bool has_holder, std::uint8_t holder_type, bool menu_on, bool menu_ground) noexcept {
+    return (!has_holder && holder_type != 1) || (menu_on && menu_ground);
+}
+// The mod's MOVE of a piece in that ground carrier (the game's baggage setter 0x142CB2E00 writes the place and the entity only:
+// the piece would stay in the carrier, listed in the open menu's ground column at its new place, and the release at the menu's
+// close was not traced for a moved piece) waits until the game releases it. The game's own deletes and pick-ups by id take a
+// piece out of that carrier cleanly (DeleteBaggage's type-2 branch and the add-to-player branch both run 0x142C50150 ->
+// 0x142CA0490, the menu executor's own slot removal, under the carrier's lock): they do not wait.
+// r16 fixer (review): a move NEVER goes ahead on a piece still in the carrier (the earlier give-up did: an untested game state).
+// While the menu is open the wait lasts (its close releases the piece); kMenuWaitOpenMs only logs once that it still waits. With
+// the menu closed for kMenuWaitClosedMs (a piece the game's overflow paths put there with no menu open: only a menu close would
+// release it) the mod calls the game's own release of that carrier (0x142C4FFE0, the close path's call, byte-checked; run
+// 20261217-120004 called it with the menu closed), at most kMenuReleaseTries times kMenuReleaseRetryMs apart; then it waits.
+inline constexpr double kMenuWaitOpenMs = 600000, kMenuWaitClosedMs = 60000, kMenuReleaseRetryMs = 10000;
+inline constexpr unsigned kMenuReleaseTries = 3;
+enum class MenuWait : std::uint8_t { go = 0, wait, release };
+// `menu_ground` the piece reads in the ground carrier now; `first_ms` its first wait (< 0: none yet); `menu_open` the menu
+// carrier set's +0x11B8 bit 0x02; `tries` the releases called for it so far, `last_try_ms` the newest (< 0 none).
+inline MenuWait MenuWaitStep(bool menu_on, bool menu_ground, double first_ms, double now, bool menu_open, unsigned tries = 0,
+                             double last_try_ms = -1) noexcept {
+    if (!menu_on || !menu_ground) return MenuWait::go;
+    if (first_ms < 0 || menu_open) return MenuWait::wait;
+    if (now - first_ms < kMenuWaitClosedMs || tries >= kMenuReleaseTries) return MenuWait::wait;
+    if (last_try_ms >= 0 && now - last_try_ms < kMenuReleaseRetryMs) return MenuWait::wait;
+    return MenuWait::release;
+}
+// The long wait's one log line (the menu open past kMenuWaitOpenMs).
+inline bool MenuWaitLong(double first_ms, double now) noexcept { return first_ms >= 0 && now - first_ms >= kMenuWaitOpenMs; }
+
 }  // namespace st::cargorules

@@ -649,6 +649,18 @@ Config LoadConfig(const std::wstring& dir) {
             c.lost_take = ParseBool(v);
             continue;
         }
+        if (k == "cargo_hold_keep") {  // r16 (B1): world_cargo.cpp (her held cargo taken back onto her Sam after a load of his save)
+            c.cargo_hold_keep = ParseBool(v);
+            continue;
+        }
+        if (k == "follow_tp_beside") {  // r16 (B1): coop_session.cpp (the teleport to the host lands at his side, his newest pose)
+            c.follow_tp_beside = ParseBool(v);
+            continue;
+        }
+        if (k == "cargo_menu_ground") {  // r16 (B2): world_cargo.cpp (a piece in the cargo menu's ground carrier lies on the ground)
+            c.cargo_menu_ground = ParseBool(v);
+            continue;
+        }
         if (k == "cargo_drop") {  // r15 (B2): world_cargo.cpp (her PICK / DROP / GONE; the host's ledger)
             c.cargo_drop = ParseBool(v);
             continue;
@@ -689,10 +701,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.delivery_group = ParseBool(v);
             continue;
         }
-        if (k == "delivery_lost") {  // r15 B3: delivery.cpp + world_cargo.cpp (lost cargo she delivers: 0 off, 2 her sandbox, his deleted)
+        if (k == "delivery_lost") {  // r15 B3 / r16 B3: delivery.cpp + world_cargo.cpp (lost cargo she delivers: 0 off, 2 her sandbox, his deleted; 3 his game delivers his)
             const int m = std::atoi(v.c_str());
-            if (m == 0 || m == 2) c.delivery_lost = m;
-            else Log("[config] delivery_lost=%s is not 0 or 2 (mode 1 is not built): %d kept", v.c_str(), c.delivery_lost);
+            if (m == 0 || m == 2 || m == 3) c.delivery_lost = m;  // dlvrules::LostModeOk
+            else Log("[config] delivery_lost=%s is not 0, 2 or 3 (mode 1 is not built): %d kept", v.c_str(), c.delivery_lost);
             continue;
         }
         if (k == "vehicle_cargo") {  // round 43 (M9 G71): vehicle_cargo.cpp (the host's cargo in shared vehicles)
@@ -1612,6 +1624,8 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] cargo_spawn=%d", c.cargo_spawn ? 1 : 0);
     Log("[config] cargo_give=%d", c.cargo_give ? 1 : 0);
     Log("[config] lost_take=%d deliverable_notice=%d", c.lost_take ? 1 : 0, c.deliverable_notice ? 1 : 0);  // round 50 (r14)
+    Log("[config] cargo_hold_keep=%d follow_tp_beside=%d", c.cargo_hold_keep ? 1 : 0, c.follow_tp_beside ? 1 : 0);  // r16 (B1)
+    Log("[config] cargo_menu_ground=%d", c.cargo_menu_ground ? 1 : 0);  // r16 (B2)
     Log("[config] cargo_drop=%d cargo_story_lock=%d guest_pack_clean=%d cargo_gone_delete=%d", c.cargo_drop ? 1 : 0, c.cargo_story_lock ? 1 : 0,  // r15 (B2)
         c.guest_pack_clean ? 1 : 0, c.cargo_gone_delete ? 1 : 0);
     Log("[config] handover=%d", c.handover ? 1 : 0);

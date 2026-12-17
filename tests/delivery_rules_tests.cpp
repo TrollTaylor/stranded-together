@@ -311,6 +311,9 @@ void TestLines() {
 
 // Round 50 (r14): the Likes his game's completion counted: the record decides, the counter's growth checks.
 void TestAwardedLikes() {
+    // r16 fixer: a lost job's counter growth past what one lost piece earns shows no count
+    CHECK(LostLikesShown(60) == 60 && LostLikesShown(kLostLikesMax) == kLostLikesMax && LostLikesShown(kLostLikesMax + 1) == 0);
+    CHECK(LostLikesShown(0) == 0 && LostLikesShown(-5) == 0);
     const std::int32_t ev[12] = {5, 7, 0, 3, 1, 1, 1, 1, 1, 1, 99, 99};
     CHECK(EvalLikes(ev, 4) == 15 && EvalLikes(ev, 12) == 21 && EvalLikes(nullptr, 3) == 0 && EvalLikes(ev, 0) == 0);  // at most kEvalMax entries
     static_assert(kRecEval + kEvalCountAt == 0x1C8 && kEvalStride == 0x20 && kEvalLikesAt == 8, "the result record's evaluation copy");
@@ -329,6 +332,15 @@ void TestAwardedLikes() {
     s.record_ok = false, s.after = 990;
     CHECK(AwardedLikes(s, &f, nullptr) == 0 && f == LikesFrom::counter);
     CHECK(std::strcmp(LikesFromText(LikesFrom::record), LikesFromText(LikesFrom::counter)) != 0);
+    // r16 (B3): a record count past kRecordLikesMax (a lost-cargo completion's record of another layout): the counter decides
+    LikesSeen b;
+    b.counter_ok = true, b.before = 476762, b.after = 476822, b.record_ok = true, b.record = 6124726100831ll;
+    CHECK(AwardedLikes(b, &f, &agree) == 60 && f == LikesFrom::counter_bad_record && !agree);
+    b.counter_ok = false;  // nothing better read: the record as before
+    CHECK(AwardedLikes(b, &f, nullptr) == 6124726100831ll && f == LikesFrom::record);
+    b.counter_ok = true, b.record = kRecordLikesMax;
+    CHECK(AwardedLikes(b, &f, nullptr) == kRecordLikesMax && f == LikesFrom::record);
+    CHECK(std::strlen(LikesFromText(LikesFrom::counter_bad_record)) > 0);
 }
 
 // Round 50 (r14): deliverable_notice: one line per arrival and order; hysteresis; the slot table; the line.
@@ -586,7 +598,112 @@ void TestGroupLines() {
           DecideTag(true, true, 12, true) == TagDo::wait_other_on_sam);
 }
 
+// r16 (B3, delivery_lost=3): his game delivers his held piece for her sandbox delivery.
+void TestLostMode3() {
+    EntryIn l;
+    l.selected = true, l.held = 1, l.lost_mode = 3;
+    CHECK(DecideEntry(l) == EntryDo::sandbox_lost);  // her side: as mode 2
+    l.online = true;
+    CHECK(DecideEntry(l) == EntryDo::refuse_lost);
+    CHECK(LostModeOk(0) && LostModeOk(2) && LostModeOk(3) && !LostModeOk(1) && !LostModeOk(4) && !LostModeOk(-1));
+}
+void TestLostPieceCheck() {
+    LostPieceIn in;
+    CHECK(LostPieceCheck(in) == LostWhy::not_read);
+    in.read = true, in.use = true, in.code = 0x1929C0AE, in.want_code = 0x1929C0AE, in.flags = kBagLost | 0x301, in.cid = 0x200000000098EDACull;
+    CHECK(LostPieceCheck(in) == LostWhy::ok);
+    LostPieceIn x = in;
+    x.want_code = 5;
+    CHECK(LostPieceCheck(x) == LostWhy::other_code);
+    x = in, x.use = false;
+    CHECK(LostPieceCheck(x) == LostWhy::other_code);
+    x = in, x.flags |= kBagTaken;
+    CHECK(LostPieceCheck(x) == LostWhy::delivered);
+    x = in, x.flags |= kBagOnline;
+    CHECK(LostPieceCheck(x) == LostWhy::online);  // another player's online lost cargo: never run (server writes)
+    x = in, x.flags |= kBagOnlineLike;
+    CHECK(LostPieceCheck(x) == LostWhy::online_like);
+    x = in, x.flags &= ~kBagLost;
+    CHECK(LostPieceCheck(x) == LostWhy::not_lost);
+    x = in, x.cid = 0xFFFFFE0000000254ull;
+    CHECK(LostPieceCheck(x) == LostWhy::not_lost_id);
+    x = in, x.type = kBagType600;
+    CHECK(LostPieceCheck(x) == LostWhy::type600);
+    x = in, x.mission = 0x400000000000003Cull;
+    CHECK(LostPieceCheck(x) == LostWhy::other_order);
+    x = in, x.mission = in.cid;
+    CHECK(LostPieceCheck(x) == LostWhy::ok);  // his order made already: run it
+    // C17 (static read of 0x1433AF510): the handler makes the order only when +0xB0 is 0; a second call makes no second order
+    CHECK(LostNeedsOrder(0) && !LostNeedsOrder(in.cid));
+    CHECK(LostOrderMade(in.cid, in.cid) && !LostOrderMade(0, in.cid) && !LostOrderMade(5, in.cid) && !LostOrderMade(0, 0));
+    for (int w = 0; w <= static_cast<int>(LostWhy::off); ++w) CHECK(std::strlen(LostWhyText(static_cast<LostWhy>(w))) > 1);
+}
+void TestLostSteps() {
+    CHECK(LostOrderNext(true, true, true, 0) == LostOrderStep::run);
+    CHECK(LostOrderNext(true, false, true, 100) == LostOrderStep::wait);  // made, not running yet (the mission update runs next frame)
+    CHECK(LostOrderNext(true, true, false, 100) == LostOrderStep::wait);
+    CHECK(LostOrderNext(false, false, false, kLostOrderWaitMs) == LostOrderStep::give_up);
+    CHECK(LostEndOf(false) == LostEnd::show && LostEndOf(true) == LostEnd::delivered);  // taken: never shown (C5b)
+    CHECK(LostGateOf(true, true, false, false) == LostGate::timeout);
+    CHECK(LostGateOf(false, false, false, false) == LostGate::wait_world);
+    CHECK(LostGateOf(false, true, true, true) == LostGate::wait_slot);
+    CHECK(LostGateOf(false, true, false, true) == LostGate::wait_lists);  // C4: his own terminal open: the job waits (the hold pinned)
+    CHECK(LostGateOf(false, true, false, false) == LostGate::run);
+    CHECK(LostWatchOf(1000, 0, true, kOrderCompleted) == LostWatch::completed);
+    CHECK(LostWatchOf(1000, 0, false, 0) == LostWatch::wait);
+    CHECK(LostWatchOf(kLostGoneMs, 0, false, 0) == LostWatch::gone);
+    CHECK(LostWatchOf(kWatchMs, 0, true, 2) == LostWatch::timeout);
+    CHECK(LostWatchOf(1000, 0, true, 2) == LostWatch::wait);
+}
+void TestLostQueue() {
+    LostQueue q;
+    LostJob j;
+    j.gone = 0x101, j.sid = 8, j.code = 0x1929C0AE, j.t_gone = 1000;
+    CHECK(q.Admit(j, 0) == LostAdmit::queued && q.n == 1);
+    CHECK(q.Admit(j, 0) == LostAdmit::duplicate);  // C6: her GONE re-sent until he answers
+    LostJob k = j;
+    k.gone = 0x102;
+    CHECK(q.Admit(k, 0) == LostAdmit::duplicate);  // the same hold (sid) queued already
+    LostJob out;
+    CHECK(q.Pop(&out) && out.gone == 0x101 && q.n == 0);
+    CHECK(q.Admit(j, 0) == LostAdmit::duplicate);  // seen: never a second job, even after its run
+    CHECK(q.Admit(k, 8) == LostAdmit::duplicate);  // its sid runs now
+    k.sid = 9;
+    CHECK(q.Admit(k, 8) == LostAdmit::queued);
+    for (unsigned i = 0; i < kLostQueue + 2; ++i) {
+        LostJob m;
+        m.gone = 0x200 + i, m.sid = static_cast<std::uint16_t>(100 + i);
+        q.Admit(m, 0);
+    }
+    CHECK(q.n == kLostQueue && q.fulls == 3);
+    CHECK(!q.Expired(j, 1000 + kJobMs - 1) && q.Expired(j, 1000 + kJobMs));
+    CHECK(q.Pop(&out) && out.gone == 0x102);  // FIFO
+    LostQueue e;
+    CHECK(!e.Pop(&out));
+    LostJob z;  // a GONE id 0 is never "seen"
+    z.sid = 1;
+    CHECK(!e.Seen(0));
+}
+void TestLostLines() {
+    char b[200];
+    LostDeliveredLine("Fragile", "Sam", 12, b, sizeof(b));
+    CHECK(std::strcmp(b, "Fragile delivered lost cargo for Sam: 12 Likes") == 0);
+    LostDeliveredLine("Fragile", "Sam", 1, b, sizeof(b));
+    CHECK(std::strcmp(b, "Fragile delivered lost cargo for Sam: 1 Like") == 0);
+    LostDeliveredLine("", nullptr, -1, b, sizeof(b));
+    CHECK(std::strcmp(b, "The guest delivered lost cargo for the host") == 0);
+    LostNotCountedLine("Fragile", b, sizeof(b));
+    CHECK(std::strstr(b, "Fragile delivered lost cargo in their game") == b && std::strstr(b, "it lies where it was"));
+    LostGivenLine("Sam", b, sizeof(b));
+    CHECK(std::strcmp(b, "Put it down for Sam to deliver") == 0);
+}
+
 int main() {
+    TestLostMode3();
+    TestLostPieceCheck();
+    TestLostSteps();
+    TestLostQueue();
+    TestLostLines();
     TestNotices();
     TestAwardedLikes();
     TestGate();

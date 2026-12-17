@@ -522,6 +522,20 @@ bool RideDevMove(int kind, char* msg, std::size_t cap) {
 
 }  // namespace
 
+bool MenuTakeToPack(std::uintptr_t piece, std::uint64_t* res, bool* moved, const char** why) noexcept {
+    *res = 0, *moved = false, *why = "";
+    if (!g_sites_ok) return *why = "the cargo menu's move is not byte-checked in this game (store guard and ride guard off)", false;
+    if (!piece) return *why = "no piece", false;
+    const std::uintptr_t pack = SamPack();
+    if (!pack) return *why = "no backpack slot read", false;
+    List list;
+    list.n = 1, list.cap = 2, list.pieces[0] = piece;
+    const std::uintptr_t slot = mem::Q(piece + kPieceSlot);
+    if (!CallMove(&list, reinterpret_cast<void*>(pack), res)) return *why = "the call faulted", false;
+    *moved = mem::Q(piece + kPieceSlot) != slot;
+    return true;
+}
+
 void Install(const Config& cfg) noexcept {
     g_role = cfg.role == Role::host ? 1 : cfg.role == Role::guest ? 2 : 0;
     g_gate = S::GateOf(g_role, cfg.host_save, cfg.store_guard);

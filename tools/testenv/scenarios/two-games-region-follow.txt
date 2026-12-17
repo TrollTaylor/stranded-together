@@ -12,6 +12,7 @@
 #    100 with the host.
 # 3. story_area -1: the host back in Central; the guest follows back (the host's position, else its pose before), never
 #    within 10 s of its landing in the East.
+# r16 fixer (follow_tp_beside=1, the default): the landing at the host's pose goes 1.5 m to his right (never 1 m behind him).
 # covers: section-follow host-save
 role host
 graphics low
@@ -35,6 +36,7 @@ waitlog 90 \[story\] area jump: in area 100 after
 screenshot 01-host-east
 # ---- 2. the guest's own area change, at the host's position
 @guest waitlog 40 \[scene\] section follow: the host is in East \(area 100\): this game follows by the same area change \(area 200 -> 100, at the host's position\)
+@guest waitlog 5 \[scene\] section follow: the landing goes 1\.5 m to the host's right at \(.*\), his pose [0-9]+ ms old \(follow_tp_beside\)
 @guest screenshot 01-guest-follows
 @guest waitlog 90 \[story\] area jump: in area 100 after
 @guest waitlog 10 \[scene\] section follow: in area 100 with the host after

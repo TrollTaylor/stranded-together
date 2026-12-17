@@ -233,6 +233,7 @@ struct Cfg {
     bool force = false;           // GitHub issue #2 r5 stage 5: cut_force=1 with the cut follow on (CAPS3 kCap3Force, informational)
     bool area_early = false;      // GitHub issue #2 r5 stage 6: cut_follow_area_early=1, cut_follow_area_s > 0, the cut follow on (the early section follow)
     bool move_room_guard = false; // GitHub issue #27: move_room_guard=1 (no automatic move near a private room; R::MoveGuardWhy)
+    bool tp_beside = false;       // r16 fixer: follow_tp_beside=1 (the area follow on foot and the arrival snap land at his side)
 } g_cfg;
 // ---------------------------------------------------------------- GitHub issue #27: the move guard (move_room_guard)
 // This game's and the partner's private room state and the room passages (the lift, the room's own cutscenes), each tick;
@@ -2467,7 +2468,21 @@ void AreaFollowTick(double now, const Local& l, const R::AreaMsg& p, bool fresh,
     double lp[3] = {};
     float lr[9] = {};
     switch (pose) {
-        case R::FollowPose::host: ok = storyjump::FollowAreaAt(to, hp, yaw, m, sizeof(m)); break;
+        case R::FollowPose::host:
+            if (g_cfg.tp_beside) {  // r16 fixer (review): at his side (1.5 m to his right), never 1 m behind him
+                const double p3[3] = {hp[0], hp[1], hp[2]};
+                double vp[3];
+                float vr[9];
+                R::FollowSideTransform(p3, yaw, vp, vr);
+                for (int i = 0; i < 3; ++i) lp[i] = vp[i];
+                for (int i = 0; i < 9; ++i) lr[i] = vr[i];
+                ok = storyjump::FollowAreaAtPose(to, lp, lr, "at the host's side", false, m, sizeof(m));
+                Log("[scene] section follow: the landing goes %.1f m to the host's right at (%.1f, %.1f, %.1f), his pose %.0f ms old (follow_tp_beside)", R::kSideM, lp[0],
+                    lp[1], lp[2], pi.host_age_ms);
+            } else {
+                ok = storyjump::FollowAreaAt(to, hp, yaw, m, sizeof(m));
+            }
+            break;
         case R::FollowPose::arrival:
             ok = frange ? storyjump::FollowAreaAtPose(to, ap.pos, ap.rot, ap.locator, false, m, sizeof(m)) : storyjump::FollowArea(to, m, sizeof(m));
             break;
@@ -2487,10 +2502,12 @@ void AreaFollowTick(double now, const Local& l, const R::AreaMsg& p, bool fresh,
             const double p3[3] = {hp[0], hp[1], hp[2]};
             double vp[3];
             float vr[9];
-            R::FollowTransform(p3, yaw, vp, vr);
+            if (g_cfg.tp_beside) R::FollowSideTransform(p3, yaw, vp, vr);  // r16 fixer: at his side, never behind him
+            else R::FollowTransform(p3, yaw, vp, vr);
             for (int i = 0; i < 3; ++i) lp[i] = vp[i];
             for (int i = 0; i < 9; ++i) lr[i] = vr[i];
-            std::snprintf(where, sizeof(where), "his last position (%.1f, %.1f, %.1f), %.0f s old", hp[0], hp[1], hp[2], pi.host_age_ms / 1000.0);
+            std::snprintf(where, sizeof(where), "his last position (%.1f, %.1f, %.1f), %.0f s old%s", hp[0], hp[1], hp[2], pi.host_age_ms / 1000.0,
+                          g_cfg.tp_beside ? ", 1.5 m to its right" : "");
             ok = storyjump::FollowAreaAtPose(to, lp, lr, "the host's last position", false, m, sizeof(m));
             break;
         }
@@ -2609,7 +2626,7 @@ void ArrivalTick(double now, const Local& l, game::Entity* local) {
     if (a == R::ArrivalSnap::to_host) {
         const double p3[3] = {hp[0], hp[1], hp[2]};
         double at[3];
-        R::BesideHost(p3, yaw, riding, at);
+        R::ArrivalPlace(p3, yaw, riding, g_cfg.tp_beside, at);  // r16 fixer (review): at his side with follow_tp_beside=1
         movefade::Cover("the arrival beside the host");  // GitHub issue #27 (move_fade=1)
         if (game::TeleportLocalPlayer(at[0], at[1], at[2] + 0.5, game::TeleportMode::place, m, sizeof(m))) {
             ++g_arr.snaps;
@@ -2617,7 +2634,7 @@ void ArrivalTick(double now, const Local& l, game::Entity* local) {
             g_arr.ground_fixed = true;  // the placement's own ground probe
             g_arr.check_at = now + R::kArrivalCheckMs;
             Log("[scene] arrival: placed %s (%.2f, %.2f, %.2f), %.0f m from where she was, %.1f s after the landing (%s): %s",
-                riding ? "beside the host's vehicle" : "at the host's position", at[0], at[1], at[2], in.gap_m, after, why, m);
+                riding ? "beside the host's vehicle" : g_cfg.tp_beside ? "at the host's side" : "at the host's position", at[0], at[1], at[2], in.gap_m, after, why, m);
         } else {
             Log("[scene] arrival: the placement beside the host failed (%s); tried again in 1 s", m);
         }
@@ -3683,6 +3700,7 @@ void Install(const Config& cfg) noexcept {
     g_cfg.ft_room_offer = cfg.ft_room_offer;
     g_cfg.frange_follow = cfg.frange_follow;
     g_cfg.move_room_guard = cfg.move_room_guard;
+    g_cfg.tp_beside = cfg.follow_tp_beside;
     Log("[scene] move guard %s", g_cfg.move_room_guard ? "on (move_room_guard=1: no automatic move while either player is in a private room, under 10 s after one was left, or in a room passage cutscene)" : "off (move_room_guard=0)");
     InstallChecks();
     if (g_cfg.probes || g_cfg.stage_c) InstallHooks();

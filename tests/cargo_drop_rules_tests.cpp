@@ -337,6 +337,28 @@ void TestDropDecide() {
     CHECK(AmountFor(true, 0, 0) == -1);
 }
 
+// r16 (B2, cargo_menu_ground): his piece adopted by his open cargo menu (its ground carrier) reads ground: her PICK is held
+// (never his_first, H3) and her DROP bound to it moves it (never his_has_it); her menu put-down (0.4 m in front of her Sam)
+// is a put-down DROP.
+void TestMenuGround() {
+    W::WhereIn m;
+    m.read = true, m.valid_state = true, m.held = 0xC, m.has_holder = true, m.holder_read = true, m.carrier_type = 0xC, m.menu_ground = true;
+    PickIn in;
+    in.found = true, in.his = W::WhereOf(m);
+    CHECK(PickDecide(in) == PickDo::hold);
+    DropIn d;
+    d.bound = true, d.his = W::WhereOf(m);
+    DropWhy w = DropWhy::none;
+    CHECK(DropDecide(d, &w) == DropDo::move_his && w == DropWhy::none);
+    m.menu_ground = false;  // cargo_menu_ground=0: the v1.0.11 answers
+    in.his = W::WhereOf(m), d.his = W::WhereOf(m);
+    CHECK(PickDecide(in) == PickDo::his_first);
+    CHECK(DropDecide(d, &w) == DropDo::refuse && w == DropWhy::his_has_it);
+    CHECK(HowOf(L::CarryWhere::back, 0.4) == How::put_down);
+    CHECK(HowOf(L::CarryWhere::hands, 0.4) == How::put_down);
+    CHECK(HowOf(L::CarryWhere::hips, 0.4) == How::put_down);
+}
+
 void TestGoneDecide() {
     // r15 B3 (delivery_lost=2): her sandbox delivered her copy of a piece he holds for her: his held piece is deleted (one delivery)
     CHECK(GoneDecide(Gone::delivered_her, true, false, false, true) == GoneDo::remove);
@@ -351,6 +373,12 @@ void TestGoneDecide() {
     CHECK(GoneDecide(Gone::unknown, true, true, false) == GoneDo::show);
     CHECK(GoneDecide(Gone::deleted_mod, true, true, false) == GoneDo::show);
     CHECK(GoneDecide(Gone::delivered_her, true, true, false) == GoneDo::show);  // without B3's credit: shown again
+    // r16 (B3, delivery_lost=3): his game delivers his held piece instead of the delete (a job); online: shown again, never run
+    CHECK(GoneDecide(Gone::delivered_her, true, false, false, true, true) == GoneDo::job);
+    CHECK(GoneDecide(Gone::delivered_her, true, false, true, true, true) == GoneDo::show);
+    CHECK(GoneDecide(Gone::delivered_her, false, false, false, true, true) == GoneDo::nothing);  // a re-sent GONE after the job: only noted
+    CHECK(GoneDecide(Gone::used, true, true, false, true, true) == GoneDo::remove);              // used up: the delete as before
+    CHECK(GoneDecide(Gone::unknown, true, false, false, true, true) == GoneDo::show);
     CHECK(GoneDecide(Gone::delivered_him, true, true, false) == GoneDo::nothing);
     CHECK(GoneDecide(Gone::ledger_spent, true, true, false) == GoneDo::nothing);
     CHECK(GoneDecide(Gone::used, false, true, false) == GoneDo::nothing);   // not held: nothing of his to change
@@ -403,6 +431,7 @@ int main() {
     TestLedger();
     TestPickDecide();
     TestDropDecide();
+    TestMenuGround();
     TestGoneDecide();
     TestPackClean();
     TestStoryLock();

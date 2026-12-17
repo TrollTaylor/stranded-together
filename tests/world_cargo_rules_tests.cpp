@@ -637,6 +637,35 @@ void TestWhere() {
     n = in, n.has_entity = false;
     CHECK(WhereOf(n) == Where::other);
     CHECK(std::strcmp(WhereText(Where::shared_vehicle), "in his shared vehicle") == 0);
+    // r16 (B2, cargo_menu_ground): a piece in the cargo menu's ground carrier (+0x80 0xC, its slot's +0 0xC) lies on the ground:
+    // never "elsewhere" (no TAKE, no his_first, no 'shown again'), with or without an entity
+    WhereIn m = in;
+    m.held = 0xC, m.has_holder = true, m.holder_read = true, m.carrier_type = 0xC;
+    CHECK(WhereOf(m) == Where::other);  // cargo_menu_ground=0: today's read
+    m.menu_ground = true;
+    CHECK(WhereOf(m) == Where::ground && HeldNowOf(WhereOf(m)) == 0);
+    m.has_entity = false;
+    CHECK(WhereOf(m) == Where::ground);
+    m.read = false;
+    CHECK(WhereOf(m) == Where::unknown);  // not read: never ground
+    // the give's step for his piece adopted by his open menu: no TAKE (H2), as for a loose piece
+    Give g;
+    g.used = true, g.st = GiveSt::lying, g.seen_ground = true, g.made = true;
+    m.read = true;
+    CHECK(GiveHostStep(g, WhereOf(m), HerSide::unknown) == GiveStep::none);
+    m.menu_ground = false;
+    CHECK(GiveHostStep(g, WhereOf(m), HerSide::unknown) == GiveStep::take);  // the v1.0.11 H2: her lying piece deleted
+    // her follow copy adopted by her open menu reads not taken (G1: no release, no spurious PICK)
+    Follow f;
+    f.used = true, f.st = FollowSt::placed, f.her_idx = 7, f.code = 0x1234;
+    HerView her;
+    her.known = true, her.taken = false;
+    Piece p;
+    p.idx = 3, p.code = 0x1234;
+    std::memcpy(f.target, p.pos, sizeof(f.target));
+    CHECK(FollowStep(f, &p, her) == FollowDo::none);
+    her.taken = true;
+    CHECK(FollowStep(f, &p, her) == FollowDo::release);
 }
 
 // GitHub issue #31: her own copy follows the host's piece.

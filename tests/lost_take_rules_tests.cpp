@@ -122,6 +122,48 @@ void TestSteps() {
     for (int s = 0; s <= static_cast<int>(Step::hide); ++s) CHECK(std::strcmp(StepText(static_cast<Step>(s)), "?") != 0);
 }
 
+// r16 (B2, cargo_menu_ground): H5, his open cargo menu adopts his held piece: it reads ground (WhereOf), so the hold never ends
+// with a 'show' while she still carries hers; her DROP's move that waits for the menu pins the hold (no show, no move).
+void TestMenuGroundHold() {
+    W::WhereIn m;
+    m.read = true, m.valid_state = true, m.held = 0xC, m.has_holder = true, m.holder_read = true, m.carrier_type = 0xC, m.has_entity = true;
+    Hold x;
+    x.used = true, x.hide_ms = 1e18;
+    CHECK(StepOf(x, Her::held, W::WhereOf(m), 1000) == Step::show);  // cargo_menu_ground=0: the v1.0.11 H5 (two pieces)
+    m.menu_ground = true;
+    CHECK(StepOf(x, Her::held, W::WhereOf(m), 1000) == Step::none);
+    CHECK(StepOf(x, Her::dropped, W::WhereOf(m), 1000) == Step::move);  // a loose drop moves it as before
+    // the pin: her DROP's move waits; missing past the grace, dropped, even unreadable: hidden only
+    x.menu_wait_ms = 50000, x.hide_ms = 30000;
+    CHECK(StepOf(x, Her::missing, W::Where::ground, 1000) == Step::none);
+    CHECK(StepOf(x, Her::missing, W::Where::ground, 1000 + kDropGraceMs + 1, kDropGraceMs) == Step::none);
+    CHECK(StepOf(x, Her::dropped, W::Where::ground, 2000) == Step::none);
+    CHECK(StepOf(x, Her::held, W::Where::other, 3000) == Step::none);
+    CHECK(StepOf(x, Her::missing, W::Where::ground, 30000, kDropGraceMs) == Step::hide);
+    CHECK(StepOf(x, Her::held, W::Where::on_sam, 3000) == Step::took);  // he picked it up anyway: the hold ends (TAKE)
+    // the pin ran out (no resend of her DROP): the steps as before
+    CHECK(StepOf(x, Her::missing, W::Where::ground, 50000, kDropGraceMs) == Step::hide);  // the grace starts now
+    CHECK(StepOf(x, Her::missing, W::Where::ground, 50000 + kDropGraceMs, kDropGraceMs) == Step::show);
+}
+
+// r16 (B3, delivery_lost=3): the hold of a piece his game's lost job delivers is pinned (C4): her CARRY no longer lists her
+// delivered copy, but the hold never shows or moves his piece while the job waits; only his own pick-up ends it.
+void TestJobPin() {
+    Hold x;
+    x.used = true, x.job = true, x.hide_ms = 30000;
+    CHECK(StepOf(x, Her::missing, W::Where::ground, 1000) == Step::none);
+    CHECK(StepOf(x, Her::missing, W::Where::ground, 1000 + kDropGraceMs + 1, kDropGraceMs) == Step::none);
+    CHECK(StepOf(x, Her::dropped, W::Where::ground, 2000) == Step::none);  // never moved
+    CHECK(StepOf(x, Her::unknown, W::Where::other, 2000) == Step::none);   // never shown
+    CHECK(StepOf(x, Her::missing, W::Where::ground, 30000) == Step::hide);
+    CHECK(StepOf(x, Her::held, W::Where::on_sam, 3000) == Step::took);     // he picked it up anyway: the job finds no hold
+    x.job = false;
+    x.hide_ms = 1e18;
+    CHECK(StepOf(x, Her::missing, W::Where::ground, 100000, kDropGraceMs) == Step::none);  // unpinned: the grace starts
+    CHECK(StepOf(x, Her::missing, W::Where::ground, 100000 + kDropGraceMs, kDropGraceMs) == Step::show);
+    CHECK(std::strlen(StepText(Step::delivered)) > 0);
+}
+
 void TestListHasHeld() {
     const std::uintptr_t held[3] = {0, 0x5000, 0};
     const std::uintptr_t a[2] = {0x4000, 0x5000};
@@ -339,12 +381,164 @@ void TestOrderKey() {
     CHECK(std::strstr(OrderKeyText(5, true, 5), "same"));
     CHECK(std::strstr(OrderKeyText(0, false, 0), "not read"));
 }
+
+void TestKeepPlan() {
+    // r16 (B1): every memo entry goes into the keep on a serial change, HerCarries ignored (C2); released / left (C3) / full skipped
+    KeepIn in;
+    in.on = true, in.serial_changed = true, in.used = true;
+    CHECK(KeepPlan(in) == KeepWhy::keep);
+    KeepIn x = in;
+    x.used = false;
+    CHECK(KeepPlan(x) == KeepWhy::empty);
+    x = in, x.on = false;
+    CHECK(KeepPlan(x) == KeepWhy::off);
+    x = in, x.serial_changed = false;  // an edge without a reload: the v1.0.11 re-check keeps her slots
+    CHECK(KeepPlan(x) == KeepWhy::no_serial);
+    x = in, x.released = true;
+    CHECK(KeepPlan(x) == KeepWhy::released);
+    x = in, x.left = true;  // her DROP / GONE went out before the load: never restored (no second copy)
+    CHECK(KeepPlan(x) == KeepWhy::left);
+    x = in, x.kept = kHoldMax - 1;
+    CHECK(KeepPlan(x) == KeepWhy::keep);
+    x.kept = kHoldMax;
+    CHECK(KeepPlan(x) == KeepWhy::full);
+    CHECK(std::strstr(KeepWhyText(KeepWhy::left), "DROP"));
+}
+
+void TestKeepMatch() {
+    const std::uint64_t lost = 0x2000000000098EDAull, lost2 = 0x2000000000098EDBull;
+    CHECK(LostId(lost) && !LostId(0x1234) && !LostId(0x4000000000000000ull) && !LostId(0));
+    const float pick[3] = {-1290.43f, 263.81f, 364.25f};
+    TwinCand c[5];
+    c[0].idx = 10, c[0].code = 0x1929C0AE, c[0].cargo_id = lost2, c[0].pos[0] = -1290.4f, c[0].pos[1] = 263.8f, c[0].pos[2] = 364.2f;  // same place, another lost id
+    c[1].idx = 11, c[1].code = 0x1929C0AE, c[1].cargo_id = lost, c[1].pos[0] = 500, c[1].pos[1] = 500, c[1].pos[2] = 0;                // the same lost id, far
+    c[2].idx = 12, c[2].code = 0x07F1BC97, c[2].cargo_id = 0, c[2].pos[0] = -1290.4f, c[2].pos[1] = 263.8f, c[2].pos[2] = 364.2f;      // another NameCode
+    bool used[5] = {};
+    KeepTwin t = KeepMatch(c, 3, 0x1929C0AE, lost, pick, true, used);
+    CHECK(t.cand == 1 && t.by_id && !t.waits_menu && used[1]);  // the lost id first, at any distance
+    t = KeepMatch(c, 3, 0x1929C0AE, lost, pick, true, used);    // a second entry with that id: the id is used: the place
+    CHECK(t.cand == 0 && !t.by_id && t.dist >= 0 && t.dist < 0.2f && used[0]);
+    t = KeepMatch(c, 3, 0x1929C0AE, lost, pick, true, used);  // nothing left
+    CHECK(t.cand < 0);
+    bool u2[5] = {};
+    t = KeepMatch(c, 3, 0x1929C0AE, 0x55, pick, true, u2);  // not a lost id: by the place only (never by a plain id)
+    CHECK(t.cand == 0 && !t.by_id);
+    bool u3[5] = {};
+    t = KeepMatch(c, 3, 0x1929C0AE, 0x55, pick, false, u3);  // no pick-up place known and no lost id: no twin (the give)
+    CHECK(t.cand < 0);
+    // farther than kTwinM from her pick-up place: not a twin
+    TwinCand far[1];
+    far[0].idx = 20, far[0].code = 0x2A49BC9E, far[0].pos[0] = 3, far[0].pos[1] = 0, far[0].pos[2] = 0;
+    const float zero[3] = {0, 0, 0};
+    bool u4[1] = {};
+    CHECK(KeepMatch(far, 1, 0x2A49BC9E, 0, zero, true, u4).cand < 0);
+    far[0].pos[0] = 1.2f;
+    t = KeepMatch(far, 1, 0x2A49BC9E, 0, zero, true, u4);
+    CHECK(t.cand == 0 && !t.waits_menu);
+    // a twin in the cargo menu's ground carrier: found, but it waits (C9)
+    bool u5[1] = {};
+    far[0].menu_ground = true;
+    t = KeepMatch(far, 1, 0x2A49BC9E, 0, zero, true, u5);
+    CHECK(t.cand == 0 && t.waits_menu);
+    CHECK(KeepMatch(nullptr, 0, 1, 0, zero, true, nullptr).cand < 0);
+}
+
+void TestKeepNext() {
+    KeepView v;
+    v.since = 1000, v.now = 2000, v.st_ms = 1000;
+    CHECK(KeepNext(v) == KeepDo::wait);  // her world's passes are not over
+    v.ready = true;
+    CHECK(KeepNext(v) == KeepDo::give);  // no twin: a fresh copy
+    v.twin = true;
+    CHECK(KeepNext(v) == KeepDo::take);
+    v.twin_menu = true;
+    CHECK(KeepNext(v) == KeepDo::wait);  // in the menu's ground carrier: waits
+    v.twin_menu = false, v.take_off = true;
+    CHECK(KeepNext(v) == KeepDo::give);  // the take path is off
+    v.take_off = false;
+    v.st = KeepSt::taking, v.st_ms = 2000, v.now = 3000;
+    CHECK(KeepNext(v) == KeepDo::wait);
+    v.on_sam = true;
+    CHECK(KeepNext(v) == KeepDo::taken);
+    v.on_sam = false, v.now = 2000 + kKeepConfirmMs;
+    CHECK(KeepNext(v) == KeepDo::give);  // not on her Sam within 10 s: the give
+    v.st = KeepSt::giving, v.st_ms = v.now;
+    CHECK(KeepNext(v) == KeepDo::wait);
+    v.on_sam = true;
+    CHECK(KeepNext(v) == KeepDo::given);
+    v.on_sam = false, v.now = v.st_ms + kKeepGiveMs;
+    CHECK(KeepNext(v) == KeepDo::fail);  // the give not seen within 15 s
+    // the 45 s cap from the serial change
+    KeepView w;
+    w.since = 0, w.now = kKeepMaxMs, w.ready = false;
+    CHECK(KeepNext(w) == KeepDo::fail);
+    w.st = KeepSt::taking, w.on_sam = true;  // landed at the cap: still taken
+    CHECK(KeepNext(w) == KeepDo::taken);
+    w.st = KeepSt::taken;
+    CHECK(KeepNext(w) == KeepDo::wait && KeepDone(w.st) && KeepDone(KeepSt::given) && KeepDone(KeepSt::failed) && !KeepDone(KeepSt::giving));
+    // her CARRY (and her steady start) wait while an entry is pending, at most 45 s
+    CHECK(KeepHoldsCarry(1, 1000, 0) && !KeepHoldsCarry(0, 1000, 0) && !KeepHoldsCarry(3, kKeepMaxMs, 0) && KeepHoldsCarry(3, kKeepMaxMs - 1, 0));
+    CHECK(std::strstr(KeepStText(KeepSt::taken), "re-taken"));
+}
+
+// r16 fixer (review): a 'released' after his reload names her slot before her load: the sid names the restored entry
+void TestReleasedNames() {
+    CHECK(ReleasedNames(40, 7, 0xAA, 12, 7, 0xAA));    // pre-load slot 12, restored at 40: the sid matches
+    CHECK(!ReleasedNames(40, 7, 0xAA, 12, 7, 0xBB));   // another NameCode
+    CHECK(!ReleasedNames(12, 8, 0xAA, 12, 7, 0xAA));   // the same slot, another piece (sids disagree)
+    CHECK(ReleasedNames(12, 0, 0xAA, 12, 7, 0xAA));    // no sid on her side: the slot
+    CHECK(ReleasedNames(12, 7, 0xAA, 12, 0, 0xAA));    // no sid in the message: the slot
+    CHECK(!ReleasedNames(40, 0, 0xAA, 12, 0, 0xAA));   // neither: the slot must match
+}
+// r16 fixer (review): a take / give landing after the keep stopped waiting for it
+void TestKeepLate() {
+    CHECK(KeepLateNext(false, false, false, false) == KeepLateDo::none);
+    CHECK(KeepLateNext(false, true, true, true) == KeepLateDo::stop);
+    CHECK(KeepLateNext(true, false, false, false) == KeepLateDo::adopt);  // the entry failed: the late piece is the restored one
+    CHECK(KeepLateNext(true, true, false, false) == KeepLateDo::del);     // the host ended the hold: never two
+    CHECK(KeepLateNext(true, false, true, false) == KeepLateDo::del);     // its copy is on her Sam already (the give after the twin)
+    CHECK(KeepLateNext(true, false, false, true) == KeepLateDo::adopt);   // landed counts even at the expiry tick
+    // the scan's useful candidates: the same lost id anywhere, or that NameCode within kTwinM of her pick-up place
+    KeepWant w[2];
+    w[0].code = 0x1929C0AE, w[0].cid = (1ull << 61) | 0x98EDAC;
+    w[1].code = 0x1929C0AE, w[1].pick_known = true, w[1].pick[0] = 100, w[1].pick[1] = 200, w[1].pick[2] = 10;
+    const float far[3] = {5000, 5000, 0}, near_pick[3] = {100.5f, 200, 10}, off[3] = {103, 200, 10};
+    CHECK(KeepCandWanted(0x1929C0AE, (1ull << 61) | 0x98EDAC, far, w, 2));  // by id, far away
+    CHECK(!KeepCandWanted(0x1929C0AE, 0x1234, far, w, 2));                  // a far piece of a common NameCode: not kept
+    CHECK(KeepCandWanted(0x1929C0AE, 0x1234, near_pick, w, 2));
+    CHECK(!KeepCandWanted(0x1929C0AE, 0x1234, off, w, 2));                  // 3 m off
+    CHECK(!KeepCandWanted(0x11111111, (1ull << 61) | 0x98EDAC, far, w, 2)); // another NameCode
+    CHECK(!KeepCandWanted(0x1929C0AE, 0, near_pick, nullptr, 2));
+    // the cutscene's shift of the cap
+    CHECK(KeepCutShift(250, 0) == 250 && KeepCutShift(0, 0) == 0 && KeepCutShift(-1, 0) == 0 && KeepCutShift(5000, 0) == 0);
+    CHECK(KeepCutShift(250, kKeepCutMaxMs - 100) == 100 && KeepCutShift(250, kKeepCutMaxMs) == 0);
+}
+void TestKeepReleased() {
+    // C11: a 'released' deletes her restored copy only when that slot still holds it, undelivered, on her Sam
+    KeepRelIn r;
+    r.restored = true, r.same_code = true, r.same_id = true, r.on_sam = true;
+    CHECK(KeepReleasedDeletes(r));
+    KeepRelIn x = r;
+    x.restored = false;
+    CHECK(!KeepReleasedDeletes(x));
+    x = r, x.same_code = false;  // the slot reused
+    CHECK(!KeepReleasedDeletes(x));
+    x = r, x.same_id = false;
+    CHECK(!KeepReleasedDeletes(x));
+    x = r, x.on_sam = false;  // she put it down (her DROP moved his piece): nothing deleted
+    CHECK(!KeepReleasedDeletes(x));
+    x = r, x.delivered = true;  // her sandbox delivered it
+    CHECK(!KeepReleasedDeletes(x));
+    CHECK(KeepNoPick(true) && !KeepNoPick(false));
+}
 }  // namespace
 
 int main() {
     TestDecide();
     TestHolds();
     TestSteps();
+    TestMenuGroundHold();
+    TestJobPin();
     TestListHasHeld();
     TestPickedWire();
     TestOrderKey();
@@ -352,6 +546,12 @@ int main() {
     TestCarryWhere();
     TestHerFrom();
     TestEpoch();
+    TestKeepPlan();
+    TestKeepMatch();
+    TestKeepNext();
+    TestKeepReleased();
+    TestReleasedNames();
+    TestKeepLate();
     std::printf("lost_take_rules: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

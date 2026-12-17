@@ -798,6 +798,13 @@ ground); her CARRY (BAG1 type 17, CAPS3 kCap3CargoCarry 0x8000) lists every piec
 hold, so a 5th carried piece or a long walk no longer ends one; a change of her world epoch or serial re-checks the holds on her
 next CARRY instead of releasing them (runs `20261214-115201-two-games-lost-take`, `20261214-115631-two-games-cargo-follow`).
 Her sandbox delivery of a held copy deletes his held piece (r15 B3, `delivery_lost=2`); before B3 it showed his piece again.
+r16 B3 (`delivery_lost=3`, default): his game delivers his held piece instead (his own lost-cargo order; "Her deliveries" below).
+r16 (B1, `cargo_hold_keep`, default 1): a load of the host's save in her game (her story follow, her Retry, a Game Over, a rejoin)
+no longer loses what she carries: her game takes her new world's twin of each held piece (the same lost-cargo id, else the same
+NameCode where she picked hers up) back onto her Sam with the game's AddBaggageToPlayerByGameActorId (a fresh copy when that
+fails), writes its condition back, and holds her CARRY until then (45 s at most), so the host's re-check keeps the hold.
+Her world only; his world and both saves are never written by it. Details: [coop-session.md](coop-session.md) "r16: her held
+cargo across a load".
 
 ## Cargo she drops (r15 B2: `cargo_drop`, default see docs/hidden-testing.md "r15: cargo ledger")
 
@@ -815,6 +822,41 @@ RE (step 0b, Ghidra on ds.exe):
   it. cargo_gone_delete never deletes such a piece.
 * The material amount is the f32 at +0x100 (res_ledger's read site 0x142D10D74 `vaddss xmm0, xmm0, [rsi+0x100]`); the coating
   +0x30 and the contents life +0x34 over the list item's durations +0x58 / +0x54.
+
+## The cargo menu's ground carrier (r16 B2: `cargo_menu_ground`, default see docs/hidden-testing.md "r16")
+
+Her menu drops and the open menu in either game: [coop-session.md](coop-session.md) "Menu drops". No wire change, no CAPS
+bit, no save write, nothing sent to the server.
+
+RE (Ghidra and byte reads on ds.exe; menudrop notes of r16):
+* **The menu carrier set** `[0x147BF5148]` (0x1220 bytes, DSUIDeviceBaggageMenuFunction's model): +0x90 the **ground
+  carrier** (carrier type 0xC, id 0x36000), +0x98 the terminal shelf carrier, +0x11B8 flags (0x02 the ground column active,
+  0x40 closing, 0x04 set by the close), +0x11B9 bit 6 the move's own early-out.
+* **Put-down**: the menu's executor moves the piece off Sam's slot (0x142CA1A70 → 0x142CA0490, its own removal under the
+  locks) and adds it to the ground carrier's Default slot (0x142C7DBD0 → 0x142C7E9B0 → 0x142C7E280 → 0x142C2B530; the overflow
+  call 0x142D1E239 does exactly that). The piece: +0x21 2, +0x80 0xC, +0x90 the slot (slot +0 0xC, +1 its slot type, +0x28 the
+  carrier). **Open**: 0x142CF5130 (set, piece) adopts each loose piece near Sam. **Close**: 0x142D14F10 (called each frame
+  from 0x142D1E380) checks `(+0x11B8 & 0x42) == 0x42` (0x142D1501D), calls 0x142C4FFE0 (ground carrier, 0) → 0x142C268A0,
+  which re-places each piece (0x142C30DD0 with the stack's +0xE0 velocity / +0xD0 mode) and frees it, then sets
+  `+0x11B8 & 0x79 | 4`, `& 0xBF`.
+* **C14 (which mod writes must wait)**: DeleteBaggage's type-2 branch (0x142C961C2) calls 0x142C50150 (the holder slot's
+  +0x28 carrier, piece, slot +1 type, 1) when +0x80 != 0: it finds the slot and calls the executor's own removal 0x142CA0490
+  (out of the stack list through 0x142CA0590 / 0x141904420 under the locks, clean-up 0x142CA1710): **a delete is clean**. The
+  add-to-player branch (0x142C96131: the player by actor GUID +0x300, 0x142C50150 off the old holder, 0x142C7DBD0 onto the
+  player's slot) is clean too. The baggage setter 0x142CB2E00 writes only +0x38 / +0x50 and the entity: the piece stays in the
+  carrier and the release puts it back, so **moves wait**. SetVisible touches only the entity: not deferred. r16 fixer: a move
+  never goes ahead while the piece is in the carrier (the earlier 10 min / 60 s give-up did): the open menu's close releases
+  it; with the menu closed 60 s the mod calls the release 0x142C4FFE0 (ground carrier, 0) itself, the close path's own call
+  (byte-checked in `kMenuSites`; run 20261217-120004 called it through `world_cargo 15` with the menu closed).
+* **The carrier check** (r16 fixer): carrier type 12 is read from the holder slot's +0; the slot's +0x28 is its carrier
+  (world_cargo.cpp `kSlotCarrier`, byte-checked at 0x142CA050D: `mov rax,[rsi+28h]` then `cmp byte [rax],8`; FUN_142c50150's
+  first argument). A piece counts as in the menu's column only when that carrier is `[[0x147BF5148] +0x90]` itself (when the
+  global reads; else the type test alone): the terminal shelf carrier +0x98's type is not documented.
+* The menu's take 0x142D1A590 (list, dst slot, extra) really moves (0 moved, 3 refused); it asks the can-move check
+  0x142CD2390 through 0x142CD34D0, so the hold's detour refuses a take of a held piece.
+* Byte checks (world_cargo.cpp `kMenuSites`, logged at Install; a miss turns off world_cargo 13-15 only, the reads stay):
+  0x142CA1A70, 0x142C7DBD0, 0x142D1E239 (+ its RIP target 0x147BF5148 and call 0x142C7DBD0), 0x142CF5130, 0x142C4FFE0,
+  0x142D1501D, 0x142D1E380 (+ its RIP target). Without the global's check the open bit is not read (moves wait at most 60 s).
 
 ## Her deliveries (r15 B3: `delivery_group`, `delivery_lost`, defaults see docs/hidden-testing.md "r15: guest delivery")
 
@@ -834,6 +876,25 @@ RE (Ghidra on ds.exe):
 * **Likes for a lost-cargo delivery** (why CRD1 is not built): the completion 0x143348F70 credits through 0x142E12C80 ->
   0x142E131E0 (the order's client) or 0x142E12DE0 (an online account id); the counter's add 0x142E07580 also pops the HUD and
   updates the likes stat 0x1A (0x142F39720). A host-side credit has neither a client nor a safe stat path.
+
+r16 B3 (`delivery_lost=3`, default; docs/coop-session.md "Deliveries (r16, B3)"): instead of the delete, his game delivers
+his held piece through its own lost-cargo order, so the completion's own credit (the destination's Likes) runs in his world.
+RE (Ghidra on ds.exe, static, then run 20261217-134834 / its rerun):
+* **0x1433AF510** `(MS = [0x147C0AFF8], DSBaggage2*, u8 counted)`, the piece-taken handler (the first pick-up 0x142C71E60
+  calls it with counted 1; the load paths with 0). Its entry: a type-600 piece with a lost id returns; counted and +0x204
+  0x300 clear and (0x800000 or a 0x2000000000xxxxxx id) bumps a stat (0x142F22620, skipped with counted 0); +0x204 0x2000000
+  runs the online owner's like path 0x1433C5EE0 (the mod refuses such a piece); 0x142C64880 is true only with +0x204 0x800000
+  (an online piece: 0x14334BDF0). A local lost piece (0x400000 set, 0x800000 clear) takes the make block: under the SRW lock
+  MS+0x98, when the list item is not excluded (0x142CDF8F0) and **+0xB0 is 0**: 0x14345FA70 (the cargo id's destination),
+  0x1433CBEB0 / 0x1433D18C0 (the order's info, registered), 0x1433B80A0 (its start queued on MS+0x814F0), then +0x204 |=
+  0x80000, +0xB0 = +0xB8 = the cargo id, +0xDC = 0, 0x1433524B0 / 0x143352540 (the mission state notices). With +0xB0 set
+  nothing is made (critique C17: his later pick-up never makes a second order). In the run it made 0x200000000098EDAC on his
+  held piece (flags 0x480000), running at once (attempt 4) with destination point 208.
+* The terminal path at that point with the builder in **mode 1** took his lying, hidden piece (flags 0x480080); the hold's
+  can-move detour was never asked (0 -> 0). Settle's result-screen success (0x1433B79D0 / 0x1433B8C80) returns 0 for the
+  dynamic order; the leave (0x1433A1760 / 0x1433A1500 / 0x1433B55E0) deleted the taken piece; 1.5 s later the order was gone
+  from his registry and his like counter had grown by 60 (476762 -> 476822; the results list 0 -> 1, left for his next result
+  screen). 0 game-server writes.
 
 ## Not shared yet (after W4)
 

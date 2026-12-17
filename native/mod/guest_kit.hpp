@@ -42,6 +42,13 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 // CreateAndAddBaggageToPlayer (this file's byte checks, the catalogue check, __try; slot 1 = on Sam). The manager makes it on its
 // next update. Game thread; the caller's gate (the host_save=1 guest on redirected saves). false (with why) when not requested.
 bool GiveToSam(std::uint32_t code, const char** why) noexcept;
+// r16 (B1, world_cargo.cpp cargo_hold_keep): the piece at baggage index `idx` requested onto this Sam through the game's own
+// AddBaggageToPlayerByGameActorId (dev_cargo's pick-up export; byte-checked here on the first call with the same signatures as
+// dev_tools.cpp, __try; slot 1 = on Sam). The manager takes it on its next update (the caller confirms +0x80 == 1). Game
+// thread; the caller's gate (the host_save=1 guest on redirected saves). false (with why) when not requested.
+bool TakeToSam(std::uint32_t idx, const char** why) noexcept;
+// guest_kit is on here (its after-load pass runs: AfterLoadDone can come true).
+bool Enabled() noexcept;
 // Review fix (round 12, GitHub issue #36 cargo_give; world_cargo.cpp OnTake): her piece of NameCode `code` went to the host (his
 // pick-up of the real piece for her drop; her game deleted hers). When her kit or pack snapshot still counts more of it than her
 // Sam holds (the drop guard kept an old snapshot), one comes out, so the next load never gives it back. Game thread.

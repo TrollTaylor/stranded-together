@@ -1,6 +1,48 @@
-# Open work after v1.0.11
+# Open work after v1.0.12
 
-What v1.0.11 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+What v1.0.12 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(v1.0.12, round 16 / r16, B1: the guest's held lost cargo across a load of the host's save, `cargo_hold_keep`, and the teleport
+to the host's side after such a load, `follow_tp_beside`; docs/hidden-testing.md "r16". Open from B1: a held piece whose twin
+her new world lacks comes back as a fresh copy with no lost-cargo id (its delivery in her sandbox is not run: what it credits
+and whether his held piece ends with it are unproven); a twin in the cargo menu's ground column waits for the game to release it and fails after 45 s; the visibility of a
+re-taken twin is set, never read (no checked getter); a riding host's side place uses the vehicle's side transform, not run;
+a second guest's holds are not kept (lost_take is the first guest's only).)
+(r16, B2: menu drops in both roles, `cargo_menu_ground` (a piece in the cargo menu's ground carrier lies on the ground for every
+read; the mod's moves of it wait for the release), run 20261217-120004-two-games-cargo-menudrop PASS; docs/hidden-testing.md
+"r16: menu drops". Open from B2: the real pad-driven menu was never driven (the run calls the game's own carrier functions);
+a mod move that waits for the release and her DROP that waits for his menu ran once in the fixer's H6 (61 s, menu closed); the
+earlier 10 min / 60 s give-up is gone (r16 fixer, below); the menu's own drop-all and drops from a case or an equipment slot
+are not run (the run's "drop all" is two single put-downs); the stand-in
+add once left her held lost piece loose (run 114152; it then went as a plain drop); R2-A (Sam's notification and likes when he
+delivers the lost piece she handed him) rests on his piece's order key after his pick-up (0x200000000098EDAC: his own
+lost-cargo order), the delivery at his terminal is not run; a piece released by the menu has no entity for a moment and the
+census counts it for 3 s only (`MenuLyingAt`).)
+(r16, B3: lost cargo she delivers is delivered by his game too, `delivery_lost=3` (his own lost-cargo order made by the game's
+handler 0x1433AF510, the terminal path at its point, his Likes, one native line, her receipt); docs/hidden-testing.md "r16: lost
+cargo delivered by his game". Open from B3: the fallback paths (a refused piece, the order not made or not running, the builder
+or the evaluation refusing, the 120 s timeout: his piece shown again) and the online refusal are unit-tested only; the pin while
+his own terminal holds the lists (`ListsBusy`) is unit-tested only (no cheap way to hold his lists open in a run); a re-taken
+twin without her lost-cargo order (her `LostOrderMake` after the keep) never happened (the add-by-id made it); the "Put it down
+for <host> to deliver" line for a fresh copy is not run; the result screen's success refuses a dynamic lost order (the order
+completes anyway), and its result record is not the layout `RecordLikes` reads (one run read 6124726100831: a lost job's
+Likes come from the counter's growth, so a like from elsewhere in those 1.5 s would be counted too); her GONE's answer still reads "nothing of his to change" (no wire change); the real terminal menu is not
+driven (`delivery 5` calls the same builder and evaluation).)
+(r16 fixer, the round's review; docs/hidden-testing.md "r16: the fixer's review runs", final DLL 3862a995, all four runs PASS:
+menudrop 143218 with the new H6, lost-take 143835, delivery-lost 144314, region-follow 144557. Fixed: a 'released' after his
+reload is matched to her restored piece by his sid (it carries her pre-load slot); the keep runs only for a host whose CAPS3
+say kCap3CargoCarry (a v1.0.10 host with lost_take=1 by hand keeps the old behaviour); takes / gives the game runs late are
+watched 60 s past the keep's cap (adopted, or deleted when the hold ended or a copy is on her Sam) and a late twin is never
+taken for the given copy; the twin scan keeps only usable candidates (the cap of 128 is never spent on far pieces); a refused
+twin's refusal is tied to its cargo id and ends when it leaves its slot; no baggage call during a cutscene in her game (the cap
+moves on, at most 3 min); a piece is in the menu's column only when its slot's carrier is the menu's ground carrier; a move
+never goes ahead on a piece still in the carrier (open menu: it waits; closed 60 s: the game's own release, 3 tries); her DROP
+waiting for his menu is kept by his game (her outbox gives up after 180 s); `LostOrderMake` only with delivery on; the
+lost-order handler is checked right before its call and turned off for the session after a fault (its SRW lock); a lost
+job's Like count past 2000 shows no number; the area follow's and the arrival snap's landing go to his side with
+follow_tp_beside. Open from the fixer: everything in the fixer table's "Not run" list (unit tests only: a late landing, a
+v1.0.10 host, the cutscene wait, a wait past 180 s, the arrival snap at his side, the area follow with held cargo); no move-fade
+gate for the keep (the fade has no checked "active" read; the cutscene gate covers the story pulls); the lost job's Likes are
+still the counter's growth over about 1.5 s (a smaller batch of others' likes in that window would still be added).)
 (v1.0.11, round 15 / r15: the guest's drops become real pieces in the host's world (the cargo ledger, `cargo_drop`), the guest's
 deliveries (her whole entry as one delivery, `delivery_group`; lost cargo delivered once, `delivery_lost=2`), lost cargo on by
 default with her CARRY (`lost_take`), the guest's backpack customization kept (`guest_state_backpack`), with the r15 review
@@ -79,9 +121,10 @@ deleted, the proxy tag retry, 32 hand-over pieces, F11's give-up rules and job t
 delivery.cpp. Open:
 * **Not built**: `guest_order_relay` (her own orders counting for the host; OREQ / OANS BAG1 23 / 24 and CAPS3 0x80000
   allocated, never set): his game would have to accept and run an order it does not have. `order_mirror_all` and the shelf
-  share (his order cargo taken straight from a shelf by her): she takes it from his ground. `delivery_lost` mode 1 (his game
-  delivering his held piece through his own lost-cargo order: that order is made by his own pick-up). The Likes credit for
-  lost cargo (`delivery_likes_credit` 0, CRD1 unbuilt): a lost-cargo completion credits the order's client (0x142E12C80) or an
+  share (his order cargo taken straight from a shelf by her): she takes it from his ground. (`delivery_lost` mode 1 is no longer
+  needed: r16 B3's mode 3 has his game deliver his held piece through his own lost-cargo order, made by the game's own
+  handler.) The Likes credit for lost cargo through CRD1 (`delivery_likes_credit` 0, unbuilt; mode 3's completion credits
+  the destination's Likes in his world instead): a lost-cargo completion credits the order's client (0x142E12C80) or an
   online account (0x142E12DE0); a host-side add has no client and 0x142E07580 also writes the likes stat 0x1A. Standard
   orders with keys past 32 bits are not proxied (`OrderIdOf`).
 * **Not proven by a run**: the real terminal menu (pad-driven; the dev ops call the same builder and evaluation through the
@@ -445,8 +488,10 @@ delivery.cpp. Open:
   native death retry, a held piece in her own vehicle.
 - Fixed in r15 (B3, `delivery_lost=2` default): her delivery of a held copy in her sandbox deletes his held piece (delivered
   once; a piece made from server data is shown again instead): run `20261214-153928-two-games-delivery-lost` PASS.
+  r16 (B3, `delivery_lost=3` default): his game delivers his held piece instead (his Likes, her receipt); "r16" in the top
+  section.
 - r15 review fixes (run in "r15: the fixer's review runs"): a hold survives a link drop and his reload (see "r15 cargo ledger").
-- Not built: her pick-up from a MULE post / locker, crediting her dynamic lost-cargo order to him.
+- Not built: her pick-up from a MULE post / locker. (Crediting her lost-cargo delivery to him: r16 B3, `delivery_lost=3`.)
 - Two PCs: each game reads its own account's online lost cargo, so many of her pieces may not exist in his world (PICKED "not
   his": nothing to sync). No hidden run can show it (both games share one account).
 - Ask the tester: which piece (a lost-cargo case, a material, his order cargo); was the host near; a Collect-logs bundle.

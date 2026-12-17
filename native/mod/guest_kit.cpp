@@ -336,13 +336,16 @@ void Pass(double now, const char* why_now) {
     }
     Job j;
     j.serial = serial;
+    // r16 (B1, C12): a piece the host holds for her (cargo_hold_keep may have taken it back onto her Sam) is never removed
+    std::uint32_t keep_codes[32], keep_idx[32];
+    const int nkeep = wcargo::HeldForHer(keep_codes, keep_idx, 32);
     // the removes: the newest pieces of each surplus code (highest baggage index), each re-read right before its delete
     for (int i = 0; i < d.n_remove; ++i) {
         int left = d.remove[i].n;
         while (left > 0) {
             int best = -1;
             for (int k = 0; k < n; ++k)
-                if (pieces[k].code == d.remove[i].code && pieces[k].item_ok &&
+                if (pieces[k].code == d.remove[i].code && pieces[k].item_ok && !K::HeldSlot(pieces[k].idx, pieces[k].code, keep_idx, keep_codes, nkeep) &&
                     K::InKit(true, pieces[k].code, pieces[k].attr, pieces[k].kase, pieces[k].mission, pieces[k].contents) &&
                     (best < 0 || pieces[k].idx > pieces[best].idx))
                     best = k;
@@ -368,6 +371,7 @@ void Pass(double now, const char* why_now) {
             int best = -1;
             for (int k = 0; k < n; ++k)
                 if (pieces[k].code == pd.remove[i].code && !handover::IsProxy(pieces[k].idx, pieces[k].code) &&
+                    !K::HeldSlot(pieces[k].idx, pieces[k].code, keep_idx, keep_codes, nkeep) &&
                     K::InPack(pieces[k].item_ok, pieces[k].code, pieces[k].attr, pieces[k].kase, pieces[k].mission, pieces[k].contents) &&
                     (best < 0 || pieces[k].idx > pieces[best].idx))
                     best = k;
@@ -655,6 +659,76 @@ bool GiveToSam(std::uint32_t code, const char** why) noexcept {
     }
     return true;
 }
+
+// r16 (B1, cargo_hold_keep): the pick-up by baggage index, dev_cargo's (dev_tools.cpp, the same byte signatures): the script
+// export AddBaggageToPlayerByGameActorId(id, u8 slot, GGUUID*, u8 flags) (thunk 0x142CD1360 -> 0x142CD6400) pushes a type 1 request
+// (+8 the id, +0xC 0 = the player holder, the slot) onto the manager's request array; the manager's update finds the piece by the
+// id's low 13 bits (0x142C95B2B) and adds it to Sam when its +0x21 is 1, 2 or 8. No distance limit in the request itself.
+namespace {
+constexpr std::uintptr_t kTakeThunk = 0x142CD1360, kTakeBody = 0x142CD6400, kTakeReq = 0x142CD6462, kTakeMgrLoad = 0x142CD647F, kTakeConsume = 0x142C95B2B;
+// clang-format off
+constexpr Site kTakeSites[] = {
+    {kTakeThunk,   "E9 9B 50 00 00", "AddBaggageToPlayerByGameActorId export thunk"},
+    {kTakeBody,    "4C 8B DC 48 81 EC E8 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4", "AddBaggageToPlayerByGameActorId body"},
+    {kTakeReq,     "89 4C 24 48 B9 0C 00 00 00 0F B6 C2 48 8D 54 24 40 0F 45 C8 C6 44 24 40 01 88 4C 24 50 48 8B 0D ?? ?? ?? ?? 41 0F B6 C1 48 81 C1 F0 D9 46 00 C7 44 24 4C 00 00 00 00",
+                   "AddBaggageToPlayerByGameActorId: the type 1 request (+8 the id, +0xC 0, the slot)"},
+    {kTakeConsume, "41 8B 47 08 3D FF FF 1F 00 0F 84 ?? ?? ?? ?? 25 FF 1F 00 00 48 8D 0C C0 48 C1 E1 06 49 03 CE 80 79 41 00",
+                   "baggage request consumer: the piece by the id's low 13 bits"},
+};
+// clang-format on
+int g_take_checked = 0;  // 0 not yet, 1 ok, -1 failed
+bool CallTake(std::uint32_t idx, std::uint8_t slot) noexcept {
+    __try {
+        const std::uint64_t zero[2] = {};
+        reinterpret_cast<void (*)(std::uint32_t, std::uint8_t, const std::uint64_t*, std::uint8_t)>(A(kTakeThunk))(idx, slot, zero, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+}  // namespace
+
+bool TakeToSam(std::uint32_t idx, const char** why) noexcept {
+    if (why) *why = nullptr;
+    if (!g_take_checked) {
+        int ok = 0, total = 0;
+        for (const Site& s : kTakeSites) {
+            ++total;
+            if (mem::CodeMatches(A(s.va), s.sig)) ++ok;
+            else Log("[kit] byte check FAILED: %s at 0x%llX", s.name, static_cast<unsigned long long>(s.va));
+        }
+        total += 2;
+        if (mem::RipTarget(A(kTakeThunk), 1, 5) == A(kTakeBody)) ++ok;
+        else Log("[kit] byte check FAILED: the AddBaggageToPlayerByGameActorId thunk jumps to its body");
+        if (mem::RipTarget(A(kTakeMgrLoad), 3, 7) == A(kBagMgrGlobal)) ++ok;
+        else Log("[kit] byte check FAILED: AddBaggageToPlayerByGameActorId reads the baggage manager global");
+        g_take_checked = ok == total ? 1 : -1;
+        Log("[kit] byte checks: AddBaggageToPlayerByGameActorId (the take by index, cargo_hold_keep) %d/%d (%s)", ok, total,
+            g_take_checked > 0 ? "ok" : "OFF: nothing is taken back by index");
+    }
+    if (g_take_checked < 0) {
+        if (why) *why = "the AddBaggageToPlayerByGameActorId byte checks failed";
+        return false;
+    }
+    if (!mem::Q(A(kBagMgrGlobal))) {
+        if (why) *why = "no baggage manager (not in a world)";
+        return false;
+    }
+    if (idx >= 7832) {
+        if (why) *why = "not a baggage index";
+        return false;
+    }
+    if (!CallTake(idx, kSlotSam)) {
+        ++g_faults;
+        g_take_checked = -1;
+        if (why) *why = "the AddBaggageToPlayerByGameActorId call faulted (off for this run)";
+        return false;
+    }
+    return true;
+}
+
+bool Enabled() noexcept { return g_on; }
 
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     const int op = static_cast<int>(v[0]);

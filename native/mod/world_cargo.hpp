@@ -42,6 +42,28 @@ int HeldForHer(std::uint32_t* codes, std::uint32_t* idxs, int cap) noexcept;
 // r15 B3 (delivery.cpp's evaluation detour, the guest; game thread): her terminal's evaluation took her piece `idx` (NameCode `code`)
 // in her sandbox: its GONE (cargo_drop) says "delivered in her sandbox" for the next 60 s (delivery_lost=2 deletes his held piece).
 void NoteSandboxDelivered(std::uint32_t idx, std::uint32_t code) noexcept;
+// ---- r16 (B3, delivery_lost=3; the host; game thread): delivery.cpp's lost job on a hold of his piece for her
+struct LostHoldView {
+    int host_idx = -1;          // his slot
+    std::uint16_t her_idx = 0;  // her copy's slot
+    std::uint32_t code = 0;
+    float at[3] = {};           // where his piece lies (hidden)
+    std::uint8_t her_life = 0xFF;  // her copy's contents condition from her newest CARRY that listed it (0xFF unknown)
+    bool job = false;
+};
+// The hold of table piece `sid` (false: none any more).
+bool LostHold(std::uint16_t sid, LostHoldView* out) noexcept;
+// The job pin (C4): with `on`, the hold is never shown or moved by her CARRY (only his own pick-up ends it) until LostJobEnd.
+bool LostJobPin(std::uint16_t sid, bool on) noexcept;
+// C5: the can-move refusal lifted for his held piece at slot `host_idx` (true) around the job's terminal path, put back (false:
+// every hold's address published again; a hold that ended is not). The refusal count (every refusal since the start).
+void LtSuspendRefusal(int host_idx, bool suspend) noexcept;
+unsigned LtRefusals() noexcept;
+// Her contents condition (a CARRY byte, 0..200) written on his held piece before his game delivers it (the B2 DROP setters).
+void LostJobCondition(int host_idx, std::uint8_t life) noexcept;
+// The job's end (the same call as the evaluation, C5b): `delivered` the hold ends without a show (his piece was taken; LtEnd
+// `delivered`); else his piece is shown again where it lay. Either way 'released' goes to her (C7: her memo forgets the slot).
+bool LostJobEnd(std::uint16_t sid, bool delivered, const char* why) noexcept;
 // Game thread, every tick (player_sync.cpp): the census out, the partner's in, the props, the table.
 void Tick(double now_ms) noexcept;
 // Debug action "World cargo" (debug_actions.cpp; game thread): 0 status; 1 the census in the log; 2 [sid] the guest's request

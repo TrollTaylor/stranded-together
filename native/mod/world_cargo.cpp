@@ -16,8 +16,11 @@
 #include "cargo_rules.hpp"
 #include "cargo_drop_rules.hpp"
 #include "cargo_strip.hpp"
+#include "delivery.hpp"
+#include "delivery_rules.hpp"
 #include "coop_session.hpp"
 #include "dev_tools.hpp"
+#include "game_actions.hpp"
 #include "game_api.hpp"
 #include "give_rules.hpp"
 #include "guest_kit.hpp"
@@ -33,6 +36,7 @@
 #include "online_gate.hpp"
 #include "partner_gear.hpp"
 #include "partner_holo.hpp"
+#include "store_guard.hpp"
 #include "partner_source.hpp"
 #include "scene_sync.hpp"
 #include "vehicle_sync.hpp"
@@ -78,6 +82,7 @@ constexpr Site kSites[] = {
 constexpr std::uintptr_t kSlotCarrierSite = 0x2CA050D;
 constexpr const char* kSlotCarrierSig = "48 8B 46 28 41 B7 01 80 38 08 75 10 83 7E 04 00 B8 01 00 00 00 40 0F B6 ED 0F 44 E8 0F B6 0E 8D 41 FE 3C 03";
 constexpr std::uintptr_t kSlotCarrierType = 0x0, kSlotCarrier = 0x28;
+constexpr std::uintptr_t kCargoId = 0x18;  // the piece's cargo id (a dynamic lost-cargo piece: bit 61)
 constexpr const char* kLifeSig = "48 8B 41 28 C5 E8 57 D2 C5 F8 57 C0 8B 50 54 C4 E1 EA 2A D2 C5 F8 2E D0 7A 02 74 1B C5 FA 10 49 34 C5 F2 5E D2";
 // clang-format on
 constexpr std::uintptr_t kLifeGetter = 0x2CD1FE0;  // GetContentsLifeRate: +0x34 / list item +0x54
@@ -265,9 +270,67 @@ struct LtMine {
     int idx = -1;
     std::uint32_t code = 0;
     std::uint16_t sid = 0;  // r15: the host's session id (CARRY names it)
+    // r16 (B1, cargo_hold_keep): the memo for a load of his save (read at 1 Hz with mem::Rd while her slot still holds it taken):
+    // the cargo id +0x18, where it lay when she picked it up, its condition; `left`: her DROP or GONE for it went out (C3)
+    std::uint64_t cid = 0;
+    float pick[3] = {};
+    bool pick_known = false, cond_known = false, material = false, left = false;
+    float life = 0, coat = 0, amount = 0;
 };
 LtMine g_lt_mine[L::kHoldMax];
 unsigned g_lt_mine_next = 0;
+// r16 (B1, cargo_hold_keep; lost_take_rules.hpp KeepPlan / KeepMatch / KeepNext): after a load of his save (her world serial
+// changed) every remembered held pick-up is restored onto her Sam: her new world's twin of the same piece re-taken (the game's
+// AddBaggageToPlayerByGameActorId), else a fresh copy given; her CARRY waits for it (at most 45 s)
+bool g_keep_want = false, g_keep_vis_ok = false;
+const char* g_keep_off_why = "off (cargo_hold_keep=0)";
+struct KeepEntry {
+    bool used = false;
+    L::KeepSt st = L::KeepSt::waiting;
+    LtMine m;                 // the memo at the load (m.idx: her slot before it)
+    int twin = -1, new_idx = -1;
+    bool by_id = false, twin_menu_told = false, released = false, take_failed = false;
+    // r16 fixer (review): a take / give the game queued and the keep did not see land yet (KeepLateTick: a late landing is
+    // adopted, or deleted when the hold ended or the entry has its copy already)
+    bool watch_twin = false, watch_give = false;
+    float twin_dist = -1;
+    double st_ms = 0, at_m = -1;  // at_m: her Sam's distance from the twin at the take
+    const char* why = "";
+    std::uint32_t before[256] = {};  // giving: every slot of that NameCode in use before the give (on her Sam or anywhere)
+    unsigned nbefore = 0;
+};
+KeepEntry g_keep[L::kHoldMax];
+std::uint32_t g_keep_serial = 0;
+double g_keep_since = -1e18;
+bool g_keep_open = false;  // a keep list is being restored (its summary and CARRY not sent yet)
+struct KeepRestored {      // this world's restored slots (no PICK for them; the guarded 'released' delete)
+    bool used = false, given = false;
+    int idx = -1;
+    std::uint32_t code = 0;
+    std::uint16_t sid = 0;
+    std::uint64_t cid = 0;
+};
+KeepRestored g_keep_done[L::kHoldMax];
+std::atomic<std::uintptr_t> g_keep_refuse[8] = {};  // twins hidden and refused after a failed re-take (StoryPre's test)
+std::atomic<std::uint64_t> g_keep_refuse_cid[8] = {};  // r16 fixer: each refused twin's cargo id +0x18 (a reused slot is not refused)
+// r16 fixer (review): a v1.0.10 host with lost_take=1 by hand holds her pieces but has no CARRY re-check (its CAPS3 lack
+// kCap3CargoCarry): the keep runs only for a host whose CAPS3 said kCap3CargoCarry this session (kept across a link drop)
+bool g_host_carry = false;
+double g_keep_cut_shift = 0, g_keep_cut_last = -1;
+unsigned g_keep_late_adopted = 0, g_keep_late_deleted = 0, g_keep_cut_waits = 0;
+std::atomic<unsigned> g_keep_refuse_n{0}, g_keep_refusals{0};
+unsigned g_keep_loads = 0, g_keep_taken = 0, g_keep_given = 0, g_keep_failed = 0, g_keep_skipped = 0, g_keep_rel_deleted = 0, g_keep_lines = 0,
+         g_keep_carry_waits = 0;
+unsigned KeepPendingN() {
+    unsigned n = 0;
+    for (const KeepEntry& k : g_keep) n += k.used && !L::KeepDone(k.st) ? 1u : 0u;
+    return n;
+}
+bool KeepRestoredAt(int idx, std::uint32_t code) {
+    for (const KeepRestored& r : g_keep_done)
+        if (r.used && r.idx == idx && r.code == code) return true;
+    return false;
+}
 // r15 (lost_take on by default): the host's pieces whose hold ended with the piece shown again where it lay (her world loaded
 // again, the link went, her copy left her Sam): world_cargo 7's place after the hold (his pad pick-up of it is no longer refused)
 struct LtShown {
@@ -304,6 +367,9 @@ bool g_drop_want = false, g_drop_on = false;
 const char* g_drop_off_why = "off (cargo_drop=0)";
 bool g_amount_ok = false, g_coat_ok = false, g_gone_delete = false, g_wasted_pred_ok = false;
 bool g_sandbox_lost = false;  // r15 B3 (host): delivery_lost=2: her GONE "delivered in her sandbox" deletes his held piece
+bool g_lost_job = false;      // r16 B3 (host): delivery_lost=3: instead, his game delivers his held piece (delivery.cpp's lost job)
+int g_dlv_lost = 0;           // r16 B3: delivery_lost here (the guest: her keep makes her lost-cargo order of a re-taken twin with none)
+unsigned g_dr_gone_job = 0, g_dr_gone_job_dup = 0, g_dr_gone_job_no = 0, g_lt_delivered = 0, g_keep_orders = 0;  // r16 B3
 // r15 B3 (guest): the pieces her terminal's evaluation took (delivery.cpp's detour notes them right after the evaluation): their
 // GONE says "delivered in her sandbox" even when the post deleted the slot before her 250 ms read saw the delivered bit.
 struct SandboxNote {
@@ -415,6 +481,80 @@ const char* g_pack_off_why = "off (guest_pack_clean=0)";
 double g_pack_wait_ms = -1;
 unsigned g_pack_deleted = 0, g_pack_kept = 0, g_pack_failed = 0;
 bool DropPeer();  // host: cargo_drop here and her CAPS3 say kCap3CargoDrop
+// r16 (B2, cargo_menu_ground, both games; cargorules::MenuGround; docs/world-sync.md "The cargo menu's ground carrier"): a piece
+// in the cargo menu's GROUND carrier (the menu's put-down, or adopted from the ground when the menu opened: +0x80 0xC, its
+// holder slot's +0 0xC) lies on the ground in every read below. The mod's moves of such a piece wait until the game releases it
+// (MenuWaitMove); the game's own deletes / pick-ups by id take it out of that carrier cleanly and do not wait.
+// The menu carrier set [0x147BF5148] (a 0x1220-byte singleton: +0x90 the ground carrier, +0x11B8 bit 0x02 the menu's ground
+// column active, 0x40 closing): its global and the game's own calls for world_cargo 13-15 (dev tools) byte-checked at Install.
+bool g_menu_on = false, g_menu_sites_ok = false, g_menu_ctx_ok = false;
+const char* g_menu_off_why = "off (cargo_menu_ground=0)";
+struct MenuDefer {
+    bool used = false, long_told = false;
+    int idx = -1;
+    std::uint32_t code = 0;
+    const char* op = "";
+    double first_ms = -1, seen_ms = 0, try_ms = -1;
+    unsigned tries = 0;  // r16 fixer: the game's releases of the ground carrier called for it (menu closed 60 s)
+};
+MenuDefer g_menu_defer[32];
+unsigned g_menu_waits = 0, g_menu_went = 0, g_menu_gave_up = 0, g_menu_lines = 0, g_menu_ops = 0, g_menu_seen = 0, g_menu_released = 0, g_menu_other_car = 0;
+std::uintptr_t MenuGroundCar();  // the menu's ground carrier [[0x147BF5148] +0x90] (0: not known; below)
+void MenuLog(const char* fmt, ...);
+// The piece's holder is the cargo menu's ground carrier's slot (+0x80 0xC and the slot's +0 0xC; mem::Rd only). r16 fixer: and,
+// when the ground carrier's address is known, the slot's carrier (+0x28, kSlotCarrier: byte-checked at kSlotCarrierSite) is that
+// carrier (cargorules::MenuGroundCarrier).
+bool MenuGroundOf(std::uint8_t held, std::uint64_t holder) {
+    if (held != cargorules::kCarGround || !holder) return false;
+    std::uint8_t st = 0;
+    const bool rd = mem::Rd(static_cast<std::uintptr_t>(holder), st);
+    if (!cargorules::MenuGround(held, true, rd, st)) return false;
+    const std::uintptr_t car = MenuGroundCar();
+    std::uint64_t slot_car = 0;
+    const bool car_rd = car && mem::Rd(static_cast<std::uintptr_t>(holder) + kSlotCarrier, slot_car);
+    if (cargorules::MenuGroundCarrier(car != 0, slot_car, car_rd, car)) return true;
+    if (g_menu_other_car++ < 3)
+        MenuLog("a piece's holder slot is of carrier type 12 but its carrier 0x%llX is not the cargo menu's ground carrier 0x%llX: not counted as on the ground",
+                static_cast<unsigned long long>(slot_car), static_cast<unsigned long long>(car));
+    return false;
+}
+void OKeyNote(int idx, std::uint32_t code, double now);  // r16 (B2): his piece's order key after his pick-up (below)
+// r16 (B2, run 20261217-115250): the menu's release frees a piece with no entity for a moment (+0x21 1, no holder, entity
+// index -1 until the game makes a new one): a piece seen in the menu's ground column within the last 3 s still lies on the
+// ground while it has no entity (else his held piece's hold ended with 'shown again' at the menu's close: two pieces).
+struct MenuRecent {
+    int idx = -1;
+    double ms = -1e18;
+};
+MenuRecent g_menu_recent[64];
+double g_menu_clock = 0;  // the newest tick's clock (set by Tick; g_wc_now is declared below)
+void MenuSeen(int idx) {
+    MenuRecent* o = &g_menu_recent[0];
+    for (MenuRecent& r : g_menu_recent) {
+        if (r.idx == idx) {
+            r.ms = g_menu_clock;
+            return;
+        }
+        if (r.ms < o->ms) o = &r;
+    }
+    o->idx = idx, o->ms = g_menu_clock;
+}
+bool MenuRecentAt(int idx) {
+    for (const MenuRecent& r : g_menu_recent)
+        if (r.idx == idx && g_menu_clock - r.ms < 3000) return true;
+    return false;
+}
+// The piece at idx lies in the menu's ground column now (remembered), or was there within 3 s and is loose with no entity yet.
+bool MenuLyingAt(int idx, std::uint8_t held, std::uint64_t holder, std::int32_t eidx) {
+    if (!g_menu_on) return false;
+    if (MenuGroundOf(held, holder)) return MenuSeen(idx), true;
+    return !holder && held != 1 && eidx < 0 && MenuRecentAt(idx);
+}
+// Lying on the ground: no holder and not on Sam, or (cargo_menu_ground=1) in the cargo menu's ground carrier.
+bool LyingOf(std::uint8_t held, std::uint64_t holder) {
+    if (!holder && held != 1) return true;
+    return g_menu_on && MenuGroundOf(held, holder);
+}
 
 struct Pending {
     std::uint32_t id = 0;
@@ -568,7 +708,10 @@ unsigned ReadNear(const float sam[3], unsigned* in_use) {
             std::uint32_t bflags = 0;
             std::memcpy(&bflags, b + kBagFlags, 4);
             if (bflags & kBagDelivered) continue;
-            const bool ground = !holder && held != 1 && eidx >= 0 && (static_cast<std::uint8_t>(t - 1) < 8 || t > 10);
+            // r16 (B2): a piece in the cargo menu's ground carrier lies there too (its entity is not needed: it lies by this Sam)
+            const bool menu = MenuLyingAt(static_cast<int>(base + j), held, holder, eidx);
+            const bool ground = ((!holder && held != 1 && eidx >= 0) || menu) && (static_cast<std::uint8_t>(t - 1) < 8 || t > 10);
+            if (menu) ++g_menu_seen;
             const bool on_sam = held == 1 && d <= R::kOnSamM;
             if (!ground && !on_sam) continue;
             std::uintptr_t li = 0;
@@ -832,6 +975,7 @@ R::Where LiveWhereAt(int idx, std::uint32_t code) {
     in.has_holder = holder != 0;
     std::int32_t ent = -1;
     std::memcpy(&ent, b + kEntity, 4);
+    in.menu_ground = MenuLyingAt(idx, b[kHeld], holder, ent);  // r16 (B2): adopted by an open cargo menu (or just released): on the ground
     in.has_entity = ent >= 0;
     if (holder && g_where_ok) {
         std::uintptr_t car = 0;
@@ -890,6 +1034,95 @@ std::uintptr_t BagAt(int idx) {
     if (!mgr || idx < 0 || static_cast<unsigned>(idx) >= kBagMax) return 0;
     return mgr + kArray + kStride * static_cast<unsigned>(idx);
 }
+// ---- r16 (B2, cargo_menu_ground): the cargo menu's ground carrier (the menu carrier set's global checked at Install)
+constexpr std::uintptr_t kMenuCtx = 0x7BF5148, kMenuGroundCar = 0x90, kMenuFlags = 0x11B8;
+constexpr std::uint8_t kMenuOpenBit = 0x02, kMenuCloseBits = 0x42;
+std::uintptr_t MenuCtx() { return g_menu_ctx_ok ? mem::Q(B(kMenuCtx)) : 0; }
+// The menu's ground column is active (+0x11B8 bit 0x02: set when the menu opens, cleared by its close path).
+bool MenuOpenNow() {
+    const std::uintptr_t c = MenuCtx();
+    std::uint8_t f = 0;
+    return c && mem::Rd(c + kMenuFlags, f) && (f & kMenuOpenBit) != 0;
+}
+bool MenuGroundAt(int idx) {
+    const std::uintptr_t bag = BagAt(idx);
+    std::uint8_t held = 0;
+    std::uint64_t holder = 0;
+    return bag && mem::Rd(bag + kHeld, held) && mem::Rd(bag + kHolder, holder) && MenuGroundOf(held, holder);
+}
+void MenuLog(const char* fmt, ...) {
+    if (g_menu_lines >= 200) return;
+    ++g_menu_lines;
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    Log("[wcargo] %s: menu ground: %s", RoleName(), line);
+}
+// The mod's MOVE of piece idx (the baggage setter) waits while the piece sits in the cargo menu's ground carrier (true: wait,
+// the caller tries again on a later tick). Logged once per piece when the wait starts, when the piece is released (the move goes
+// ahead) and when the wait gives up (cargorules::MenuWaitStep: 10 min with the menu open, 60 s closed; the move then goes ahead).
+bool CallRelease(std::uintptr_t car) noexcept;
+bool MenuWaitMove(int idx, std::uint32_t code, const char* op, double now) {
+    if (!g_menu_on || idx < 0) return false;
+    MenuDefer* d = nullptr;
+    for (MenuDefer& x : g_menu_defer)
+        if (x.used && x.idx == idx && x.code == code) d = &x;
+    const bool mg = MenuGroundAt(idx);
+    const bool open = MenuOpenNow();
+    const cargorules::MenuWait w = cargorules::MenuWaitStep(true, mg, d ? d->first_ms : -1, now, open, d ? d->tries : 0, d ? d->try_ms : -1);
+    if (w == cargorules::MenuWait::go) {
+        if (d && d->tries && now - d->try_ms < 5000) {  // the release frees a piece with no entity for a moment (run 115250): the move waits for it
+            std::int32_t ent = -1;
+            const std::uintptr_t bag = BagAt(idx);
+            if (bag && mem::Rd(bag + kEntity, ent) && ent < 0) return true;
+        }
+        if (d) {
+            ++g_menu_went;
+            MenuLog("piece #%d NameCode 0x%08X left the cargo menu's ground column after %.1f s (%s): %s goes ahead now", idx, code, (now - d->first_ms) / 1000.0,
+                    d->tries ? "the game's release the mod called" : "the game released it", d->op);
+            *d = MenuDefer{};
+        }
+        return false;
+    }
+    if (!d) {
+        for (MenuDefer& x : g_menu_defer)
+            if (!x.used && !d) d = &x;
+        if (!d) {  // every entry busy: the oldest goes
+            d = &g_menu_defer[0];
+            for (MenuDefer& x : g_menu_defer)
+                if (x.first_ms < d->first_ms) d = &x;
+        }
+        *d = MenuDefer{};
+        d->used = true, d->idx = idx, d->code = code, d->op = op, d->first_ms = now, d->seen_ms = now;
+        ++g_menu_waits;
+        MenuLog("piece #%d NameCode 0x%08X: in the cargo menu's ground column (the menu %s): %s waits until the game releases it", idx, code,
+                open ? "is open" : "is closed: only its next close releases it", op);
+        return true;
+    }
+    d->seen_ms = now;
+    if (w == cargorules::MenuWait::release) {
+        // r16 fixer (review): never moved while still in the carrier: the game's own release of the ground carrier (the menu's
+        // close path's call, 0x142C4FFE0) re-places and frees its pieces; the move goes on a later tick once this one is loose
+        const std::uintptr_t car = g_menu_sites_ok && !open ? MenuGroundCar() : 0;
+        ++d->tries, d->try_ms = now;
+        const bool r = car && CallRelease(car);
+        if (r) ++g_menu_released;
+        if (d->tries >= cargorules::kMenuReleaseTries && !r) ++g_menu_gave_up;
+        MenuLog("piece #%d NameCode 0x%08X: still in the cargo menu's ground column %.0f s with the menu closed: the game's release of that carrier (0x142C4FFE0) %s "
+                "(try %u of %u): %s waits until the piece is loose",
+                idx, code, (now - d->first_ms) / 1000.0, r ? "called" : !car ? "NOT available (its byte checks or the carrier not read)" : "FAULTED", d->tries,
+                cargorules::kMenuReleaseTries, d->op);
+        return true;
+    }
+    if (open && !d->long_told && cargorules::MenuWaitLong(d->first_ms, now)) {
+        d->long_told = true;
+        MenuLog("piece #%d NameCode 0x%08X: the cargo menu has been open %.0f s with it in its ground column: %s still waits for its close", idx, code,
+                (now - d->first_ms) / 1000.0, d->op);
+    }
+    return true;
+}
 // Her copy at slot idx read now (in use with that NameCode; taken: on her Sam or on any holder). Fault-free reads only.
 R::HerView HerRead(int idx, std::uint32_t code) {
     R::HerView v;
@@ -902,7 +1135,7 @@ R::HerView HerRead(int idx, std::uint32_t code) {
     std::uint32_t k = 0;
     if (!ListItemOk(li) || !mem::Rd(li + kLiCode, k) || k != code) return v;
     v.known = true;
-    v.taken = b[kHeld] == 1 || holder != 0;
+    v.taken = !LyingOf(b[kHeld], holder);  // r16 (B2): in the cargo menu's ground carrier: not taken
     double p[3];
     std::memcpy(p, b + kPos, sizeof(p));
     for (int a = 0; a < 3; ++a) v.pos[a] = static_cast<float>(p[a]);
@@ -931,7 +1164,7 @@ int SearchHer(std::uint32_t code, const float origin[3]) {
             std::uint32_t bflags = 0;
             std::memcpy(&holder, b + kHolder, 8);
             std::memcpy(&bflags, b + kBagFlags, 4);
-            if (holder || (bflags & kBagDelivered)) continue;
+            if (!LyingOf(b[kHeld], holder) || (bflags & kBagDelivered)) continue;  // r16 (B2): the menu's ground carrier counts
             double p[3];
             std::memcpy(p, b + kPos, sizeof(p));
             const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
@@ -965,7 +1198,7 @@ unsigned CountAt(std::uint32_t code, const float at[3]) {
         std::uint8_t use = 0, held = 0;
         std::uint64_t holder = 0;
         double p[3];
-        if (!mem::Rd(bag + kUse, use) || !use || !mem::Rd(bag + kHeld, held) || held == 1 || !mem::Rd(bag + kHolder, holder) || holder ||
+        if (!mem::Rd(bag + kUse, use) || !use || !mem::Rd(bag + kHeld, held) || held == 1 || !mem::Rd(bag + kHolder, holder) || !LyingOf(held, holder) ||
             !mem::Read(bag + kPos, p, sizeof(p)))
             continue;
         const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
@@ -1084,7 +1317,7 @@ int FindNew(const std::uint16_t* before, unsigned nbefore, std::uint32_t code, c
             std::uint32_t bflags = 0;
             std::memcpy(&holder, b + kHolder, 8);
             std::memcpy(&bflags, b + kBagFlags, 4);
-            if (holder || (bflags & kBagDelivered)) continue;
+            if (!LyingOf(b[kHeld], holder) || (bflags & kBagDelivered)) continue;  // r16 (B2): the menu's ground carrier counts
             double p[3];
             std::memcpy(p, b + kPos, sizeof(p));
             const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
@@ -1266,6 +1499,7 @@ void FollowTick(double now) {
                 continue;
             }
             const int idx = f.her_idx;
+            if (d == R::FollowDo::place && MenuWaitMove(idx, f.code, "her copy's move to his piece's place", now)) break;  // r16 (B2)
             bool ok = true;
             const char* why = "";
             switch (d) {
@@ -1701,6 +1935,7 @@ void GiveTick(double now) {
                 ++g_give_taken;
                 GiveLog("the host picked up his %s piece #%d NameCode 0x%08X (%s) at her piece #%u's place: TAKE #%u asks her game to delete hers", g.made ? "made" : "moved",
                         g.host_idx, g.code, R::WhereText(his), g.her_idx, g.take_id);
+                OKeyNote(g.host_idx, g.code, now);  // r16 (B2): R2-A, his piece's order key after his pick-up
                 SendTake(g, now);
                 break;
             case R::GiveStep::unmake:
@@ -1716,6 +1951,7 @@ void GiveTick(double now) {
                 break;
             case R::GiveStep::again: {
                 const char* why = "";
+                if (q && MenuWaitMove(g.host_idx, g.code, "his piece's move to her piece's new place", now)) break;  // r16 (B2)
                 if (q && FollowPlace(g.host_idx, g.code, *q, &why)) {
                     std::memcpy(g.at, q->pos, sizeof(g.at));
                     ++g_give_again;
@@ -1775,6 +2011,7 @@ void GiveTick(double now) {
             if (why != R::GiveWhy::not_hers && why != R::GiveWhy::distant && why != R::GiveWhy::held) GiveNote(q, why);
             continue;
         }
+        if (d == R::GiveDo::move && MenuWaitMove(x->idx[R::kHostW], q.code, "his piece's move to her put-down", now)) continue;  // r16 (B2)
         R::Give* g = g_gives.New();
         if (!g) {
             GiveNote(q, R::GiveWhy::failed);
@@ -1937,6 +2174,16 @@ void LtLog(const char* fmt, ...) {
     va_end(ap);
     Log("[wcargo] %s: lost take: %s", RoleName(), line);
 }
+void KeepLog(const char* fmt, ...) {  // r16 (B1, cargo_hold_keep)
+    if (g_keep_lines >= 200) return;
+    ++g_keep_lines;
+    char line[600];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    Log("[wcargo] guest: keep: %s", line);
+}
 // ---------------------------------------------------------------- r15 (B1): CARRY (lost_take_rules.hpp)
 // The host: her CAPS3 say kCap3CargoCarry (her CARRY decides her holds; an older guest: her census, as before).
 bool CarryPeer() { return g_role == 1 && g_lt_on && scene::PeerCaps3(scenerules::kCap3CargoCarry); }
@@ -2076,6 +2323,13 @@ bool CarrySame(const L::Carry& a, const L::Carry& b) {
 // The guest: her CARRY to a host whose CAPS3 say kCap3CargoCarry (at once when it changed, else once a second).
 void SendCarry(double now, bool force, const char* why) {
     if (g_role != 2 || !g_lt_on || !g_peer || !scene::PeerCaps3(scenerules::kCap3CargoCarry)) return;
+    // r16 (B1, critique C10): while her held cargo is being taken back after a load of his save, no CARRY at all (every caller):
+    // the host keeps each hold hidden until her first CARRY after the change, which must already list the restored pieces
+    if (L::KeepHoldsCarry(KeepPendingN(), now, g_keep_since)) {
+        if (g_keep_carry_waits++ == 0)
+            KeepLog("her CARRY waits until her held cargo is back on her Sam (at most %.0f s after the load)", L::kKeepMaxMs / 1000.0);
+        return;
+    }
     L::Carry c;
     if (!BuildCarry(c)) return;
     const bool changed = !CarrySame(c, g_carry_tx);
@@ -2192,7 +2446,7 @@ int FindHisAt(std::uint32_t code, const float at[3]) {
         std::uint64_t holder = 0;
         std::uint32_t bflags = 0;
         double p[3];
-        if (!mem::Rd(bag + kUse, use) || !use || !mem::Rd(bag + kHeld, held) || held == 1 || !mem::Rd(bag + kHolder, holder) || holder ||
+        if (!mem::Rd(bag + kUse, use) || !use || !mem::Rd(bag + kHeld, held) || held == 1 || !mem::Rd(bag + kHolder, holder) || !LyingOf(held, holder) ||
             !mem::Rd(bag + kBagFlags, bflags) || (bflags & kBagDelivered) || !mem::Read(bag + kPos, p, sizeof(p)))
             continue;
         const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
@@ -2213,7 +2467,7 @@ bool HisSameAt(int idx, std::uint32_t code, const float at[3]) {
     std::uintptr_t li = 0;
     std::uint32_t k = 0;
     double p[3];
-    if (!bag || !mem::Rd(bag + kUse, use) || !use || !mem::Rd(bag + kHeld, held) || held == 1 || !mem::Rd(bag + kHolder, holder) || holder ||
+    if (!bag || !mem::Rd(bag + kUse, use) || !use || !mem::Rd(bag + kHeld, held) || held == 1 || !mem::Rd(bag + kHolder, holder) || !LyingOf(held, holder) ||
         !mem::Read(bag + kPos, p, sizeof(p)) || !mem::Rd(bag + kItem, li) || !ListItemOk(li) || !mem::Rd(li + kLiCode, k) || k != code)
         return false;
     const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
@@ -2326,7 +2580,7 @@ bool LtEnd(L::Hold& h, L::Step step, const R::Piece* q, double now) {
         if (!moved) LtLog("piece sid %u: her drop at (%.2f, %.2f, %.2f): his piece #%d NOT moved there (%s): shown again where it lay", h.sid,
                           static_cast<double>(q->pos[0]), static_cast<double>(q->pos[1]), static_cast<double>(q->pos[2]), h.host_idx, why);
     }
-    if (step != L::Step::took) LtVisible(h.host_idx, true);
+    if (step != L::Step::took && step != L::Step::delivered) LtVisible(h.host_idx, true);  // r16 (B3): a delivered piece is never shown (C5b)
     if (R::Entry* x = g_table.Find(h.sid))
         if (x->owner == R::Owner::guest) x->owner = R::Owner::none, x->owner_req = 0;
     if (moved) {
@@ -2347,6 +2601,9 @@ bool LtEnd(L::Hold& h, L::Step step, const R::Piece* q, double now) {
         LtLog("piece sid %u: she put hers down at (%.2f, %.2f, %.2f): HIS piece #%d moved there with the game's baggage setter and shown (read back %.2f m from hers)%s",
               h.sid, static_cast<double>(q->pos[0]), static_cast<double>(q->pos[1]), static_cast<double>(q->pos[2]), h.host_idx, err,
               g ? "; from now on #36's moved piece (his pick-up of it asks her game to delete hers)" : g_give_on ? "" : " (cargo_give off: no TAKE when he picks it up)");
+    } else if (step == L::Step::delivered) {  // r16 (B3): his game's lost job delivered his held piece
+        ++g_lt_delivered;
+        LtLog("piece sid %u: his game delivered his held piece #%d (delivery_lost=3's lost job): the hold ends, nothing shown; 'released' to her", h.sid, h.host_idx);
     } else if (step == L::Step::took) {
         ++g_lt_took;
         R::Give* g = g_give_on ? g_gives.New() : nullptr;
@@ -2436,6 +2693,7 @@ void LostTick(double now) {
             LtVisible(h.host_idx, false);
             continue;
         }
+        if (st == L::Step::move && q && MenuWaitMove(h.host_idx, h.code, "his held piece's move to her drop", now)) continue;  // r16 (B2)
         LtEnd(h, st, q, now);
     }
 }
@@ -2480,6 +2738,11 @@ void LostResolveRecheck(const L::Carry& c, bool serial_changed) {
     unsigned kept = 0, shown = 0;
     for (L::Hold& h : g_holds.h) {
         if (!h.used || !h.recheck) continue;
+        if (h.job) {  // r16 (B3): her copy was delivered in her sandbox; his game's lost job decides (C4): kept, never shown here
+            h.recheck = false, h.missing_ms = -1;
+            ++kept;
+            continue;
+        }
         const int i = L::RecheckMatch(c, h.her_idx, h.code, used);
         if (i >= 0) {
             if (c.it[i].slot != h.her_idx)
@@ -2514,6 +2777,10 @@ void OnCarry(const L::Carry& c, double now) {
     const bool first = !g_have_carry;
     const std::uint32_t was_serial = g_her_watch.serial, was_epoch = g_her_watch.epoch;
     g_carry_rx = c, g_have_carry = true, g_carry_rx_ms = now;
+    for (L::Hold& h : g_holds.h)  // r16 (B3): her copy's contents condition, written on his piece before his game delivers it
+        if (h.used)
+            if (const L::CarryItem* it = c.Find(h.her_idx, h.code))
+                if (it->life != 0xFF) h.her_life = it->life;
     if (first) LtLog("her first CARRY #%u: %u piece(s) in her holders (%u held for her)%s, world serial %u, epoch %u", c.seq, c.n, c.Count(L::kCarryHeld),
                      c.complete ? "" : ", not complete", c.serial, c.epoch);
     const bool changed = g_her_watch.See(c.serial, c.epoch);
@@ -2591,24 +2858,33 @@ void LostLinkDownTick(double now) {
 // pieces' order keys of slots that no longer hold that piece go too (a stale slot could match an unrelated piece).
 bool HerCarries(int idx, std::uint32_t code);
 void SendCarryNow(double now, const char* why);
-void LostHerWorld(const char* why) {
-    unsigned n = 0, kept = 0;
-    for (LtMine& m : g_lt_mine) {
-        if (m.idx < 0) continue;
-        if (HerCarries(m.idx, m.code)) ++kept;
-        else ++n, m = LtMine{};
+void KeepBegin(const char* why, double now);
+void LostHerWorld(const char* why, bool serial_changed = false) {
+    if (serial_changed && g_keep_want && g_host_carry) {  // r16 (B1, cargo_hold_keep): a real load: every held pick-up is taken back
+        KeepBegin(why, link::NowMsPrecise());
+    } else {
+        if (serial_changed && g_keep_want)
+            KeepLog("%s: no keep: the host's build has no CARRY re-check (CAPS3 without kCap3CargoCarry: a v1.0.10 host with lost_take=1): his pieces are shown again "
+                    "where they lay, as before", why);
+        unsigned n = 0, kept = 0;
+        for (LtMine& m : g_lt_mine) {
+            if (m.idx < 0) continue;
+            if (HerCarries(m.idx, m.code)) ++kept;
+            else ++n, m = LtMine{};
+        }
+        if (n || kept)
+            LtLog("%s (world epoch %u): %u remembered held pick-up(s) forgotten here (her holders no longer carry them: the host shows his pieces again where they lay), "
+                  "%u kept (she still carries them: the host keeps their holds)",
+                  why, g_epoch.epoch, n, kept);
     }
     for (LtOrder& o : g_lt_due)
         if (o.used && !HerCarries(o.idx, o.code)) o = LtOrder{};
     for (LtOrder& o : g_lt_ground)
         if (o.used && !HerRead(o.idx, o.code).known) o = LtOrder{};
-    if (n || kept)
-        LtLog("%s (world epoch %u): %u remembered held pick-up(s) forgotten here (her holders no longer carry them: the host shows his pieces again where they lay), "
-              "%u kept (she still carries them: the host keeps their holds)",
-              why, g_epoch.epoch, n, kept);
 }
 // The guest: the host's answer to her pick-up. Her piece's order key now and before (the census' read); re-read in 5 s.
 void DropOnPicked(const L::PickedMsg& m);
+void KeepReleased(const L::PickedMsg& m, double now);
 void OnPicked(const L::PickedMsg& m, double now) {
     ++g_lt_rx;
     DropOnPicked(m);  // r15 (B2): her PICK answered (the outbox); his_first deletes her copy
@@ -2622,9 +2898,11 @@ void OnPicked(const L::PickedMsg& m, double now) {
         if (o.used && o.idx == m.her_idx && o.code == m.code) before_known = true, before = o.mission;
     if (m.verdict != L::Picked::held) {
         unsigned forgot = 0;
-        if (m.verdict == L::Picked::released)  // r15: the hold ended: not hers to leave out of her saved pack any more
-            for (LtMine& x : g_lt_mine)
-                if (x.idx == static_cast<int>(m.her_idx) && x.code == m.code) x = LtMine{}, ++forgot;
+        if (m.verdict == L::Picked::released) {  // r15: the hold ended: not hers to leave out of her saved pack any more
+            for (LtMine& x : g_lt_mine)  // r16 fixer: by the host's sid too (a 'released' after his reload names her slot before her load)
+                if (x.idx >= 0 && L::ReleasedNames(x.idx, x.sid, x.code, m.her_idx, m.sid, m.code)) x = LtMine{}, ++forgot;
+            KeepReleased(m, now);  // r16 (B1): a keep entry not restored yet is skipped; a restored copy deleted (guarded, C11)
+        }
         LtLog("the host's answer for her piece #%u NameCode 0x%08X (sid %u): %s%s", m.her_idx, m.code, m.sid, L::PickedText(m.verdict),
               forgot ? " (her remembered held pick-up forgotten)" : "");
         return;
@@ -2641,7 +2919,17 @@ void OnPicked(const L::PickedMsg& m, double now) {
             for (LtMine& x : g_lt_mine)
                 if (!slot && x.idx < 0) slot = &x;
         if (!slot) slot = &g_lt_mine[g_lt_mine_next++ % L::kHoldMax];
-        *slot = LtMine{static_cast<int>(m.her_idx), m.code, m.sid};
+        const bool same = slot->idx == static_cast<int>(m.her_idx) && slot->code == m.code;  // a resend keeps the memo
+        if (!same) *slot = LtMine{static_cast<int>(m.her_idx), m.code, m.sid};
+        slot->sid = m.sid;
+        if (!slot->pick_known) {  // r16 (B1): where it lay when she picked it up (her PICK's track, else her follow's first place)
+            for (const Track& t : g_tracks)
+                if (t.used && t.idx == m.her_idx && t.code == m.code && (t.lay[0] != 0 || t.lay[1] != 0 || t.lay[2] != 0) && R::Finite3(t.lay))
+                    std::memcpy(slot->pick, t.lay, sizeof(slot->pick)), slot->pick_known = true;
+            for (const R::Follow& f : g_follows.f)
+                if (!slot->pick_known && f.used && f.her_idx == static_cast<int>(m.her_idx) && f.code == m.code && R::Finite3(f.origin))
+                    std::memcpy(slot->pick, f.origin, sizeof(slot->pick)), slot->pick_known = true;
+        }
     }
     SendCarryNow(now, "the host's held answer");
     for (LtOrder& o : g_lt_due)
@@ -2705,7 +2993,8 @@ struct BagInfo {
     float pos[3] = {}, q[4] = {0, 0, 0, 1};
     float life = 0, coat = 0, amount = 0;
     bool material = false;
-    bool Ground() const { return !holder && held != 1; }
+    bool menu = false;  // r16 (B2, cargo_menu_ground=1): in the cargo menu's ground carrier (lying on the ground)
+    bool Ground() const { return (!holder && held != 1) || menu; }
     std::uint8_t LifeByte() const { return g_life_ok ? cargorules::CondByte(life, life_dur) : cargorules::kCondUnknown; }
     std::uint8_t CoatByte() const { return g_coat_ok ? cargorules::CondByte(coat, coat_dur) : cargorules::kCondUnknown; }
 };
@@ -2718,6 +3007,7 @@ bool ReadBag(int idx, BagInfo& o) {
     std::memcpy(&o.li, b + kItem, 8);
     if (!ListItemOk(o.li) || !mem::Rd(o.li + kLiCode, o.code)) return false;
     std::memcpy(&o.holder, b + kHolder, 8);
+    o.menu = g_menu_on && MenuGroundOf(o.held, o.holder);
     std::memcpy(&o.order, b + kMission, 8);
     std::memcpy(&o.ent, b + kEntity, 4);
     std::memcpy(&o.f204, b + kBagFlags, 4);
@@ -2985,6 +3275,60 @@ R::Piece PieceOfDrop(const D::Drop& m) {
     std::memcpy(q.q, m.q, sizeof(q.q));
     return q;
 }
+// r16 fixer (review): her DROP whose move waits for his open cargo menu is kept HERE and run again every second until the move
+// goes (answered then): her outbox drops a message after 180 s (kOutMaxAgeMs) and his menu may stay open longer, which ended the
+// pinned hold with 'shown again' (two pieces). A held piece's hold stays pinned by this re-run, not by her resends.
+struct DropPend {
+    bool used = false;
+    D::Drop m;
+    double first_ms = 0, next_ms = 0;
+};
+DropPend g_drop_pend[16];
+unsigned g_drop_pend_kept = 0, g_drop_pend_ran = 0;
+unsigned DropPendN() {
+    unsigned n = 0;
+    for (const DropPend& p : g_drop_pend) n += p.used ? 1u : 0u;
+    return n;
+}
+void DropPendKeep(const D::Drop& m, double now) {
+    DropPend* slot = nullptr;
+    for (DropPend& p : g_drop_pend)
+        if (p.used && p.m.id == m.id) slot = &p;
+    if (slot) {
+        slot->m = m;
+        return;
+    }
+    for (DropPend& p : g_drop_pend)
+        if (!slot && !p.used) slot = &p;
+    if (!slot) return;  // 16 waiting already: her resends keep this one alive (as before the fix)
+    *slot = DropPend{};
+    slot->used = true, slot->m = m, slot->first_ms = now, slot->next_ms = now + 1000;
+    ++g_drop_pend_kept;
+}
+void DropPendClear(const char* why) {
+    const unsigned n = DropPendN();
+    for (DropPend& p : g_drop_pend) p = DropPend{};
+    if (n) DrLog("%u DROP(s) of hers waiting for his cargo menu forgotten: %s", n, why);
+}
+void OnDropMsg(const D::Drop& m, double now);
+void DropPendTick(double now) {
+    if (g_role != 1) return;
+    for (DropPend& p : g_drop_pend) {
+        if (!p.used || now < p.next_ms) continue;
+        if (D::Entry* e0 = g_ledger.ById(p.m.id))
+            if (e0->ans_type == D::kTypeDropped && e0->ans_verdict) {  // answered meanwhile (a resend of hers after the release)
+                p = DropPend{};
+                continue;
+            }
+        const D::Drop m = p.m;
+        const double first = p.first_ms;
+        p = DropPend{};
+        ++g_drop_pend_ran;
+        OnDropMsg(m, now);  // waits again (kept again below) or runs and answers
+        for (DropPend& q : g_drop_pend)
+            if (q.used && q.m.id == m.id) q.first_ms = first;
+    }
+}
 // Her DROP (the host).
 void OnDropMsg(const D::Drop& m, double now) {
     ++g_dr_rx_drop;
@@ -3031,6 +3375,16 @@ void OnDropMsg(const D::Drop& m, double now) {
     R::Piece q = PieceOfDrop(m);
     D::Dropped v = D::Dropped::refused;
     int his_idx = -1;
+    // r16 (B2, cargo_menu_ground): his piece sits in his cargo menu's ground carrier (his open menu adopted it): the move waits;
+    // her DROP stays unanswered (her outbox sends it again every 2 s) and a held piece's hold stays pinned meanwhile
+    {
+        const int target = d == D::DropDo::move_held ? h->host_idx : d == D::DropDo::again ? g->host_idx : d == D::DropDo::move_his ? xidx : -1;
+        if (target >= 0 && MenuWaitMove(target, m.code, "his piece's move for her DROP", now)) {
+            if (h && d == D::DropDo::move_held) h->menu_wait_ms = now + 5000;
+            DropPendKeep(m, now);  // r16 fixer: run again here every second (her outbox gives up after 180 s)
+            return;
+        }
+    }
     switch (d) {
         case D::DropDo::move_held: {
             his_idx = h->host_idx;
@@ -3198,7 +3552,7 @@ void OnGoneMsg(const D::GoneMsg& m, double now) {
     L::Hold* h = HoldOfHer(m.her_idx, m.code, m.sid);
     BagInfo b;
     const bool rd = h && ReadBag(h->host_idx, b) && b.code == m.code;
-    const D::GoneDo d = D::GoneDecide(m.reason, h != nullptr, g_gone_delete, rd && (b.f204 & kBagOnline), g_sandbox_lost);
+    const D::GoneDo d = D::GoneDecide(m.reason, h != nullptr, g_gone_delete, rd && (b.f204 & kBagOnline), g_sandbox_lost, g_lost_job);
     D::DropWhy why = D::DropWhy::gone_kept;
     switch (d) {
         case D::GoneDo::nothing:
@@ -3206,6 +3560,38 @@ void OnGoneMsg(const D::GoneMsg& m, double now) {
             DrLog("her GONE #%u (her piece #%u NameCode 0x%08X sid %u: %s): %s", m.id, m.her_idx, m.code, m.sid, D::GoneText(m.reason),
                   h ? "his own paths take care of his piece" : "no piece of his is held for it");
             break;
+        case D::GoneDo::job: {  // r16 (B3, delivery_lost=3): his game delivers his held piece (delivery.cpp's lost job)
+            const char* qwhy = nullptr;
+            const int a = delivery::QueueLostJob(m.id, h->sid, h->her_idx, m.code, now, &qwhy);
+            if (a == 0) {
+                h->job = true, h->missing_ms = -1;  // C4: pinned (hidden, his pick-up refused) until the job ends
+                ++g_dr_gone_job;
+                DrLog("her GONE #%u (her piece #%u NameCode 0x%08X sid %u: %s): his game delivers his held piece #%d: a lost job queued (his own lost-cargo order, "
+                      "the terminal path at its point); the hold stays hidden and pinned until the job ends (delivery_lost=3)", m.id, m.her_idx, m.code, h->sid,
+                      D::GoneText(m.reason), h->host_idx);
+                break;
+            }
+            if (a == 1) {
+                ++g_dr_gone_job_dup;
+                DrLog("her GONE #%u again (her piece #%u NameCode 0x%08X sid %u): its lost job is queued or ran already: only noted (never a second job)", m.id, m.her_idx,
+                      m.code, h->sid);
+                break;
+            }
+            ++g_dr_gone_job_no;
+            DrLog("her GONE #%u (her piece #%u NameCode 0x%08X sid %u): the lost job was NOT queued (%s): his held piece #%d shown again where it lay (never deleted)", m.id,
+                  m.her_idx, m.code, h->sid, qwhy ? qwhy : "?", h->host_idx);
+            {
+                char guest[64] = "", line[200];
+                link::PeerName(guest, sizeof(guest), nullptr, nullptr);
+                dlvrules::LostNotCountedLine(guest, line, sizeof(line));
+                const nativeui::PostVerdict pv = nativeui::PostFrom("lost-delivery", line);
+                DrLog("native line \"%s\" %s", line, pv == nativeui::PostVerdict::queued ? "posted" : "not posted (rate limit)");
+            }
+            ++g_dr_gone_shown;
+            why = D::DropWhy::gone_shown;
+            LtEnd(*h, L::Step::show, nullptr, now);
+            break;
+        }
         case D::GoneDo::remove: {
             const int idx = h->host_idx;
             const std::uint16_t sid = h->sid;
@@ -3308,6 +3694,8 @@ void SendDrop(Track& t, const BagInfo& b, D::How how, double now) {
     m.life_dur = D::Clip16(b.life_dur), m.coat_dur = D::Clip16(b.coat_dur);
     std::uint8_t buf[D::kDropSize];
     QueueOut(D::kTypeDrop, m.id, t.idx, t.code, buf, D::EncodeDrop(m, buf, sizeof(buf)), now, "DROP");
+    for (LtMine& x : g_lt_mine)  // r16 (B1, C3): a load before his answer never gives it back to her
+        if (x.idx == static_cast<int>(t.idx) && x.code == t.code) x.left = true;
     t.pending = m.id, t.bound = false;
     ++g_dg_drop;
     if (how == D::How::resettled) ++g_dg_resettle;
@@ -3325,6 +3713,8 @@ void SendGone(Track& t, D::Gone r, double now) {
     if (!m.sid) m.sid = t.sid;
     std::uint8_t buf[D::kGoneSize];
     QueueOut(D::kTypeGone, m.id, t.idx, t.code, buf, D::EncodeGone(m, buf, sizeof(buf)), now, "GONE");
+    for (LtMine& x : g_lt_mine)  // r16 (B1, C3): a load before his answer never gives it back to her (consumed, delivered, stored)
+        if (x.idx == static_cast<int>(t.idx) && x.code == t.code) x.left = true;
     ++g_dg_gone;
     if (g_dg_lines < 300) {
         ++g_dg_lines;
@@ -3366,6 +3756,7 @@ bool DropSteady(double now, bool in_world) {
     }
     if (g_drop_steady) return true;
     if (now < g_drop_steady_ms || !cargostrip::PassSettled(w) || !guestkit::AfterLoadDone(w) || (g_pack_want && !g_pack_done)) return false;  // the mod's own deletions first
+    if (L::KeepHoldsCarry(KeepPendingN(), now, g_keep_since)) return false;  // r16 (B1): the restored pieces are her steady start, never a PICK
     // steady: what her holders carry now is the start (no message for it)
     L::Carry c;
     if (!BuildCarry(c)) return false;
@@ -3409,6 +3800,7 @@ void DropGuestTick(double now, bool in_world) {
         if (!t) continue;
         t->st = TkSt::carried, t->where = w, t->bound = false, t->pending = 0;
         std::memcpy(t->lay, gn.pos, sizeof(t->lay));
+        if (L::KeepNoPick(KeepRestoredAt(gn.idx, gn.code))) continue;  // r16 (B1): the keep took it back after the load: no PICK
         SendPick(*t, gn.pos, now);
     }
     if (g_gnear_reads != g_reads && g_have_sam) {
@@ -3501,7 +3893,7 @@ void DropGuestTick(double now, bool in_world) {
         if (w != L::CarryWhere::none) {
             t.st = TkSt::carried, t.where = w;
             const float lay[3] = {t.lay[0], t.lay[1], t.lay[2]};
-            SendPick(t, lay, now);
+            if (!L::KeepNoPick(KeepRestoredAt(t.idx, t.code))) SendPick(t, lay, now);  // r16 (B1): never for a restored piece
             t.bound = false, t.pending = 0;
             continue;
         }
@@ -3516,6 +3908,7 @@ void DropGuestTick(double now, bool in_world) {
 // above never lists it): her PICK, unless a track already says carried.
 void DropFollowPick(int idx, std::uint32_t code, const float lay[3], double now) {
     if (!GuestDropOn() || !g_drop_steady || idx < 0 || idx > 0xFFFF) return;
+    if (L::KeepNoPick(KeepRestoredAt(idx, code))) return;  // r16 (B1): her follow copy re-taken by the keep after a load: no PICK
     if (DeadNow(static_cast<std::uint16_t>(idx), code, now)) return;
     Track* t = TrackOf(static_cast<std::uint16_t>(idx), code);
     if (t && t->st != TkSt::lying) return;
@@ -3580,6 +3973,22 @@ void OnDroppedMsg(const D::DroppedMsg& m) {
 
 // ---- cargo_story_lock (the guest): mule_theft's detour asks this first (the game thread; mem::Rd reads only)
 bool StoryPre(void* list, void* dst) noexcept {
+    // r16 (B1, cargo_hold_keep): a twin of a held piece her game could not take back after a load (a fresh copy is on her Sam):
+    // hidden and never picked up a second time (the game's plain refusal)
+    if (g_keep_refuse_n.load(std::memory_order_relaxed)) {
+        std::uintptr_t pcs[16];
+        unsigned n = 0;
+        if (LtReadList(list, pcs, 16, &n))
+            for (unsigned i = 0; i < n; ++i)
+                for (unsigned r = 0; r < 8; ++r) {
+                    if (!pcs[i] || pcs[i] != g_keep_refuse[r].load(std::memory_order_relaxed)) continue;
+                    // r16 fixer (review): only while that slot still holds the twin (its cargo id): a reused slot is not refused
+                    std::uint64_t cid = 0;
+                    if (!mem::Rd(pcs[i] + kCargoId, cid) || cid != g_keep_refuse_cid[r].load(std::memory_order_relaxed)) continue;
+                    g_keep_refusals.fetch_add(1, std::memory_order_relaxed);
+                    return true;
+                }
+    }
     // r15 review fix: only in a linked co-op session, never in her own New Game Together opening (story_lock::Refuse's gates):
     // with no host to carry it a refused body bag would soft-lock her
     if (!g_peer || !coop::Active() || ngt::GuestCoStarted()) return false;
@@ -3593,7 +4002,7 @@ bool StoryPre(void* list, void* dst) noexcept {
         std::uint64_t holder = 0;
         std::uint8_t held = 0, kc[2] = {};
         std::uintptr_t li = 0;
-        if (!mem::Rd(pcs[i] + kHolder, holder) || holder || !mem::Rd(pcs[i] + kHeld, held) || held == 1) continue;  // not lying on her ground
+        if (!mem::Rd(pcs[i] + kHolder, holder) || !mem::Rd(pcs[i] + kHeld, held) || !LyingOf(held, holder)) continue;  // not lying on her ground (r16 B2: or her menu's ground column)
         // a piece lying by her Sam with an entity (a fresh piece the game adds to her Sam has none yet and lies elsewhere: run
         // 20261214-143147 refused a dev give before this check)
         std::int32_t ent = -1;
@@ -3706,21 +4115,24 @@ const char* DropStatus(char* out, std::size_t cap) {
         Put(out, cap,
             "cargo_drop: %s (her build %s); ledger %u used (%u held, %u hers, %u made, %u on his ground), %u evicted, %u full; PICK rx %u (%u held, %u his first, %u hers, "
             "%u made deleted, %u claims, %u refused); DROP rx %u (%u moved, %u made, %u put again, %u refused); GONE rx %u (%u shown, %u deleted, %u nothing); %u duplicate(s), "
-            "%u stale; %u condition(s), %u amount(s) set; %u failed; amount writes %s, coating %s, the wasted-report predicate %s; gone_delete %s",
+            "%u stale; %u condition(s), %u amount(s) set; %u failed; amount writes %s, coating %s, the wasted-report predicate %s; gone_delete %s; lost jobs (r16 B3, delivery_lost=%d): %u queued, %u GONE(s) again, %u not queued; "
+            "%u hold(s) delivered by his game",
             g_drop_on ? "on" : g_drop_off_why, DropPeer() ? "sends PICK / DROP / GONE" : "does not (her census decides, as before)", g_ledger.Used(),
             g_ledger.Count(D::St::held), g_ledger.Count(D::St::hers), g_ledger.Count(D::St::made), g_ledger.Count(D::St::h_ground), g_ledger.evicted, g_ledger.full,
             g_dr_rx_pick, g_dr_held, g_dr_first, g_dr_hers, g_dr_unmade, g_dr_claim, g_dr_pick_refused, g_dr_rx_drop, g_dr_moved, g_dr_made, g_dr_again, g_dr_drop_refused,
             g_dr_rx_gone, g_dr_gone_shown, g_dr_gone_deleted, g_dr_gone_nothing, g_dr_dups, g_dr_stale, g_dr_conds, g_dr_amounts, g_dr_fail,
-            g_amount_ok ? "byte-checked" : "OFF", g_coat_ok ? "byte-checked" : "OFF", g_wasted_pred_ok ? "byte-checked" : "does NOT match", g_gone_delete ? "on" : "off");
+            g_amount_ok ? "byte-checked" : "OFF", g_coat_ok ? "byte-checked" : "OFF", g_wasted_pred_ok ? "byte-checked" : "does NOT match", g_gone_delete ? "on" : "off", g_dlv_lost,
+            g_dr_gone_job, g_dr_gone_job_dup, g_dr_gone_job_no, g_lt_delivered);
     else
         Put(out, cap,
             "cargo_drop: %s (the host %s); %s; %u tracked; PICK %u, DROP %u (%u re-settled), GONE %u; %u sent, %u answered, %u waiting, %u dropped (too old), %u overflow; "
-            "%u his first (%u deleted); %u freeze(s); story lock %s (%u refusal(s), %u line(s)); pack clean %s (%u deleted, %u kept, %u failed)",
+            "%u his first (%u deleted); %u freeze(s); story lock %s (%u refusal(s), %u line(s)); pack clean %s (%u deleted, %u kept, %u failed); "
+            "lost-cargo orders made after a keep (r16 B3): %u",
             g_drop_on ? "on" : g_drop_off_why, scene::PeerCaps3(scenerules::kCap3CargoDrop) ? "takes it" : "does not take it",
             g_drop_steady ? "her world steady" : "frozen (her world not steady)", TracksUsed(), g_dg_pick, g_dg_drop, g_dg_resettle, g_dg_gone, g_dg_sent, g_dg_answers,
             g_out.Count(), g_out.dropped, g_out.overflow, g_dg_first, g_dg_first_deleted, g_dg_freezes, g_story_on ? "on" : g_story_off_why, g_story_refusals.load(),
             g_story_lines, !g_pack_want ? g_pack_off_why : g_pack_done ? (g_pack_deleted || g_pack_kept ? "done" : g_pack_off_why) : "waiting", g_pack_deleted, g_pack_kept,
-            g_pack_failed);
+            g_pack_failed, g_keep_orders);
     return out;
 }
 
@@ -3883,6 +4295,546 @@ void Drain(double now) {
     }
 }
 
+// ---------------------------------------------------------------- r16 (B1): cargo_hold_keep (the guest; lost_take_rules.hpp)
+// The Discord report "Fragile's screen sometimes goes black, she gets teleported back behind Sam ... the lost cargo on her back
+// disappears": a load of the host's save (her story follow, his reload or Retry, her Retry, a Game Over, a rejoin) replaced her
+// world, and her held copy (left out of her pack on purpose) was gone. Now every remembered held pick-up is taken back: her new
+// world's twin of the same piece (his save has it lying where she picked hers up) re-taken onto her Sam with the game's own
+// AddBaggageToPlayerByGameActorId, else a fresh copy given; its condition written back; her CARRY waits for it, so the host's
+// hold follows the new slot (RecheckMatch). Game thread; mem::Rd / mem::Read only.
+struct KeepHide {
+    bool used = false;
+    int idx = -1;
+    std::uint32_t code = 0;
+    std::uintptr_t addr = 0;  // r16 fixer: its refused address (dropped when the slot no longer holds that piece)
+};
+KeepHide g_keep_hide[8];
+double g_keep_hide_ms = 0;
+// The memo, at 1 Hz: each remembered held pick-up whose slot still holds it taken (never across a change of her world: the tick
+// that sees the new serial runs LostHerWorld first, and a slot that no longer holds it taken is left as it was).
+void KeepMemoTick() {
+    if (g_role != 2 || !g_lt_on) return;
+    for (LtMine& m : g_lt_mine) {
+        if (m.idx < 0) continue;
+        BagInfo b;
+        if (!ReadBag(m.idx, b) || b.code != m.code || b.Ground()) continue;  // r16 (B2): her menu put-down is not taken
+        std::uint64_t cid = 0;
+        if (mem::Rd(b.bag + kCargoId, cid)) m.cid = cid;
+        m.life = b.life, m.coat = b.coat, m.amount = b.amount, m.material = b.material, m.cond_known = true;
+        if (!m.pick_known)
+            for (const Track& t : g_tracks)
+                if (t.used && t.idx == static_cast<std::uint16_t>(m.idx) && t.code == m.code && (t.lay[0] != 0 || t.lay[1] != 0 || t.lay[2] != 0) && R::Finite3(t.lay))
+                    std::memcpy(m.pick, t.lay, sizeof(m.pick)), m.pick_known = true;
+    }
+}
+// LostHerWorld on a change of her world serial (cargo_hold_keep=1): the keep list. Entries of an earlier keep not restored yet
+// (a second load within 45 s) are carried over; every memo entry is planned (KeepPlan: the old slot is never trusted, C2).
+void KeepBegin(const char* why, double now) {
+    LtMine carry[L::kHoldMax];
+    unsigned nc = 0;
+    for (const KeepEntry& k : g_keep)
+        if (k.used && !L::KeepDone(k.st) && !k.released && nc < L::kHoldMax) carry[nc++] = k.m;
+    for (KeepEntry& k : g_keep) k = KeepEntry{};
+    for (KeepRestored& r : g_keep_done) r = KeepRestored{};
+    for (auto& r : g_keep_refuse) r.store(0, std::memory_order_relaxed);
+    for (auto& r : g_keep_refuse_cid) r.store(0, std::memory_order_relaxed);
+    g_keep_refuse_n.store(0, std::memory_order_relaxed);
+    for (KeepHide& h : g_keep_hide) h = KeepHide{};
+    g_keep_cut_shift = 0;
+    unsigned kept = 0, n_left = 0, n_full = 0;
+    char list[400] = {};
+    std::size_t at = 0;
+    auto add = [&](const LtMine& m) {
+        KeepEntry& k = g_keep[kept++];
+        k.used = true, k.m = m, k.st = L::KeepSt::waiting, k.st_ms = now;
+        if (at + 90 < sizeof(list)) {
+            const int w = std::snprintf(list + at, sizeof(list) - at, "%sNameCode 0x%08X sid %u (was her slot #%d, cargo id 0x%llX%s)", at ? "; " : "", m.code, m.sid, m.idx,
+                                        static_cast<unsigned long long>(m.cid), m.pick_known ? "" : ", no pick-up place");
+            if (w > 0) at += static_cast<std::size_t>(w);
+            if (at >= sizeof(list)) at = sizeof(list) - 1;
+        }
+    };
+    for (unsigned i = 0; i < nc && kept < L::kHoldMax; ++i) add(carry[i]);
+    for (LtMine& m : g_lt_mine) {
+        L::KeepIn in;
+        in.on = true, in.serial_changed = true, in.used = m.idx >= 0, in.left = m.left, in.kept = kept;
+        const L::KeepWhy w = L::KeepPlan(in);
+        if (w == L::KeepWhy::keep) add(m);
+        else if (w == L::KeepWhy::left) ++n_left;
+        else if (w == L::KeepWhy::full) ++n_full;
+        m = LtMine{};  // her slots start over after a load of his save
+    }
+    g_keep_serial = coop::LocalWorldSerial(), g_keep_since = now, g_keep_open = kept > 0, g_keep_carry_waits = 0;
+    if (kept) ++g_keep_loads;
+    g_keep_skipped += n_left + n_full;
+    if (kept || n_left || n_full)
+        KeepLog("%s (world serial %u, epoch %u): %u held piece(s) to take back (%s), %u skipped (%u dropped / gone before the load, %u over the cap)", why, g_keep_serial,
+                g_epoch.epoch, kept, at ? list : "-", n_left + n_full, n_left, n_full);
+}
+// The host's 'released' (the guest): a keep entry not restored yet is skipped (the host shows his piece where it lay); a restored
+// copy is deleted only while that slot still holds it, undelivered, on her Sam (C11), so there are never two.
+void KeepReleased(const L::PickedMsg& m, double now) {
+    (void)now;
+    if (g_role != 2) return;
+    for (KeepEntry& k : g_keep) {
+        if (!k.used || k.m.sid != m.sid || k.m.code != m.code) continue;
+        k.released = true;  // r16 fixer: a take / give still watched (KeepLateTick) is deleted if it lands later
+        if (!L::KeepDone(k.st)) {
+            k.st = L::KeepSt::failed, k.why = "the host ended the hold meanwhile";
+            KeepLog("NameCode 0x%08X sid %u: the host ended the hold before it was back on her Sam: not taken back (his piece is shown where it lay)%s", k.m.code, k.m.sid,
+                    k.watch_twin || k.watch_give ? "; a take / give the game still runs is deleted if it lands" : "");
+        }
+    }
+    for (KeepRestored& r : g_keep_done) {
+        // r16 fixer (review): by the host's sid as well as her slot (his 'released' after his reload carries her slot before her load)
+        if (!r.used || !L::ReleasedNames(r.idx, r.sid, r.code, m.her_idx, m.sid, m.code)) continue;
+        BagInfo b;
+        const bool rd = ReadBag(r.idx, b);
+        std::uint64_t cid = 0;
+        if (rd) mem::Rd(b.bag + kCargoId, cid);
+        L::KeepRelIn in;
+        in.restored = true, in.same_code = rd && b.code == r.code, in.same_id = rd && cid == r.cid, in.on_sam = rd && b.held == 1,
+        in.delivered = rd && (b.f204 & kBagDelivered) != 0;
+        const char* why = nullptr;
+        bool del = false;
+        const bool want = L::KeepReleasedDeletes(in);
+        if (want) {
+            gate::ScopeMirroring sm;
+            del = cargostrip::KitDelete(static_cast<std::uint32_t>(r.idx), r.code, &why);
+            if (del) ++g_keep_rel_deleted, guestkit::GivenAway(r.code);
+        }
+        KeepLog("the host ended the hold of piece sid %u: her restored copy (slot #%d, NameCode 0x%08X) %s%s%s", m.sid, r.idx, r.code,
+                !want ? "is not on her Sam any more (she put it down or delivered it): nothing deleted"
+                : del ? "deleted from her sandbox (his piece is shown in his world: never two)" : "could NOT be deleted",
+                why ? ": " : "", why ? why : "");
+        r = KeepRestored{};
+    }
+}
+// Her new world's twin candidates: in use with a waiting entry's NameCode, lying (no holder, not held, not delivered) or in the
+// cargo menu's ground carrier (+0x80 0xC, its holder slot's +0 0xC: r16 B2); never a restored slot.
+unsigned KeepScan(L::TwinCand* out, unsigned cap) {
+    const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+    if (!mgr) return 0;
+    std::uint32_t codes[L::kHoldMax];
+    L::KeepWant wants[L::kHoldMax];
+    unsigned ncodes = 0;
+    for (const KeepEntry& k : g_keep)
+        if (k.used && k.st == L::KeepSt::waiting && ncodes < L::kHoldMax) {
+            L::KeepWant& w = wants[ncodes];
+            w = L::KeepWant{};
+            w.code = k.m.code, w.cid = k.m.cid, w.pick_known = k.m.pick_known;
+            std::memcpy(w.pick, k.m.pick, sizeof(w.pick));
+            codes[ncodes++] = k.m.code;
+        }
+    if (!ncodes) return 0;
+    constexpr unsigned kChunk = 256;
+    static std::uint8_t buf[kChunk * kStride];
+    unsigned n = 0;
+    for (unsigned base = 0; base < kBagMax && n < cap; base += kChunk) {
+        const unsigned cnt = kBagMax - base < kChunk ? kBagMax - base : kChunk;
+        if (!mem::Read(mgr + kArray + kStride * base, buf, kStride * cnt)) continue;
+        for (unsigned j = 0; j < cnt && n < cap; ++j) {
+            const std::uint8_t* b = buf + kStride * j;
+            const std::uint8_t t = b[kUse];
+            if (!t || !(static_cast<std::uint8_t>(t - 1) < 8 || t > 10)) continue;
+            std::uint64_t holder = 0;
+            std::uint32_t bflags = 0;
+            std::memcpy(&holder, b + kHolder, 8);
+            std::memcpy(&bflags, b + kBagFlags, 4);
+            if (bflags & kBagDelivered) continue;
+            bool menu = false;
+            if (holder || b[kHeld] == 1) {
+                if (!MenuGroundOf(b[kHeld], holder)) continue;
+                menu = true;
+            }
+            std::uintptr_t li = 0;
+            std::memcpy(&li, b + kItem, 8);
+            std::uint32_t k = 0;
+            if (!ListItemOk(li) || !mem::Rd(li + kLiCode, k)) continue;
+            bool want = false;
+            for (unsigned c = 0; c < ncodes && !want; ++c) want = codes[c] == k;
+            if (!want || KeepRestoredAt(static_cast<int>(base + j), k)) continue;
+            double p[3];
+            std::memcpy(p, b + kPos, sizeof(p));
+            std::uint64_t cid = 0;
+            std::memcpy(&cid, b + kCargoId, 8);
+            float pf[3];
+            for (int a = 0; a < 3; ++a) pf[a] = static_cast<float>(p[a]);
+            if (!L::KeepCandWanted(k, cid, pf, wants, ncodes)) continue;  // r16 fixer: the cap is never spent on far pieces of a common NameCode
+            L::TwinCand& x = out[n++];
+            x = L::TwinCand{};
+            x.idx = static_cast<int>(base + j), x.code = k, x.menu_ground = menu, x.cargo_id = cid;
+            for (int a = 0; a < 3; ++a) x.pos[a] = pf[a];
+        }
+    }
+    return n;
+}
+bool KeepOnSam(int idx, std::uint32_t code) {
+    BagInfo b;
+    return idx >= 0 && ReadBag(idx, b) && b.code == code && b.held == 1;
+}
+// A given copy: the highest slot of that NameCode on her Sam that was not there before the give and is nobody else's.
+int KeepFindGiven(const KeepEntry& k) {
+    static cargostrip::HeldPiece pcs[128];
+    int n = 0, total = 0;
+    if (!cargostrip::ReadSamPieces(pcs, 128, &n, &total)) return -1;
+    int best = -1;
+    for (int i = 0; i < n; ++i) {
+        if (pcs[i].code != k.m.code) continue;
+        const int idx = static_cast<int>(pcs[i].idx);
+        bool old = false;
+        for (unsigned j = 0; j < k.nbefore && !old; ++j) old = k.before[j] == pcs[i].idx;
+        old = old || idx == k.twin;  // r16 fixer (review): its own twin landing late is never taken for the given copy
+        for (const LtMine& x : g_lt_mine) old = old || (x.idx == idx && x.code == k.m.code);
+        for (const KeepEntry& o : g_keep) old = old || (o.used && &o != &k && (o.new_idx == idx || (o.st == L::KeepSt::taking && o.twin == idx)));
+        if (!old && idx > best) best = idx;
+    }
+    return best;
+}
+void KeepHideTwin(KeepEntry& k) {
+    if (k.twin < 0) return;
+    if (g_keep_vis_ok) LtVisible(k.twin, false);
+    bool listed = false;
+    const std::uintptr_t a = BagAt(k.twin);
+    for (KeepHide& h : g_keep_hide)
+        if (!listed && !h.used) h.used = true, h.idx = k.twin, h.code = k.m.code, h.addr = a, listed = true;
+    std::uint64_t cid = 0;
+    if (a) mem::Rd(a + kCargoId, cid);
+    unsigned n = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        if (a && !g_keep_refuse[i].load(std::memory_order_relaxed) && !n)
+            g_keep_refuse_cid[i].store(cid, std::memory_order_relaxed), g_keep_refuse[i].store(a, std::memory_order_relaxed), n = 1;
+    unsigned live = 0;
+    for (auto& r : g_keep_refuse) live += r.load(std::memory_order_relaxed) ? 1u : 0u;
+    g_keep_refuse_n.store(live, std::memory_order_relaxed);
+    KeepLog("NameCode 0x%08X sid %u: her twin (slot #%d) could not be taken back: hidden%s and %s (she cannot hold two)", k.m.code, k.m.sid, k.twin,
+            g_keep_vis_ok ? "" : " NOT (no entity byte checks)", g_story_on ? "its pick-up refused by her game's can-move check" : "NOT refused (cargo_story_lock's detour is off)");
+}
+unsigned SlotsOfCode(std::uint32_t code, std::uint32_t* out, unsigned cap);
+void KeepGive(KeepEntry& k, double now) {
+    // r16 fixer: every slot of that NameCode in use now (her Sam's and any lying one), so a late give is never confused with a
+    // piece she picks up meanwhile (KeepLateTick)
+    k.nbefore = SlotsOfCode(k.m.code, k.before, 256);
+    const char* why = nullptr;
+    bool ok = false;
+    {
+        gate::ScopeMirroring sm;
+        ok = guestkit::GiveToSam(k.m.code, &why);
+    }
+    if (ok) {
+        k.st = L::KeepSt::giving, k.st_ms = now, k.watch_give = true;
+        KeepLog("NameCode 0x%08X sid %u: %s: a fresh copy asked onto her Sam (CreateAndAddBaggageToPlayer)", k.m.code, k.m.sid,
+                k.twin >= 0 ? "her twin was not taken back" : "no twin of it in her new world");
+    } else {
+        k.st = L::KeepSt::failed, k.why = why ? why : "the give was refused";
+        ++g_keep_failed;
+        KeepLog("NameCode 0x%08X sid %u: NOT given back: %s (the host shows his piece where it lay)", k.m.code, k.m.sid, k.why);
+    }
+    if (k.twin >= 0) KeepHideTwin(k);
+}
+void KeepFinish(KeepEntry& k, int idx, bool given) {
+    k.st = given ? L::KeepSt::given : L::KeepSt::taken, k.new_idx = idx;
+    if (given) k.watch_give = false;
+    else if (idx == k.twin) k.watch_twin = false;
+    BagInfo b;
+    const bool rd = ReadBag(idx, b);
+    unsigned set = 0;
+    if (rd && k.m.cond_known) {
+        if (g_life_ok && std::fabs(b.life - k.m.life) > 1e-4f && WriteF32(b.bag + kLife, k.m.life)) ++set;
+        if (g_coat_ok && std::fabs(b.coat - k.m.coat) > 1e-4f && WriteF32(b.bag + kCoat, k.m.coat)) ++set;
+        if (k.m.material && b.material && g_amount_ok && std::fabs(b.amount - k.m.amount) > 1e-3f && WriteF32(b.bag + kAmount, k.m.amount)) ++set;
+    }
+    // C8: a twin his save had hidden (his held piece's SetVisible(false), if the game saved it) is shown on her back; harmless
+    // when it is already shown (her sandbox only). The entity's visibility has no checked getter: not read.
+    if (g_keep_vis_ok) LtVisible(idx, true);
+    std::uint64_t ord = 0, cid = 0;
+    if (rd) mem::Rd(b.bag + kMission, ord), mem::Rd(b.bag + kCargoId, cid);
+    // r16 (B3, delivery_lost=3): a re-taken lost twin without her lost-cargo order would not be listed by her terminal (its
+    // builder lists running lost orders only): made in her sandbox by the game's own handler (her world). A fresh copy has no
+    // lost-cargo id: she puts it down for the host to deliver (one native line).
+    if (!given && g_dlv_lost == 3 && !ord && L::LostId(cid)) {
+        std::uint64_t key = 0;
+        const char* why = nullptr;
+        const bool ok = delivery::LostOrderMake(idx, &key, &why);
+        if (ok) ++g_keep_orders, ord = key;
+        KeepLog("NameCode 0x%08X sid %u: her re-taken twin #%d had no lost-cargo order: %s0x%llX%s%s", k.m.code, k.m.sid, idx,
+                ok ? "made in her sandbox by the game's own handler (0x1433AF510): order key " : "NOT made (", static_cast<unsigned long long>(key),
+                ok ? "" : "): ", ok ? "" : (why ? why : "?"));
+    }
+    if (given && g_dlv_lost == 3 && L::LostId(k.m.cid)) {
+        char host[64] = "", line[160];
+        link::PeerName(host, sizeof(host), nullptr, nullptr);
+        dlvrules::LostGivenLine(host, line, sizeof(line));
+        const nativeui::PostVerdict pv = nativeui::PostFrom("cargo-keep", line);
+        KeepLog("NameCode 0x%08X sid %u: her fresh copy has no lost-cargo id: native line \"%s\" %s", k.m.code, k.m.sid, line,
+                pv == nativeui::PostVerdict::queued ? "posted" : "not posted (rate limit)");
+    }
+    LtMine nm = k.m;
+    nm.idx = idx, nm.left = false;
+    if (cid) nm.cid = cid;
+    LtMine* slot = nullptr;
+    for (LtMine& x : g_lt_mine)
+        if (!slot && x.idx < 0) slot = &x;
+    if (!slot) slot = &g_lt_mine[g_lt_mine_next++ % L::kHoldMax];
+    *slot = nm;
+    for (KeepRestored& r : g_keep_done)
+        if (!r.used) {
+            r.used = true, r.given = given, r.idx = idx, r.code = k.m.code, r.sid = k.m.sid, r.cid = cid;
+            break;
+        }
+    if (given) {
+        ++g_keep_given;
+        KeepLog("NameCode 0x%08X sid %u: given back: a fresh copy on her Sam, her slot #%d (was #%d); condition %u value(s) set; order key +0xB0 0x%llX, cargo id 0x%llX "
+                "(a fresh copy has no lost-cargo id: put it down for the host to deliver)",
+                k.m.code, k.m.sid, idx, k.m.idx, set, static_cast<unsigned long long>(ord), static_cast<unsigned long long>(cid));
+    } else {
+        ++g_keep_taken;
+        KeepLog("NameCode 0x%08X sid %u: re-taken (her twin slot #%d, cargo id 0x%llX%s, %.1f m from her PICK place, at %.0f m) onto her Sam: her slot #%d (was #%d); condition "
+                "%u value(s) set; order key +0xB0 0x%llX; shown on her Sam",
+                k.m.code, k.m.sid, idx, static_cast<unsigned long long>(cid), k.by_id ? ", the same lost-cargo id" : "", static_cast<double>(k.twin_dist), k.at_m, idx,
+                k.m.idx, set, static_cast<unsigned long long>(ord));
+    }
+}
+// r16 fixer (review): every slot in use with NameCode `code` (on her Sam, lying, anywhere): mem::Read chunks only.
+unsigned SlotsOfCode(std::uint32_t code, std::uint32_t* out, unsigned cap) {
+    const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+    if (!mgr || !out) return 0;
+    constexpr unsigned kChunk = 256;
+    static std::uint8_t buf[kChunk * kStride];
+    unsigned n = 0;
+    for (unsigned base = 0; base < kBagMax && n < cap; base += kChunk) {
+        const unsigned cnt = kBagMax - base < kChunk ? kBagMax - base : kChunk;
+        if (!mem::Read(mgr + kArray + kStride * base, buf, kStride * cnt)) continue;
+        for (unsigned j = 0; j < cnt && n < cap; ++j) {
+            const std::uint8_t* b = buf + kStride * j;
+            if (!b[kUse]) continue;
+            std::uintptr_t li = 0;
+            std::memcpy(&li, b + kItem, 8);
+            std::uint32_t k = 0;
+            if (ListItemOk(li) && mem::Rd(li + kLiCode, k) && k == code) out[n++] = base + j;
+        }
+    }
+    return n;
+}
+// A cutscene plays in her game (the game's stop gates; false when not readable).
+bool KeepCutNow() {
+    std::uint64_t flags = 0;
+    std::uint32_t mask = 0;
+    return game::ReadStopGates(&flags, &mask) && (flags & game::kGameStateCutscene) != 0;
+}
+bool KeepMineAt(int idx, std::uint32_t code) {
+    for (const LtMine& x : g_lt_mine)
+        if (x.idx == idx && x.code == code) return true;
+    return false;
+}
+// r16 fixer (review): a take / give the game ran after the keep stopped waiting for it (lost_take_rules KeepLateNext).
+void KeepLateAct(KeepEntry& k, L::KeepLateDo d, int idx, bool give, double now) {
+    const char* what = give ? "fresh copy" : "twin";
+    if (d == L::KeepLateDo::none) return;
+    (give ? k.watch_give : k.watch_twin) = false;
+    if (d == L::KeepLateDo::stop) {
+        KeepLog("NameCode 0x%08X sid %u: its %s did not land on her Sam within %.0f s after the keep: no longer watched", k.m.code, k.m.sid, what,
+                (L::kKeepMaxMs + L::kKeepLateMs) / 1000.0);
+        return;
+    }
+    if (d == L::KeepLateDo::adopt) {
+        ++g_keep_late_adopted;
+        KeepFinish(k, idx, give);
+        KeepLog("NameCode 0x%08X sid %u: its %s landed on her Sam late (slot #%d): adopted as the restored piece (her CARRY lists it)", k.m.code, k.m.sid, what, idx);
+        if (!g_keep_open) SendCarryNow(now, "a held piece landed back late");
+        return;
+    }
+    const char* why = nullptr;
+    bool del = false;
+    {
+        gate::ScopeMirroring sm;
+        del = cargostrip::KitDelete(static_cast<std::uint32_t>(idx), k.m.code, &why);
+    }
+    if (del) ++g_keep_late_deleted, guestkit::GivenAway(k.m.code);
+    KeepLog("NameCode 0x%08X sid %u: its %s landed on her Sam late (slot #%d) %s: %s%s%s", k.m.code, k.m.sid, what, idx,
+            k.released ? "after the host ended the hold" : "with its copy already on her Sam", del ? "deleted from her sandbox (never two)" : "could NOT be deleted",
+            why ? ": " : "", why ? why : "");
+}
+void KeepLateTick(double now) {
+    if (g_role != 2) return;
+    const bool expired = now - g_keep_since >= L::kKeepMaxMs + L::kKeepLateMs;
+    for (KeepEntry& k : g_keep) {
+        if (!k.used || (!k.watch_twin && !k.watch_give)) continue;
+        if (k.watch_twin && k.st != L::KeepSt::taking) {  // taking: the main loop's own confirm
+            const bool landed = k.twin >= 0 && KeepOnSam(k.twin, k.m.code) && !KeepMineAt(k.twin, k.m.code);
+            const bool copy = k.st == L::KeepSt::taken || k.st == L::KeepSt::given;
+            KeepLateAct(k, L::KeepLateNext(landed, k.released, copy, expired), k.twin, false, now);
+        }
+        if (k.watch_give && k.st != L::KeepSt::giving) {  // giving: the main loop's own confirm
+            const int g = KeepFindGiven(k);
+            const bool copy = k.st == L::KeepSt::taken || k.st == L::KeepSt::given;
+            KeepLateAct(k, L::KeepLateNext(g >= 0, k.released, copy, expired), g, true, now);
+        }
+    }
+}
+// The restore, every 250 ms tick while a keep list is open (the game thread).
+void KeepRestoreTick(double now, bool in_world) {
+    if (g_role != 2) return;
+    if (in_world && now >= g_keep_hide_ms) {  // a refused twin's entity hidden again (the game may stream a new one in)
+        g_keep_hide_ms = now + 2000;
+        for (KeepHide& h : g_keep_hide) {
+            if (!h.used) continue;
+            if (HerRead(h.idx, h.code).known) {
+                if (g_keep_vis_ok) LtVisible(h.idx, false);
+                continue;
+            }
+            // r16 fixer (review): the twin left that slot (deleted, taken by the host's TAKE): its refusal goes, the slot may be reused
+            unsigned live = 0;
+            for (unsigned r = 0; r < 8; ++r) {
+                if (h.addr && g_keep_refuse[r].load(std::memory_order_relaxed) == h.addr)
+                    g_keep_refuse[r].store(0, std::memory_order_relaxed), g_keep_refuse_cid[r].store(0, std::memory_order_relaxed);
+                live += g_keep_refuse[r].load(std::memory_order_relaxed) ? 1u : 0u;
+            }
+            g_keep_refuse_n.store(live, std::memory_order_relaxed);
+            KeepLog("her refused twin (slot #%d, NameCode 0x%08X) is gone from that slot: its pick-up refusal ends", h.idx, h.code);
+            h = KeepHide{};
+        }
+    }
+    if (in_world && coop::LocalWorldSerial() == g_keep_serial) KeepLateTick(now);  // r16 fixer: takes / gives landing late
+    if (!g_keep_open || !in_world || coop::LocalWorldSerial() != g_keep_serial) return;
+    const std::uint32_t serial = g_keep_serial;
+    // r16 fixer (review): no baggage call during a cutscene in her game; the 45 s cap (and her CARRY's wait) move on meanwhile
+    const bool cut = KeepCutNow();
+    {
+        const double dt = g_keep_cut_last >= 0 ? now - g_keep_cut_last : 0;
+        if (cut) {
+            const double s = L::KeepCutShift(dt, g_keep_cut_shift);
+            if (s > 0) {
+                if (g_keep_cut_shift <= 0) ++g_keep_cut_waits, KeepLog("her world serial %u: a cutscene plays in her game: the keep waits (its cap moves on, at most %.0f s)", serial, L::kKeepCutMaxMs / 1000.0);
+                g_keep_since += s, g_keep_cut_shift += s;
+            }
+        }
+        g_keep_cut_last = now;
+    }
+    const bool ready = !cut && cargostrip::PassSettled(serial) && (guestkit::Enabled() ? guestkit::AfterLoadDone(serial) : now - g_keep_since >= 8000) &&
+                       (!g_pack_want || g_pack_done);
+    static L::TwinCand cand[128];
+    unsigned nc = 0;
+    bool any_wait = false;
+    for (const KeepEntry& k : g_keep) any_wait = any_wait || (k.used && k.st == L::KeepSt::waiting);
+    if (ready && any_wait) nc = KeepScan(cand, 128);
+    bool used[128] = {};
+    for (const KeepEntry& k : g_keep)
+        if (k.used && k.twin >= 0 && k.st != L::KeepSt::waiting)
+            for (unsigned i = 0; i < nc; ++i)
+                if (cand[i].idx == k.twin) used[i] = true;
+    float sam[3] = {};
+    const bool have_sam = LocalSam(sam);
+    unsigned calls = 0;
+    for (unsigned e = 0; e < L::kHoldMax; ++e) {
+        KeepEntry& k = g_keep[e];
+        if (!k.used || L::KeepDone(k.st)) continue;
+        L::KeepView v;
+        v.st = k.st, v.now = now, v.since = g_keep_since, v.st_ms = k.st_ms, v.ready = ready, v.take_off = k.take_failed;
+        L::KeepTwin tw;
+        if (k.st == L::KeepSt::waiting && ready) {
+            tw = L::KeepMatch(cand, nc, k.m.code, k.m.cid, k.m.pick, k.m.pick_known, used);
+            v.twin = tw.cand >= 0, v.twin_menu = tw.waits_menu;
+        }
+        int given_idx = -1;
+        if (k.st == L::KeepSt::taking) v.on_sam = KeepOnSam(k.twin, k.m.code);
+        if (k.st == L::KeepSt::giving) v.on_sam = (given_idx = KeepFindGiven(k)) >= 0;
+        switch (L::KeepNext(v)) {
+            case L::KeepDo::wait:
+                if (v.twin_menu && !k.twin_menu_told) {
+                    k.twin_menu_told = true;
+                    KeepLog("NameCode 0x%08X sid %u: her twin (slot #%d) is in the cargo menu's ground column: taken back when the game releases it", k.m.code, k.m.sid,
+                            cand[tw.cand].idx);
+                }
+                break;
+            case L::KeepDo::take: {
+                if (calls >= L::kKeepPerTick) break;
+                ++calls;
+                const L::TwinCand& c = cand[tw.cand];
+                k.twin = c.idx, k.by_id = tw.by_id, k.twin_dist = tw.dist;
+                k.at_m = have_sam ? R::Dist(c.pos, sam) : -1.0;
+                std::int32_t ent = -1;
+                if (const std::uintptr_t bag = BagAt(c.idx)) mem::Rd(bag + kEntity, ent);
+                const char* why = nullptr;
+                const bool ok = guestkit::TakeToSam(static_cast<std::uint32_t>(c.idx), &why);
+                KeepLog("NameCode 0x%08X sid %u: her twin slot #%d (%s, cargo id 0x%llX, %.1f m from her PICK place, %.0f m from her Sam, entity index %d; its visibility is "
+                        "not readable): %s%s%s",
+                        k.m.code, k.m.sid, c.idx, tw.by_id ? "the same lost-cargo id" : "the same NameCode where she picked hers up", static_cast<unsigned long long>(c.cargo_id),
+                        static_cast<double>(tw.dist), k.at_m, ent, ok ? "asked onto her Sam (AddBaggageToPlayerByGameActorId)" : "NOT asked: ", ok ? "" : (why ? why : "?"), "");
+                if (ok) k.st = L::KeepSt::taking, k.st_ms = now, k.watch_twin = true;
+                else k.take_failed = true;
+                break;
+            }
+            case L::KeepDo::give:
+                if (calls >= L::kKeepPerTick) break;
+                ++calls;
+                if (k.st == L::KeepSt::taking) KeepLog("NameCode 0x%08X sid %u: her twin slot #%d is not on her Sam %.0f s after the take: a fresh copy instead", k.m.code, k.m.sid,
+                                                    k.twin, L::kKeepConfirmMs / 1000.0);
+                else if (v.twin && k.twin < 0) k.twin = cand[tw.cand].idx;
+                KeepGive(k, now);
+                break;
+            case L::KeepDo::taken: KeepFinish(k, k.twin, false); break;
+            case L::KeepDo::given: KeepFinish(k, given_idx, true); break;
+            case L::KeepDo::fail:
+                k.why = k.st == L::KeepSt::giving ? "the fresh copy was not seen on her Sam" : !ready ? "her world's passes were not over within 45 s" : "not back within 45 s";
+                k.st = L::KeepSt::failed;
+                ++g_keep_failed;
+                KeepLog("NameCode 0x%08X sid %u: NOT taken back: %s (the host shows his piece where it lay)", k.m.code, k.m.sid, k.why);
+                break;
+        }
+    }
+    if (KeepPendingN() && now - g_keep_since < L::kKeepMaxMs) return;
+    for (KeepEntry& k : g_keep)  // the cap: whatever is left goes back where she found it
+        if (k.used && !L::KeepDone(k.st)) k.st = L::KeepSt::failed, k.why = "not back within 45 s", ++g_keep_failed;
+    g_keep_open = false;
+    unsigned taken = 0, given = 0, failed = 0, rel = 0, all = 0;
+    for (const KeepEntry& k : g_keep) {
+        if (!k.used) continue;
+        ++all;
+        taken += k.st == L::KeepSt::taken ? 1u : 0u, given += k.st == L::KeepSt::given ? 1u : 0u;
+        if (k.st == L::KeepSt::failed) ++failed, rel += k.released ? 1u : 0u;
+    }
+    KeepLog("her world serial %u: %u of %u held piece(s) back on her Sam (%u re-taken, %u given), %u not (%u ended by the host meanwhile) after %.1f s: her CARRY goes now",
+            serial, taken + given, all, taken, given, failed, rel, (now - g_keep_since) / 1000.0);
+    if (failed > rel) {
+        char host[64] = "";
+        link::PeerName(host, sizeof(host), nullptr, nullptr);
+        char line[200];
+        std::snprintf(line, sizeof(line), "%s's save loaded: the cargo you carried is back where you found it", host[0] ? host : "The host");
+        const nativeui::PostVerdict pv = nativeui::PostFrom("cargo-keep", line);
+        KeepLog("native line \"%s\" %s", line, pv == nativeui::PostVerdict::queued ? "posted" : "not posted (rate limit)");
+    }
+    SendCarryNow(now, "her held cargo is back after the load");
+}
+// world_cargo 16: the keep's status (read only).
+void KeepStatus(double now) {
+    unsigned n = 0;
+    for (unsigned e = 0; e < L::kHoldMax; ++e) {
+        const KeepEntry& k = g_keep[e];
+        if (!k.used) continue;
+        ++n;
+        Log("[wcargo] guest: keep status: NameCode 0x%08X sid %u (was her slot #%d), cargo id 0x%llX, pick-up place %s(%.2f, %.2f, %.2f), condition %s(contents %.3f, "
+            "coating %.3f%s), %s%s%s; twin slot #%d, new slot #%d",
+            k.m.code, k.m.sid, k.m.idx, static_cast<unsigned long long>(k.m.cid), k.m.pick_known ? "" : "not known ", static_cast<double>(k.m.pick[0]),
+            static_cast<double>(k.m.pick[1]), static_cast<double>(k.m.pick[2]), k.m.cond_known ? "" : "not read ", static_cast<double>(k.m.life),
+            static_cast<double>(k.m.coat), k.m.material ? ", a material" : "", L::KeepStText(k.st), k.st == L::KeepSt::failed ? ": " : "",
+            k.st == L::KeepSt::failed ? k.why : "", k.twin, k.new_idx);
+    }
+    unsigned memo = 0;
+    for (const LtMine& m : g_lt_mine) {
+        if (m.idx < 0) continue;
+        ++memo;
+        Log("[wcargo] guest: keep memo: her slot #%d NameCode 0x%08X sid %u, cargo id 0x%llX, pick-up place %s(%.2f, %.2f, %.2f), condition %s, %s", m.idx, m.code, m.sid,
+            static_cast<unsigned long long>(m.cid), m.pick_known ? "" : "not known ", static_cast<double>(m.pick[0]), static_cast<double>(m.pick[1]),
+            static_cast<double>(m.pick[2]), m.cond_known ? "read" : "not read", m.left ? "her DROP / GONE sent (never restored)" : "restored at a load");
+    }
+    Log("[wcargo] guest: keep status: %s; %u entr(y/ies) in the last keep (%u pending, %s), %u remembered held pick-up(s); %u load(s) kept, %u re-taken, %u given, %u failed, "
+        "%u skipped, %u restored copies deleted on 'released', %u twin refusal(s)",
+        g_keep_want ? "on" : g_keep_off_why, n, KeepPendingN(),
+        g_keep_open ? (L::KeepHoldsCarry(KeepPendingN(), now, g_keep_since) ? "her CARRY waits" : "her CARRY goes") : "done", memo, g_keep_loads, g_keep_taken,
+        g_keep_given, g_keep_failed, g_keep_skipped, g_keep_rel_deleted, g_keep_refusals.load());
+}
+
 void PeerLost(const char* why) {
     if (g_have_rx || g_props_made || g_table.Count()) Log("[wcargo] %s: %s: the partner's props go%s", RoleName(), why, g_role == 1 ? ", the guest's pieces leave the table, her grants are revoked" : "");
     ClearProps(why);
@@ -3909,6 +4861,314 @@ void PeerLost(const char* why) {
     g_answered.Clear();
 }
 
+// ---- r16 (B2, cargo_menu_ground): the cargo menu's ground carrier, its byte checks and world_cargo 13-15 (dev tools)
+// The game's own calls (docs/world-sync.md "The cargo menu's ground carrier"; signatures read from ds.exe):
+//   0x142CA1A70 (piece, u8 1): a piece out of its holder slot (jumps to the menu executor's own slot removal 0x142CA0490)
+//   0x142C7DBD0 (carrier, u8 slot type 0, piece, u32 0, u8 1): a piece onto a carrier's slot (the executor's own add; the game's
+//     overflow call at 0x142D1E240 puts a piece onto the menu's ground carrier [[0x147BF5148] +0x90] exactly so)
+//   0x142CF5130 (menu set, piece): the menu-open adoption of a loose piece near Sam into the ground carrier
+//   0x142C4FFE0 (carrier, 0): the menu-close release of the ground carrier's pieces (the close path 0x142D14F10 calls it when
+//     +0x11B8 & 0x42 == 0x42, then clears 0x02 / 0x40; the per-frame 0x142D1E380 calls the close path)
+constexpr std::uintptr_t kMenuDetach = 0x2CA1A70, kCarrierAdd = 0x2C7DBD0, kMenuAdopt = 0x2CF5130, kMenuRelease = 0x2C4FFE0, kMenuOverflow = 0x2D1E239,
+                         kMenuCloseChk = 0x2D1501D, kMenuFrame = 0x2D1E380;
+// clang-format off
+constexpr Site kMenuSites[] = {
+    {kMenuDetach, "48 8B 81 90 00 00 00 48 85 C0 74 12 44 0F B6 C2 45 33 C9 48 8B D1 48 8B", "the slot detach 0x142CA1A70"},
+    {kCarrierAdd, "48 89 5C 24 10 55 56 57 48 83 EC 40 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 30 33 C0 0F B6 FA", "the carrier add 0x142C7DBD0"},
+    {kMenuOverflow, "48 8B 0D 08 6F ED 04 45 33 C9 4C 8B C3 C6 44 24 20 01 33 D2 48 8B 89 90 00 00 00 E8 77 F9 F5 FF", "the menu's ground overflow call 0x142D1E239"},
+    {kMenuAdopt, "40 53 48 83 EC 40 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 30 33 C0 48 8B D9 48 8D 4C 24 20 48", "the menu-open adoption 0x142CF5130"},
+    {kMenuRelease, "48 89 5C 24 08 48 89 6C 24 10 48 89 74 24 18 48 89 7C 24 20 41 56 48 83 EC 20 48 8D 99 A0 00 00 00 48 8B F1 48 8B CB 48", "the menu-close release 0x142C4FFE0"},
+    {kMenuCloseChk, "0F B6 8F B8 11 00 00 0F B6 C1 24 42 3C 42 0F 85", "the close path's check 0x142D1501D (+0x11B8 & 0x42)"},
+    {kMenuFrame, "48 8B 0D ?? ?? ?? ?? 48 85 C9 0F 85 80 6B FF FF C3", "the per-frame close call 0x142D1E380"},
+};
+// clang-format on
+bool CheckMenuSites() {
+    const std::uintptr_t b = mem::Base();
+    if (!b) return false;
+    bool ok = true;
+    for (const Site& s : kMenuSites)
+        if (!mem::CodeMatches(b + s.rva, s.sig)) {
+            Log("[wcargo] %s: menu ground: byte check FAILED: %s (world_cargo 13-15 off)", RoleName(), s.name);
+            ok = false;
+        }
+    // the menu carrier set's global: the overflow call's and the per-frame call's RIP targets
+    g_menu_ctx_ok = mem::CodeMatches(b + kMenuOverflow, kMenuSites[2].sig) && mem::RipTarget(b + kMenuOverflow, 3, 7) == b + kMenuCtx &&
+                    mem::CodeMatches(b + kMenuFrame, kMenuSites[6].sig) && mem::RipTarget(b + kMenuFrame, 3, 7) == b + kMenuCtx;
+    if (!g_menu_ctx_ok) Log("[wcargo] %s: menu ground: the menu carrier set's global 0x147BF5148 is not where its callers say: its open bit is not read (moves wait at most 60 s)", RoleName());
+    if (mem::RipTarget(b + kMenuOverflow + 0x1B, 1, 5) != b + kCarrierAdd) ok = false, Log("[wcargo] %s: menu ground: the overflow call does not call 0x142C7DBD0", RoleName());
+    return ok && g_menu_ctx_ok;
+}
+bool CallDetach(std::uintptr_t piece) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, std::uint8_t)>(B(kMenuDetach))(piece, 1);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallCarrierAdd(std::uintptr_t car, std::uintptr_t piece, std::uint64_t* ret) noexcept {
+    __try {
+        *ret = reinterpret_cast<std::uint64_t (*)(std::uintptr_t, std::uint8_t, std::uintptr_t, std::uint32_t, std::uint8_t)>(B(kCarrierAdd))(car, 0, piece, 0, 1);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallAdopt(std::uintptr_t ctx, std::uintptr_t piece) noexcept {
+    __try {
+        reinterpret_cast<std::uint64_t (*)(std::uintptr_t, std::uintptr_t)>(B(kMenuAdopt))(ctx, piece);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool CallRelease(std::uintptr_t car) noexcept {
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, std::uint64_t)>(B(kMenuRelease))(car, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+std::uintptr_t MenuGroundCar() {
+    const std::uintptr_t c = MenuCtx();
+    const std::uintptr_t car = c ? mem::Q(c + kMenuGroundCar) : 0;
+    std::uint8_t t = 0;
+    return car && mem::Rd(car, t) ? car : 0;
+}
+std::uint8_t MenuFlags() {
+    const std::uintptr_t c = MenuCtx();
+    std::uint8_t f = 0;
+    return c && mem::Rd(c + kMenuFlags, f) ? f : 0xFF;
+}
+// One piece's menu-relevant fields in the log (all mem::Rd).
+void MenuStatus(int idx, const char* tag) {
+    const std::uintptr_t bag = BagAt(idx);
+    std::uint8_t use = 0, held = 0, st0 = 0, st1 = 0;
+    std::uint32_t f84 = 0;
+    std::uint64_t f88 = 0, holder = 0, okey = 0, scar = 0;
+    double p[3] = {};
+    std::int32_t eidx = -1;
+    if (bag) {
+        mem::Rd(bag + kUse, use), mem::Rd(bag + kHeld, held), mem::Rd(bag + 0x84, f84), mem::Rd(bag + 0x88, f88), mem::Rd(bag + kHolder, holder), mem::Rd(bag + kMission, okey);
+        mem::Read(bag + kPos, p, sizeof(p)), mem::Rd(bag + kEntity, eidx);
+        if (holder)
+            mem::Rd(static_cast<std::uintptr_t>(holder), st0), mem::Rd(static_cast<std::uintptr_t>(holder) + 1, st1),
+                mem::Rd(static_cast<std::uintptr_t>(holder) + kSlotCarrier, scar);
+    }
+    const std::uintptr_t gcar = MenuGroundCar();
+    MenuLog("%s: piece #%d: +0x21 %u, +0x80 0x%X, +0x84 0x%X, +0x88 0x%llX, +0xB0 0x%llX, holder slot %s (+0 0x%X, +1 0x%X, its carrier %s), at (%.2f, %.2f, %.2f), entity "
+            "index %d, %s; %s; world %s; menu +0x11B8 0x%02X",
+            tag, idx, use, held, f84, static_cast<unsigned long long>(f88), static_cast<unsigned long long>(okey), holder ? "set" : "none", st0, st1,
+            !holder ? "-" : !gcar ? "(the menu's ground carrier not read)" : scar == gcar ? "the menu's ground carrier" : "another carrier", p[0], p[1], p[2], eidx,
+            MenuGroundOf(held, holder) ? "in the cargo menu's ground column" : held == 1 ? "on Sam" : !holder ? "loose on the ground" : "in another holder",
+            LyingOf(held, holder) ? "lies on the ground for world_cargo" : "taken for world_cargo", coop::WorldReady(nullptr) ? "ready" : "NOT ready", MenuFlags());
+}
+// world_cargo 15 1: the game's own close path releases the pieces on a later frame; the read-back after it
+struct MenuRel {
+    int idx = -1;
+    double pos[3] = {};
+};
+MenuRel g_menu_rel[16];
+unsigned g_menu_rel_n = 0;
+double g_menu_rel_due = -1;
+std::uint8_t g_menu_rel_before = 0;
+unsigned MenuPiecesNow(MenuRel* out, unsigned cap) {
+    unsigned n = 0;
+    for (int i = 0; i < static_cast<int>(kBagMax) && n < cap; ++i) {
+        const std::uintptr_t bag = BagAt(i);
+        std::uint8_t use = 0;
+        if (!bag || !mem::Rd(bag + kUse, use) || !use || !MenuGroundAt(i)) continue;
+        out[n].idx = i;
+        mem::Read(bag + kPos, out[n].pos, sizeof(out[n].pos));
+        ++n;
+    }
+    return n;
+}
+void MenuRelLog(const char* how) {
+    for (unsigned i = 0; i < g_menu_rel_n; ++i) {
+        const std::uintptr_t bag = BagAt(g_menu_rel[i].idx);
+        double p[3] = {};
+        if (bag) mem::Read(bag + kPos, p, sizeof(p));
+        const double dx = p[0] - g_menu_rel[i].pos[0], dy = p[1] - g_menu_rel[i].pos[1], dz = p[2] - g_menu_rel[i].pos[2];
+        char tag[160];
+        std::snprintf(tag, sizeof(tag), "after %s, moved %.2f m", how, std::sqrt(dx * dx + dy * dy + dz * dz));
+        MenuStatus(g_menu_rel[i].idx, tag);
+    }
+}
+// The menu's open bit's edges (logged; the census of its ground carrier at each)
+bool g_menu_was_open = false;
+void MenuWatchTick(double now) {
+    if (!g_menu_on) return;
+    const bool open = MenuOpenNow();
+    if (open != g_menu_was_open) {
+        MenuRel tmp[16];
+        const unsigned n = MenuPiecesNow(tmp, 16);
+        MenuLog("the cargo menu's ground column %s (+0x11B8 0x%02X): %u piece(s) in its ground carrier", open ? "opened" : "closed", MenuFlags(), n);
+        g_menu_was_open = open;
+    }
+    if (g_menu_rel_due > 0 && now >= g_menu_rel_due) {
+        g_menu_rel_due = -1;
+        MenuRel tmp[16];
+        const unsigned left = MenuPiecesNow(tmp, 16);
+        const std::uint8_t f = MenuFlags();
+        if (f != 0xFF && (f & kMenuCloseBits) == kMenuCloseBits) {  // the game's close path did not run (its own gates): the byte put back
+            const std::uintptr_t c = MenuCtx();
+            SIZE_T done = 0;
+            const bool w = c && WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(c + kMenuFlags), &g_menu_rel_before, 1, &done) && done == 1;
+            MenuLog("world cargo 15 1: the game's close path did NOT run (menu +0x11B8 still 0x%02X): put back to 0x%02X (%s), %u piece(s) still in the ground carrier", f,
+                    g_menu_rel_before, w ? "written" : "write FAILED", left);
+        } else {
+            MenuLog("world cargo 15 1: the game's close path ran: menu +0x11B8 now 0x%02X, %u piece(s) still in the ground carrier", f, left);
+        }
+        MenuRelLog("the game's close path");
+    }
+    for (MenuDefer& d : g_menu_defer)  // a wait nobody asked about again for 5 min: forgotten
+        if (d.used && now - d.seen_ms > 300000) d = MenuDefer{};
+}
+// r16 (B2, R2-A proof): his piece's order key after his pick-up of a piece at her drop (his own lost-cargo order, if any)
+struct OKey {
+    int idx = -1;
+    std::uint32_t code = 0;
+    double due = -1;
+};
+OKey g_okey[8];
+void OKeyLog(int idx, std::uint32_t code, const char* when) {
+    const std::uintptr_t bag = BagAt(idx);
+    std::uint64_t key = 0;
+    std::uint8_t held = 0;
+    const bool rd = bag && mem::Rd(bag + kMission, key) && mem::Rd(bag + kHeld, held);
+    GiveLog("his piece #%d NameCode 0x%08X: order key +0xB0 0x%016llX %s (%s%s)", idx, code, static_cast<unsigned long long>(key), when,
+            !rd ? "unreadable" : key ? "an order of his: his game's own lost-cargo order" : "no order", rd && held == 1 ? ", on his Sam" : "");
+}
+void OKeyNote(int idx, std::uint32_t code, double now) {
+    OKeyLog(idx, code, "at his pick-up");
+    for (OKey& k : g_okey)
+        if (k.due < 0) {
+            k.idx = idx, k.code = code, k.due = now + 3000;
+            return;
+        }
+}
+void OKeyTick(double now) {
+    for (OKey& k : g_okey)
+        if (k.due > 0 && now >= k.due) {
+            OKeyLog(k.idx, k.code, "3 s after his pick-up");
+            k = OKey{};
+        }
+}
+// The newest piece of a NameCode (0: any) on this Sam, else -1.
+int NewestOnSam(std::uint32_t want) {
+    for (int i = static_cast<int>(kBagMax) - 1; i >= 0; --i) {
+        const std::uintptr_t bag = BagAt(i);
+        std::uint8_t use = 0, held = 0;
+        std::uintptr_t li = 0;
+        std::uint32_t code = 0;
+        if (!bag || !mem::Rd(bag + kUse, use) || !use || !(static_cast<std::uint8_t>(use - 1) < 8 || use > 10) || !mem::Rd(bag + kHeld, held) || held != 1) continue;
+        if (!mem::Rd(bag + kItem, li) || !ListItemOk(li) || !mem::Rd(li + kLiCode, code)) continue;
+        if (want && code != want) continue;
+        return i;
+    }
+    return -1;
+}
+// The nearest piece lying loose within 4 m of this Sam (a NameCode: only that one), else -1.
+int NearestLoose(std::uint32_t want, double* dist) {
+    float sam[3] = {};
+    if (!LocalSam(sam)) return -1;
+    int best = -1;
+    double bd = 4.0;
+    for (int i = 0; i < static_cast<int>(kBagMax); ++i) {
+        const std::uintptr_t bag = BagAt(i);
+        std::uint8_t use = 0, held = 0;
+        std::uint64_t holder = 0;
+        double p[3] = {};
+        if (!bag || !mem::Rd(bag + kUse, use) || !use || !(static_cast<std::uint8_t>(use - 1) < 8 || use > 10) || !mem::Rd(bag + kHeld, held) ||
+            !mem::Rd(bag + kHolder, holder) || holder || held == 1 || !mem::Read(bag + kPos, p, sizeof(p)))
+            continue;
+        if (want) {
+            std::uintptr_t li = 0;
+            std::uint32_t code = 0;
+            if (!mem::Rd(bag + kItem, li) || !ListItemOk(li) || !mem::Rd(li + kLiCode, code) || code != want) continue;
+        }
+        const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
+        const double d = R::Dist(pf, sam);
+        if (d < bd) bd = d, best = i;
+    }
+    if (dist) *dist = bd;
+    return best;
+}
+std::uint32_t CodeAt(int idx) {
+    const std::uintptr_t bag = BagAt(idx);
+    std::uintptr_t li = 0;
+    std::uint32_t code = 0;
+    return bag && mem::Rd(bag + kItem, li) && ListItemOk(li) && mem::Rd(li + kLiCode, code) ? code : 0;
+}
+bool MenuCommand(int op, const double (&v)[3], char* msg, std::size_t cap) {
+    if (!g_menu_sites_ok) return Put(msg, cap, "world cargo %d: the cargo menu's calls are not byte-checked (%s)", op, g_menu_on ? "see the log" : g_menu_off_why), false;
+    if (!dev::Enabled() || dev::RealSaveRefusal()) return Put(msg, cap, "world cargo %d: dev tools and redirected saves only", op), false;
+    if (!coop::WorldReady(nullptr)) return Put(msg, cap, "world cargo %d: not in the world", op), false;
+    const std::uintptr_t car = MenuGroundCar(), ctx = MenuCtx();
+    if (!car || !ctx) return Put(msg, cap, "world cargo %d: no cargo menu ground carrier read", op), false;
+    ++g_menu_ops;
+    if (op == 13) {  // the menu put-down stand-in: the newest piece of a NameCode on this Sam onto the menu's ground carrier
+        const std::uint32_t want = v[1] > 0 && v[1] <= 4294967295.0 ? static_cast<std::uint32_t>(v[1]) : 0;
+        const int idx = NewestOnSam(want);
+        if (idx < 0) return Put(msg, cap, "world cargo 13: no piece%s on this Sam", want ? " of that NameCode" : ""), false;
+        const std::uintptr_t bag = BagAt(idx);
+        MenuStatus(idx, "world cargo 13 (the menu put-down), before");
+        std::uint64_t ret = 0;
+        const bool d = CallDetach(bag), a = d && CallCarrierAdd(car, bag, &ret);
+        MenuStatus(idx, d && a ? "world cargo 13, after the detach and the add onto the menu's ground carrier" : "world cargo 13, after a FAULT");
+        // the add can leave a piece loose (the r16 run: her held lost-cargo copy, which has an order key in her sandbox): logged as it is
+        const bool mg = MenuGroundAt(idx);
+        std::uint8_t held = 0;
+        std::uint64_t holder = 0;
+        const bool loose = bag && mem::Rd(bag + kHeld, held) && mem::Rd(bag + kHolder, holder) && !holder && held != 1;
+        MenuLog("world cargo 13: piece #%d NameCode 0x%08X: detach %s, add %s (returned 0x%llX): %s", idx, CodeAt(idx), d ? "ok" : "FAULT", a ? "ok" : d ? "FAULT" : "skipped",
+                static_cast<unsigned long long>(ret), mg ? "in the cargo menu's ground column" : loose ? "loose on the ground (the add did not keep it in the menu's carrier)" : "elsewhere");
+        return Put(msg, cap, "world cargo 13: piece #%d %s", idx, mg ? "in the menu's ground column" : loose ? "loose on the ground" : "FAILED"), d && a && (mg || loose);
+    }
+    if (op == 14) {  // the menu-open adoption stand-in (a slot, a NameCode lying within 4 m, else the nearest loose piece)
+        int idx = -1;
+        double dist = -1;
+        if (v[1] >= 1 && v[1] < kBagMax) idx = static_cast<int>(v[1]);
+        else idx = NearestLoose(v[1] >= kBagMax && v[1] <= 4294967295.0 ? static_cast<std::uint32_t>(v[1]) : 0, &dist);
+        if (idx < 0) return Put(msg, cap, "world cargo 14: no loose piece within 4 m"), false;
+        const std::uintptr_t bag = BagAt(idx);
+        MenuStatus(idx, "world cargo 14 (the menu-open adoption), before");
+        const bool a = CallAdopt(ctx, bag);
+        MenuStatus(idx, a ? "world cargo 14, after the adoption" : "world cargo 14, after a FAULT");
+        const L::Hold* h = g_role == 1 ? g_holds.BySlot(idx) : nullptr;
+        if (h && MenuGroundAt(idx)) {  // H5: his open menu's take of his piece held for her
+            std::uint64_t res = 0;
+            bool moved = false;
+            const char* why = "";
+            const bool c = storeguard::MenuTakeToPack(bag, &res, &moved, &why);
+            MenuLog("world cargo 14: his piece #%d held for her (sid %u): the cargo menu's take onto his backpack (0x142D1A590): %s, reason %llu (%s), the piece %s", idx,
+                    h->sid, c ? "called" : why, static_cast<unsigned long long>(res), res == 3 ? "refused" : res == 0 ? "moved" : "other", moved ? "MOVED" : "stayed");
+        }
+        return Put(msg, cap, "world cargo 14: piece #%d %s", idx, a && MenuGroundAt(idx) ? "adopted into the menu's ground column" : "FAILED"), a && MenuGroundAt(idx);
+    }
+    // 15: the menu-close release (15 1: the game's own close path on its next frame)
+    g_menu_rel_n = MenuPiecesNow(g_menu_rel, 16);
+    const std::uint8_t before = MenuFlags();
+    if (v[1] == 1) {
+        const std::uint8_t want = static_cast<std::uint8_t>(before | kMenuCloseBits);
+        SIZE_T done = 0;
+        const bool w = WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(ctx + kMenuFlags), &want, 1, &done) && done == 1;
+        g_menu_rel_due = link::NowMsPrecise() + 400, g_menu_rel_before = before;
+        MenuLog("world cargo 15 1: menu +0x11B8 0x%02X -> 0x%02X (%s): the game's own close path releases %u piece(s) on its next frame", before, want, w ? "written" : "write FAILED",
+                g_menu_rel_n);
+        return Put(msg, cap, "world cargo 15 1: %u piece(s), close bits %s", g_menu_rel_n, w ? "set" : "FAILED"), w;
+    }
+    const bool r = CallRelease(car);
+    MenuLog("world cargo 15: the menu-close release 0x142C4FFE0 %s: %u piece(s) were in the ground carrier; menu +0x11B8 0x%02X -> 0x%02X", r ? "called" : "FAULT", g_menu_rel_n,
+            before, MenuFlags());
+    MenuRelLog("the release");
+    MenuRel tmp[16];
+    const unsigned left = MenuPiecesNow(tmp, 16);
+    return Put(msg, cap, "world cargo 15: %u released, %u left", g_menu_rel_n, left), r && left == 0;
+}
+
 const char* StatusLine(char* out, std::size_t cap) {
     unsigned ho = 0, go = 0, gr = 0, live = 0;
     g_table.Owners(&ho, &go, &gr);
@@ -3922,7 +5182,9 @@ const char* StatusLine(char* out, std::size_t cap) {
         "lost now, %u park(s), %u place(s), %u release(s), %u failed, read-back error max %.3f m; made copies (cargo_spawn): %s, %u making, %u asked, %u made, %u late, "
         "%u refused, %u deleted, %u kept, %u adopted; lost take: %s, %u held now, %u held, %u far, %u moved to her drop, %u shown again, %u taken by him, %u not his, "
         "%u refused, %u can-move refusal(s), %u answer(s) rx, %u order key(s) gained; CARRY (r15): %s, %u sent, %u received (newest: %u piece(s), %u held for her, %s, "
-        "serial %u, epoch %u, %.1f s old), %u re-check(s), %u hold(s) kept by a re-check, world epoch %u",
+        "serial %u, epoch %u, %.1f s old), %u re-check(s), %u hold(s) kept by a re-check, world epoch %u; keep (r16): %s, %u load(s), %u re-taken, %u given, %u failed, %u pending; "
+        "menu ground (r16): %s, menu %s, %u read as ground, %u move(s) waited, %u went after the release, %u gave up, %u release(s) called, %u other type-12 carrier(s), "
+        "%u dev op(s); DROPs waiting for his menu: %u",
         RoleName(), g_on ? "on" : g_off_why, g_peer ? "yes" : "no", g_reads, g_sent, g_local_census.n, g_rx_census, g_have_rx ? g_rx.n : 0,
         g_have_rx ? "current" : "none", g_rx_bad, live, g_props_made, g_props_failed, g_props_removed, g_place_err_max, g_props_off ? "; OFF: " : "",
         g_props_off ? g_props_off_why : "", g_table.Count(), ho, go, gr, g_table.full, g_requests, g_granted, g_refused, g_revokes, g_host_pickups,
@@ -3937,7 +5199,9 @@ const char* StatusLine(char* out, std::size_t cap) {
         g_carry_sent, g_carry_rx_n, g_role == 1 ? g_carry_rx.n : g_carry_tx.n, g_role == 1 ? g_carry_rx.Count(L::kCarryHeld) : g_carry_tx.Count(L::kCarryHeld),
         (g_role == 1 ? g_carry_rx.complete : g_carry_tx.complete) ? "complete" : "not complete", g_role == 1 ? g_carry_rx.serial : g_carry_tx.serial,
         g_role == 1 ? g_carry_rx.epoch : g_carry_tx.epoch, (link::NowMsPrecise() - (g_role == 1 ? g_carry_rx_ms : g_carry_tx_ms)) / 1000.0, g_lt_rechecks, g_lt_kept,
-        g_epoch.epoch);
+        g_epoch.epoch, g_role == 1 ? "the guest's" : g_keep_want ? "on" : g_keep_off_why, g_keep_loads, g_keep_taken, g_keep_given, g_keep_failed, KeepPendingN(),
+        g_menu_on ? "on" : g_menu_off_why, !g_menu_ctx_ok ? "unread" : MenuOpenNow() ? "open" : "closed", g_menu_seen, g_menu_waits, g_menu_went, g_menu_gave_up, g_menu_released,
+        g_menu_other_car, g_menu_ops, DropPendN());
     return out;
 }
 
@@ -4006,13 +5270,32 @@ void Install(const Config& cfg) noexcept {
         : g_role == 1 ? (g_lt_guard ? "on (his piece hidden where it lies, nothing deleted; his pick-up of it refused by the game's can-move check 0x142CD2390; her drop moves it there)"
                                     : "on, WITHOUT the can-move refusal (see above: his pick-up of a held piece ends the hold and asks her game to delete hers)")
                       : "on (the host's answers and her piece's order key are logged)");
+    // r16 (B1, cargo_hold_keep, the guest): her held cargo taken back onto her Sam after any load of the host's save
+    g_keep_want = g_role == 2 && g_lt_on && cfg.cargo_hold_keep;
+    g_keep_off_why = !cfg.cargo_hold_keep ? "off (cargo_hold_keep=0)" : !g_lt_on ? "off (lost_take is off)" : "";
+    if (g_keep_want) g_keep_vis_ok = CheckFollowSites();
+    if (g_role == 2)
+        Log("[wcargo] guest: hold keep (her held cargo taken back onto her Sam after a load of the host's save, cargo_hold_keep): %s", g_keep_want
+                ? (g_keep_vis_ok ? "on (her new world's twin of the same piece re-taken, else a fresh copy; her CARRY waits for it)"
+                                 : "on, WITHOUT the visibility fix (the piece's entity byte checks failed)")
+                : g_keep_off_why);
+    // r16 (B2, cargo_menu_ground, both games): a piece in the cargo menu's ground carrier lies on the ground for every read
+    g_menu_off_why = !cfg.cargo_menu_ground ? "off (cargo_menu_ground=0)" : !g_on ? "off (world cargo off)" : "";
+    g_menu_on = cfg.cargo_menu_ground && g_on;
+    if (g_on) g_menu_sites_ok = CheckMenuSites();
+    Log("[wcargo] %s: menu ground (a piece in the cargo menu's ground carrier lies on the ground: her menu drops are DROPs, an open menu changes nothing, "
+        "cargo_menu_ground): %s%s",
+        RoleName(), g_menu_on ? "on (the mod's moves of such a piece wait until the game releases it)" : g_menu_off_why,
+        g_menu_sites_ok ? "; the menu's calls byte-checked (world_cargo 13-15)" : "; the menu's calls not checked (world_cargo 13-15 off)");
     // r15 (B2, cargo_drop, both games): her explicit PICK / DROP / GONE and the host's ledger (CAPS3 kCap3CargoDrop). It needs
     // lost_take (the holds) here; the host makes / moves with cargo_give's checked setter and CreateBaggage.
     g_drop_want = cfg.cargo_drop;
     g_drop_off_why = !cfg.cargo_drop ? "off (cargo_drop=0)" : !g_on ? "off (world cargo off)" : !g_lt_on ? "off (lost_take is off)" : "";
     g_drop_on = g_drop_want && g_on && g_lt_on;
     g_gone_delete = g_role == 1 && cfg.cargo_gone_delete;
-    g_sandbox_lost = g_role == 1 && cfg.delivery_lost == 2;  // r15 B3
+    g_sandbox_lost = g_role == 1 && cfg.delivery_lost >= 2;  // r15 B3 (2); r16 B3 (3: the same GONE, his game delivers instead of the delete)
+    g_lost_job = g_role == 1 && cfg.delivery_lost == 3;
+    g_dlv_lost = cfg.delivery_lost;
     if (g_drop_on && g_role == 1) {
         const std::uintptr_t b = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
         g_amount_ok = mem::CodeMatches(b + kMatAmountSite, kMatAmountSig);
@@ -4079,8 +5362,51 @@ void NoteSandboxDelivered(std::uint32_t idx, std::uint32_t code) noexcept {
     Log("[wcargo] guest: her terminal delivered her piece #%u (NameCode 0x%08X) in her sandbox: its GONE says so (delivery_lost)", idx, code);
 }
 
+// ---- r16 (B3, delivery_lost=3; the host; game thread): delivery.cpp's lost job on a hold
+bool LostHold(std::uint16_t sid, LostHoldView* out) noexcept {
+    if (g_role != 1 || !sid) return false;
+    L::Hold* h = g_holds.Find(sid);
+    if (!h) return false;
+    if (out) {
+        *out = LostHoldView{};
+        out->host_idx = h->host_idx, out->her_idx = h->her_idx, out->code = h->code, out->her_life = h->her_life, out->job = h->job;
+        std::memcpy(out->at, h->at, sizeof(out->at));
+    }
+    return true;
+}
+bool LostJobPin(std::uint16_t sid, bool on) noexcept {
+    L::Hold* h = g_role == 1 && sid ? g_holds.Find(sid) : nullptr;
+    if (!h) return false;
+    h->job = on, h->missing_ms = -1;
+    return true;
+}
+void LtSuspendRefusal(int host_idx, bool suspend) noexcept {
+    if (g_role != 1) return;
+    if (!suspend) return LtPublish();  // every hold's address again (a hold that ended is not)
+    const std::uintptr_t a = BagAt(host_idx);
+    unsigned n = 0;
+    for (unsigned j = 0; j < L::kHoldMax; ++j) {
+        const std::uintptr_t x = g_lt_addr[j].load(std::memory_order_relaxed);
+        if (a && x == a) g_lt_addr[j].store(0, std::memory_order_relaxed);
+        else if (x) ++n;
+    }
+    g_lt_n.store(n, std::memory_order_relaxed);
+}
+unsigned LtRefusals() noexcept { return g_lt_refusals.load(); }
+void LostJobCondition(int host_idx, std::uint8_t life) noexcept {
+    if (g_role == 1 && life != 0xFF) ApplyDropState(host_idx, false, life, 0xFF, -1.0f, "his held piece (lost job)");
+}
+bool LostJobEnd(std::uint16_t sid, bool delivered, const char* why) noexcept {
+    L::Hold* h = g_role == 1 && sid ? g_holds.Find(sid) : nullptr;
+    if (!h) return false;
+    h->job = false;
+    if (!delivered) LtLog("piece sid %u: his game's lost job ended without a delivery (%s): his piece #%d is shown again where it lay", sid, why ? why : "?", h->host_idx);
+    LtEnd(*h, delivered ? L::Step::delivered : L::Step::show, nullptr, g_wc_now);
+    return true;
+}
+
 void Tick(double now_ms) noexcept {
-    g_wc_now = now_ms;
+    g_wc_now = now_ms, g_menu_clock = now_ms;
     if (!g_on) return;
     const bool peer = scene::PeerTakesWorldCargo();
     if (peer != g_peer) {
@@ -4120,9 +5446,10 @@ void Tick(double now_ms) noexcept {
         if (g_role == 2) FollowHerWorld();  // issue #31: her copies lie where her save has them again
         if (g_role == 1) GiveReset("his world was loaded again", true);  // issue #36: his slots are not valid any more
         if (g_role == 1) LostForget("his world was loaded again");        // round 50 (r14, lost_take): his slots are not valid any more
+        if (g_role == 1) DropPendClear("his world was loaded again");     // r16 fixer: her resends (if any) are decided again
     }
     if (g_role == 2 && g_lt_on && (epoch_rise || world_changed)) {  // r15 (B1): only what her holders no longer carry is forgotten
-        LostHerWorld(world_changed ? "her world was loaded again" : "her world changed (a world-ready edge without a new world serial)");
+        LostHerWorld(world_changed ? "her world was loaded again" : "her world changed (a world-ready edge without a new world serial)", world_changed);
         g_carry_tx_ms = -1e18;  // her CARRY with the new epoch goes out at once (the host's re-check)
     }
     g_world = world, g_world_known = true;
@@ -4133,12 +5460,21 @@ void Tick(double now_ms) noexcept {
     if (now_ms < g_next_tick) return;
     g_next_tick = now_ms + kTickMs;
     if (peer) Drain(now_ms);
+    if (g_role == 2 && scene::PeerCaps3(scenerules::kCap3CargoCarry)) g_host_carry = true;  // r16 fixer: the keep's host gate (sticky)
+    else if (g_role == 2 && scene::PeerCaps3(scenerules::kCap3LostTake)) g_host_carry = false;
     if (peer) LostTick(now_ms);  // round 50 (r14, lost_take): before the give (her drop of a held piece becomes #36's moved piece)
+    if (peer) DropPendTick(now_ms);  // r16 fixer: her DROPs waiting for his cargo menu
     else if (g_role == 1) LostLinkDownTick(now_ms), LostReholdTick(now_ms);  // r15 review fix: holds kept across a link drop
+    if (g_role == 2 && g_lt_on) {  // r16 (B1, cargo_hold_keep): the memo at 1 Hz, the restore after a load of his save
+        static double memo_ms = 0;
+        if (now_ms >= memo_ms) memo_ms = now_ms + 1000, KeepMemoTick();
+        KeepRestoreTick(now_ms, true);
+    }
     if (peer) CarryTick(now_ms);  // r15 (B1): the guest's CARRY (1 Hz and on change)
     if (g_role == 2 && peer) DropGuestTick(now_ms, true);  // r15 (B2, cargo_drop): her PICK / DROP / GONE and her outbox
     if (g_role == 2) StoryTick(now_ms), PackCleanTick(now_ms, true);  // r15 (B2): the story lock's line; her pack clean
     if (peer) GiveHello(now_ms), GiveTick(now_ms);  // issue #36 (cargo_give): the guest's hello; the host's real pieces for her drops
+    MenuWatchTick(now_ms), OKeyTick(now_ms);           // r16 (B2): the menu's open edges, world_cargo 15 1's read-back, the order-key re-read
     if (g_role == 2 && peer) FollowTick(now_ms);  // issue #31: before the props (a followed piece gets no prop)
     PropsTick(now_ms);
     if (g_role == 2 && peer)  // her unanswered requests go again (the same id: the same answer)
@@ -4461,14 +5797,14 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             const bool pos_ok = mem::Read(bag + kPos, p, sizeof(p));
             const char* kind = nullptr;
             if (hd == 1) kind = "held", ++held;
-            else if (holder) kind = "in a holder", ++holder_n;
-            else {
+            else if (holder && !MenuGroundOf(static_cast<std::uint8_t>(hd), holder)) kind = "in a holder", ++holder_n;
+            else {  // r16 (B2): a piece in the cargo menu's ground column lies on the ground (named so)
                 const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
                 if (!pos_ok || !R::Finite3(pf) || R::Dist(pf, sam) > radius) {
                     ++beyond;
                     continue;
                 }
-                kind = "lying", ++lying;
+                kind = holder ? "lying, in the cargo menu's ground column" : "lying", ++lying;
             }
             const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
             if (at + 120 < sizeof(list)) {
@@ -4525,6 +5861,14 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         }
         return Put(msg, cap, "world cargo 12: %u tracked, %u waiting in the outbox", n, g_out.Count()), true;
     }
+    if (op >= 13 && op <= 15) return MenuCommand(op, v, msg, cap);  // r16 (B2, cargo_menu_ground): the cargo menu's ground carrier (dev tools)
+    if (op == 16) {  // r16 (B1, cargo_hold_keep): the keep's status in the log (read only)
+        if (g_role != 2) return Put(msg, cap, "world cargo 16: the guest's keep (this is the host)"), false;
+        KeepStatus(link::NowMsPrecise());
+        return Put(msg, cap, "world cargo 16: keep %s, %u pending, %u re-taken, %u given, %u failed", g_keep_want ? "on" : "off", KeepPendingN(), g_keep_taken, g_keep_given,
+                   g_keep_failed),
+               true;
+    }
     if (op == 10) {  // r15 (B1): the newest CARRY (the host's received one, the guest's sent one) in the log
         if (!g_lt_on) return Put(msg, cap, "world cargo 10: lost take is %s", g_lt_off_why), false;
         const L::Carry& c = g_role == 1 ? g_carry_rx : g_carry_tx;
@@ -4578,7 +5922,9 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
                "world cargo: 0 status, 1 census, 2 [sid] request (guest), 3 <0|1> test grant (host), 4 the follows (guest), 5 [NameCode] [m] next to her copy (guest), 6 "
                "[NameCode] [m] next to his piece at her drop (host), 7 [NameCode] [m] next to his piece held for her, else shown again after its hold (host, lost_take), 8 <NameCode> [m] this world's pieces of a NameCode, "
                "9 her world epoch raised without a reload (guest, dev tools), 10 the newest CARRY, 11 <NameCode> her next drop of it goes as thrown (guest, dev tools), 12 the "
-               "host's cargo drop ledger / the guest's tracks"),
+               "host's cargo drop ledger / the guest's tracks, 13 [NameCode] the menu put-down of the newest such piece on this Sam (dev tools), 14 [slot | NameCode] the "
+               "menu-open adoption of a piece lying within 4 m (dev tools; his held piece: also the menu's take, H5), 15 [1] the menu-close release (1: the game's own close "
+               "path; dev tools), 16 the keep of her held cargo across loads (guest, cargo_hold_keep)"),
            false;
 }
 

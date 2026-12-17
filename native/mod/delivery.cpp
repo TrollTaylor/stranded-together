@@ -23,6 +23,7 @@
 #include "link.hpp"
 #include "log.hpp"
 #include "native_ui.hpp"
+#include "online_gate.hpp"
 #include "order_relay.hpp"
 #include "order_rules.hpp"
 #include "partner_source.hpp"
@@ -135,6 +136,61 @@ using FnPost = void (*)(std::uintptr_t, std::uintptr_t);
 using FnReset = void (*)(std::uintptr_t);
 using FnFinish = std::uint8_t (*)(std::uintptr_t, std::uint64_t, std::uint8_t, std::uint8_t);
 using FnMs = void (*)(std::uintptr_t);
+// r16 (B3, delivery_lost=3): the game's own piece-taken handler (its first pick-up 0x142C71E60 calls it; the load paths with
+// counted 0): void (MS, DSBaggage2*, u8 counted). For a local lost piece (+0x204 0x400000, 0x800000 clear) whose +0xB0 is 0 it
+// makes the dynamic lost-cargo order keyed by the piece's cargo id (+0x18, bit 61: 0x14345FA70 finds its destination,
+// 0x1433CBEB0 / 0x1433D18C0 register it, 0x1433B80A0 queues its start, +0xB0 = +0xB8 = the id, +0x204 |= 0x80000); with +0xB0
+// set it makes nothing (static read, critique C17), so a later pick-up by him never makes a second order. Online pieces
+// (0x800000) and +0x204 0x2000000 (the online owner's like path) are never passed to it (LostPieceCheck). Its own SRW lock
+// MS+0x98: called on the game thread from the mod's tick, never inside the mission update. Kept out of kSites: a mismatch
+// turns only delivery_lost=3's job off (the fallback shows his piece), not the whole delivery.
+constexpr std::uintptr_t kLostMake = 0x1433AF510;
+constexpr const char* kLostMakeSig = "40 55 56 57 48 81 EC B0 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 90 00 00 00 48 8B F2 B8 58 02 00 00 41 0F B6 F8 48 8B E9";
+using FnLostMake = void (*)(std::uintptr_t, std::uintptr_t, std::uint8_t);
+int g_lost_sites = -1;  // -1 not checked, 0 failed, 1 ok
+bool LostSitesOk() {
+    if (g_lost_sites < 0) g_lost_sites = mem::CodeMatches(A(kLostMake), kLostMakeSig) ? 1 : 0;
+    return g_lost_sites == 1;
+}
+bool LostMakeRaw(std::uintptr_t ms, std::uintptr_t bag) noexcept {
+    __try {
+        reinterpret_cast<FnLostMake>(A(kLostMake))(ms, bag, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        gate::ResetMirroring("delivery: the lost-cargo order");
+        return false;
+    }
+}
+const char* RoleName();
+// His (or her sandbox's) lost-cargo order for piece `bag` made by the game's own handler; false: refused or a fault.
+// r16 fixer (review): 0x1433AF510 takes the mission system's SRW lock (MS+0x98) before it reads through the piece's +0x28 item
+// and its destination: a fault inside would leave that lock held (the game thread hangs on its next take), and the game's VEH
+// reports a first-chance fault anyway. So the piece is checked again right before the call (same tick, mem::Rd only): its item
+// pointer readable, its cargo id the lost id just checked, its order key still 0. A caught fault turns delivery_lost=3's game
+// call off for the rest of the session (g_lost_sites 0: no second call can stack on a lock that may be held).
+bool LostMake(std::uintptr_t bag, std::uint64_t cid) {
+    const std::uintptr_t ms = mem::Q(A(kMissionSystem));
+    if (!ms || !bag || !D::IsLostKey(cid)) return false;
+    std::uintptr_t li = 0;
+    std::uint8_t probe = 0;
+    std::uint64_t id = 0, key = 1;
+    if (!mem::Rd(bag + kItem, li) || !li || !mem::Rd(li, probe) || !mem::Rd(bag + 0x18, id) || id != cid || !mem::Rd(bag + kMission, key) || key != 0) {
+        Log("[dlv] %s: the lost-cargo order NOT made: the piece changed right before the call (item 0x%llX, cargo id 0x%llX, order key 0x%llX)", RoleName(),
+            static_cast<unsigned long long>(li), static_cast<unsigned long long>(id), static_cast<unsigned long long>(key));
+        return false;
+    }
+    bool ok = false;
+    {
+        gate::ScopeMirroring sm;
+        ok = LostMakeRaw(ms, bag);
+    }
+    if (!ok) {
+        g_lost_sites = 0;
+        Log("[dlv] %s: the game's lost-cargo order handler 0x1433AF510 FAULTED (caught): its mission lock may be held: delivery_lost=3's game call is OFF for "
+            "this session (the fallback shows his piece)", RoleName());
+    }
+    return ok;
+}
 FnEval o_eval = nullptr;
 
 // ---------------------------------------------------------------- state
@@ -191,6 +247,24 @@ bool CreditTakes();         // round 50: the host takes CRD1 (below)
 Job g_job;
 unsigned g_completed = 0, g_delivered = 0, g_refused = 0, g_failed = 0;
 unsigned g_g_rx = 0, g_g_run = 0, g_g_refused = 0, g_job_timeouts = 0;  // r15 B3 (host): groups received / run / refused; jobs dropped
+// r16 (B3, delivery_lost=3; the host): his game delivers his held piece for her sandbox delivery of her copy (her GONE
+// "delivered in her sandbox"; world_cargo.cpp OnGoneMsg queues it). One lost job at a time, on the job slot DLV1 / DLV2 use (a
+// FIFO of 8, once per GONE: delivery_rules.hpp LostQueue); g_lr is the running one.
+D::LostQueue g_lostq;
+struct LostRun {
+    bool on = false;
+    D::LostJob j;
+    int phase = 0;  // 0 the checks and his order, 1 his order running, 2 his piece taken: the leave and his order's completion watched
+    double t_made = 0;
+    std::uint64_t key = 0;
+    bool made_here = false, wait_logged = false;
+    D::LostGate waited = D::LostGate::run;
+    Job w;  // the watch (the terminal's leave, the Likes): RunJob's fields
+};
+LostRun g_lr;
+unsigned g_lost_started = 0, g_lost_delivered = 0, g_lost_completed = 0, g_lost_fell = 0, g_lost_made = 0, g_lost_gone = 0;
+D::LostWhy g_lost_last = D::LostWhy::ok;
+bool LostBusy() noexcept { return g_lr.on; }
 
 const char* RoleName() { return g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo"; }
 void Put(char* msg, std::size_t cap, const char* fmt, ...) {
@@ -233,6 +307,15 @@ int DeliveredPoint(const Piece& p) {
     std::int32_t v = -1;
     if (p.read && p.bag) mem::Rd(p.bag + 0xA0, v);
     return v;
+}
+// r16 (B3): the piece at `idx` for delivery_lost=3's checks (dlvrules::LostPieceCheck): +0x21, the NameCode, +0x204, +0x18 the
+// cargo id, +0xB0 the order key, +0xC4 its type. `want` 0: any NameCode.
+bool ReadLostIn(int idx, std::uint32_t want, D::LostPieceIn* in, Piece* p) {
+    *in = D::LostPieceIn{};
+    if (!ReadPiece(idx, *p)) return false;
+    in->use = p->use != 0, in->code = p->code, in->want_code = want ? want : p->code, in->flags = p->flags, in->mission = p->mission;
+    in->read = mem::Rd(p->bag + 0x18, in->cid) && mem::Rd(p->bag + 0xC4, in->type);
+    return in->read;
 }
 // The baggage index of a DSBaggage2 pointer (-1: not one of the manager's slots).
 int IndexOf(std::uintptr_t mgr, std::uintptr_t bag) {
@@ -627,33 +710,42 @@ void G74(bool host_side, long long likes = -1) {
 // ---------------------------------------------------------------- the host
 // Round 50 (r14): the Likes his game's completion counted for delivery `x` (read only; logged always: the probe), then with
 // delivery_likes_show=1 shown: the game's own like-counter pop from the counter before, and her receipt (LIKE kLikeFlagDelivery).
-long long CompletionLikes(const D::Record& x) {
+// r16 (B3): `use_record` false for a lost job: a dynamic lost-cargo order's result record is another layout (run
+// 20261217-135144 read 6124726100831 from it; run -134834 could not read it): the counter's growth decides.
+long long CompletionLikes(std::uint32_t dlv, const Job& j, bool use_record = true) {
     D::LikesSeen s;
     std::int64_t after = 0;
-    s.counter_ok = g_job.likes_ok && likes::ReadCounter(&after);
-    s.before = g_job.likes_before, s.after = after;
+    s.counter_ok = j.likes_ok && likes::ReadCounter(&after);
+    s.before = j.likes_before, s.after = after;
     std::int32_t res_after = 0;
     std::uintptr_t newest = 0;
-    const bool res = g_job.res_ok && ReadResults(&res_after, &newest);
+    const bool res = j.res_ok && ReadResults(&res_after, &newest);
     long long rec_likes = 0, bonus = 0;
-    s.record_ok = res && res_after == g_job.res_before + 1 && RecordLikes(newest, &rec_likes, &bonus);
+    s.record_ok = use_record && res && res_after == j.res_before + 1 && RecordLikes(newest, &rec_likes, &bonus);
     s.record = rec_likes;
     D::LikesFrom from = D::LikesFrom::none;
     bool agree = true;
-    const long long n = D::AwardedLikes(s, &from, &agree);
+    long long n = D::AwardedLikes(s, &from, &agree);
+    // r16 fixer (review): a lost job's Likes are the counter's growth over a few seconds: a batch of other players' likes in that
+    // window would be added; a growth past what one lost piece earns shows no count (no pop, no receipt; the line has no number)
+    const long long counted = n;
+    if (!use_record) n = D::LostLikesShown(n);
     char rec[96];
     if (s.record_ok) std::snprintf(rec, sizeof(rec), "%lld (bonus %lld)", rec_likes, bonus);
-    else std::snprintf(rec, sizeof(rec), "not read");
+    else std::snprintf(rec, sizeof(rec), use_record ? "not read" : "not used (a lost-cargo completion's record)");
     Log("[dlv] host: delivery #%08X: his game's completion awarded %lld like(s) (from %s; the counter %s%lld -> %lld, the result record says %s; the results list "
-        "%s%d -> %d%s)%s", x.dlv, n, D::LikesFromText(from), s.counter_ok ? "" : "NOT read: ", static_cast<long long>(s.before), static_cast<long long>(s.after), rec,
-        res ? "" : "NOT read: ", static_cast<int>(g_job.res_before), static_cast<int>(res_after), res && res_after > g_job.res_before ? ", left for his next result screen" : "",
+        "%s%d -> %d%s)%s", dlv, n, D::LikesFromText(from), s.counter_ok ? "" : "NOT read: ", static_cast<long long>(s.before), static_cast<long long>(s.after), rec,
+        res ? "" : "NOT read: ", static_cast<int>(j.res_before), static_cast<int>(res_after), res && res_after > j.res_before ? ", left for his next result screen" : "",
         agree ? "" : " (the counter's growth differs: another like in the same frames?)");
+    if (counted != n)
+        Log("[dlv] host: delivery #%08X: %lld like(s) is more than one lost piece earns (over %lld: another like batch counted in the same seconds?): no count shown",
+            dlv, counted, D::kLostLikesMax);
     if (!g_likes_show || n <= 0) return n;
     char why[160];
     likes::ShowCounted(static_cast<unsigned>(n > 0xFFFF ? 0xFFFF : n), s.counter_ok ? s.before : s.after - n, why, sizeof(why));
     const char* no = nullptr;
-    if (!likes::SendDeliveryLikes(static_cast<unsigned>(n > 0xFFFF ? 0xFFFF : n), x.dlv, &no))
-        Log("[dlv] host: delivery #%08X: her receipt NOT sent: %s", x.dlv, no ? no : "?");
+    if (!likes::SendDeliveryLikes(static_cast<unsigned>(n > 0xFFFF ? 0xFFFF : n), dlv, &no))
+        Log("[dlv] host: delivery #%08X: her receipt NOT sent: %s", dlv, no ? no : "?");
     return n;
 }
 
@@ -680,7 +772,7 @@ void OnReq(const D::Req& r, double now) {
     const bool pr = found && ReadPiece(h.host_slot, p) && p.use && p.code == h.code && cargorules::OrderIdOf(p.mission) == h.order;
     const Order o = found ? OrderNow(h.order) : Order{};
     D::HostIn in;
-    in.on = g_on, in.world_ready = coop::WorldReady(nullptr), in.busy = g_job.on;
+    in.on = g_on, in.world_ready = coop::WorldReady(nullptr), in.busy = g_job.on || LostBusy();
     in.hold_found = found, in.hold_carried = h.carried, in.hold_code = h.code, in.req_code = r.code, in.hold_order = h.order;
     in.piece_read = pr && (p.flags & kBagDelivered) == 0, in.info_read = o.read, in.ostate = o.ostate, in.running = storyrules::AttemptRunning(o.attempt);
     in.terminal = o.point_ok;
@@ -780,7 +872,7 @@ void OnDlv2(const D::Dlv2& r, double now) {
     x->group = true;
     const Order o = OrderNow(r.key);
     D::GroupIn gi;
-    gi.on = g_on && g_group, gi.world_ready = coop::WorldReady(nullptr), gi.busy = g_job.on, gi.kind = r.kind;
+    gi.on = g_on && g_group, gi.world_ready = coop::WorldReady(nullptr), gi.busy = g_job.on || LostBusy(), gi.kind = r.kind;
     const char* dev_why = nullptr;
     gi.dev = r.Dev();
     if (gi.dev) dev_why = dev::HostRefusesGuestDev();
@@ -1013,21 +1105,21 @@ int CleanRaw(std::uintptr_t ms, std::uint64_t key) {
     reinterpret_cast<FnMs>(A(kDeleteTaken))(ms);
     return nt > 0 ? 2 : 1;
 }
-void CleanStep(double now) {
+void CleanStep(double now, Job& j) {
     const std::uintptr_t ms = mem::Q(A(kMissionSystem));
     if (!ms) return;
     int r = 0;
-    const int left = OrderPieces(g_job.mission);  // never deleted by the leave: it deletes every piece of the order
+    const int left = OrderPieces(j.mission);  // never deleted by the leave: it deletes every piece of the order
     if (left > 0) {
-        if (!g_job.clean_logged) {
-            g_job.clean_logged = true;
+        if (!j.clean_logged) {
+            j.clean_logged = true;
             Log("[dlv] host: delivery #%08X: the terminal's leave NOT run: %d piece(s) of his order not delivered would be deleted by it (kept; his saves wait until "
-                "his game ends that delivery itself)", g_job.dlv, left);
+                "his game ends that delivery itself)", j.dlv, left);
         }
         return;
     }
     __try {
-        r = CleanRaw(ms, g_job.mission);
+        r = CleanRaw(ms, j.mission);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         r = -2;
     }
@@ -1035,14 +1127,14 @@ void CleanStep(double now) {
     char q[400];
     Queues(q, sizeof(q));
     if (r > 0) {
-        if (r == 2) g_job.cleaned = true;
-        Log("[dlv] host: delivery #%08X: the terminal's leave run %.1f s after the delivery (%s); the lists now: %s", g_job.dlv, (now - g_job.t_taken) / 1000.0,
+        if (r == 2) j.cleaned = true;
+        Log("[dlv] host: delivery #%08X: the terminal's leave run %.1f s after the delivery (%s); the lists now: %s", j.dlv, (now - j.t_taken) / 1000.0,
             r == 2 ? "his order's taken pieces deleted, the order's cargo queue emptied" : "the order lists emptied", q);
         return;
     }
-    if (!g_job.clean_logged) {
-        g_job.clean_logged = true;
-        Log("[dlv] host: delivery #%08X: the terminal's leave NOT run: %s (%s)", g_job.dlv, r == -2 ? "FAULTED (caught)" : "the lists hold another order's keys", q);
+    if (!j.clean_logged) {
+        j.clean_logged = true;
+        Log("[dlv] host: delivery #%08X: the terminal's leave NOT run: %s (%s)", j.dlv, r == -2 ? "FAULTED (caught)" : "the lists hold another order's keys", q);
         if (r == -2) ++g_exec_fault;
     }
 }
@@ -1054,7 +1146,7 @@ void WatchJob(double now) {
         return;
     }
     if (!g_job.cleaned) {
-        CleanStep(now);
+        CleanStep(now, g_job);
         if (!g_job.cleaned && now - g_job.t_taken < 5000) return;  // the order's completion queues its cargo a frame or more later
         if (!g_job.cleaned)
             Log("[dlv] host: delivery #%08X: the terminal's leave not completed 5 s after the delivery (his taken pieces stay marked delivered)", g_job.dlv);
@@ -1071,13 +1163,183 @@ void WatchJob(double now) {
         v == D::Verdict::completed ? "is COMPLETED in his world" : "did not report completed", (now - g_job.t_taken) / 1000.0, o.attempt, o.ostate);
     // round 50 (r14, Discord "likes receipt"): what his game's completion counted (it adds the Likes silently: flags 0)
     long long likes = -1;
-    if (v == D::Verdict::completed) likes = CompletionLikes(*x);
+    if (v == D::Verdict::completed) likes = CompletionLikes(x->dlv, g_job);
     x->likes = static_cast<std::uint16_t>(likes > 0xFFFF ? 0xFFFF : likes > 0 ? likes : 0), x->done = static_cast<std::uint8_t>(g_job.done > 255 ? 255 : g_job.done);
     Finish(*x, v, w, o.ostate);
     G74(true, g_likes_show ? likes : -1);
 }
 
+// ---------------------------------------------------------------- r16 (B3): delivery_lost=3, his game delivers her lost cargo
+void LostLine(const char* line) {
+    const nativeui::PostVerdict pv = nativeui::PostFrom("lost-delivery", line);
+    ++g_lines;
+    Log("[dlv] host: native info log: \"%s\" (%s)", line, nativeui::PostVerdictText(pv));
+}
+// The job ends without a delivery (before his game took his piece): his piece shown again where it lay, the hold ended,
+// 'released' to her (world_cargo LostJobEnd); one native line. Never a delete.
+void LostFallback(D::LostWhy w, const char* detail = nullptr) {
+    ++g_lost_fell, g_lost_last = w;
+    const bool had = wcargo::LostJobEnd(g_lr.j.sid, false, D::LostWhyText(w));
+    Log("[dlv] host: lost job (her GONE #%08X, piece sid %u, NameCode 0x%08X): NOT delivered by his game: %s%s%s; %s", g_lr.j.gone, g_lr.j.sid, g_lr.j.code,
+        D::LostWhyText(w), detail ? " " : "", detail ? detail : "",
+        had ? "his held piece shown again where it lay (never deleted)" : "no hold any more (nothing of his to show)");
+    if (had) {
+        char guest[64], line[200];
+        PeerName(guest, sizeof(guest));
+        D::LostNotCountedLine(guest, line, sizeof(line));
+        LostLine(line);
+    }
+    g_lr = LostRun{};
+}
+// His game took his piece: the terminal's leave (CleanStep), then his lost-cargo order's completion (or its removal from the
+// registry), then the Likes his game counted (the pop and her receipt with delivery_likes_show) and one native line.
+void LostWatchTick(double now) {
+    Job& w = g_lr.w;
+    if (!w.cleaned) {
+        CleanStep(now, w);
+        if (!w.cleaned && now - w.t_taken < 5000) return;
+        if (!w.cleaned) Log("[dlv] host: lost job (her GONE #%08X): the terminal's leave not completed 5 s after the delivery", g_lr.j.gone);
+        w.cleaned = true;
+    }
+    const Order o = OrderNow(g_lr.key);
+    const D::LostWatch lw = D::LostWatchOf(now, w.t_taken, o.read, o.ostate);
+    if (lw == D::LostWatch::wait) return;
+    if (lw != D::LostWatch::timeout) ++g_lost_completed;
+    if (lw == D::LostWatch::gone) ++g_lost_gone;
+    const long long likes = CompletionLikes(g_lr.j.gone, w, false);
+    Log("[dlv] host: lost job (her GONE #%08X, piece sid %u): his lost-cargo order 0x%llX %s %.1f s after his game took his piece (attempt %u, state %u); %lld Like(s) "
+        "counted; COMPLETED in his world: %s", g_lr.j.gone, g_lr.j.sid, static_cast<unsigned long long>(g_lr.key),
+        lw == D::LostWatch::completed ? "reports completed" : lw == D::LostWatch::gone ? "is gone from his registry (a completed dynamic order)" : "did NOT report completed",
+        (now - w.t_taken) / 1000.0, o.attempt, o.ostate, likes, lw == D::LostWatch::timeout ? "not seen" : "yes");
+    char guest[64], line[200];
+    PeerName(guest, sizeof(guest));
+    D::LostDeliveredLine(guest, g_local, likes, line, sizeof(line));
+    LostLine(line);
+    g_lr = LostRun{};
+}
+// His held piece delivered through the game's own terminal path at his lost-cargo order's point (builder mode 1).
+void LostExec(double now, const wcargo::LostHoldView& hv, const Piece& p, const Order& o) {
+    wcargo::LostJobCondition(hv.host_idx, hv.her_life);  // her copy's contents condition (her newest CARRY), as her DROP does
+    const int total = OrderPieces(g_lr.key);
+    Job& w = g_lr.w;
+    w = Job{};
+    w.on = true, w.dlv = g_lr.j.gone, w.mission = g_lr.key;
+    w.likes_ok = likes::ReadCounter(&w.likes_before);
+    w.res_ok = ReadResults(&w.res_before, nullptr);
+    ExecOut e;
+    ++g_exec;
+    const unsigned ref0 = wcargo::LtRefusals();
+    g_build_mode = 1;  // the builder's mode 1: its list of every running order (mode 0 lists no dynamic lost-cargo order)
+    wcargo::LtSuspendRefusal(hv.host_idx, true);  // C5: the hold's can-move refusal lifted for this piece around the terminal path
+    const bool called = Exec(p.bag, o.point, g_lr.key, false, true, total, &e);
+    wcargo::LtSuspendRefusal(hv.host_idx, false);
+    g_build_mode = 0;
+    const unsigned ref1 = wcargo::LtRefusals();
+    if (e.fault) ++g_exec_fault;
+    Piece after;
+    ReadPiece(hv.host_idx, after);
+    const bool marked = after.read && after.use && after.code == hv.code && (after.flags & kBagDelivered);
+    const bool taken = e.taken || marked;
+    Log("[dlv] host: lost job (her GONE #%08X): his held piece #%d (sid %u, NameCode 0x%08X, his lost-cargo order 0x%llX) at the order's point %u through the game's own "
+        "path (builder mode 1): %s; the request %u entr%s (%u other order(s) taken out), his order's entry %s%s, %u other piece(s) of his in it; the evaluation %s (piece "
+        "flags 0x%X); after the post his slot %s; %d piece(s) of that order in his world; the can-move refusals %u -> %u around it",
+        g_lr.j.gone, hv.host_idx, g_lr.j.sid, hv.code, static_cast<unsigned long long>(g_lr.key), o.point,
+        !called ? "NOT called (no delivery object)" : e.fault ? "FAULTED (caught)" : e.unread ? "called, the request NOT read" : "called", e.entries,
+        e.entries == 1 ? "y" : "ies", e.others, e.entry ? "built" : "NOT built",
+        e.entry ? (e.sel ? ", selected" : e.part ? ", partial" : ", NOT selected") : "", e.other_pieces,
+        e.stage >= 2 ? (taken ? "took his piece (delivered)" : "did NOT take his piece") : "not run", e.flags_after,
+        after.read && after.use && after.code == hv.code ? (marked ? "holds it marked delivered" : "still holds his piece") : "is empty (the piece left his world)", total, ref0,
+        ref1);
+    LogEntries(e);
+    if (e.stage >= 2) {
+        SettleOut so;
+        const bool settled = Settle(g_lr.key, &so);
+        if (so.fault) ++g_exec_fault;
+        char q[400];
+        Queues(q, sizeof(q));
+        Log("[dlv] host: lost job (her GONE #%08X): ended as the terminal ends one: %s; his order %s%s; the lists now: %s", g_lr.j.gone,
+            !settled ? "NOT run (no mission system)" : so.fault ? "FAULTED (caught)" : "run", so.listed ? "was in the completed list, its success " : "was NOT in the completed list",
+            so.listed ? (so.finished == 1 ? "queued (0x1433B79D0)" : so.finished == 2 ? "queued (0x1433B8C80)" : "NOT queued (the game refused it)") : "", q);
+    }
+    if (!taken) {  // before the evaluation took it: shown again where it lay (with his order made, he can deliver it himself)
+        const D::LostWhy why = !called || e.fault || e.unread ? D::LostWhy::fault : !e.entry || (!e.sel && !e.part) ? D::LostWhy::not_built : D::LostWhy::not_taken;
+        return LostFallback(why, g_lr.made_here ? "(his lost-cargo order stays on his piece: he can deliver it himself)" : nullptr);
+    }
+    // taken (C5b): the hold ends in this same call, nothing shown, 'released' to her (C7); a taken piece is never shown again,
+    // whatever Settle or the completion do next
+    ++g_lost_delivered;
+    wcargo::LostJobEnd(g_lr.j.sid, true, "his game delivered it");
+    w.taken = true, w.t_taken = now;
+    g_lr.phase = 2;
+}
+void LostHostTick(double now) {
+    if (!g_lr.on) {
+        if (!g_lostq.n || g_job.on) return;  // the job slot is DLV1 / DLV2's first
+        D::LostJob j;
+        if (!g_lostq.Pop(&j)) return;
+        g_lr = LostRun{};
+        g_lr.on = true, g_lr.j = j;
+        ++g_lost_started;
+        Log("[dlv] host: lost job (her GONE #%08X, piece sid %u, NameCode 0x%08X): started %.1f s after her GONE (%u more waiting)", j.gone, j.sid, j.code,
+            (now - j.t_gone) / 1000.0, g_lostq.n);
+    }
+    if (g_lr.phase == 2) return LostWatchTick(now);
+    wcargo::LostHoldView hv;
+    if (!wcargo::LostHold(g_lr.j.sid, &hv)) return LostFallback(D::LostWhy::no_hold);
+    const D::LostGate gt = D::LostGateOf(g_lostq.Expired(g_lr.j, now), coop::WorldReady(nullptr), g_job.on, ListsBusy());
+    if (gt == D::LostGate::timeout) return LostFallback(D::LostWhy::timeout);
+    if (gt != D::LostGate::run) {
+        if (g_lr.waited != gt) {
+            g_lr.waited = gt;
+            char q[400] = "";
+            if (gt == D::LostGate::wait_lists) Queues(q, sizeof(q));
+            Log("[dlv] host: lost job (her GONE #%08X) waits: %s%s%s (the hold stays hidden and pinned)", g_lr.j.gone,
+                gt == D::LostGate::wait_world ? "his world is not ready" : gt == D::LostGate::wait_slot ? "a delivery of hers runs" : "his game holds a delivery of its own open",
+                q[0] ? ": " : "", q);
+        }
+        return;
+    }
+    Piece p;
+    D::LostPieceIn in;
+    ReadLostIn(hv.host_idx, hv.code, &in, &p);
+    const D::LostWhy w = D::LostPieceCheck(in);
+    if (w != D::LostWhy::ok) return LostFallback(w);
+    if (!SitesOk()) return LostFallback(D::LostWhy::off);
+    if (g_lr.phase == 0) {
+        char name[96] = "";
+        if (D::LostNeedsOrder(in.mission)) {
+            if (!LostSitesOk()) return LostFallback(D::LostWhy::sites);
+            if (!LostMake(p.bag, in.cid)) return LostFallback(D::LostWhy::fault);
+            const std::uint64_t made = Rv<std::uint64_t>(p.bag + kMission);
+            if (!D::LostOrderMade(made, in.cid)) return LostFallback(D::LostWhy::order_not_made);
+            ++g_lost_made;
+            g_lr.made_here = true;
+            story::MissionName(made, name, sizeof(name));
+            Log("[dlv] host: lost job (her GONE #%08X): his lost-cargo order 0x%llX (%s) made by the game's own handler (0x1433AF510) on his held piece #%d (flags now 0x%X)",
+                g_lr.j.gone, static_cast<unsigned long long>(made), name[0] ? name : "no name read", hv.host_idx, Rv<std::uint32_t>(p.bag + kBagFlags));
+        } else {
+            Log("[dlv] host: lost job (her GONE #%08X): his held piece #%d has its lost-cargo order 0x%llX already", g_lr.j.gone, hv.host_idx,
+                static_cast<unsigned long long>(in.mission));
+        }
+        g_lr.key = in.cid, g_lr.t_made = now, g_lr.phase = 1;
+    }
+    const Order o = OrderNow(g_lr.key);
+    switch (D::LostOrderNext(o.read, storyrules::AttemptRunning(o.attempt), o.point_ok, now - g_lr.t_made)) {
+        case D::LostOrderStep::wait: return;
+        case D::LostOrderStep::give_up: {
+            char d[120];
+            std::snprintf(d, sizeof(d), "(order %s, attempt %u, point %d)", o.read ? "read" : "NOT read", o.attempt, o.point_ok ? static_cast<int>(o.point) : -1);
+            return LostFallback(D::LostWhy::not_running, d);
+        }
+        case D::LostOrderStep::run: break;
+    }
+    Log("[dlv] host: lost job (her GONE #%08X): his lost-cargo order 0x%llX runs (attempt %u, state %u, kind %u), destination point %u, %.1f s after it was made",
+        g_lr.j.gone, static_cast<unsigned long long>(g_lr.key), o.attempt, o.ostate, o.kind, o.point, (now - g_lr.t_made) / 1000.0);
+    LostExec(now, hv, p, o);
+}
+
 void HostTick(double now) {
+    if (g_lr.on || (g_lostq.n && !g_job.on)) LostHostTick(now);  // r16 (B3)
     if (!g_job.on) return;
     if (!g_job.taken) RunJob(now);
     else WatchJob(now);
@@ -1750,9 +2012,14 @@ void Install(const Config& cfg) noexcept {
         g_group ? (g_role == 1 ? "on (her whole entry as one request: every piece of his order held for her, his Sam's joined at the point)"
                                : "on (her whole entry as one request; reasons said in one native line; her first piece of each order says where it goes)")
                 : cfg.delivery_group ? "off (the delivery is off)" : "off (delivery_group=0: one request per proxy)",
-        g_lost_mode == 2 ? (g_role == 1 ? "2 (her sandbox delivers lost cargo he holds for her: his held piece is deleted)"
-                                        : "2 (her sandbox delivers lost cargo the host holds for her; his piece is deleted; online lost cargo is his to deliver)")
-                         : "0 (her sandbox delivers, his held piece shows again)");
+        g_lost_mode == 3   ? (g_role == 1 ? (!g_on ? "3 (the delivery is off: his held piece shows again)"
+                                                : LostSitesOk() ? "3 (her sandbox delivers lost cargo he holds for her: his game delivers his held piece, his own lost-cargo order "
+                                                                  "made by the game's own handler 0x1433AF510 (byte check ok))"
+                                                                : "3 (the lost-cargo handler 0x1433AF510's byte check FAILED: his held piece shows again)")
+                                          : "3 (her sandbox delivers lost cargo the host holds for her; his game delivers his; online lost cargo is his to deliver)")
+        : g_lost_mode == 2 ? (g_role == 1 ? "2 (her sandbox delivers lost cargo he holds for her: his held piece is deleted)"
+                                          : "2 (her sandbox delivers lost cargo the host holds for her; his piece is deleted; online lost cargo is his to deliver)")
+                           : "0 (her sandbox delivers, his held piece shows again)");
     Log("[dlv] %s: deliverable notices (deliverable_notice): %s", RoleName(),
         g_dn_on ? (g_role == 1 ? "on (arriving near the delivery point of an order whose cargo the guest carries for him: one native info-log line)"
                                : "on (arriving near the delivery point of an order whose cargo the host carries: one native info-log line)")
@@ -1762,6 +2029,46 @@ void Install(const Config& cfg) noexcept {
 bool Takes() noexcept { return g_on; }
 bool TakesCredit() noexcept { return CreditTakes(); }
 bool TakesGroup() noexcept { return g_group; }
+
+int QueueLostJob(std::uint32_t gone, std::uint16_t sid, std::uint16_t her_idx, std::uint32_t code, double now, const char** why) noexcept {
+    const char* no = g_role != 1 ? "not the host" : !g_on ? "the delivery is off here (its byte checks)" : g_lost_mode != 3 ? "delivery_lost=3 is not on here" : nullptr;
+    if (no) {
+        if (why) *why = no;
+        ++g_lost_fell, g_lost_last = D::LostWhy::off;
+        return 2;
+    }
+    D::LostJob j;
+    j.gone = gone, j.sid = sid, j.her_idx = her_idx, j.code = code, j.t_gone = now;
+    switch (g_lostq.Admit(j, g_lr.on ? g_lr.j.sid : 0)) {
+        case D::LostAdmit::queued:
+            Log("[dlv] host: lost job queued (her GONE #%08X, piece sid %u, her slot #%u, NameCode 0x%08X): %u waiting%s", gone, sid, her_idx, code, g_lostq.n,
+                g_lr.on || g_job.on ? " behind a running job" : "");
+            return 0;
+        case D::LostAdmit::duplicate: return 1;
+        case D::LostAdmit::full: break;
+    }
+    if (why) *why = D::LostWhyText(D::LostWhy::full);
+    ++g_lost_fell, g_lost_last = D::LostWhy::full;
+    return 2;
+}
+
+bool LostOrderMake(int idx, std::uint64_t* key, const char** why) noexcept {
+    if (key) *key = 0;
+    // r16 fixer (review): never with the delivery feature off here (delivery=0, or its byte checks failed: the log says OFF)
+    if (!g_on || !SitesOk()) return why ? (*why = D::LostWhyText(D::LostWhy::off), false) : false;
+    Piece p;
+    D::LostPieceIn in;
+    ReadLostIn(idx, 0, &in, &p);
+    const D::LostWhy w = D::LostPieceCheck(in);
+    if (w != D::LostWhy::ok) return why ? (*why = D::LostWhyText(w), false) : false;
+    if (!D::LostNeedsOrder(in.mission)) return key ? (*key = in.mission, true) : true;
+    if (!LostSitesOk()) return why ? (*why = D::LostWhyText(D::LostWhy::sites), false) : false;
+    if (!LostMake(p.bag, in.cid)) return why ? (*why = D::LostWhyText(D::LostWhy::fault), false) : false;
+    const std::uint64_t made = Rv<std::uint64_t>(p.bag + kMission);
+    if (!D::LostOrderMade(made, in.cid)) return why ? (*why = D::LostWhyText(D::LostWhy::order_not_made), false) : false;
+    if (key) *key = made;
+    return true;
+}
 
 void Tick(double now_ms) noexcept {
     if (!g_on) return;
@@ -1787,6 +2094,11 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             g_group ? "on" : "off", scene::PeerTakesDeliveryGroup() ? "yes" : "no", g_lost_mode, g_g_rx, g_g_run, g_g_refused, g_job_timeouts, D::kJobMs / 1000.0, g_groups,
             g_gp.Active(), g_gp.sent, g_gp.completed, g_gp.refused, g_gp.given_up, g_gp.stale_removed, g_lost_left, g_lost_left == 1 ? "y" : "ies", g_lost_taken,
             g_lost_refused, g_lock_out, g_lock_out == 1 ? "y" : "ies", g_hint_posted, g_reason_lines);
+        Log("[dlv] status (r16 B3): delivery_lost %d; lost jobs (host): %u started, %u delivered by his game (%u completed, %u gone from his registry), %u fell back "
+            "(last: %s), %u order(s) made by the handler (byte check %s); %u waiting, %s; %u queued, %u GONE(s) again, %u full",
+            g_lost_mode, g_lost_started, g_lost_delivered, g_lost_completed, g_lost_gone, g_lost_fell, D::LostWhyText(g_lost_last), g_lost_made,
+            g_lost_sites < 0 ? "not run yet" : g_lost_sites ? "ok" : "FAILED", g_lostq.n, g_lr.on ? (g_lr.phase == 2 ? "one watched" : "one running") : "none running",
+            g_lostq.queued, g_lostq.dups, g_lostq.fulls);
         for (const D::GPending& gp : g_gp.p)
             if (gp.st != D::PendState::free)
                 Log("[dlv] status:   group #%08X order %llu, %u piece(s) (%u sent%s)", gp.req.dlv, static_cast<unsigned long long>(gp.req.key), gp.req.n, gp.sent,

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 
 #include "scene_rules.hpp"
@@ -2147,6 +2148,51 @@ void TestArrivalPoints() {
     CHECK(std::fabs(out[0] - 7) < 1e-9 && std::fabs(out[2] - 30) < 1e-9);
     BesideHost(pos, 0.0f, false, out);  // on foot: 1 m behind
     CHECK(std::fabs(out[0] - 10) < 1e-9 && std::fabs(out[1] - 19) < 1e-9 && std::fabs(out[2] - 30) < 1e-9);
+    // r16 (B1, follow_tp_beside): SideOfHost is 1.5 m to his right, perpendicular to his facing, never behind him
+    for (float yaw : {0.0f, 0.7f, 1.5707963f, 3.0f, -2.2f}) {
+        SideOfHost(pos, yaw, false, out);
+        const double dx = out[0] - pos[0], dy = out[1] - pos[1];
+        CHECK(std::fabs(std::sqrt(dx * dx + dy * dy) - kSideM) < 1e-6);
+        const double fwd = dx * -std::sin(static_cast<double>(yaw)) + dy * std::cos(static_cast<double>(yaw));  // along his forward row
+        CHECK(std::fabs(fwd) < 1e-6);  // perpendicular: neither behind nor ahead
+        CHECK(std::fabs(out[2] - 30) < 1e-9);
+        const double ang = SideAngleDeg(pos, yaw, out);
+        CHECK(ang > 89.9 && ang < 90.1);
+        double behind[3];
+        BesideHost(pos, yaw, false, behind);
+        CHECK(SideAngleDeg(pos, yaw, behind) > 179.0);  // BesideHost on foot is behind him (why the side rule exists)
+    }
+    SideOfHost(pos, 0.0f, false, out);  // yaw 0: right row +x
+    CHECK(std::fabs(out[0] - 11.5) < 1e-9 && std::fabs(out[1] - 20) < 1e-9);
+    SideOfHost(pos, 0.0f, true, out);  // riding: the vehicle side, no lift
+    CHECK(std::fabs(out[0] - 7) < 1e-9 && std::fabs(out[1] - 20) < 1e-9 && std::fabs(out[2] - 30) < 1e-9);
+    CHECK(SideAngleDeg(pos, 0.0f, pos) < 0);
+    // r16 fixer: the area follow's on-foot landing and the arrival snap at his side with follow_tp_beside=1
+    for (float yaw : {0.0f, 1.1f, -2.6f}) {
+        double fp[3];
+        float fr[9];
+        FollowSideTransform(pos, yaw, fp, fr);
+        double side[3];
+        SideOfHost(pos, yaw, false, side);
+        CHECK(std::fabs(fp[0] - side[0]) < 1e-9 && std::fabs(fp[1] - side[1]) < 1e-9 && std::fabs(fp[2] - (30 + kFollowLiftM)) < 1e-9);
+        const double ang = SideAngleDeg(pos, yaw, fp);
+        CHECK(ang > 89.9 && ang < 90.1);
+        double tp[3];
+        float tr[9];
+        FollowTransform(pos, yaw, tp, tr);
+        for (int i = 0; i < 9; ++i) CHECK(fr[i] == tr[i]);  // turned his way, as before
+        double a1[3], a0[3];
+        ArrivalPlace(pos, yaw, false, true, a1);
+        ArrivalPlace(pos, yaw, false, false, a0);
+        CHECK(std::fabs(a1[0] - side[0]) < 1e-9 && std::fabs(a1[1] - side[1]) < 1e-9);
+        CHECK(SideAngleDeg(pos, yaw, a0) > 179.0);  // the key off: 1 m behind him, as before
+    }
+    {
+        double a[3], b[3];
+        ArrivalPlace(pos, 0.0f, true, true, a);  // riding: beside his vehicle either way
+        BesideHost(pos, 0.0f, true, b);
+        CHECK(std::fabs(a[0] - b[0]) < 1e-9 && std::fabs(a[1] - b[1]) < 1e-9);
+    }
     // the ground: under it by more than 0.5 m, or hanging more than 3 m over it
     CHECK(!GroundOff(100, 100) && !GroundOff(100, 100.5) && GroundOff(100, 100.6) && !GroundOff(100, 97) && GroundOff(100, 96.9));
     // the arrival snap

@@ -183,6 +183,16 @@ void TestPack() {
     CHECK(std::strstr(tiny, "...") != nullptr);
 }
 
+void TestHeldSlot() {
+    // r16 (B1, C12): a held-for-her slot (her slot and NameCode) is never a surplus remove
+    const std::uint32_t idx[2] = {512, 900}, codes[2] = {0x1929C0AEu, kMorphine};
+    CHECK(HeldSlot(512, 0x1929C0AEu, idx, codes, 2));
+    CHECK(HeldSlot(900, kMorphine, idx, codes, 2));
+    CHECK(!HeldSlot(512, kMorphine, idx, codes, 2));  // same slot, another NameCode: a reused slot
+    CHECK(!HeldSlot(901, kMorphine, idx, codes, 2));
+    CHECK(!HeldSlot(900, kMorphine, idx, codes, 1));  // only the first nh entries
+    CHECK(!HeldSlot(512, 0x1929C0AEu, nullptr, codes, 2) && !HeldSlot(512, 0x1929C0AEu, idx, codes, 0));
+}
 }  // namespace
 
 int main() {
@@ -194,6 +204,7 @@ int main() {
     TestDiff();
     TestSummary();
     TestPack();
+    TestHeldSlot();
     std::printf("kit_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

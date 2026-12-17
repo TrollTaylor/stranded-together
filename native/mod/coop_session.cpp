@@ -2277,9 +2277,85 @@ bool LocalSamPos(double (&out)[3]) {
     return mem::Read(reinterpret_cast<std::uintptr_t>(e) + 0xC8, out, sizeof(out));  // Entity +0xC8: its position (doubles)
 }
 
+// r16 (B1, follow_tp_beside; the Discord report "teleported back behind Sam"): the teleport to the host goes to his NEWEST pose
+// (his newest received pose, under 1 s old) at his side (scenerules::SideOfHost: 1.5 m to his right on foot, beside his vehicle),
+// not to his partner body (drawn interp_delay_ms late: behind him while he walks), through the debug queue's Teleport (place). A
+// refused place (a wall, water) falls back to the partner body once; 1.5 s after it the run's check: where she stands from him.
+constexpr double kSidePoseMaxMs = 1000, kSideCheckMs = 1500;
+struct SideTp {
+    std::uint32_t serial = 0;      // the queued Teleport (0: none watched)
+    const char* what = "";
+    double check_at = 0, until = 0;
+    bool fallback = false;         // the body fallback was queued already
+};
+SideTp g_side;
+// The teleport to the host now: at his side from his newest pose (true, `how` says so), else to his partner body. The serial.
+std::uint32_t QueueTpToHost(const char* what, char* how, std::size_t cap) {
+    double pos[3] = {};
+    float yaw = 0;
+    bool riding = false;
+    double rx_ms = 0;
+    const double t = link::NowMsPrecise();
+    if (g_cfg.follow_tp_beside && sync::PartnerNewestPose(pos, &yaw, &riding, &rx_ms) && t - rx_ms <= kSidePoseMaxMs) {
+        double side[3];
+        st::scenerules::SideOfHost(pos, yaw, riding, side);
+        debug::Request r;
+        r.action = debug::Action::teleport;
+        r.v[0] = side[0], r.v[1] = side[1], r.v[2] = side[2];
+        r.i = 0;  // place
+        const std::uint32_t serial = debug::Queue(r);
+        if (serial) {
+            g_side = SideTp{};
+            g_side.serial = serial, g_side.what = what, g_side.until = t + 10000;
+            std::snprintf(how, cap, "debug action #%u: Teleport, at his side, his newest pose %.0f ms old, %s, to (%.1f, %.1f, %.1f)", serial, t - rx_ms,
+                          riding ? "beside his vehicle" : "1.5 m to his right", side[0], side[1], side[2]);
+            return serial;
+        }
+    }
+    const std::uint32_t serial = debug::Queue(debug::Action::teleport_to_partner);
+    std::snprintf(how, cap, "debug action #%u: Teleport to partner%s", serial,
+                  g_cfg.follow_tp_beside ? ", his partner body: no pose of his under 1 s old" : "");
+    return serial;
+}
+// Every tick: the side teleport's result (refused: the body once) and the check after it.
+void SideTpTick(double now) {
+    if (!g_side.serial) return;
+    const double t = link::NowMsPrecise();
+    if (!g_side.check_at) {
+        debug::Result r;
+        if (!debug::ResultFor(g_side.serial, &r)) {
+            if (t > g_side.until) g_side = SideTp{};
+            return;
+        }
+        if (!r.ok && !g_side.fallback) {
+            g_side.fallback = true;
+            const std::uint32_t serial = debug::Queue(debug::Action::teleport_to_partner);
+            Log("[coop] guest: %s: the place at the host's side was refused (%s): teleport to his partner body instead (debug action #%u: Teleport to partner)", g_side.what,
+                r.text, serial);
+            g_side = SideTp{};
+            return;
+        }
+        g_side.check_at = t + kSideCheckMs;
+        return;
+    }
+    if (t < g_side.check_at) return;
+    double pos[3] = {}, me[3] = {};
+    float yaw = 0;
+    bool riding = false;
+    double rx_ms = 0;
+    if (sync::PartnerNewestPose(pos, &yaw, &riding, &rx_ms) && LocalSamPos(me)) {
+        const double d = std::sqrt((me[0] - pos[0]) * (me[0] - pos[0]) + (me[1] - pos[1]) * (me[1] - pos[1]));
+        Log("[coop] guest: %s: after the teleport: %.1f m from the host's newest pose, %.0f degrees from his facing (90: at his side, 180: behind him)%s", g_side.what, d,
+            st::scenerules::SideAngleDeg(pos, yaw, me), riding ? ", he rides" : "");
+    }
+    (void)now;
+    g_side = SideTp{};
+}
+
 void StoryGuestTick(double now, bool in_world) {
     StoryGuest& s = g_sg;
     if (!in_world) return;
+    SideTpTick(now);
     if (s.tp_at && s.tp_repat) {
         // Round 38 (G34): after the host's Retry: his post-retry position, once his STATE says he is in the world again.
         double p[3] = {};
@@ -2307,10 +2383,11 @@ void StoryGuestTick(double now, bool in_world) {
                 Log("[coop] guest: %s: the teleport to the host waits: %s", s.tp_what, gw);
             } else {
                 movefade::Cover(s.tp_what);  // the game's own screen fade over the move (move_fade=1)
-                const std::uint32_t serial = debug::Queue(debug::Action::teleport_to_partner);
-                Log("[coop] guest: %s: teleport to the host%s at (%.1f, %.1f, %.1f) (debug action #%u: Teleport to partner)", s.tp_what,
+                char how[200];
+                QueueTpToHost(s.tp_what, how, sizeof(how));  // r16 (B1, follow_tp_beside): at his side, his newest pose
+                Log("[coop] guest: %s: teleport to the host%s at (%.1f, %.1f, %.1f) (%s)", s.tp_what,
                     step == rules::RepatTp::late ? " (his retry load did not end within 60 s here: his last known position)" : ", back in the world,",
-                    p[0], p[1], p[2], serial);
+                    p[0], p[1], p[2], how);
             }
         }
     }
@@ -2347,9 +2424,9 @@ void StoryGuestTick(double now, bool in_world) {
                 }
             } else {
                 movefade::Cover(s.tp_what);  // the game's own screen fade over the move (move_fade=1)
-                const std::uint32_t serial = debug::Queue(debug::Action::teleport_to_partner);
-                Log("[coop] guest: %s: teleport to the host (debug action #%u: Teleport to partner) from %.0f m%s", s.tp_what, serial, d,
-                    s.tp_held_since ? " (it waited for the move guard)" : "");
+                char how[200];
+                QueueTpToHost(s.tp_what, how, sizeof(how));  // r16 (B1, follow_tp_beside): at his side, his newest pose
+                Log("[coop] guest: %s: teleport to the host (%s) from %.0f m%s", s.tp_what, how, d, s.tp_held_since ? " (it waited for the move guard)" : "");
                 s.tp_held_since = 0, s.tp_hold_told = false;
             }
         } else if (now > s.tp_until) {

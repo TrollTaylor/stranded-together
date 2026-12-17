@@ -274,6 +274,16 @@ inline void PackSummary(const Kit& k, char* out, std::size_t cap) noexcept {
     PackSummary(s, k.codes, out, cap);
 }
 
+// r16 (B1, critique C12): a piece the host holds for her (lost_take; world_cargo HeldForHer: her slot and NameCode) is never one
+// of the kit or pack pass's surplus removes (ReadKit leaves it out of the counts, but the "newest of each surplus NameCode" pick
+// could still choose it: a later re-pass in the same world would delete a piece cargo_hold_keep took back onto her Sam).
+inline bool HeldSlot(std::uint32_t idx, std::uint32_t code, const std::uint32_t* held_idx, const std::uint32_t* held_codes, int nh) noexcept {
+    if (!held_idx || !held_codes) return false;
+    for (int h = 0; h < nh; ++h)
+        if (held_idx[h] == idx && held_codes[h] == code) return true;
+    return false;
+}
+
 // ---------------------------------------------------------------- log text
 inline const char* NameOf(std::uint32_t code) noexcept {
     const giverules::Entry* e = giverules::Find(code);

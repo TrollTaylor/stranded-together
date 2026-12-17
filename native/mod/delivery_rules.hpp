@@ -413,13 +413,28 @@ struct LikesSeen {
     bool record_ok = false;   // a new result record read (bonus + the evaluation's sum)
     long long record = 0;
 };
-enum class LikesFrom : std::uint8_t { none = 0, record, counter };
+enum class LikesFrom : std::uint8_t { none = 0, record, counter, counter_bad_record };
 inline const char* LikesFromText(LikesFrom f) noexcept {
-    return f == LikesFrom::record ? "the result record" : f == LikesFrom::counter ? "the counter's growth (no record read)" : "nothing read";
+    return f == LikesFrom::record               ? "the result record"
+           : f == LikesFrom::counter            ? "the counter's growth (no record read)"
+           : f == LikesFrom::counter_bad_record ? "the counter's growth (the result record's count is not plausible)"
+                                                : "nothing read";
 }
+// r16 (B3): a result record whose count is past this is not one of the layout read (run 20261217-135144: a lost-cargo
+// completion's record read 6124726100831 while the counter grew by 60): the counter's growth decides when it was read.
+inline constexpr long long kRecordLikesMax = 100000;
+// r16 fixer (review): a lost job's Likes are the like counter's growth over a few seconds (its result record is another layout):
+// more than one lost piece earns is shown as no count (another batch of likes landed in the same seconds).
+inline constexpr long long kLostLikesMax = 2000;
+inline long long LostLikesShown(long long n) noexcept { return n > 0 && n <= kLostLikesMax ? n : 0; }
 // The likes to show (0: none or nothing read); `agree`: both read and equal (or only one read).
 inline long long AwardedLikes(const LikesSeen& s, LikesFrom* from, bool* agree) noexcept {
     const long long delta = s.counter_ok ? s.after - s.before : 0;
+    if (s.record_ok && s.record > kRecordLikesMax && s.counter_ok) {
+        if (agree) *agree = false;
+        if (from) *from = LikesFrom::counter_bad_record;
+        return delta > 0 ? delta : 0;
+    }
     if (agree) *agree = !(s.record_ok && s.counter_ok) || delta == s.record;
     if (s.record_ok) {
         if (from) *from = LikesFrom::record;
@@ -687,7 +702,7 @@ struct EntryIn {
     unsigned held = 0;           // pieces the host holds for her (lost_take twins) in the entry
     bool online = false;         // one of those is made from server data (+0x204 kBagOnline)
     bool group = false;          // delivery_group on here and the host's CAPS3 say kCap3DeliveryGroup
-    int lost_mode = 0;           // delivery_lost (0 off, 2 her sandbox delivers, his held piece deleted)
+    int lost_mode = 0;           // delivery_lost (0 off, 2 her sandbox delivers, his held piece deleted; 3 the same on her side, his game delivers his)
     bool locked = false;         // the guest lock would refuse this order's success (a main / sub order): the evaluation would eat her cargo
 };
 enum class EntryDo : std::uint8_t {
@@ -879,6 +894,189 @@ inline TagDo DecideTag(bool slot_read, bool cargo_known, int other, bool other_o
     if (!slot_read) return TagDo::unread;
     if (other < 0) return TagDo::tag;
     return other_on_sam ? TagDo::wait_other_on_sam : TagDo::clear_other_then_tag;
+}
+
+// ================================================================ r16 (B3): delivery_lost=3, his game delivers her lost cargo
+// The Discord report "Sam doesn't receive the delivery notification or any likes" (docs/coop-session.md "Deliveries (r16 B3)"):
+// with delivery_lost=2 her sandbox delivered her copy and his held piece was DELETED: nothing completed in his world. Mode 3: on
+// her GONE "delivered in her sandbox" for a piece he holds for her, his game delivers HIS held piece: his own dynamic lost-cargo
+// order made by the game's own piece-taken handler 0x1433AF510 (MS, piece, 0) when his piece has none, then the terminal path
+// at that order's own point (the builder in mode 1, the evaluation, the post, Settle), the leave's deletion. He gets the Likes
+// (the pop, one native line), she gets the receipt. A refusal or failure before the evaluation took his piece shows it again
+// where it lay (never deleted; with his order made, he can deliver it himself).
+inline constexpr unsigned kLostQueue = 8;            // lost jobs waiting at once (the job slot is shared with DLV1 / DLV2: C6)
+inline constexpr unsigned kLostSeen = 16;            // GONE ids remembered after their job: a re-sent GONE never makes a second job
+inline constexpr double kLostOrderWaitMs = 5000;     // his order made: running with its point within this long, else the fallback
+inline constexpr std::uint32_t kBagLost = 0x400000;  // +0x204: a lost-cargo piece of this world (local lost cargo)
+inline constexpr std::uint32_t kBagOnlineLike = 0x2000000;  // +0x204 bit 25: 0x1433AF510 runs the online owner's like path (a server write)
+inline constexpr std::uint32_t kBagTaken = 0x80;     // +0x204: delivered (the evaluation marked it)
+inline constexpr std::uint16_t kBagType600 = 600;    // +0xC4: 0x1433AF510 skips a type-600 piece with a lost id
+
+enum class LostWhy : std::uint8_t {
+    ok = 0,
+    not_read,      // his piece not read at its slot
+    other_code,    // his slot is not that piece any more (another NameCode, or not in use)
+    delivered,     // his piece is marked delivered already
+    online,        // +0x204 0x800000: made from server data (another player's online lost cargo): never run (server writes)
+    online_like,   // +0x204 0x2000000: 0x1433AF510 would run the online owner's like path: never run
+    not_lost,      // +0x204 0x400000 clear: not a lost-cargo piece of his world
+    not_lost_id,   // +0x18 is not a lost-cargo id (bit 61)
+    type600,       // +0xC4 600: 0x1433AF510 skips it
+    other_order,   // +0xB0 holds another order's key
+    sites,         // 0x1433AF510's byte check failed
+    order_not_made,  // the handler ran but +0xB0 is not his key (the registry had no destination for it)
+    not_running,   // his order is not running with a delivery point within kLostOrderWaitMs
+    no_hold,       // the hold went (he picked it up, his world reloaded, the link stayed down)
+    not_ready,     // his world is not ready
+    fault,         // a game call faulted (caught)
+    not_built,     // the builder made no entry for it (mode 1)
+    not_taken,     // the evaluation did not take his piece
+    timeout,       // not run within kJobMs of her GONE (his own terminal held the lists)
+    full,          // kLostQueue jobs wait already
+    off,           // the delivery is off here (its byte checks), or mode 3 is not set
+};
+inline const char* LostWhyText(LostWhy w) noexcept {
+    switch (w) {
+        case LostWhy::ok: return "ok";
+        case LostWhy::not_read: return "his piece was not read at its slot";
+        case LostWhy::other_code: return "his slot holds another piece now";
+        case LostWhy::delivered: return "his piece is marked delivered already";
+        case LostWhy::online: return "online lost cargo (made from server data): his game never delivers it for her";
+        case LostWhy::online_like: return "the piece carries the online like flag (0x2000000): never run";
+        case LostWhy::not_lost: return "not a lost-cargo piece of his world (+0x204 0x400000 clear)";
+        case LostWhy::not_lost_id: return "its cargo id is not a lost-cargo id";
+        case LostWhy::type600: return "a type-600 piece (the game's handler skips it)";
+        case LostWhy::other_order: return "his piece belongs to another order";
+        case LostWhy::sites: return "the lost-cargo handler 0x1433AF510's byte check failed";
+        case LostWhy::order_not_made: return "the game's handler made no lost-cargo order for it";
+        case LostWhy::not_running: return "his lost-cargo order is not running with a delivery point";
+        case LostWhy::no_hold: return "the hold went meanwhile";
+        case LostWhy::not_ready: return "his world is not ready";
+        case LostWhy::fault: return "a game call faulted (caught)";
+        case LostWhy::not_built: return "the terminal's builder made no entry for it";
+        case LostWhy::not_taken: return "the evaluation did not take his piece";
+        case LostWhy::timeout: return "not run in 120 s (his own terminal held the lists)";
+        case LostWhy::full: return "too many lost jobs wait";
+        case LostWhy::off: return "delivery_lost=3 is not on here";
+    }
+    return "?";
+}
+// His held piece, read now (all with mem::Rd): may his game make its lost-cargo order and deliver it?
+struct LostPieceIn {
+    bool read = false, use = false;
+    std::uint32_t code = 0, want_code = 0, flags = 0;  // flags: +0x204
+    std::uint64_t cid = 0, mission = 0;                // +0x18 the cargo id, +0xB0 the order key
+    std::uint16_t type = 0;                            // +0xC4
+};
+inline LostWhy LostPieceCheck(const LostPieceIn& in) noexcept {
+    if (!in.read) return LostWhy::not_read;
+    if (!in.use || in.code != in.want_code) return LostWhy::other_code;
+    if (in.flags & kBagTaken) return LostWhy::delivered;
+    if (in.flags & kBagOnline) return LostWhy::online;  // the host checks it himself (the gate is not installed on a real host)
+    if (in.flags & kBagOnlineLike) return LostWhy::online_like;
+    if (!(in.flags & kBagLost)) return LostWhy::not_lost;
+    if (!IsLostKey(in.cid)) return LostWhy::not_lost_id;
+    if (in.type == kBagType600) return LostWhy::type600;
+    if (in.mission && in.mission != in.cid) return LostWhy::other_order;
+    return LostWhy::ok;
+}
+// His order must be made first (0x1433AF510 makes it only when +0xB0 is 0; with +0xB0 set it does nothing more: static read of
+// its entry, C17, so a second call never makes a second order).
+inline bool LostNeedsOrder(std::uint64_t mission) noexcept { return mission == 0; }
+// After the handler: made when +0xB0 reads his cargo id.
+inline bool LostOrderMade(std::uint64_t mission_after, std::uint64_t cid) noexcept { return cid && mission_after == cid; }
+// His order made: run now, wait (not running yet / no point), or give up after kLostOrderWaitMs.
+enum class LostOrderStep : std::uint8_t { run = 0, wait, give_up };
+inline LostOrderStep LostOrderNext(bool read, bool running, bool point_ok, double since_made_ms) noexcept {
+    if (read && running && point_ok) return LostOrderStep::run;
+    return since_made_ms >= kLostOrderWaitMs ? LostOrderStep::give_up : LostOrderStep::wait;
+}
+// How a job ends. `taken`: the evaluation marked his piece delivered (+0x204 0x80). Before that: his piece shown again where it
+// lay (the slot still holds it). After it: never shown (a delivered-marked piece shown in his world is broken): the hold ends as
+// delivered, whatever Settle or the completion did (C5b, C17).
+enum class LostEnd : std::uint8_t { show = 0, delivered };
+inline LostEnd LostEndOf(bool taken) noexcept { return taken ? LostEnd::delivered : LostEnd::show; }
+// The next job's gate each tick: its 120 s from her GONE first (timeout: the fallback), then his world, the shared job slot (a
+// DLV1 / DLV2 job runs: wait) and his terminal's lists (his own delivery open: wait).
+enum class LostGate : std::uint8_t { run = 0, wait_world, wait_slot, wait_lists, timeout };
+inline LostGate LostGateOf(bool expired, bool world_ready, bool slot_busy, bool lists_busy) noexcept {
+    if (expired) return LostGate::timeout;
+    if (!world_ready) return LostGate::wait_world;
+    if (slot_busy) return LostGate::wait_slot;
+    if (lists_busy) return LostGate::wait_lists;
+    return LostGate::run;
+}
+// After his game took his piece: his lost-cargo order completed (read, state completed), or gone from the registry (a dynamic
+// lost-cargo order may be dropped once completed: read again after kLostGoneMs), or not seen completed within kWatchMs.
+inline constexpr double kLostGoneMs = 1500;
+enum class LostWatch : std::uint8_t { wait = 0, completed, gone, timeout };
+inline LostWatch LostWatchOf(double now, double t_taken, bool info_read, std::uint8_t ostate) noexcept {
+    if (info_read && ostate == kOrderCompleted) return LostWatch::completed;
+    if (!info_read && now - t_taken >= kLostGoneMs) return LostWatch::gone;
+    if (now - t_taken >= kWatchMs) return LostWatch::timeout;
+    return LostWatch::wait;
+}
+// delivery_lost's values: 0 off, 2 her sandbox delivers and his held piece is deleted, 3 her sandbox delivers and his game
+// delivers his held piece (r16 B3); 1 is reserved (a DLV2-style "his game delivers, her terminal takes it out").
+inline bool LostModeOk(int m) noexcept { return m == 0 || m == 2 || m == 3; }
+
+// The FIFO (the job slot is shared with DLV1 / DLV2) and the once-per-GONE memory (C6: her GONE is re-sent until he answers).
+struct LostJob {
+    bool used = false;
+    std::uint32_t gone = 0;   // her GONE's id
+    std::uint16_t sid = 0, her_idx = 0;
+    std::uint32_t code = 0;
+    double t_gone = 0;        // the job's 120 s count from her GONE
+};
+enum class LostAdmit : std::uint8_t { queued = 0, duplicate, full };
+struct LostQueue {
+    LostJob q[kLostQueue];
+    unsigned n = 0;
+    std::uint32_t seen[kLostSeen] = {};
+    unsigned seen_next = 0;
+    unsigned queued = 0, dups = 0, fulls = 0;
+    bool Seen(std::uint32_t gone) const noexcept {
+        for (std::uint32_t g : seen)
+            if (gone && g == gone) return true;
+        return false;
+    }
+    // `running_sid`: the sid of the job running now (0 none). A GONE id seen before, or a sid queued or running: duplicate.
+    LostAdmit Admit(const LostJob& j, std::uint16_t running_sid) noexcept {
+        bool dup = Seen(j.gone) || (j.sid && j.sid == running_sid);
+        for (unsigned i = 0; i < n && !dup; ++i) dup = q[i].gone == j.gone || (j.sid && q[i].sid == j.sid);
+        if (dup) return ++dups, LostAdmit::duplicate;
+        if (n >= kLostQueue) return ++fulls, LostAdmit::full;
+        q[n] = j, q[n].used = true, ++n, ++queued;
+        seen[seen_next++ % kLostSeen] = j.gone;
+        return LostAdmit::queued;
+    }
+    bool Pop(LostJob* out) noexcept {
+        if (!n) return false;
+        *out = q[0];
+        for (unsigned i = 1; i < n; ++i) q[i - 1] = q[i];
+        q[--n] = LostJob{};
+        return true;
+    }
+    bool Expired(const LostJob& j, double now) const noexcept { return now - j.t_gone >= kJobMs; }
+};
+
+// The native lines (nativeui::PostFrom).
+// His game: "<guest> delivered lost cargo for <host>: N Likes" (no count read: without the count).
+inline void LostDeliveredLine(const char* guest, const char* host, long long likes, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return;
+    const char* g = guest && guest[0] ? guest : "The guest";
+    const char* h = host && host[0] ? host : "the host";
+    if (likes > 0) std::snprintf(out, cap, "%s delivered lost cargo for %s: %lld Like%s", g, h, likes, likes == 1 ? "" : "s");
+    else std::snprintf(out, cap, "%s delivered lost cargo for %s", g, h);
+}
+// His game, the fallback: "<guest> delivered lost cargo in their game, but yours could not count it: it lies where it was".
+inline void LostNotCountedLine(const char* guest, char* out, std::size_t cap) noexcept {
+    if (out && cap)
+        std::snprintf(out, cap, "%s delivered lost cargo in their game, but yours could not count it: it lies where it was", guest && guest[0] ? guest : "The guest");
+}
+// Her game, a fresh copy given back after a load (no lost-cargo id, her terminal never lists it): "Put it down for <host> to deliver".
+inline void LostGivenLine(const char* host, char* out, std::size_t cap) noexcept {
+    if (out && cap) std::snprintf(out, cap, "Put it down for %s to deliver", host && host[0] ? host : "the host");
 }
 
 }  // namespace st::dlvrules

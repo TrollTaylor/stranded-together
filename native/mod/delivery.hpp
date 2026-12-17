@@ -40,6 +40,15 @@ bool Takes() noexcept;
 bool TakesCredit() noexcept;
 // r15 B3 (scene_sync's CAPS3): delivery_group=1 and the delivery on here: this game takes DLV2 (kCap3DeliveryGroup).
 bool TakesGroup() noexcept;
+// r16 (B3, delivery_lost=3; the host; game thread; world_cargo.cpp OnGoneMsg): her GONE "delivered in her sandbox" (id `gone`)
+// for his piece held for her (table sid `sid`): his game delivers his held piece (a lost job: his own lost-cargo order made by
+// the game's own handler, the terminal path at its point). 0 queued (the hold is pinned until LostJobEnd), 1 a duplicate (that
+// GONE or hold has a job already: only noted), 2 not queued (`why`: the caller shows his piece again).
+int QueueLostJob(std::uint32_t gone, std::uint16_t sid, std::uint16_t her_idx, std::uint32_t code, double now, const char** why) noexcept;
+// r16 (B3; game thread): piece `idx`'s dynamic lost-cargo order made by the game's own handler 0x1433AF510 (MS, piece, 0) when its
+// +0xB0 is 0 (byte-checked; dlvrules::LostPieceCheck first: never an online piece). True with `key` its order key (also when it
+// had one). The guest's keep uses it in her sandbox for a re-taken lost twin without one.
+bool LostOrderMake(int idx, std::uint64_t* key, const char** why) noexcept;
 // Game thread, every tick (player_sync.cpp, after handover::Tick): her refusals sent, her resends, the host's job and watch.
 void Tick(double now_ms) noexcept;
 // Debug action "Delivery" (debug_actions.cpp; game thread): 0 status; 1 [sid] the guest: her proxy's delivery asked of the host

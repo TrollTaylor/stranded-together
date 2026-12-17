@@ -615,16 +615,19 @@ inline double AmountFor(bool made, double his, double hers) noexcept {
 }
 
 // ---------------------------------------------------------------- the host: her GONE
-enum class GoneDo : std::uint8_t { show = 0, remove, nothing };
+enum class GoneDo : std::uint8_t { show = 0, remove, nothing, job };
 // `gone_delete` the host's cargo_gone_delete; `online` his piece's +0x204 bit 0x800000 (made from server data: never deleted,
 // its delete would be reported by otgc_delete_wasted_baggages' path); `held` a hold exists for it.
 // r15 B3 (delivery_lost=2, `sandbox_lost`): her sandbox delivered her copy of a piece he holds for her (GONE delivered_her):
 // his held piece is deleted (exactly one delivery), unless it was made from server data (shown again).
-inline GoneDo GoneDecide(Gone r, bool held, bool gone_delete, bool online, bool sandbox_lost = false) noexcept {
+// r16 (B3, delivery_lost=3, `lost_job`): instead of the delete, his game delivers his held piece (delivery.cpp's lost job: his
+// own lost-cargo order made by the game's own handler, the terminal path at its point): `job`. Its fallbacks (the job refused
+// or failed before his piece was taken) show his piece again where it lay; it is never deleted. An online piece: shown again.
+inline GoneDo GoneDecide(Gone r, bool held, bool gone_delete, bool online, bool sandbox_lost = false, bool lost_job = false) noexcept {
     if (!held) return GoneDo::nothing;
     if (r == Gone::delivered_him || r == Gone::ledger_spent) return GoneDo::nothing;  // his own paths consume / debit his piece
     if (gone_delete && !online && (r == Gone::used || r == Gone::destroyed)) return GoneDo::remove;
-    if (sandbox_lost && !online && r == Gone::delivered_her) return GoneDo::remove;
+    if (sandbox_lost && !online && r == Gone::delivered_her) return lost_job ? GoneDo::job : GoneDo::remove;
     return GoneDo::show;
 }
 

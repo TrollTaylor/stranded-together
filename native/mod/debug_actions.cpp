@@ -827,7 +827,10 @@ constexpr Row kRows[] = {
       "6 / 7 [NameCode] [m] the host next to his piece at her drop / held for her (else shown again after its hold); 8 <NameCode> [m] "
       "this world's pieces of a NameCode (a material's amount too); 9 (r15) the guest: her world epoch raised without a reload, CARRY now; "
       "10 the newest CARRY; 11 <NameCode> (r15, cargo_drop) the guest, dev tools: her next drop of that NameCode goes as thrown; 12 the "
-      "host's cargo drop ledger / the guest's tracks in the log (0 also logs the cargo drop line).",
+      "host's cargo drop ledger / the guest's tracks in the log (0 also logs the cargo drop line); r16 (cargo_menu_ground, dev tools and "
+      "redirected saves): 13 [NameCode] the cargo menu's put-down of the newest such piece on this Sam (into the menu's ground carrier); "
+      "14 [slot | NameCode] the menu-open adoption of a piece lying within 4 m (his held piece: also the menu's take, H5); 15 [1] the "
+      "menu-close release (1: the game's own close path); 16 (r16, cargo_hold_keep) the guest's keep of her held cargo in the log.",
       false},
      &DoWorldCargo},
     {{Action::handover, Tab::dev, "Handover",

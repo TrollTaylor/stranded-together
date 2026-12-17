@@ -6429,6 +6429,106 @@ stood in), WorldReady on a native death retry, a second guest receiving the mask
 delivery of a held copy (B3's run `20261214-153928-two-games-delivery-lost` covers it: his held piece deleted). two-games-cargo-give was not rerun (its owner reruns it). All passing runs:
 saves unchanged, 0 game-server writes; they are in tools/testenv/protected-runs.txt.
 
+## r16: her held cargo across a load (devdash `r16`, builder B1; `cargo_hold_keep`, `follow_tp_beside`; the launcher's Local test files with no ini lines)
+
+Both keys at their default 1 (no ini lines; `[config] cargo_hold_keep=1 follow_tp_beside=1` in her log). Code: the keep
+(`lostrules::KeepPlan` / `KeepMatch` / `KeepNext`, `guestkit::TakeToSam` on AddBaggageToPlayerByGameActorId, her CARRY held
+until the keep is done), the side teleport (`scenerules::SideOfHost` / `SideAngleDeg`), the kit's remove loops skipping held
+slots (`kitrules::HeldSlot`), the new debug op `world_cargo 16` (coop-session.md "Lost cargo: her pick-up holds his piece", r16;
+"Story follow"). `two-games-lost-take`: leg E reworked (her Retry: her held NormalSmall taken back, the hold kept, 0 shown
+again, his pad pick-up refused), F's counts one higher (the NormalSmall still held), new leg E3 (a story follow while she
+carries six held pieces; the teleport at his side, 60 to 120 degrees from his facing); covers `world-cargo story-follow
+guest-kit`.
+
+| run | scenario | result |
+|---|---|---|
+| `20261217-105210-two-games-lost-take` | two-games-lost-take | FAIL kept as evidence: D, A, C, B, E2, E and F all passed (E: `keep: ... re-taken (her twin slot #330, cargo id 0x200000000098EDAC, the same lost-cargo id, 0.0 m from her PICK place, at 2 m)`, host `1 hold(s) kept ..., 0 shown again`, `Game Over: after the teleport: 1.5 m from the host's newest pose, 90 degrees`); E3's waitlog wanted the host's plain `story changed (...)` line but E's reload had armed a world-progress follow already (`story changed while a world-progress follow was armed`): scenario regex fixed |
+| `20261217-105734-two-games-lost-take` | two-games-lost-take | PASS (255 steps, 288 s): E as above (her twin re-taken 5.4 s after the load, the host's hold kept); E3: the story follow's load, `6 held piece(s) to take back`, 5 re-taken (1 by the same lost-cargo id at 79 m, 4 by the same NameCode 0.1 to 1.1 m from her pick-up place at 63 to 65 m) and 1 given (NameCode 0x32EFD662: no twin of it in her new world), `6 of 6 held piece(s) back on her Sam (5 re-taken, 1 given) ... after 8.5 s`; the host `her copy is her slot #1370 now (was #1289): the hold follows it`, `6 hold(s) kept ..., 0 shown again`; `story follow: teleport to the host (debug action #32: Teleport, at his side, his newest pose 31 ms old ...) from 63 m`, `after the teleport: 1.4 m from the host's newest pose, 93 degrees`; saves unchanged, 0 game-server writes |
+
+Not run in a game: a twin in the cargo menu's ground column (the wait), a refused side place (the partner-body fallback), a
+riding host's side place, the 'released' delete of a restored copy, the 45 s cap with a failure (the native info line), the
+delivery of a given (fresh) copy, the guest kit removing surplus pieces while a held piece is in a kit slot (unit-tested:
+`kitrules::HeldSlot`). Why the metals piece's twin 0x32EFD662 was missing in her new world is not known (the host's can-move
+detour refused his pick-up of it all through F, so it lay in his world at the save). The run is in
+tools/testenv/protected-runs.txt.
+
+## r16: lost cargo delivered by his game (devdash `r16`, builder B3; `delivery_lost=3`; the launcher's Local test files with no ini lines)
+
+The Discord report "Sam doesn't receive the delivery notification or any likes" (docs/coop-session.md "Deliveries (r16, B3)";
+RE in docs/world-sync.md, 0x1433AF510). `delivery_lost` at its new default 3 on both games (`[config] ... delivery_lost=3`).
+Code: delivery_rules.hpp ("delivery_lost=3": `LostPieceCheck`, `LostQueue`, `LostOrderStep`, `LostGateOf`, `LostWatchOf`,
+`LostEndOf`, the lines; `AwardedLikes`' plausibility bound), cargo_drop_rules.hpp (`GoneDo::job`), lost_take_rules.hpp
+(`Hold::job`, `Step::delivered`), world_cargo.cpp (the GONE's job, the pinned hold, `LtSuspendRefusal`, `LostJobEnd`, the keep's
+order make and given-copy line), delivery.cpp (the lost job). `two-games-delivery-lost` reworked (covers `delivery world-cargo`):
+D her pick-up held his piece; new R her Retry (B1's keep re-took her twin with its lost-cargo order 0x200000000098EDAC, the
+host's hold kept); L her terminal path (`delivery 5 -1`) delivers in her sandbox, his game delivers his held piece.
+
+| run | scenario | result |
+|---|---|---|
+| `20261217-134834-two-games-delivery-lost` | two-games-delivery-lost | FAIL (scenario): D, R and L's code all passed (his order 0x200000000098EDAC made by 0x1433AF510 on his held piece, flags 0x480000, running at once, point 208; builder mode 1 took it, 0x480080; the hold ended with no show, 'released'; the leave; the order gone from his registry 1.5 s later; 60 Likes from the counter, the pop, the native line, her receipt 60); the event-list waitnew matched a line of the same millisecond as the previous step. |
+| `20261217-135144-two-games-delivery-lost` | two-games-delivery-lost | PASS kept as evidence (92 steps): as above, but the completion's Likes were read from the result record: 6124726100831 (a dynamic lost order's record is another layout); the counter grew by 60. Fixed: a lost job's Likes come from the counter's growth, and a record count past 100000 is never used when the counter was read. |
+| `20261217-135619-two-games-delivery-lost` | two-games-delivery-lost | PASS (93 steps, 111 s; saves unchanged, 0 game-server writes): D her pick-up held his piece; R her Retry: `1 of 1 held piece(s) back on her Sam (1 re-taken, 0 given)`, order key +0xB0 0x200000000098EDAC already (her `LostOrderMake` not needed), his hold kept; L her sandbox delivery, her GONE, `lost job queued`, his order made by the game's own handler, delivered through builder mode 1 (the can-move refusals 0 -> 0 around it), Settle "NOT queued (the game refused it)" for the dynamic order, the hold ended (nothing shown, 'released'), the leave, `60 like(s) (from the counter's growth ...)`, the pop, "<host> delivered lost cargo for <host>: 60 Likes", her receipt "... counted 60 Likes for your delivery"; `world_cargo 8`: 0 pieces of that NameCode left in his world. |
+
+Not run in a game: every fallback (a refused piece, the order not made or not running within 5 s, the builder or the
+evaluation refusing, the 120 s timeout: his piece shown again where it lay, one native line), online lost cargo (refused at her
+terminal), the pin while his own terminal holds the lists (`ListsBusy`), a resent GONE, a full queue, her `LostOrderMake` after
+a keep (the re-taken twin had its order), the "Put it down for <host> to deliver" line for a given copy, the real pad-driven
+terminal (`delivery 5` calls the same builder and evaluation). These are unit-tested (`st_delivery_rules_tests`,
+`st_cargo_drop_rules_tests`, `st_lost_take_rules_tests`). The runs are in tools/testenv/protected-runs.txt.
+
+## r16: menu drops (devdash `r16`, builder B2; `cargo_menu_ground`; the launcher's Local test files with no ini lines)
+
+The user's report "if the guest drops cargo from the menu it doesnt let the host pick it up ... if it does fix it both!"
+(docs/coop-session.md "Menu drops"; RE in docs/world-sync.md "The cargo menu's ground carrier"). `cargo_menu_ground` at its
+default 1 on both games (`[config] cargo_menu_ground=1`). Code: cargo_rules.hpp (`MenuGround`, `Lying`, `MenuWaitStep`),
+world_cargo_rules.hpp (`WhereIn::menu_ground`), lost_take_rules.hpp (`Hold::menu_wait_ms`), world_cargo.cpp (the reads, the
+move wait, her DROP's wait, `MenuLyingAt`, the order-key line, `world_cargo 13` / `14` / `15`), store_guard.cpp
+(`MenuTakeToPack`). New scenario `two-games-cargo-menudrop` (complete-100, covers `world-cargo`): the menu is not driven; op 13
+is the game's own detach and ground-overflow add, 14 the menu-open adoption, 15 the release, 15 1 the game's own close path.
+
+| run | scenario | result |
+|---|---|---|
+| `20261217-112925-two-games-cargo-menudrop` | two-games-cargo-menudrop | FAIL (scenario): P's probe passed (her metals in her menu's column: +0x21 2, +0x80 0xC, +0x84 0x36000, slot +0 0xC / +1 0, placed 1.1 m in front of her Sam on the ground, entity index -1, DROP sent and made); a second waitnew on a line logged in the same millisecond. |
+| `20261217-113237-` / `-113653-two-games-cargo-menudrop` | two-games-cargo-menudrop | FAIL (scenario): P passed (the release: +0x21 1, +0x80 0, no holder, moved 0.00 m, entity index -1 at once); G's `world_cargo 8` counted 46 ladders in storages ("in a holder") and its list was cut before the lying one. |
+| `20261217-114152-two-games-cargo-menudrop` | two-games-cargo-menudrop | FAIL kept as evidence: P, G (TAKE deleted her ladder while it was still in her menu's column; the game's own close path then ran: +0x11B8 0x00 -> 0x42 -> 0x04), D and O1 (his menu adopted the metals made for her drop: no TAKE; the piece kept its entity 123 in the column, index -1 right after the release) passed; L: the stand-in add left her held lost NormalSmall loose (op 13 now logs the add's return and accepts a loose result for it). |
+| `20261217-114734-two-games-cargo-menudrop` | two-games-cargo-menudrop | FAIL (scenario): every leg passed (L: the NormalSmall stayed in the column this time; his piece's order key 0x200000000098EDAC after his pick-up); the last status waitnew matched a line of the same millisecond. |
+| `20261217-115250-two-games-cargo-menudrop` | two-games-cargo-menudrop | FAIL kept as evidence: H5's hold ended with "shown again" 15 ms after `world_cargo 15 1`: the close freed his held piece with no entity, which read as "elsewhere". Fixed: a piece seen in the column within 3 s still lies on the ground while it has no entity (`MenuLyingAt`). |
+| `20261217-120004-two-games-cargo-menudrop` | two-games-cargo-menudrop | PASS (197 steps, 247 s; saves unchanged, 0 game-server writes): P her metals menu drop (DROP with her amount, made) and the release; G her ladder 190 m from him: DROP, made, his pad pick-up 10 s later, TAKE deleted hers inside her menu's column, the game's close path; D two ladders in the column read as 2 lying, released together; O1 his menu adopted the piece made for her drop: no TAKE, no unmake; L her held lost NormalSmall through her menu: his held piece moved there and shown (0.00 m), his pad pick-up, TAKE, his piece's order key `0x200000000098EDAC` at his pick-up and 3 s later (R2-A: his own lost-cargo order); H his Maser Gun menu drop copied in her world (cargo_spawn) while in his column, her pick-up held his; H5 his menu adopted his held Maser Gun: the menu's take refused (reason 3), the hold kept through the game's close path (1 piece still listed by `world_cargo 7`); O2 her menu adopted her copy of his NormalMiddle: no PICK. |
+
+Not run in a game: the real pad-driven cargo menu (the ops call the game's own carrier functions), the menu's own drop-all
+and a drop from a case or an equipment slot (leg D is two single put-downs about 125 ms apart), the menu's adoption radius, a
+vehicle unload through the menu, his terminal delivery of the lost piece she handed him (R2-A rests on his piece's order key
+after his pick-up only). A mod move that waits for the release and her DROP that waits for his menu ran in the r16 fixer's
+H6 (below). Why the stand-in add left the NormalSmall loose once (run 114152) and not later is not known. The runs are in
+tools/testenv/protected-runs.txt.
+
+## r16: the fixer's review runs (2026-12-17, devdash `r16`; the launcher's Local test files with no ini lines; final DLL 3862a995)
+
+The round's review fixes (docs/open-work.md top section, "r16 fixer"): a 'released' named by the host's sid
+(`lostrules::ReleasedNames`), the keep only for a host whose CAPS3 say kCap3CargoCarry, late takes / gives watched 60 s past
+the keep's cap (`KeepLateNext`), the twin scan's useful candidates only (`KeepCandWanted`), a refused twin tied to its cargo id
+and dropped when it leaves its slot, no baggage call during her cutscene (`KeepCutShift`), the menu's carrier check
+(`cargorules::MenuGroundCarrier`), no move of a piece still in the menu's carrier (the game's release after 60 s closed:
+`MenuWaitStep` `release`), her DROP kept by his game while it waits (`DropPend`), `LostOrderMake` only with the delivery
+feature on, the lost-order handler checked right before its call and off for the session after a fault, a lost job's Like
+count bounded (`LostLikesShown`), the area follow's and the arrival snap's landing at his side (`FollowSideTransform`,
+`ArrivalPlace`). One final run of each round-16 scenario on the final build, plus the area follow; all four on one DLL
+(`winhttp.dll` 3862a995ab4e26fd), saves unchanged, 0 game-server writes, restored ok.
+
+| run | scenario | result |
+|---|---|---|
+| `20261217-143218-two-games-cargo-menudrop` | two-games-cargo-menudrop | PASS (214 steps, 300 s): every B2 leg again; P's slot read `its carrier the menu's ground carrier`; new leg H6: her menu put-down of her Maser Gun copy while his held piece sat in his (closed) menu's column: `his piece's move for her DROP waits until the game releases it`, 61 s later `the game's release of that carrier (0x142C4FFE0) called (try 1 of 3)`, the piece left the column 0.5 s later, `his held piece #1289 (sid 27) moved there and shown`, her DROP answered; no "shown again", no "not the cargo menu's ground carrier". |
+| `20261217-143835-two-games-lost-take` | two-games-lost-take | PASS (255 steps, 274 s): E her Retry `1 of 1 held piece(s) back on her Sam (1 re-taken, 0 given) ... after 5.5 s`, Game Over teleport 1.5 m / 90 degrees; E3 the story follow `6 of 6 ... (6 re-taken, 0 given) ... after 8.7 s` (this time the metals 0x32EFD662's twin was found 1.4 m from her pick-up place), the host `6 hold(s) kept ..., 0 shown again`, the teleport 1.4 m / 92 degrees. No late landing, no "no keep" line. |
+| `20261217-144314-two-games-delivery-lost` | two-games-delivery-lost | PASS (93 steps, 98 s): D, R (her Retry re-took her twin), L his game delivered his held piece: `60 like(s) (from the counter's growth ...)`, "<host> delivered lost cargo for <host>: 60 Likes", her receipt. |
+| `20261217-144557-two-games-region-follow` | two-games-region-follow | PASS (47 steps, 100 s): both area follows with `section follow: the landing goes 1.5 m to the host's right at (...), his pose 6 / 31 ms old (follow_tp_beside)`, then `in area 100 / 200 with the host`. |
+
+Not run in a game (unit tests and code reading only): a 'released' after his reload naming her pre-load slot, a v1.0.10 host
+(no keep), a take or give landing late (adopted or deleted), more than 128 pieces of a held NameCode in her world, a reused
+refused slot, the keep waiting through a cutscene, her DROP kept by his game past her outbox's 180 s (H6's wait was 61 s), the
+menu open more than 10 min, a type-12 carrier other than the menu's (none was seen), `LostOrderMake` with delivery off, a
+fault in 0x1433AF510, a Like count past 2000, the arrival snap after a far landing (`ArrivalPlace`), the area follow with held
+cargo. The runs are in tools/testenv/protected-runs.txt.
+
 ## r15: guest backpack (devdash `r15`, builder B4; `guest_state_backpack` default 1, the launcher's Local test files)
 
 The guest's pack customization kept with her saved state on the host's PC and put back after every load of his save
