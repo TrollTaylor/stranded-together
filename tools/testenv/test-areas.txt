@@ -140,6 +140,7 @@ area friendly-fire         : the host's friendly-fire rule (friendly_fire: the l
 # ---- no hidden run
 docs/*                                 none
 README.md                              none
+LICENSE                                none
 .gitignore                             none
 .github/*                              none
 tests/*                                none
