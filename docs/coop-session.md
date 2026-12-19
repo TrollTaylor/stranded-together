@@ -6094,6 +6094,66 @@ Why her game stayed 611 s in a system pause is not known (the host's log cannot 
 sent). The hidden repro of the order (the host in his private room, the guest's late join) played 5 s after her load
 (run `20261211-234423-two-games-late-room`).
 
+### The partner's body at a terminal or postbox (round 17, 2026-12-19)
+
+The report "player that interacts with postbox turns the other player into a hologram", permanent until reconnecting
+(docs/real-partner-body.md section 56). A terminal, postbox, MULE post, locker, structure UI or the cargo menu puts that
+player's Sam to sleep with short wake-ups between screens; a partner body load started on a wake-up and finished after he
+slept again was refused for the whole session, so the other player stayed the hologram until F7 or a restart. Now:
+
+- (no key) such a body is torn down and loaded again once Sam is up, not refused (bounded: 8 in a row while Sam was asleep at
+  the realize, 2 while he was up with no skeleton published, then the old session refusal; review fix); with `body_recover` a new
+  link session forgets every refusal and the climb back forgets them once per world, so no fallback outlives a reconnect. In
+  v1.0.12 a link reconnect did not clear this refusal, so if the reporter's "until reconnecting" meant the link coming back, a
+  load-timeout refusal or the starvation fallback is as likely a cause; `body_ui_hold` covers both.
+- `body_ui_hold` (default 1): no partner body load while our Sam is in a terminal or the cargo menu or awake for under 1 s
+  (the body comes back about a second after the menu closes); and the other game keeps the body of a player at a terminal
+  where he stood (no "partner silent for 10 s" removal, no hologram on his first poses after it). Run
+  `20261219-103303-two-games-body-terminal`, on the final DLL `20261219-125025` (docs/hidden-testing.md "r17: B1", "r17: review
+  fixes").
+
+### Hosting alone, and the mod's own cost (round 17, 2026-12-19)
+
+A tester's game stuttered only when hosting, with no guest joined (their v1.0.12 logs: hosting alone). The mod did it: the
+MULE table's registration walked the game's whole actor registry (12,156 actors) in one frame once a second on the host,
+partner or not (8.5-9.5 ms here, about 23 ms on their PC, whose memory reads are about 2.7x slower), and the carriers', bots',
+boss census's and enemy sync's walks did the same every few seconds. Three keys, default 1:
+
+- `perf_alone`: with no partner (no HELLO from one), the MULE table's registration waits (`[enemy] tgt: registration waits
+  for a partner (hosting alone; perf_alone=1)`; the partner's HELLO registers it at once) and a table left behind is retired
+  after 5 s alone, so the enemy-target hooks pass straight through; our gear is read once a second while no partner and no self
+  view (`[gear] no partner and no self body: our gear read every 1 s`); the carriers' walk of an empty world every 10 s unless
+  the actor index is fresh.
+- `actor_index`: one shared pass over the registry, a slice per frame (500 ms a pass with a partner, 2 s alone), read by enemy
+  target, enemy sync (and its camp walk), the boss census, the carriers and the bots instead of their own one-frame walks
+  (docs/enemy-sync.md section 42). A new MULE reaches them up to one pass later.
+- `perf_log`: `[perf] machine:` once (CPU, the cost of one memory read) and `[perf] 60 s:` every minute in the world (the
+  mod's tick mean / max, ticks over 2 / 4 / 8 ms, frames over 20 / 33 ms, the modules with calls over 2 ms) and `[actidx] 60
+  s:`; the `perf` debug action (docs/debug-actions.md "Perf"). Log only.
+
+Runs `20261219-110551-perf-host-alone` and `20261219-111434-perf-two-games` (docs/hidden-testing.md "r17: B2"), on the final DLL
+`20261219-125845-perf-host-alone` and `20261219-125235-perf-two-games` ("r17: review fixes"). Hosting alone, the mod's tick on
+the test PC: mean 0.5 ms, 0-2 ticks a minute over 4 ms, none over 8 ms (before: about 60 a minute over 8 ms). Hosting with a
+partner the ticks over 8 ms fell from 146-178 a minute to 1-2, but ticks between 4 and 8 ms rose (about 345 a minute over 4 ms
+in a steady linked minute, against about 70-136 in that band before), mostly our gear read (0.8 ms ten times a second): on a PC
+with 2.7x slower reads those are 11-22 ms ticks, so hosting with a partner may still hitch there until the linked gear read is
+cheaper (docs/open-work.md).
+
+### Knocked-down MULEs during a menu (round 17, 2026-12-19)
+
+The report (the user hosts): "using a mule postbox or interacting with any inventory thing like the vehicle cargos makes all
+knocked down mules revive for the guest until I close the cargo menu, then they fall again" (docs/enemy-sync.md section 43). A
+menu puts that player's Sam to sleep; in the host's menu his game removed her body and his enemy sync stopped sending, and in
+hers her enemy sync gave every frozen mirror back at once, so the down MULEs (frozen mirrors posed lying, alive in her world)
+stood up in her world until the menu closed. `enemy_menu_keep` (default 1): the host goes on sending from her place through
+either menu and 6 s after it (her camps stay hers during hers), the guest keeps every frozen mirror as it is through her menu,
+and a down mirror's silence release waits while the host's menu is fresh (a v1.0.12 host). The cap of one terminal or cargo
+menu is the larger of `enemy_pause_keep_s` and 600 s; a pause menu or the map keeps `enemy_pause_keep_s` (review fix). Our Sam
+asleep in the world with no menu state named (and no cutscene, load, private room or death) counts as a menu too, since which
+game state a vehicle's cargo screen or a MULE postbox sets is not proven; after a menu the host holds her place up to 20 s while
+her poses arrive (review fixes). Run two-games-enemy-menu (docs/hidden-testing.md "r17: B3", final DLL 20261219-124742); a real
+postbox or vehicle cargo screen is not run (the START map's cargo menu stands in).
+
 ### Your own character's body no longer throws Sam (round 13, 2026-12-12)
 
 The Discord report "the guest is flying in the air infinitely even after reloading save": with the self view on and a

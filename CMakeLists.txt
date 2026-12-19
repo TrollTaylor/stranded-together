@@ -252,6 +252,8 @@ add_library(st_mod SHARED
   native/mod/mule_theft.cpp
   native/mod/bot_share.cpp
   native/mod/carrier_share.cpp
+  native/mod/actor_index.cpp
+  native/mod/perf_cost.cpp
   native/mod/vehicle_battery.cpp
   native/mod/garage_share.cpp
   native/mod/far_apart.cpp
@@ -980,6 +982,14 @@ target_include_directories(st_body_chain_rules_tests PRIVATE native/mod)
 target_compile_options(st_body_chain_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_body_chain_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_body_chain_rules_tests COMMAND st_body_chain_rules_tests)
+
+# ---- Round 17 (R3, a tester's stutter while hosting): the cost line's window, the actor index's budget / age and the alone gates,
+# the pure part (native/mod/perf_rules.hpp).
+add_executable(st_perf_rules_tests tests/perf_rules_tests.cpp)
+target_include_directories(st_perf_rules_tests PRIVATE native/mod)
+target_compile_options(st_perf_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_perf_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_perf_rules_tests COMMAND st_perf_rules_tests)
 
 # ---- Round 13 (the guest "flying in the air infinitely"): the self view's throw guard, the pure part
 # (native/mod/self_throw_rules.hpp).

@@ -6429,6 +6429,137 @@ stood in), WorldReady on a native death retry, a second guest receiving the mask
 delivery of a held copy (B3's run `20261214-153928-two-games-delivery-lost` covers it: his held piece deleted). two-games-cargo-give was not rerun (its owner reruns it). All passing runs:
 saves unchanged, 0 game-server writes; they are in tools/testenv/protected-runs.txt.
 
+## r17: the host's stutter (R3) perf probes (devdash `r17`, investigation; temporary per-module tick timers, never committed)
+
+A tester's game stuttered only when hosting (regular frame-time spikes over a 60 fps cap; smooth as guest). Two probe runs on
+a measuring build: `player_sync.cpp`'s per-frame tick with a QPC timer around each module's call and the whole tick, a 30 s
+`[perf]` summary (calls, mean, max, >1 / >3 ms per module; ticks over 1 / 2 / 4 / 8 ms; frame gaps over 20 / 33 / 50 ms) and
+each tick over 2 ms named by its slowest module, plus a 20,000-call `mem::Rd` bench. The build was made in build-testenv
+only and the source restored right after (the instrument script: the round's scratch `r17/inv/perf/instrument.py`). The
+findings and the fixes: the round's scratch `r17/inv/perf.md`. Both scenarios stay as probes (`# select: probe`).
+
+| run | scenario | result |
+|---|---|---|
+| `20261219-093325-perf-host-alone` | perf-host-alone (complete-100, host alone: the guest refused in DllMain) | FAIL by the supervisor's check only (the refused guest writes no gate / stats-guard line; the host's are on; 0 game-server writes, saves restored ok). In the world at ~118 fps: tick mean 0.42 ms; 29-31 ticks over 8 ms per 30 s, every one `etarget::Tick` 8.5-9.5 ms exactly once a second (its M3 registration pass `Register()` -> `WalkActors()`: three `mem::Rd` per registry slot over 12,156 slots, the host only, with no partner); `carshare::Tick` 4.2-4.5 ms every 10 s (its full walk); `bosssync::Tick` 4.4-4.9 ms every 30 s (the census's full walk); `mem::Rd` 0.25 us per call. |
+| `20261219-094051-perf-two-games` | perf-two-games (complete-100, launcherini local-test, both in the world) | PASS (29 steps). Linked, at the 60 fps cap with two games on one PC: host tick mean 2.0 ms, 73-89 ticks over 8 ms per 30 s; guest 1.8 ms, 53-61. Both: `esync::Tick` 10-11 ms twice a second (its 2 Hz walks), `gear::Tick` 0.7 ms per tick (2-3 ms every 100 ms), `botshare` / `carshare` ~5 ms every 10 s, `bosssync` 4.8 ms every 30 s. The host only: `etarget::Tick` up to 17.7 ms once a second. `mem::Rd` 0.29-0.34 us per call. |
+
+## r17: B1 the hologram after a postbox (devdash `r17`, builder B1; `body_ui_hold`; the launcher's Local test files with no ini lines)
+
+R1 "player that interacts with postbox turns the other player into a hologram", permanent until reconnecting
+(docs/real-partner-body.md section 56). Code: a realize while this game's Sam sleeps is torn down, never refused
+(`bodychain::OnValidateFailed`, no key); body_recover's new-session and once-per-world forgets of every refusal; `body_ui_hold=1`
+(`presence::UiBlocksLoad` / `UiHoldsBody`: no partner body load in a terminal / the cargo menu or in Sam's first second awake;
+the partner's body kept at its terminal); the new test op `body_chain 7` (the realize held until our Sam is asleep). New
+scenario `two-games-body-terminal` (complete-100, `launcherini local-test`, the defaults; covers `partner-body partner-holo
+presence`): A, on her screen, `body_chain 7` then the watchtower's UI (as two-games-host-pays: `dev_build 9 0 3`, START held);
+B, she stays 12 s in the UI and the host's status line must show her body live.
+
+| run | scenario | result |
+|---|---|---|
+| `20261219-103023-two-games-body-terminal` | two-games-body-terminal | FAIL (scenario) at its first body wait: it waited for `real 'sam'` but the launcher's Local test shows the host as Fragile and the guest as the porter (regexes now any body); nothing of the fix had run. |
+| `20261219-103303-two-games-body-terminal` | two-games-body-terminal | PASS (53 steps, 107 s; `[config] body_ui_hold=1` on both, no ini line). A: `body_chain 7` armed, 'fragile_suit' loading; START held: `our activity: terminal` 51.969 s, her Sam asleep 52.079 s, `body_chain 7: realize of 'fragile_suit' processed with our Sam asleep`, `'fragile_suit' realized while this game's Sam is asleep (no skeleton to map it to): not refused; tried again when he is up`, the teardown; the UI closed (one B), her Sam up 56.032 s with `not loading while our Sam is in a terminal or the cargo menu, or up for under 1 s` once, the real 'fragile_suit' at 57.063 s (1.03 s after he woke); `real refused 0 (transient 0`. B: her UI 17.5 s; the host's `the partner is at a terminal or the cargo menu: its body stays where it stood` 10 s after her last live pose, the status line `present 1, state visible` 12 s in; his game never removed her body in A or B (no teardown on his side after the setup); her view of him back as 'fragile_suit' 1.05 s after her Sam woke. No `will not be tried again ... (Sam's skeleton not available)`, no `falling back to 'holo'` on either game, no `partner silent for 10 s`. Saves unchanged, 0 game-server writes. |
+
+Not run in a game: the natural race (a load started on a short wake-up inside a UI: this top-level UI had no wake-ups between
+screens), a real postbox / MULE post / locker / delivery terminal (the structure's UI stands in), the F1b forgets (a new link
+session, the climb's once per world), the second partner's and the self view's realize-while-asleep paths, the starvation hold
+after a UI, the stuck-bit guard (unit-tested: `st_body_chain_rules_tests`, `st_presence_rules_tests`). No control run on the old
+code (the realize-while-asleep line exists only on the path that refused before; holo.md's evidence). Both runs are in
+tools/testenv/protected-runs.txt.
+
+## r17: B2 the host's stutter (devdash `r17`, builder B2; `perf_log`, `perf_alone`, `actor_index`; the launcher's Local test files with no ini lines)
+
+R3, one tester's game stutters only while hosting (their v1.0.12 logs: hosting alone). Code: perf_cost.cpp (the cost line, the
+`perf` debug action, `ST_PERF` around every module call in player_sync's tick), actor_index.cpp (one registry pass a slice per
+frame, read by enemy target, enemy sync and its camp walk, the boss census, the carriers and the bots; docs/enemy-sync.md
+section 42), the alone gates (no MULE table registration with no partner, the table retired after 5 s alone; our gear read once
+a second with no partner and no self view; the carriers' empty-world walk every 10 s without a fresh index), the pure rules in
+perf_rules.hpp (`st_perf_rules_tests`). F4: the supervisor no longer requires the gate / stats-guard lines of a guest refused in
+DllMain as the scenario expects. Scenarios: `perf-host-alone` reworked (covers `perf host-save`; the host alone, the guest
+refused), new `perf-two-games` (covers `perf launcher host-save`; `launcherini local-test`: the host Continues alone with the
+link cut by `coop_session 1`, then the link back and the guest's late join). In hidden runs a third line names the ten modules
+with the largest max (`[perf] 60 s modules by max (hidden runs)`).
+
+| run | scenario | result |
+|---|---|---|
+| `20261219-110551-perf-host-alone` | perf-host-alone (complete-100) | PASS (26 steps, 276 s; `online gate: guest refused in DllMain as expected`). `[config] perf_log=1 perf_alone=1 actor_index=1`; `registration waits for a partner`; `our gear read every 1 s`; `[actidx] first pass: 12156 actors in 1026 ms (period 2000 ms, alone)`. Two minutes: tick mean 0.47 / 0.48 ms, max 8.5 / 5.9 ms, over 8 ms 1 / 0 (was about 60 a minute), frames over 33 ms 1 / 0; slow modules only esync / gear / saveguard once each (2.1-5.3 ms); no etarget, carshare or bosssync call over 2 ms. Index: a pass of 801 ms every 2 s, 128 reads a tick; census 2 / carriers 6 takes, 0 fallbacks. `mem::Rd` 0.246 us, QPC 0.015 us. Saves unchanged, 0 game-server writes. |
+| `20261219-111007-perf-two-games` | perf-two-games | FAIL (scenario): the first alone minute holds the world's entry (the self view's body realize, `realbody::Tick` 84 ms once; 3 ticks over 8 ms); its one-window check now reads two windows. |
+| `20261219-111434-perf-two-games` | perf-two-games | PASS (54 steps, 313 s). The host alone: minute 1 (entry) mean 0.98 ms, over 8 ms 3 (realbody 86 ms once; bosssync 4.9 / carshare 4.9 ms: their own walks before the index's first pass); minute 2 mean 0.97 ms, max 7.2 ms, over 8 ms 0; every module but saveguard (4.7 ms once) and gear (the self view keeps it at 100 ms here: mean 378 us, max 3.7 ms) under 1.7 ms; actidx mean 54 us, max 266 us. The link back: `a partner linked: the MULE table registers now` 0.0 s after the HELLO, the late join, every consumer's `registry walks from the actor index` on both games. Linked: host minute 1 (the join) over 8 ms 7 (scene 14.5, esync 8.6, gear 8.1, etarget 4.3 ms max); minute 2 mean 1.82 ms, max 9.5 ms, over 8 ms 1 (was 146-178 a minute), esync max 5.6 ms (mean 59 us), etarget max 0.59 ms (was up to 17.7), gear mean 804 us; actidx mean 170 us, max 590 us, a 483 ms pass, 0 resets, 0 fallbacks. Guest minute 1 (her join: realbody 163 ms once) over 8 ms 6; the next 45 s mean 1.72 ms, over 8 ms 0. Saves unchanged, 0 game-server writes. |
+| `20261219-112628-two-games-carrier-guard` | two-games-carrier-guard (consumer: carriers) | PASS (110 steps); the carriers, bots, census and enemy sync on the index in both games. |
+| `20261219-112815-two-games-bot-follow` | two-games-bot-follow (consumer: bots) | PASS (48 steps). |
+| `20261219-112110-two-games-enemy-target-defaults` | two-games-enemy-target-defaults (consumer: enemy target) | FAIL at TS: after op 12's park the stimulus was out of the AI manager's live list on the next tick (`pstim forgotten (not in the live list as ours any more)`), not the index's list; the next two runs passed TS. |
+| `20261219-113055-two-games-enemy-target-defaults` | same | FAIL by its last `nolog [gate] OTGC WRITE` only: the game built `urn:otgc_set_mission_progress` 5 s after op 13's RemoveEntityNow on the partner body (dropped by the gate; 0 sent). Every behaviour step passed. In no other run since 2026-12-15. |
+| `20261219-113742-two-games-enemy-target-defaults` | same | PASS (125 steps); enemy-target-gate: every item PASS but TO INCONCLUSIVE (the camp went to the guest before a host MULE engaged her); etarget 140-177 index takes a minute, 0-1 fallbacks. |
+| `20261219-112334-two-games-enemy-camp` | two-games-enemy-camp (consumer: enemy sync's camp walk) | FAIL (scenario timing): her MULEs boarded their trucks and her camp alerted after 58 s (3.5 s in 20261206-201457), so the host's `kept by the guest` line was already written and the next `enemy_look` came 0.17 s after the last (`too soon after the last teleport`). |
+| `20261219-113334-two-games-enemy-camp` | same | every behaviour step ok (208 steps); FAIL by its last `@guest nolog byte check FAILED` only: `[mtheft] guest: the baggage can-move check 0x142CD2390 byte check FAILED`, present in every guest log since r15's world_cargo detour on that function (20261217-144314 too), not this round's. |
+| `20261219-114131-two-games-boss-share-ww1` | two-games-boss-share-ww1 (story-pack; consumer: the boss census) | FAIL by its optional `?waitnew 40 [self] cutscene (state` only (an optional step's failure counts in the supervisor); every required step ok: `share cliff 2E000: on` on both, his hits and her relayed hits applied, back released. The census found Cliff with its own walk after the area jump (the index restarts on a load) and used the index before it. |
+
+Measured against the round's targets (the test PC; x2.7 for the tester's PC, from their bundle's read cost): host alone
+over 8 ms 0-1 a minute (target 2), etarget / carshare / census under 0.36 ms max in a steady minute (targets 0.5 / 1 / 1.5 ms;
+about 1 ms there), actidx mean 54 us (target 0.1 ms; about 0.15 ms there); linked over 8 ms 1 in a steady minute (target 6),
+etarget max 0.59 ms (target 3), actidx mean 170 us (target 0.3 ms). Missed: the linked host's tick mean 1.82 ms (target 1.5;
+about 4.9 ms there), of which our gear read is 0.8 ms (open-work), and enemy sync's max 5.6 ms (target 3), twice a minute.
+The 4-8 ms band (review): before (094051, linked host) ticks over 4 ms were 124-141 and over 8 ms 73-89 per 30 s, so about
+70-136 a minute fell between 4 and 8 ms; after (111434, the steady linked minute) 354 over 4 ms and 1 over 8 ms. The linked
+host's ticks between 4 and 8 ms rose about 2.6-5x, mostly gear::Tick (552 calls over 2 ms a minute, max 4.7 ms); at the tester's
+x2.7 those are 11-22 ms ticks. Note: these runs and the consumer reruns used DLL 04b78a.., built before B3's enemy_sync.cpp
+changes; B1's PASS used a DLL built before later edits of body_chain_rules.hpp and player_sync.cpp. The final DLL's runs are in
+"r17: review fixes".
+
+Not run: the tester's PC; the gear read's 1 s rate in the launcher's files (their host shows Fragile's self view, which keeps
+it at 100 ms; proven in perf-host-alone only); a group moving mid-pass and the dedupe (unit-tested only), a registry move without a load; the index
+finding a boss (the WW1 census used its own walk after the jump); the camp walk's first-camp-wins order with a duplicate. All
+runs are in tools/testenv/protected-runs.txt.
+
+## r17: B3 knocked-down MULEs during a menu (devdash `r17`, builder B3; `enemy_menu_keep`; the launcher's Local test files with no ini lines)
+
+R2, "using a mule postbox or interacting with any inventory thing like the vehicle cargos makes all knocked down mules revive
+for the guest until I close the cargo menu, then they fall again" (docs/enemy-sync.md section 43; coop-session.md "Knocked-down
+MULEs during a menu"). `enemy_menu_keep` at its default 1 on both games (`[config] enemy_menu_keep=1`, `[enemy] menu keep: on`).
+Code: enemy_rules.hpp (`kMenuTailMs`, `MenuKeepCapMs`, `InMenuTail`, `MenuKeepNow`, `MenuHoldsGuestPlace`, `GuestMenuKeep`,
+`MenuOrFirstFrames`, `MenuSilenceFrom`, `MenuBackstopKeeps`; `TestMenuKeep` in `st_enemy_rules_tests`), enemy_sync.cpp
+(`MenuTick`, `MenuHostPlace` in HostTick, `CampKeep()` for her camps, the guest hold in GuestTick, the post-keep silence clock,
+`MenuBackstop` in the lease, `enemy_sync 3`'s host state / outcome columns and its menu keep line). New scenario
+`two-games-enemy-menu` (covers `enemy-mirror enemy-hits enemy-pause presence`).
+
+| run | scenario | result |
+|---|---|---|
+| `20261219-120805-two-games-enemy-menu` | two-games-enemy-menu | FAIL (scenario): `@guest enemy_look -9` needs an outcome set or carried on her game ("no outcome set or carried here yet"); now `-1` (the MULE his body faces). Nothing of the keep had run. |
+| `20261219-121125-two-games-enemy-menu` | same | FAIL (scenario): the `menu keep (round 17)` state line is written by the same `enemy_sync 3` action as the mirror lines, so a `waitnew` after the mirror check saw nothing new; now a `waitlog`. Up to there as in the PASS below (his menu keep from her live pose place 25 m away, her mirror frozen with outcome faint and lease age 33 ms 10 s into his menu). |
+| `20261219-121410-two-games-enemy-menu` | same | PASS (103 steps, 131 s; saves unchanged, 0 game-server writes). K: the host's test hits faint 02029 (`OUTCOME id=02029 none -> faint`), her mirror lies (`host state 0x25 outcome faint`). H, his menu: his map (his Sam awake: live poses) then the cargo menu; `[real] teardown (Sam asleep ...)` of her body 1.0 s after, the same millisecond `menu keep (host): our cargo menu: SEN1 / SEP1 go on from her live pose place (25 m away, up to 600 s)`; SEN1 went on (16.8/s) through the menu; her table 10 s in: all 10 mirrors frozen, lease age 17 ms, 02029 still `outcome faint`, no host state with kHidden (0x40): his MULEs do not hide during his menu (design's [U]); SEP1 stopped from his map on (0.0/s, pose age 17.9 s: the apply slot kept the last lying frame); `menu keep (host) over after 16.7 s: her body is back here` 0.2 s after his map closed. G, her menu: her map leaves her Sam awake (no keep); the cargo menu: `menu keep (guest): her cargo menu: 10 mirrors kept frozen (down 1), none given back alive (up to 600 s)` 47 ms after `our activity: cargo menu`; the host `menu keep (host): her map: her camps stay hers` (n=0 members); `menu keep (guest) over after 10.0 s: her game runs again`; 4 s later 02029 still frozen, lease age 0 ms, `outcome faint`. No `released while ... on the host`, no `every mirror released (no local Sam)`, no `lease released ...: silence` in her log at all (only the setup's `taken` lines at the resurrect), tail held 0 and backstop kept 0 (SEN1 never stopped, so neither was needed). |
+| `20261219-121803-two-games-enemy-pause` | two-games-enemy-pause (regression: CampHostTick's place, `ci.paused` = `CampKeep()`) | every behaviour step ok (B: `pause keep on` with n=10 and the host's `menu keep (host): her map: her camps stay hers` (n=10); C: `pause keep over after 19.6 s: her game runs again (n=10 members hers)`; D: the forced back, her TEST ALERT raised 10); FAIL by its `@guest nolog byte check FAILED` only: the stale `[mtheft] guest: the baggage can-move check 0x142CD2390 byte check FAILED` in every guest log since r15 (as 20261219-113334-two-games-enemy-camp), not this round's. |
+
+Not run: a real MULE postbox, delivery terminal, locker or vehicle cargo UI (TerminalOperation; the START map's cargo menu,
+BaggageSelect, stands in: the keep keys on Sam asleep + the menu activity, terminal included, unit-tested); a v1.0.12 partner on
+either side (the backstop for a v1.0.12 host, and a v1.0.12 guest under a new host: unit-tested / code-read); the post-keep tail
+and the backstop never fired (the new host kept SEN1 going); the cap (600 s), a load or cutscene during a menu, the first-frames
+grace (her keep started 47 ms after the cargo code, with the code already set); her owned camp during her menu (n=0 in the menu
+run; the pause regression covers `CampKeep()` with n=10 through her map); a long menu with her walking during his (she stood
+still). All runs are in tools/testenv/protected-runs.txt.
+
+## r17: review fixes (2026-12-19, devdash `r17`, the fixer; the launcher's Local test files with no ini lines; final DLL 74b99c11)
+
+The round's review: the menu keep's cap by the run's kind (`MenuRunCapMs`: a terminal / cargo menu / unnamed screen up to 600 s,
+the pause menu / map `enemy_pause_keep_s`), an unnamed screen (`ScreenSleep`: our Sam asleep in the world, no menu state named,
+none of the not-a-screen states) counts as a menu, the host's place held up to 20 s after a menu while her live poses arrive
+(`InHostMenuTail` / `MenuSideKeeps`), the host's keep log says SEN1 goes on (SEP1 only while his world runs); the
+realize-while-asleep retry bounded (`OnValidateFailed(reason, sam_up, local_row)`: 8 asleep, 2 up) and Sam's skeleton not 77
+joints a refusal again (`kValidateSamNot77`); the actor index dedupes after every pass and the MULE table keeps a registered MULE
+one missed pass while the manager lists it (`perfrules::IndexMissKeeps`, `enemy_tgt 0`'s `a missed pass kept n`). Unit tests in
+`st_enemy_rules_tests`, `st_body_chain_rules_tests`, `st_perf_rules_tests`; ctest 125/125. Every run below used DLL
+`74b99c1180ecb405174cbe2c1dca61f3e8435949750a7c257abcb72d3ab93848`, `-SeedSaves complete-100 -GuestSeed profile-only`.
+
+| run | scenario | result |
+|---|---|---|
+| `20261219-124742-two-games-enemy-menu` | two-games-enemy-menu | PASS (81 steps, 178 s). His cargo menu: `menu keep (host): our cargo menu: SEN1 goes on from her live pose place (24 m away, up to 600 s; SEP1 only while this game's world runs)`, over after 17.0 s `her body is back here`; her map: `her camps stay hers (n=0 ...; up to 120 s ...)` (the pause cap); her cargo menu: `menu keep (guest): her cargo menu: 10 mirrors kept frozen (down 1) ... (up to 600 s)`, over after 10.0 s `her game runs again`; tail held 0, backstop 0. |
+| `20261219-125025-two-games-body-terminal` | two-games-body-terminal | PASS (53 steps, 108 s). `'fragile_suit' realized while this game's Sam is asleep (no skeleton to map it to): not refused; tried again when he is up (1 in a row, at most 8)`; `real refused 0` on both games; no session refusal, no `falling back to 'holo'`, no `partner silent for 10 s`. |
+| `20261219-125235-perf-two-games` | perf-two-games | PASS (54 steps, 346 s). Host alone, steady minute: tick mean 0.97 ms, max 6.5 ms, over 4 ms 6, over 8 ms 0; actidx mean 56 us, max 185 us. Host linked, steady minute: mean 1.92 ms, max 10.1 ms, over 4 ms 345, over 8 ms 2 (esync max 5.6 ms, gear mean 814 us, max 4.3 ms); actidx mean 183 us, max 541 us, a 497 ms pass. Guest steady minute: mean 1.87 ms, over 8 ms 0. |
+| `20261219-125845-perf-host-alone` | perf-host-alone | PASS (26 steps, 178 s). `our gear read every 1 s`; two minutes: mean 0.50 / 0.51 ms, max 6.5 / 5.0 ms, over 4 ms 1 / 2, over 8 ms 0 / 0; actidx mean 60 / 59 us. |
+| `20261219-130156-two-games-enemy-camp` | two-games-enemy-camp (regression: the camp keep, `CampKeep()`, the per-run caps) | every behaviour step ok (208 steps); FAIL by its last `@guest nolog byte check FAILED` only (the stale `[mtheft]` 0x142CD2390 check, as 20261219-113334). |
+| `20261219-130538-two-games-enemy-target-defaults` | two-games-enemy-target-defaults (regression: Register's one-pass grace) | PASS (125 steps, 167 s); `registered 16 (a missed pass kept 13)`. |
+
+Not run: a real postbox / MULE post / locker / vehicle cargo screen; the unnamed-screen rule, the 20 s host tail, the pause-menu
+cap and the retry bound never fired in a run (unit-tested); the tester's PC. All runs are in tools/testenv/protected-runs.txt.
+
 ## r16: her held cargo across a load (devdash `r16`, builder B1; `cargo_hold_keep`, `follow_tp_beside`; the launcher's Local test files with no ini lines)
 
 Both keys at their default 1 (no ini lines; `[config] cargo_hold_keep=1 follow_tp_beside=1` in her log). Code: the keep

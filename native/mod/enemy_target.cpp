@@ -14,6 +14,7 @@
 #include <limits>
 #include <utility>
 
+#include "actor_index.hpp"
 #include "automation.hpp"
 #include "enemy_census.hpp"
 #include "enemy_l1_probe.hpp"
@@ -32,7 +33,10 @@
 #include "log.hpp"
 #include "partner_holo.hpp"
 #include "partner_source.hpp"
+#include "perf_cost.hpp"
+#include "perf_rules.hpp"
 #include "real_body.hpp"
+#include "scene_sync.hpp"
 #include "seh_guard.hpp"
 
 namespace st::etarget {
@@ -465,6 +469,7 @@ struct Slot {
     std::uintptr_t entity = 0, agent = 0;
     std::uint8_t logged_cur = 0, logged_rule = 0;
     unsigned pass = 0;
+    unsigned miss = 0;                       // round 17 review (finding 5): passes in a row that did not list it (perfrules::IndexMissKeeps)
     std::uint64_t pt_seen_ms = 0;            // the last aim point the 4 Hz tally attributed
     unsigned pt_her = 0, pt_sam = 0, pt_none = 0;  // those aim points by the player body they were at (op 4 resets)
     bool mm_logged = false;                  // (run 3) its first pick / place mismatch logged in this arm (op 4 clears)
@@ -1167,6 +1172,12 @@ struct ActorRec {
 ActorRec g_actors[kActorCap];
 unsigned g_nactors = 0;
 double g_actors_at = -1e18;
+std::uint32_t g_actors_gen = 0;  // round 17 (R3): the actor index generation g_actors was copied from (0: our own walk)
+std::uintptr_t g_walk_objs[8192];  // round 17 (R3): our own walk's slot array (bulk form; no allocation in the tick)
+// round 17 (R3, perf_alone): the MULE table's registration waits for a partner (hosting alone: no registry walk a second)
+bool g_reg_alone = false;
+double g_alone_since = -1;
+unsigned g_table_retired = 0;
 // the MULE members read by the registration pass
 constexpr unsigned kMemberCap = 4096;
 std::uintptr_t g_members[kMemberCap];
@@ -1180,6 +1191,7 @@ struct Snap {
 unsigned g_mismatch = 0, g_forced_vis = 0, g_ind_mismatch = 0, g_registered = 0;
 std::uint32_t g_wfaults_seen = 0;
 unsigned g_reg_pass = 0;
+unsigned g_reg_grace = 0;  // round 17 review (finding 5): registered MULEs kept one pass that a pass missed while the manager listed them
 // (M3f) pick bits 16 / 32: the raycast's self-test (0 not yet, 1 ok, 2 failed, 3 a ray fault), the rays cast, the bits last logged
 int g_los_state = 0;
 unsigned g_sight_rays = 0, g_sight_rr = 0;
@@ -1419,9 +1431,13 @@ std::uintptr_t SamStimNow() noexcept {
 }
 
 // ---- the actors (both games: the registry's human enemies; the guest's are its mirrors)
-void WalkActors() noexcept {
+// Round 17 (R3): the bulk form (enemy sync's WalkEnemies): one read of each group's slot array, then one 0x28-byte header read per
+// actor (in use +0x20, id +0x08), instead of three reads per slot: the same actors, about 3x cheaper (the v1.0.12 walk was 8.5-9.5 ms
+// a second on the test PC with the host alone, about 23 ms on the tester's).
+void WalkActorsOwn() noexcept {
     g_nactors = 0;
     g_actors_at = g_now;
+    g_actors_gen = 0;
     const std::uintptr_t reg = mem::Q(A(kRegGlobal));
     std::int32_t ngroups = 0;
     if (!reg || !mem::Rd(reg + 0x440, ngroups) || ngroups <= 0 || ngroups > 512) return;
@@ -1431,16 +1447,46 @@ void WalkActors() noexcept {
         std::int32_t count = 0;
         if (!g || !mem::Rd(g + 0x40, count) || count <= 0 || count > 8192) continue;
         const std::uintptr_t arr = mem::Q(g + 0x48);
-        for (std::int32_t s = 0; arr && s < count; ++s) {
-            const std::uintptr_t o = mem::Q(arr + 8ull * static_cast<unsigned>(s));
-            std::uint8_t in_use = 0;
+        if (!arr || !mem::Read(arr, g_walk_objs, static_cast<std::size_t>(count) * 8)) continue;
+        for (std::int32_t s = 0; s < count; ++s) {
+            const std::uintptr_t o = g_walk_objs[s];
+            if (!o) continue;
+            std::uint8_t head[0x28] = {};
+            if (!mem::Read(o, head, sizeof(head)) || !head[kActInUse]) continue;
             std::uint32_t id = 0;
-            if (!o || !mem::Rd(o + kActInUse, in_use) || !in_use || !mem::Rd(o + kActId, id) || !enemy::IsHumanEnemyId(id)) continue;
+            std::memcpy(&id, head + kActId, 4);
+            if (!enemy::IsHumanEnemyId(id)) continue;
             if (g_nactors >= kActorCap) return;
             g_actors[g_nactors++] = ActorRec{id, o};
         }
     }
 }
+// Round 17 (R3, actor_index=1): a newer generation of the shared actor index copied into g_actors (no walk). False: the index is off
+// or not fresh. Every use goes through ActorOf / EntityOf, which read the actor's vtable / in-use / id and its entity again then.
+bool ActorsFromIndex() noexcept {
+    if (!actidx::Take(actidx::Use::etarget, actidx::CallMaxAgeMs(), "[enemy] tgt:")) return false;
+    if (actidx::Generation() == g_actors_gen) return true;
+    g_nactors = 0;
+    for (const actidx::Entry& e : actidx::Current()) {
+        if (!e.in_use || !enemy::IsHumanEnemyId(e.id)) continue;
+        if (g_nactors >= kActorCap) break;
+        g_actors[g_nactors++] = ActorRec{e.id, e.o};
+    }
+    g_actors_gen = actidx::Generation();
+    g_actors_at = actidx::CurrentAt();
+    return true;
+}
+// The actor list refreshed when it is older than max_ms (negative: always): from the index (a newer generation; never a walk), else
+// our own walk. True when the list changed.
+bool RefreshActors(double max_ms) noexcept {
+    const std::uint32_t gen = g_actors_gen;
+    const double at = g_actors_at;
+    if (ActorsFromIndex()) return g_actors_gen != gen || g_actors_at != at;
+    if (max_ms >= 0 && g_now - g_actors_at <= max_ms) return false;
+    WalkActorsOwn();
+    return true;
+}
+void WalkActors() noexcept { RefreshActors(-1); }
 // a realized actor's entity (0 when not realized)
 std::uintptr_t EntityOf(std::uintptr_t actor) noexcept {
     if (!actor || U32(actor + kActState) != 2) return 0;
@@ -1456,14 +1502,14 @@ std::uintptr_t ActorOf(std::uint32_t id) noexcept {
                 if (mem::Q(a.o) == A(kMuleVt) && mem::Rd(a.o + kActInUse, in_use) && in_use && U32(a.o + kActId) == id) return a.o;
             }
         }
-        if (pass == 0 && g_now - g_actors_at > 500) WalkActors();
-        else break;
+        if (pass == 0 && RefreshActors(500)) continue;  // round 17: a newer index generation, or our own walk (index off / not fresh)
+        break;
     }
     return 0;
 }
 // the nearest realized human enemy to `p` (m; -1 none)
 double NearestEnemy(const double (&p)[3]) noexcept {
-    if (g_now - g_actors_at > 1000) WalkActors();
+    RefreshActors(1000);
     double best = -1;
     for (unsigned i = 0; i < g_nactors; ++i) {
         double q[3];
@@ -1854,9 +1900,30 @@ void Register() noexcept {
         s->entity = e, s->agent = agent, s->pass = g_reg_pass;
         s->reg_ms.store(now_ms, std::memory_order_release);
     }
-    // the ones not listed this pass go
-    for (Slot& s : g_slots)
-        if (s.key.load() > 1 && s.pass != g_reg_pass) Drop(s);
+    // the ones not listed this pass go; round 17 review (finding 5, perfrules::IndexMissKeeps): one the MULE manager still lists
+    // that this pass missed (the actor index spans frames: a slot shift between two ticks can skip an actor for one generation)
+    // stays one pass, its pick kept; its registration time is renewed only while its entity still has the same agent, individual
+    // and K (else the redirects refuse it after kRegStaleMs as before)
+    std::uint64_t member_bits[128] = {};
+    for (unsigned i = 0; i < nids; ++i) member_bits[(g_member_ids[i] & 0x1FFFu) >> 6] |= 1ull << (g_member_ids[i] & 63u);
+    for (Slot& s : g_slots) {
+        if (s.key.load() <= 1) continue;
+        if (s.pass == g_reg_pass) {
+            s.miss = 0;
+            continue;
+        }
+        const std::uint32_t id = s.id.load();
+        const bool member = id && ((member_bits[(id & 0x1FFFu) >> 6] >> (id & 63u)) & 1ull) != 0;
+        if (perfrules::IndexMissKeeps(member, s.miss)) {
+            ++s.miss, ++g_reg_grace;
+            const std::uintptr_t e = s.entity;
+            const std::uintptr_t ind = e && mem::Q(e + kEAgent) == s.agent && s.agent ? Individual(e) : 0;
+            if (ind && ind == s.ind.load() && mem::Q(ind + kIndK) == s.key.load()) s.reg_ms.store(now_ms, std::memory_order_release);
+            continue;
+        }
+        s.miss = 0;
+        Drop(s);
+    }
 }
 void UpdateOwn() noexcept {
     for (Slot& s : g_slots) {
@@ -2677,7 +2744,35 @@ void TickBody() noexcept {
         EnsureRedirects(RedirWant() | ShootHooksWant());
         if (!g_sym_in.load()) g_sym_in.store(mem::Q(A(kSymIn)));
         if (!g_sym_out.load()) g_sym_out.store(mem::Q(A(kSymOut)));
-        if (!loading && g_now >= g_reg_next) g_reg_next = g_now + 1000, Register(), g_table_ok = true;
+        // round 17 (R3, perf_alone=1; perf_rules.hpp RegisterWanted): no registration (a registry walk a second) while hosting
+        // alone; at once when the partner's HELLO comes; a table left from a partner who left retired after 5 s alone (the same
+        // tombstones as a MULE that left; g_table_ok false: Recompute turns every live bit off, so the detours pass through)
+        const bool partner = scene::PeerHelloKnown();
+        const bool reg_ok = perfrules::RegisterWanted(perfcost::AloneOn(), partner);
+        if (!reg_ok) {
+            if (!g_reg_alone) {
+                g_reg_alone = true;
+                Log("[enemy] tgt: registration waits for a partner (hosting alone; perf_alone=1)");
+            }
+            if (g_alone_since < 0) g_alone_since = g_now;
+            if (perfrules::RetireTable(true, partner, g_alone_since, g_now, g_table_ok || g_registered)) {
+                unsigned n = 0;
+                for (Slot& s : g_slots)
+                    if (s.key.load() > 1) Drop(s), ++n;
+                g_table_ok = false;
+                ++g_table_retired;
+                Log("[enemy] tgt: alone for %.0f s: the MULE table retired (%u slot(s)); it registers again when a partner links (#%u)",
+                    (g_now - g_alone_since) / 1000.0, n, g_table_retired);
+            }
+        } else {
+            if (g_reg_alone) {
+                g_reg_alone = false;
+                g_reg_next = 0;
+                Log("[enemy] tgt: a partner linked: the MULE table registers now");
+            }
+            g_alone_since = -1;
+        }
+        if (reg_ok && !loading && g_now >= g_reg_next) g_reg_next = g_now + 1000, Register(), g_table_ok = true;
         Recompute();
         if (g_now >= g_own_next) g_own_next = g_now + 100, UpdateOwn();
         SightTick(loading);  // (M3f) pick bit 16
@@ -2716,7 +2811,7 @@ struct Geom {
 };
 bool GeomNow(std::uint32_t id, int code, Geom& g) noexcept {
     g = Geom{};
-    if (g_now - g_actors_at > 200) WalkActors();
+    RefreshActors(200);
     const std::uintptr_t e = EntityOf(ActorOf(id));
     g.mo = e && Pos(e, g.m), g.ho = g_body && Pos(g_body, g.h), g.so = g_local && Pos(g_local, g.s);
     if (!g.mo) return false;
@@ -3225,9 +3320,10 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     Checks();
     switch (op) {
         case 0: {
-            Log("[enemy] tgt status: stim key %d (%s), pick key %u live %u, redirect key %u%s live sites 0x%X (in 0x%X), fresh %d ms, registered %u, SPV1 %s",
+            Log("[enemy] tgt status: stim key %d (%s), pick key %u live %u, redirect key %u%s live sites 0x%X (in 0x%X), fresh %d ms, registered %u (a missed pass kept %u), SPV1 %s",
                 g_cfg.stim, g_ps.stim && !g_ps.pending ? "made" : "none", g_cfg.pick, g_pick_live.load(), g_cfg.redirect,
-                g_redir_override >= 0 ? " (overridden)" : "", g_redir_live.load(), g_sites_in, g_cfg.fresh_ms, g_registered, SpvFresh() ? "fresh" : "stale");
+                g_redir_override >= 0 ? " (overridden)" : "", g_redir_live.load(), g_sites_in, g_cfg.fresh_ms, g_registered, g_reg_grace,
+                SpvFresh() ? "fresh" : "stale");
             StatusLine();
             Summary("status");
             return std::snprintf(msg, cap, "tgt status logged"), true;

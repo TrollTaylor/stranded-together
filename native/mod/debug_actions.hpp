@@ -350,6 +350,9 @@ enum class Action : std::uint8_t {
     // status line; hidden runs or dev tools: 1 <real n> [holo n] the next partner loads end as a load timeout, 2 <ms> our poses say
     // stopped without joint frames, 3 the partner's character forgotten (as a new link session), 5 <ms> a simulated stop here
     body_chain,
+    // Round 17 (R3, perf_cost.hpp; docs/debug-actions.md "Perf"): v[0] = op: 0 the current cost window now ('[perf] now (<s> s):
+    // ...' and the actor index's '[actidx] now:' line); 1 the machine benches again ('[perf] machine (the perf action): ...')
+    perf,
     count
 
 };

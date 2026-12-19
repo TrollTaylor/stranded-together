@@ -1,6 +1,65 @@
-# Open work after v1.0.12
+# Open work after v1.0.13
 
-What v1.0.12 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+What v1.0.13 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(round 17 / r17, B1: R1 "player that interacts with postbox turns the other player into a hologram", permanent until
+reconnecting; docs/real-partner-body.md section 56, docs/hidden-testing.md "r17: B1". Fixed: a partner body realized while this
+game's Sam sleeps in a terminal UI is torn down and loaded again, never refused for the session (no key); with body_recover=1 a
+new link session forgets every refusal and the climb forgets them once per world; `body_ui_hold=1` (default since run
+20261219-103303-two-games-body-terminal PASS on the launcher ini): no partner body load in a terminal / the cargo menu or in
+our Sam's first second awake, and the other game keeps the body of a player at a terminal (no 10 s silence removal, no
+starvation hologram just after it). Open from B1: which screen the reporter saw and whether this race is what they hit are
+inferred (no log; the refusal line was never seen in any log): the run replaces the natural race with `body_chain 7`; the
+structure's UI stands in for a real postbox / MULE post / locker / delivery terminal (assumed to put Sam to sleep the same way,
+not run); in the run her top-level UI had no wake-ups between screens, so the 1 s awake gate was exercised only at the UI's
+end (one line, the body back 1.0 s after her Sam woke); the F1b forgets (a new link session, the climb's once per world), the
+second partner's no-count retry, the self view's realize-while-asleep path, the starvation hold after a UI and the stuck-bit
+guard (10 s awake with a terminal code) are unit-tested or code-read only; a v1.0.12 partner keeps its own refusals (the fix is
+on the viewer's game).)
+(round 17 / r17, B2: R3, one tester's game stutters only while hosting; docs/coop-session.md "Hosting alone, and the mod's own
+cost", docs/enemy-sync.md section 42, docs/hidden-testing.md "r17: B2". Fixed: the whole-registry walks in one frame (the MULE
+table's registration once a second on the host even alone: 8.5-9.5 ms here, about 23 ms on their PC) now read one shared index a
+slice per frame (`actor_index`), the work nobody needs while hosting alone is off (`perf_alone`), and the log carries the mod's own
+cost every minute (`perf_log`, the `perf` debug action); all three default 1 since runs 20261219-110551-perf-host-alone and
+20261219-111434-perf-two-games. Open from B2: not run on the tester's PC (the x2.7 is read from their bundle's read cost); the
+linked steady cost left is our gear read (about 40 reads a node: mean 0.8 ms a tick linked here, about 2.2 ms there; the linked
+host's tick mean 1.82 ms missed its 1.5 ms target) and enemy sync's own work (max 5.6 ms twice a minute; target 3 ms); not on
+the index yet: bt_sync, enemy_combat, war_gimmicks, truck_v3, actor_census, enemy_l1_probe; MULE trucks driving cost vdrive up to
+10 ms a tick (two-games-enemy-camp, 76 calls over 2 ms a minute); a body's first realize is one 85-165 ms frame (the game's own
+load: realbody); the index's mid-pass group move and dedupe are unit-tested only; a new MULE reaches enemy sync / target up to one
+pass (0.5-1 s) later; the boss census finding a boss on the index is unproven (the WW1 run used its own walk after the jump). The
+pre-existing `[mtheft] guest: the baggage can-move check 0x142CD2390 byte check FAILED` in every guest log since r15 fails
+two-games-enemy-camp's last nolog; an optional step's failure fails a run (two-games-boss-share-ww1).)
+(round 17 / r17, B3: R2 "using a mule postbox or ... the vehicle cargos makes all knocked down mules revive for the guest until I
+close the cargo menu, then they fall again"; docs/enemy-sync.md section 43, docs/hidden-testing.md "r17: B3". Fixed:
+`enemy_menu_keep=1` (default since run 20261219-121410-two-games-enemy-menu PASS on the launcher ini): the host goes on sending
+SEN1 (SEP1 only while his world runs) from her live pose place (else her last place) while either game is in a menu and 6 s after, and her camps stay hers
+during hers; the guest keeps every frozen mirror through her own menu (a down one's silence waits 6 s after it); a down mirror's
+silence / host-hidden release waits while the host's menu is fresh (a v1.0.12 host); the cap is the larger of
+`enemy_pause_keep_s` and 600 s (the review: for a terminal / cargo menu only; see below). Open from B3: a real MULE postbox, delivery terminal, locker or vehicle cargo screen was not run
+(the START map's cargo menu stands in; that those screens put Sam to sleep the same way is inferred from B1's watchtower UI);
+the backstop, the post-keep tail, the first-frames grace, the cap and a load / cutscene inside a menu never fired in a run
+(unit-tested); no v1.0.12 partner was run on either side; the host's SEP1 stops from his map on (his game's poses pause), so a
+standing mirror keeps its last pose while SEN1 still places it during his menu (a down one keeps lying, as wanted); the pause
+regression's last nolog fails on the stale guest mtheft byte check (above).)
+(round 17 / r17, the fixer's review; docs/hidden-testing.md "r17: review fixes", final DLL 74b99c11. Fixed: the menu keep's cap
+by the run's kind (a terminal / cargo menu up to 600 s; the pause menu / map `enemy_pause_keep_s`, default 120 s, as before
+round 17); the keep no longer hangs on the activity code alone: our Sam asleep in the world with no menu state named and none of
+the not-a-screen states (a cutscene, a load, the private room, death, ...) counts as a screen (`erules::ScreenSleep`), since which
+state a vehicle's cargo screen or a MULE postbox sets is unproven; the host holds her place up to 20 s after a menu while her
+live poses arrive (her body back after a stall or retry); the realize-while-asleep retry is bounded (8 in a row asleep, 2 with
+our Sam up but no skeleton published, then the old session refusal) and Sam's skeleton read but not 77 joints is a refusal
+again; the actor index drops duplicates after every pass and the MULE table keeps a registered MULE one missed pass while the
+manager lists it (no pick reset). Open from the review: the unnamed-screen rule, the 20 s host tail, the pause-menu cap and the
+retry bound are unit-tested only; the partner's side of an unnamed screen is not covered (her keepalive goes only with a stop
+state or a named activity: the host sees silence or hidden poses; her own keep holds her mirrors, the host does not keep her
+camps or place); "until reconnecting" in R1 may mean a link reconnect, which in v1.0.12 did NOT clear the Validate refusal B1
+blames, so a load-timeout refusal or the starvation fallback is as likely (both covered by `body_ui_hold`; the tester is asked);
+the linked host's 4-8 ms band rose: in a steady linked minute (20261219-125235-perf-two-games) ticks over 4 ms were 345 (over
+8 ms 2), against about 70-136 in the 4-8 ms band before (20261219-094051), mostly our gear read (mean 0.81 ms, max 4.3 ms, ten
+times a second); at the tester's x2.7 those are 11-22 ms ticks, so hosting WITH a partner may still hitch on their PC until the
+linked gear read is cheaper (not changed this round: it feeds the partner's gear sync every 100 ms and needs its own runs); the
+MULE table's one-pass grace fired 13 times in 2 minutes in 20261219-130538 (also a MULE leaving the realized set, then dropped a
+pass later).)
 (v1.0.12, round 16 / r16, B1: the guest's held lost cargo across a load of the host's save, `cargo_hold_keep`, and the teleport
 to the host's side after such a load, `follow_tp_beside`; docs/hidden-testing.md "r16". Open from B1: a held piece whose twin
 her new world lacks comes back as a fresh copy with no lost-cargo id (its delivery in her sandbox is not run: what it credits

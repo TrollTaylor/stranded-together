@@ -91,6 +91,14 @@ void ResetRefused() noexcept;
 // (body_load_tries); these forget those refusals (a new world, a new link session, player_sync's climb back): true if any.
 bool ForgetLoadRefusals() noexcept;
 bool ForgetExtraLoadRefusals() noexcept;
+// Round 17 (R1 F1b, body_recover=1): a new link session forgets EVERY refusal of both partner slots (Validate's too): true if any.
+bool ForgetSessionRefusals() noexcept;
+// Round 17 (R1): the last failed Poll / PollExtra was a realize while this game's Sam was asleep (torn down, not refused: no
+// load-failure count, retried once Sam is up).
+bool LastFailLocal() noexcept;
+bool ExtraLastFailLocal() noexcept;
+// Round 17 (test op body_chain 7): the first partner's realize is held while our Sam is awake, until he sleeps or `until_ms`.
+void TestHoldRealize(double until_ms) noexcept;
 // body_pause_defer / body_recover (session.ini, player_sync's Init); SetLocalStopped: this game's stop state, every tick (a
 // partner load's clock is held while it lasts, body_pause_defer=1). TestFailLoads: the next n first-partner loads end as a
 // load timeout (test op body_chain 1). RefusalText: the status line's refusals.

@@ -633,3 +633,6 @@ bool Command(int, char* msg, std::size_t cap) noexcept { return std::snprintf(ms
 namespace st::visit {  // friendly visits: the debug action's handler (visit.cpp is not in the harness)
 bool Command(int, char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "visit (stub)"), true; }
 }  // namespace st::visit
+namespace st::perfcost {  // round 17 (R3): the perf action's handler (perf_cost.cpp is not in the harness)
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "perf (stub)"), true; }
+}  // namespace st::perfcost

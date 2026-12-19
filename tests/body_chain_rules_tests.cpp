@@ -1,6 +1,8 @@
 // The partner body chain's recovery and load clocks, the pure part (native/mod/body_chain_rules.hpp; round 13), and the
 // first-joint wait while the partner's game is stopped (presence_rules.hpp WaitFirstJoints). No game.
 #include <cstdio>
+#include <cstring>
+#include <initializer_list>
 
 #include "body_chain_rules.hpp"
 #include "pose_wire.hpp"
@@ -96,6 +98,53 @@ void TestClimbBlock() {
     CHECK(ClimbBlock(t) != nullptr);
     t = in, t.loading = true;
     CHECK(ClimbBlock(t) != nullptr);
+    t = in, t.local_ui = true;  // round 17 (body_ui_hold=1): a terminal / the cargo menu, or up under 1 s
+    CHECK(ClimbBlock(t) != nullptr && std::strstr(ClimbBlock(t), "terminal") != nullptr);
+}
+
+// Round 17 (R1): Validate's "Sam's skeleton not available" is a state of this game (our Sam asleep at the realize), never a
+// refusal; every other reason stays a session refusal. F1b: a new link session forgets every refusal (body_recover=1), the
+// climb forgets them once per world.
+void TestRealizeWhileAsleep() {
+    CHECK(ValidateIsLocalState(kValidateNoSam));
+    CHECK(ValidateIsLocalState("Sam's skeleton not available"));  // the text, not only the pointer
+    CHECK(!ValidateIsLocalState(nullptr));
+    for (const char* r : {"entity type unknown", "a Humanoid / player entity", "entity resource GUID differs from the requested body",
+                          "carries AI / controller components", "no SkinnedModel at +0xB8 (vtable / back pointer)",
+                          "body skeleton is not a 77-joint skeleton", "body skeleton layout is not BE39C83F",
+                          "joint names do not match Sam's skeleton", "Sam's skeleton", ""}) {
+        CHECK(!ValidateIsLocalState(r));
+        CHECK(OnValidateFailed(r, false, 0) == ValidateFail::refuse_session);
+        CHECK(OnValidateFailed(r, true, 0) == ValidateFail::refuse_session);
+    }
+    // round 17 review (finding 4): bounded. Asleep at the realize: kLocalRetryAsleepMax in a row; up at the realize (no skeleton
+    // published while awake): kLocalRetryAwakeMax, then the session refusal
+    static_assert(kLocalRetryAsleepMax == 8 && kLocalRetryAwakeMax == 2);
+    CHECK(OnValidateFailed(kValidateNoSam, false, 0) == ValidateFail::retry_local);
+    CHECK(OnValidateFailed(kValidateNoSam, false, kLocalRetryAsleepMax - 1) == ValidateFail::retry_local);
+    CHECK(OnValidateFailed(kValidateNoSam, false, kLocalRetryAsleepMax) == ValidateFail::refuse_session);
+    CHECK(OnValidateFailed(kValidateNoSam, true, 0) == ValidateFail::retry_local);
+    CHECK(OnValidateFailed(kValidateNoSam, true, kLocalRetryAwakeMax - 1) == ValidateFail::retry_local);
+    CHECK(OnValidateFailed(kValidateNoSam, true, kLocalRetryAwakeMax) == ValidateFail::refuse_session);
+    CHECK(OnValidateFailed(nullptr, false, 0) == ValidateFail::refuse_session);
+    // Sam's skeleton read but not 77 joints (the menu figure): a property, not a state; its own reason, a session refusal
+    CHECK(!ValidateIsLocalState(kValidateSamNot77));
+    CHECK(OnValidateFailed(kValidateSamNot77, false, 0) == ValidateFail::refuse_session);
+
+    selfload::BodyBits refused, transient;
+    refused.Set(1), refused.Set(17), refused.Set(200);  // 1: Validate's, 17 and 200: load failures (transient)
+    transient.Set(17), transient.Set(200);
+    const selfload::BodyBits all = RefusedAfterNewSession(true, refused, transient);
+    CHECK(!all.Any());  // body_recover=1: every refusal forgotten
+    const selfload::BodyBits old = RefusedAfterNewSession(false, refused, transient);
+    CHECK(old.Has(1) && !old.Has(17) && !old.Has(200));  // body_recover=0: the round-13 rule (transient only)
+
+    bool once = false;
+    CHECK(ForgetAllOnceInWorld(once) && once);
+    CHECK(!ForgetAllOnceInWorld(once));  // at most once per world
+    CHECK(!ForgetAllOnceInWorld(once));
+    once = false;                        // a new world
+    CHECK(ForgetAllOnceInWorld(once));
 }
 
 void TestLoadClock() {
@@ -169,6 +218,7 @@ int main() {
     TestLoadFailed();
     TestClimbBackoff();
     TestClimbBlock();
+    TestRealizeWhileAsleep();
     TestLoadClock();
     TestWaitFirstJoints();
     std::printf("body_chain_rules: %d checks, %d failed\n", g_checks, g_fail);

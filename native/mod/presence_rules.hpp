@@ -91,6 +91,31 @@ inline bool WaitFirstJoints(const ActivityWatch& w, double rx_stop_ms, double no
     if (wire::StopFresh(rx_stop_ms, now)) return true;
     return (w.shown == wire::Activity::system_pause || w.shown == wire::Activity::pause_menu) && wire::StopFresh(w.last_rx, now);
 }
+// ---------------------------------------------------------------- round 17 R1: a terminal or the cargo menu (body_ui_hold=1)
+// The report "player that interacts with postbox turns the other player into a hologram", permanent until reconnecting
+// (docs/real-partner-body.md "A terminal is not a refusal"). In a terminal / postbox / MULE post / locker UI or the cargo menu
+// the game puts our Sam to sleep, with wake-ups of 15-860 ms between screens (run 20261206-201928-two-games-host-pays: a
+// 'sam' load started on a 47 ms wake-up and passed its validation by 15 ms). The partner body cannot be seen in a full-screen
+// UI anyway, so no partner body load starts (the first or the second partner, the climb back) unless our Sam has been awake for
+// kUiAwakeMs without a break AND our activity is not a terminal or the cargo menu. Stuck-bit guard: once our Sam has been awake
+// for kUiStuckMs without a break the activity half is ignored (a game-state bit that lingers after the UI would otherwise keep
+// the partner body away for good: the report's very symptom). awake_ms: since our Sam woke (0 or less: asleep).
+inline constexpr double kUiAwakeMs = 1000;
+inline constexpr double kUiStuckMs = 10000;
+inline constexpr bool UiBlocksLoad(double awake_ms, bool ui) noexcept {
+    if (awake_ms < kUiAwakeMs) return true;
+    return ui && awake_ms < kUiStuckMs;
+}
+// The activity half was ignored by the stuck-bit guard (its log line).
+inline constexpr bool UiStuck(double awake_ms, bool ui) noexcept { return ui && awake_ms >= kUiStuckMs; }
+// The receiver: the partner is in a terminal or the cargo menu (a pose or keepalive with that code within wire::kStopFreshMs;
+// ui_last_ms 0: none this link session). Its body then stays where it stood: no "partner silent for 10 s" removal (its UI
+// sends keepalives with no kPoseValid, as the pause menu's) and no starvation fallback to the hologram (its first live poses
+// after a sleep carry no joint frame). The 1.5 s after the code ends cover those first poses.
+inline constexpr bool UiHoldsBody(double ui_last_ms, double now) noexcept {
+    return ui_last_ms > 0 && now - ui_last_ms < wire::kStopFreshMs;
+}
+
 // "<name> is in the map" (the opt-in notice; a stable text so nativeui's de-duplication works; loc_rules.hpp: the game's
 // written language where the table has it).
 inline loc::Msg ActivityMsg(wire::Activity a) noexcept {

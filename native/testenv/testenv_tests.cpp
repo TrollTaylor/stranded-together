@@ -1137,6 +1137,16 @@ void SandboxRules() {
     for (const char* k : {"delivery_group", "delivery_lost", "story_guest_order_mirror"})
         Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r15 (B3): the guest delivery keys may be set on the launcher's files and in a scenario ini");
     Check(!te::ScenarioIniKeyAllowed("delivery_grou") && !te::LauncherIniOverrideAllowed("delivery_los"), "r15 (B3): only the exact guest delivery keys");
+    Check(te::LauncherIniOverrideAllowed("body_ui_hold") && te::ScenarioIniKeyAllowed("body_ui_hold") && !te::ScenarioIniKeyAllowed("body_ui") &&
+              !te::LauncherIniOverrideAllowed("body_ui_hol"),
+          "r17 (B1): body_ui_hold (exactly) may be set on the launcher's files and in a scenario ini");
+    Check(te::LauncherIniOverrideAllowed("enemy_menu_keep") && te::ScenarioIniKeyAllowed("enemy_menu_keep") && !te::ScenarioIniKeyAllowed("enemy_menu") &&
+              !te::LauncherIniOverrideAllowed("enemy_menu_kee"),
+          "r17 (B3): enemy_menu_keep (exactly) may be set on the launcher's files and in a scenario ini");
+    for (const char* k : {"perf_log", "perf_alone", "actor_index"})
+        Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r17 (B2): the cost line / alone gates / actor index keys may be set on the launcher's files and in a scenario ini");
+    Check(!te::ScenarioIniKeyAllowed("perf") && !te::LauncherIniOverrideAllowed("actor_inde") && !te::ScenarioIniKeyAllowed("perf_alon"),
+          "r17 (B2): only the exact perf keys");
     for (const char* k : {"cargo_hold_keep", "follow_tp_beside"})
         Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r16 (B1): the keep / side teleport keys may be set on the launcher's files and in a scenario ini");
     Check(!te::ScenarioIniKeyAllowed("cargo_hold") && !te::LauncherIniOverrideAllowed("follow_tp"), "r16 (B1): only the exact keep / side teleport keys");

@@ -29,7 +29,10 @@
 #include "partner_holo.hpp"
 #include "partner_outfit.hpp"
 #include "partner_source.hpp"
+#include "perf_cost.hpp"
+#include "perf_rules.hpp"
 #include "real_body.hpp"
+#include "scene_sync.hpp"
 #include "shot_sync.hpp"
 #include "ride_together.hpp"
 #include "texture_looks.hpp"
@@ -145,6 +148,9 @@ bool IsHandProp(int key) { return IsWeaponProp(key) || IsHeldKey(key); }
 constexpr int kKeyBag = kKeyHeld + static_cast<int>(wire::kMaxGearRes);
 // Round 40 (M6 G51): kKeyBag + 31 is the body bag (cargorules::kBodyBag: the config's DeadBodyBagModelResources[0]).
 bool IsBagKey(int key) { return key >= kKeyBag && key < kKeyBag + static_cast<int>(cargorules::kDrawModels); }
+// round 17 (R3, perf_alone=1): our gear read once a second with no partner and no self view (the echo role counts as a partner)
+bool g_read_slow = false, g_role_echo = false;
+unsigned g_read_spells = 0;
 bool g_waist_cargo = true;  // session.ini waist_cargo (default 1 since round 15, section 39.6) / `gear 36 <0/1>`: the hip crates sent and drawn
 bool g_cases_any_slot = true;  // session.ini cargo_cases_any_slot (round 20 F2, section 39.8) / `gear 36 6 <0/1>`: the cases on any slot
 // Round 40 (M6 G54, section 39.10): session.ini cargo_exact / `gear 36 8 <0/1>`: every carried piece drawn with the baggage
@@ -2551,8 +2557,22 @@ void RoomRegainTick() {
 }
 
 void ReadLocalTick(game::Entity* local, bool local_active, double now) {
+    // Round 17 (R3, perf_alone=1; perf_rules.hpp GearReadSlow): with no partner (no HELLO on the link) and no self view nothing but
+    // the log uses our gear: read once a second (the read was 2.3-2.5 ms ten times a second on the tester's PC, 0.7-1.2 ms here). At
+    // once again when a partner links or the self view comes. The weapon watch's forced reads stay.
+    if (local) {
+        const bool slow = perfrules::GearReadSlow(perfcost::AloneOn(), g_role_echo || scene::PeerHelloKnown(), realbody::SelfConfigured());
+        if (slow != g_read_slow) {
+            g_read_slow = slow;
+            if (++g_read_spells <= 20) {
+                if (slow) Log("[gear] no partner and no self body: our gear read every 1 s (perf_alone=1)");
+                else Log("[gear] partner linked (or the self body shown): our gear read every 100 ms again");
+            }
+            if (!slow) g_next_read_ms = 0;
+        }
+    }
     if (now < g_next_read_ms) return;
-    g_next_read_ms = now + kReadEveryMs;
+    g_next_read_ms = now + perfrules::GearReadEveryMs(g_read_slow);
     if (!local || !local_active || !Checked()) return;
     char why[160] = {};
     Xf sam;
@@ -6398,6 +6418,7 @@ void OdraPoseSummary(double now) {
 
 void Init(const Config& config) noexcept {
     g_enabled = config.partner_gear;
+    g_role_echo = config.role == Role::echo;
     {
         const bodies::OwnChoice own = bodies::ChooseOwn(config.my_character.c_str());
         // the fit row (body_fit.hpp, section 48): replaces the key tests "fragile*" (no hood, the Odradek on the chest)

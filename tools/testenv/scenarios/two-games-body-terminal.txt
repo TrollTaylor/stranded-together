@@ -1,0 +1,70 @@
+# Round 17 R1 (docs/real-partner-body.md "A terminal is not a refusal"; the report "player that interacts with postbox turns the
+# other player into a hologram", "seems to be permanent until reconnecting"). In a terminal / postbox / MULE post / locker UI the
+# game puts our Sam to sleep with 15-860 ms wake-ups between screens. A partner body load started on one of those wake-ups and
+# realized after Sam slept again failed Validate ("Sam's skeleton not available") and v1.0.12 refused the body for the whole
+# session: the chain fell to the hologram until F7 or a restart. Now: torn down, not refused, loaded again once Sam is up; and
+# with body_ui_hold=1 no load starts inside the UI, and the other game keeps the body of a player at a terminal.
+# Part A (her screen, the permanent case): body_chain 7 makes the race deterministic: the host's body for her is loaded at once
+# (the launcher's Local test: the host shows as Fragile, the guest as the porter) and its realize processed only once her Sam
+# is asleep in the watchtower's own UI (the real Validate against the real asleep
+# state); the body must not be refused and must come back real after the UI. Part B (his screen): she stays 12 s in the UI; his
+# game keeps her body (no "partner silent for 10 s" removal).
+# Hidden (the defaults on the launcher's Local test ini):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-body-terminal -SeedSaves complete-100 -GuestSeed profile-only -Id r17
+# Every save is the sandbox's (the real saves unchanged, no game-server write). Nothing is drawn: log lines only.
+# covers: partner-body partner-holo presence
+role host
+graphics low
+timeout 420
+launcherini local-test
+start control 200
+waitlog 10 \[world\] world sync ON \(host\)
+waitlog 30 \[config\] body_ui_hold=1
+@guest waitlog 30 \[config\] body_ui_hold=1
+@guest waitlog 120 \[world\] guest: snapshot #1 complete: bound [0-9]+, created 0, removed 0, replaced 0
+@both goto mknot-road
+wait 4000
+@guest action dev_build 9 0 3
+@guest waitlog 10 \[world\] guest: local build type 9 \(watchtower\) held, request #[0-9]+ sent
+waitlog 10 \[world\] host: the guest's build #[0-9]+: created hid [0-9]+ type 9 \(watchtower\) offline 1
+@guest waitlog 10 \[world\] guest: build #[0-9]+ confirmed as hid [0-9]+
+wait 4000
+@guest waitlog 60 \[sync\] partner body: real '[a-z_0-9]+'
+waitlog 60 \[sync\] partner body: real '[a-z_0-9]+'
+log R1 A: HER SCREEN: THE HOST'S BODY REALIZED WHILE HER SAM IS ASLEEP IN THE WATCHTOWER'S UI
+@guest pad X 150
+@guest wait 2000
+@guest action body_chain 7
+@guest waitnew 5 body chain test: the next partner load is realized only once our Sam is asleep \(body_chain 7
+@guest pad START 1500
+@guest waitnew 15 \[real\] '[a-z_0-9]+' realized while this game's Sam is asleep .*not refused
+@guest waitlog 5 \[real\] body_chain 7: realize of '[a-z_0-9]+' processed with our Sam asleep
+@guest wait 3000
+@guest untilnew 20 2500 \[sync\] our activity: playing again after => pad B 150
+@guest waitnew 20 \[sync\] partner body: real '[a-z_0-9]+'
+@guest action body_chain 0
+@guest waitnew 5 body chain: body 'real' .*real refused 0 \(
+@guest screenshot 01-guest-after-ui
+log R1 B: HIS SCREEN: HER BODY STAYS WHILE SHE IS IN THE UI PAST THE 10 S SILENCE RULE
+@guest pad START 1500
+@guest wait 12000
+action body_chain 0
+waitnew 5 body chain: body 'real' \(pos 0 of [0-9]+\), present 1, state visible
+?waitlog 20 \[sync\] the partner is at a terminal or the cargo menu: its body stays
+@guest wait 4000
+@guest untilnew 20 2500 \[sync\] our activity: playing again after => pad B 150
+@guest waitnew 30 \[sync\] partner body: real '[a-z_0-9]+'
+screenshot 02-host-after
+@guest nolog will not be tried again in this slot this session \(Sam's skeleton not available\)
+@guest nolog falling back to 'holo'
+nolog falling back to 'holo'
+nolog teardown \(partner silent for 10 s\)
+@guest nolog \[(real|sync)\].*FAULT
+nolog \[(real|sync)\].*FAULT
+@guest nolog \[(real|sync|self)\].*byte check FAILED
+nolog \[(real|sync|self)\].*byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

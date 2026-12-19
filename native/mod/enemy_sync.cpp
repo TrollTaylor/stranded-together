@@ -14,6 +14,7 @@
 #include <set>
 #include <vector>
 
+#include "actor_index.hpp"
 #include "MinHook.h"
 #include "automation.hpp"
 #include "coop_session.hpp"
@@ -1189,6 +1190,52 @@ erules::FpGate g_last_gate = erules::FpGate::not_ours;
 bool g_differ_logged = false, g_gate_logged = false;
 double g_next_fp_try = 0, g_fp_retry = 0;
 
+// ---- round 17 (R2, enemy_menu_keep; docs/enemy-sync.md 43; erules MenuKeepNow / MenuHoldsGuestPlace / GuestMenuKeep /
+// MenuSilenceFrom / MenuBackstopKeeps): knocked-down MULEs kept lying on the guest while either player is in a menu (a terminal,
+// postbox, MULE post, locker, the cargo menu, the pause menu or the cuff map: that player's Sam asleep). Game thread.
+bool g_mk_want = false;    // enemy_menu_keep=1 with enemy sync installed
+double g_mk_cap_ms = 0;    // erules::MenuKeepCapMs(enemy_pause_keep_s): 0 = off (a terminal / cargo menu / unnamed screen run's cap)
+double g_mk_pause_keep_s = 0;  // enemy_pause_keep_s (round 17 review: a pause menu / map run's cap is erules::MenuRunCapMs(.., false))
+// One side's menu run: on (ours: our Sam asleep while our activity is a menu; the partner's: its shown activity a menu), since
+// when, when the last run ended (0: none since the reset), and its activity.
+struct MenuRun {
+    bool on = false;
+    double since = 0, end = 0;
+    wire::Activity act = wire::Activity::none;
+    void Step(bool m, wire::Activity a, double now) {
+        if (m && !on) since = now;
+        if (!m && on) end = now;
+        on = m;
+        if (m) act = a;
+    }
+    double RunMs(double now) const { return on ? now - since : -1.0; }
+    double SinceEndMs(double now) const { return end > 0 ? now - end : -1.0; }
+    // round 17 review (finding 3): this run's cap by its kind (a terminal, the cargo menu or an unnamed screen: up to 600 s; the
+    // pause menu or the map: enemy_pause_keep_s)
+    bool Ui() const { return wire::UiActivity(act) || act == wire::Activity::none; }
+    double CapMs() const { return g_mk_want ? erules::MenuRunCapMs(g_mk_pause_keep_s, Ui()) : 0.0; }
+};
+// a run's activity in the log (none: a screen whose game state the activity code does not name, Sam asleep in it)
+const char* MenuRunName(wire::Activity a) { return a == wire::Activity::none ? "screen (no menu state named; Sam asleep)" : wire::ActivityName(a); }
+MenuRun g_mk_ours, g_mk_peer;
+// the host: her place held (the keep on), the place used now (her body missing), since when, why it was last used, the counts
+bool g_mk_host_on = false, g_mk_host_used = false;
+double g_mk_host_since = 0;
+unsigned g_mk_host_runs = 0, g_mk_host_ticks = 0;
+bool g_menu_keep_her = false;  // the host: her menu keeps her camps hers (as the pause keep; CampKeep)
+unsigned g_mk_her_camp_runs = 0;
+// the guest: her menu keep on, since when, its end (MenuSilenceFrom: 0 none), the counts
+bool g_mk_guest_on = false;
+double g_mk_guest_since = 0, g_mk_guest_end = 0;
+unsigned g_mk_guest_runs = 0, g_mk_guest_kept = 0, g_mk_guest_down = 0, g_mk_tail_held = 0;
+std::set<std::uint32_t> g_mk_tail_logged;  // a down mirror's silence release deferred by the tail (logged once per keep end)
+// the guest's backstop: mirrors kept this host menu run (logged once each), the total
+std::set<std::uint32_t> g_mk_bs_logged;
+unsigned g_mk_bs_kept = 0;
+// her body's last place on the host (CampHostTick held it kGuestPlaceHoldMs; round 17: written in HostTick whenever her body is
+// here, so the menu keep and the camps hold the same place; review rv-gameplay 14)
+double g_guest_last[3] = {}, g_guest_last_t = -1e18;
+
 // ---- round 45 (M11 G87, docs/enemy-sync.md "Round 45: the per-GUID id table"): the open world's per-GUID id table. Both games
 // say kCap2EnemyIdtab (enemy_idtab=1): the host sends its {actor id, GUID} pairs (IDMP); the guest binds a host id only when her
 // actor of the same id carries the same GUID, and adopts the host's print (her beacon and her SCB1 headers say the host's), so a
@@ -1283,9 +1330,16 @@ bool LocalPlace(game::Entity* e, double (&p)[3]) {
     p[0] = x.pos.x, p[1] = x.pos.y, p[2] = x.pos.z;
     return true;
 }
-// The registry's enemy actors in use (the census's walk; ids and actors only).
+// The registry's enemy actors in use (the census's walk; ids and actors only). Round 17 (R3, actor_index=1): from the shared actor
+// index while a pass at most CallMaxAgeMs old is in (every user reads the actor again through ReadActor: vtable, in use, id, its
+// entity, before acting on it); else the walk of its own.
 void WalkEnemies(std::vector<LocalEnemy>& out) {
     out.clear();
+    if (actidx::Take(actidx::Use::esync, actidx::CallMaxAgeMs(), "[enemy] sync:")) {
+        for (const actidx::Entry& e : actidx::Current())
+            if (e.in_use && enemy::IsHumanEnemyId(e.id)) out.push_back(LocalEnemy{e.id, e.o});
+        return;
+    }
     const std::uintptr_t reg = mem::Q(A(kRegGlobal));
     std::int32_t ngroups = 0;
     if (!reg || !mem::Rd(reg + 0x440, ngroups) || ngroups <= 0 || ngroups > 512) return;
@@ -1637,10 +1691,55 @@ bool HostEntry(HostEnemy& h, double now, const double (&guest)[3], bool have_gue
     return true;
 }
 
+// Round 17 (R2, enemy_menu_keep): the host's menu keep ends (its end line only when her held place was used in it).
+void MenuHostEnd(double now, const char* why) {
+    if (!g_mk_host_on) return;
+    if (g_mk_host_used) Log("[enemy] menu keep (host) over after %.1f s: %s", (now - g_mk_host_since) / 1000.0, why);
+    g_mk_host_on = false, g_mk_host_used = false;
+}
+// Round 17 (R2, enemy_menu_keep; erules::MenuHoldsGuestPlace): her place on the host while her body is missing because either
+// game is in a menu (his menu: his game removes her body 1 s after his Sam falls asleep; hers: her hidden poses), or in the 6 s
+// tail after one (her body comes back only after his Sam is up, her load and the next walk): her live pose place while it is
+// fresh (she keeps walking during his menu; her poses still arrive), else her last body place. SEN1 / SEP1, the walk, the pose
+// slots and the camps then go on from it, so her mirrors' leases never go silent for a menu. True: `guest` holds her place.
+bool MenuHostPlace(const TickIn& in, double now, bool have_body, double (&guest)[3]) {
+    if (!g_mk_want) return have_body;
+    const bool menu = g_mk_ours.on || g_mk_peer.on;
+    double p[3] = {};
+    const bool live = sync::PartnerPosePlace(p, 1000.0);
+    // round 17 review (findings 2 / 3): each side's run by its own cap; the tail up to 20 s while her live pose place is fresh
+    const bool ours_keeps = erules::MenuSideKeeps(g_mk_ours.CapMs(), g_mk_ours.on, g_mk_ours.RunMs(now), g_mk_ours.SinceEndMs(now), live);
+    const bool hers_keeps = erules::MenuSideKeeps(g_mk_peer.CapMs(), g_mk_peer.on, g_mk_peer.RunMs(now), g_mk_peer.SinceEndMs(now), live);
+    const bool hold = erules::MenuHoldsGuestPlace(have_body ? 0.0 : now - g_guest_last_t, ours_keeps, hers_keeps, g_mk_host_on);
+    if (g_mk_host_on && (!hold || (have_body && !menu)))
+        MenuHostEnd(now, !hold ? (menu ? "the cap of the menu run (terminal / cargo menu: the larger of enemy_pause_keep_s and 600 s; pause menu / map: "
+                                         "enemy_pause_keep_s)"
+                                       : "the menu closed and its tail ended with no body here (6 s; 20 s while her poses arrive)")
+                               : "her body is back here");
+    if (hold && !g_mk_host_on && !(have_body && !menu)) g_mk_host_on = true, g_mk_host_since = now;
+    if (!g_mk_host_on || have_body) return have_body;
+    if (!live && g_guest_last_t <= -1e17) return false;
+    std::memcpy(guest, live ? p : g_guest_last, sizeof(guest));
+    ++g_mk_host_ticks;
+    if (!g_mk_host_used) {
+        g_mk_host_used = true, ++g_mk_host_runs;
+        double hs[3] = {};
+        const bool have_host = in.local && LocalPlace(in.local, hs);
+        const bool ours = g_mk_ours.on || (!g_mk_peer.on && g_mk_ours.end >= g_mk_peer.end);
+        Log("[enemy] menu keep (host): %s %s%s: SEN1 goes on from her %s (%.0f m away, up to %.0f s; SEP1 only while "
+            "this game's world runs)", ours ? "our" : "her", MenuRunName(ours ? g_mk_ours.act : g_mk_peer.act), menu ? "" : " (its tail)", live ? "live pose place" : "last place",
+            have_host ? Dist3(hs, guest) : -1.0, (ours ? g_mk_ours : g_mk_peer).CapMs() / 1000.0);
+    }
+    return true;
+}
 void HostCorpseTick(const TickIn& in, double now);  // round 45 (M11 G90): the host's corpses (below)
 void HostTick(const TickIn& in, double now) {
     double guest[3] = {};
-    const bool have_guest = in.body && LocalPlace(in.body, guest);
+    const bool have_body = in.body && LocalPlace(in.body, guest);
+    if (have_body) std::memcpy(g_guest_last, guest, sizeof(guest)), g_guest_last_t = now;  // round 17 (R2): moved here from CampHostTick
+    // round 17 (R2, enemy_menu_keep): her place held through either game's menu and its tail (every callee below takes `guest`, none
+    // reads in.body: PartnerPlace stays false while her body is gone, as the cargo and store code expects)
+    const bool have_guest = MenuHostPlace(in, now, have_body, guest);
     OwnHostTick(in, now, guest, have_guest);  // P1b (the guest-owned ones are followed even with no partner body here)
     if (!have_guest) {
         ++g_ss.no_guest;
@@ -3834,6 +3933,55 @@ void SeatShowTick(Mirror& m, const ActorNow& a, const erules::Track* tr, double 
 
 bool CampOwnedHere(std::uintptr_t actor);  // round 25 V1 (below)
 std::set<std::uint32_t> g_v1_logged;
+// ---- round 17 (R2, enemy_menu_keep; docs/enemy-sync.md 43): the guest's side
+// A down (not dead) outcome on the host for this mirror (the corpse rules keep the dead ones).
+bool HostDownHere(std::uint32_t id) {
+    const std::uint8_t gd = ecombat::GuestDefeat(id);
+    return erules::DownDefeat(gd) && gd != static_cast<std::uint8_t>(erules::Defeat::dead);
+}
+// Her menu keep ends. `released`: the old release follows now (no tail for the silence clock); else her game runs again and a
+// down mirror's silence counts from kMenuTailMs after this (erules::MenuSilenceFrom).
+void MenuGuestEnd(double now, const char* why, bool released) {
+    if (!g_mk_guest_on) return;
+    g_mk_guest_on = false;
+    g_mk_guest_end = released ? 0.0 : now;
+    g_mk_tail_logged.clear();
+    Log("[enemy] menu keep (guest) over after %.1f s: %s%s", (now - g_mk_guest_since) / 1000.0, why,
+        released ? " (the usual release follows)" : "; a down mirror's silence counts from 6 s after this unless a SEN1 entry for it comes first");
+}
+// Her Sam asleep in a menu: every frozen mirror held as it is (DownKeep's pattern, its own state: nothing placed, posed or posted;
+// the apply slot keeps re-applying its last frame, so a down one stays lying; a shown seated one hidden again). Never given back.
+void MenuGuestHold(double now, wire::Activity act) {
+    unsigned n = 0, down = 0;
+    for (Mirror& m : g_mirrors) {
+        if (!m.frozen) continue;
+        SeatHoldReHide(m, "the menu keep");
+        ++n;
+        if (HostDownHere(m.id)) ++down;
+    }
+    if (g_mk_guest_on) return;
+    g_mk_guest_on = true, g_mk_guest_since = now, g_mk_guest_end = 0;
+    ++g_mk_guest_runs, g_mk_guest_kept += n, g_mk_guest_down += down;
+    Log("[enemy] menu keep (guest): her %s: %u mirrors kept frozen (down %u), none given back alive (up to %.0f s)",
+        act == wire::Activity::none ? (g_mk_ours.on ? MenuRunName(act) : "sleep before a menu (its first frames)") : wire::ActivityName(act), n, down,
+        (g_mk_ours.on ? g_mk_ours.CapMs() : g_mk_cap_ms) / 1000.0);
+}
+// The backstop (a v1.0.12 host stops SEN1 during his menu; or his MULEs hidden while he is in one): a down mirror's silence or
+// host-hidden release waits while his menu is fresh or in its 6 s tail (no SEN1 entry for it since). True: kept as it is.
+bool MenuBackstop(const Mirror& m, erules::LeaseVerdict v, double rx_ms, double now) {
+    if (!g_mk_want || g_mk_cap_ms <= 0) return false;
+    const std::uint8_t gd = ecombat::GuestDefeat(m.id);
+    const bool sen_after = g_mk_peer.end > 0 && rx_ms > g_mk_peer.end;
+    if (!erules::MenuBackstopKeeps(g_mk_peer.CapMs(), erules::DownDefeat(gd), gd == static_cast<std::uint8_t>(erules::Defeat::dead), v, g_mk_peer.on,
+                                   g_mk_peer.RunMs(now), g_mk_peer.SinceEndMs(now), sen_after))
+        return false;
+    if (g_mk_bs_logged.insert(m.id).second) {
+        ++g_mk_bs_kept;
+        Log("[enemy] menu keep (backstop) id=%05X: %s on the host while his %s %s: its '%s' release waits (kept frozen lying, up to %.0f s)", m.id,
+            erules::DefeatText(gd), wire::ActivityName(g_mk_peer.act), g_mk_peer.on ? "is open" : "closed under 6 s ago", erules::LeaseText(v), g_mk_peer.CapMs() / 1000.0);
+    }
+    return true;
+}
 void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
     ++g_gtick;  // round 29 T2 review: every GuestTick (the early returns too: the seat meter's previous-tick rule)
     GuestDrain(now);
@@ -3847,7 +3995,10 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
     g_have_hostp = in.body && LocalPlace(in.body, g_hostp);  // M0's quick path: the host's Sam
     const bool cutscene = InCutscene();
     const int cut = g_cut_step;  // stepped by Tick
-    if (cut == 2) ReleaseAll("cutscene");
+    if (cut == 2) {
+        MenuGuestEnd(now, "a cutscene", true);  // round 17 (R2)
+        ReleaseAll("cutscene");
+    }
     if (g_holding) return;  // nothing driven, posed or posted
     if (!g_dead_hidden.empty()) UnhideDead(off, off ? off_why : "the host's is alive again");
     if (!g_host_hid.empty()) UnhideHostHidden(off, off ? off_why : "", now);
@@ -3867,14 +4018,46 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
         // round 23 review: sync off (the host's reload after his death turns the gate off) or no local Sam while the host's Sam is
         // down: every frozen copy kept frozen as it is (held, or hidden by the hold), never given back alive
         if (erules::DownKeepsOff(g_ecfg.enemy_down_hold, g_peer_down, true)) {
+            MenuGuestEnd(now, "the host's Sam is down (the down hold keeps them)", false);  // round 17 (R2)
             DownKeep(off ? off_why : "no local Sam");
             return;
+        }
+        // round 17 (R2, enemy_menu_keep; erules::GuestMenuKeep): her Sam asleep in a menu (a terminal, postbox, MULE post, locker,
+        // the cargo menu, the pause menu, the map; or the first second of a sleep before the game state names it): every frozen
+        // mirror held as it is, none given back alive (a down one stood up in her world until her menu closed); a load, a cutscene,
+        // her sync off or the cap: the old release
+        if (g_mk_want) {
+            const wire::Activity act = sync::LocalActivity(nullptr, nullptr);
+            const bool asleep = !sync::LocalAwake();
+            const double asleep_since = sync::LocalAsleepSinceMs();
+            const bool menu = erules::MenuOrFirstFrames(g_mk_ours.on, act == wire::Activity::none, asleep && asleep_since > 0 ? now - asleep_since : -1.0);
+            std::uint64_t st = 0;
+            std::uint32_t mask = 0;
+            const bool load = game::ReadStopGates(&st, &mask) && mask != 0;
+            // round 17 review (finding 3): the run's own cap (a terminal / cargo menu / unnamed screen: up to 600 s; the pause
+            // menu / map: enemy_pause_keep_s); the first frames before the run: the terminal cap
+            const erules::MenuKeepAct ka = erules::GuestMenuKeep(g_mk_ours.on ? g_mk_ours.CapMs() : g_mk_cap_ms, off, false, cutscene, asleep, menu, load,
+                                                                 g_mk_ours.on ? g_mk_ours.RunMs(now) : 0.0);
+            if (ka == erules::MenuKeepAct::keep) {
+                g_down_kept = false;
+                MenuGuestHold(now, act);
+                return;
+            }
+            if (g_mk_guest_on) {
+                char why[96];
+                if (ka == erules::MenuKeepAct::load) std::snprintf(why, sizeof(why), "a load (mask 0x%X)", mask);
+                else if (ka == erules::MenuKeepAct::cap)
+                    std::snprintf(why, sizeof(why), "the cap (%s)", g_mk_ours.Ui() ? "the larger of enemy_pause_keep_s and 600 s" : "enemy_pause_keep_s");
+                else std::snprintf(why, sizeof(why), "%s", off ? "her enemy sync off" : cutscene ? "a cutscene" : "her Sam not there outside a menu");
+                MenuGuestEnd(now, why, true);
+            }
         }
         g_down_kept = false;
         if (!g_mirrors.empty()) ReleaseAll(off ? off_why : "no local Sam");
         if (off) RestoreFar(off_why);
         return;
     }
+    if (g_mk_guest_on) MenuGuestEnd(now, "her game runs again", false);  // round 17 (R2)
     g_down_kept = false;
     if (now >= g_local_next) {
         g_local_next = now + 500;
@@ -3916,7 +4099,13 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
             if (g_have_hostp && it->second.Newest()) l.host_dist_m = Dist3(it->second.Newest()->pos, g_hostp);
         }
         // (P1b: a mirror frozen again on an OWN back has no host frame yet: its silence clock starts at the freeze)
-        l.frame_age_ms = now - (std::max)(it != g_tracks.end() ? it->second.rx_ms : -1e18, m.t_frozen);
+        const double rx_ms = it != g_tracks.end() ? it->second.rx_ms : -1e18;
+        l.frame_age_ms = now - (std::max)(rx_ms, m.t_frozen);
+        // round 17 (R2, erules::MenuSilenceFrom): after her menu keep, a down mirror's silence counts from 6 s after it (the host
+        // resends SEN1 only once her body is back on his side), the others' from its end; a SEN1 entry since then ends that
+        const double raw_age = l.frame_age_ms;
+        const bool mk_down = g_mk_guest_end > 0 && HostDownHere(m.id);
+        if (g_mk_guest_end > 0) l.frame_age_ms = (std::max)(0.0, now - erules::MenuSilenceFrom(rx_ms, m.t_frozen, g_mk_guest_end, mk_down));
         // round 34 H (enemy_stall_test, hidden runs): the silence release held, so the stall leaves a statue for the watchdog (B1, F1)
         if (now < g_stall_until) l.frame_age_ms = 0;
         double pos[3] = {};
@@ -4019,6 +4208,12 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
             }
         }
         const erules::LeaseVerdict v = erules::Lease(l);
+        if (mk_down && v != erules::LeaseVerdict::release_silence && raw_age > (l.cls == erules::Class::near10 ? erules::kSilenceNearMs : erules::kSilenceFarMs)) {
+            ++g_mk_tail_held;
+            if (g_mk_tail_logged.insert(m.id).second)
+                Log("[enemy] menu keep (guest) tail: mirror id=%05X (%s on the host) not given back for silence %.1f s after her menu (no SEN1 entry since; "
+                    "6 s tail)", m.id, erules::DefeatText(ecombat::GuestDefeat(m.id)), (now - g_mk_guest_end) / 1000.0);
+        }
         m.seated_v = v == erules::LeaseVerdict::seated || v == erules::LeaseVerdict::seat_exit;
         if (v == erules::LeaseVerdict::forget_taken) {
             ++g_gs.taken;
@@ -4070,6 +4265,9 @@ void GuestTick(const TickIn& in, double now, bool off, const char* off_why) {
                           l.v3_exit_ms / 1000.0);
         }
         SeatShowMirror(m.id, l.in_vehicle_host ? "no truck of hers near its host copy" : exit_why, now);
+        // Round 17 (R2, enemy_menu_keep; erules::MenuBackstopKeeps): a mirror down on the host whose silence or host-hidden release
+        // falls while the host is in a menu (or its 6 s tail): kept frozen lying as it is (a v1.0.12 host stops SEN1 in his menu)
+        if (!IsOwnedHere(m.id) && MenuBackstop(m, v, rx_ms, now)) continue;
         // Round 41 (M7 G57, docs/coop-session.md "Fast travel"): the host is mid fast travel (his FAST start, at most 60 s): his
         // copies unload and his Sam is far or hidden only for the travel, so these releases wait (the mirror stays frozen) until
         // his FAST end; then the usual rules
@@ -4323,6 +4521,9 @@ bool g_cp_logged = false;
 // PartnerStopped); the host keeps her camps hers while hers is fresh (erules::PauseKeeps, enemy_pause_keep_s).
 double g_pause_keep_ms = erules::kPauseKeepDefaultS * 1000.0;
 bool g_pause_keep = false;        // the host: her stop state keeps her camps hers now
+// Round 17 (R2): her camps kept hers now: the pause keep or her menu keep (g_menu_keep_her: her terminal, cargo menu, pause menu or
+// map fresh, or its 6 s tail; the native pause notice is not extended to menus)
+bool CampKeep() { return g_pause_keep || g_menu_keep_her; }
 double g_pause_keep_since = 0;
 bool g_pause_noted = false;       // the native line posted in this stop run of the partner's
 double g_pause_note_last = -1e18;
@@ -4406,8 +4607,7 @@ std::map<std::uint32_t, double> g_fbad_since;   // her frames say unrealized / h
 // Members out of their camp's takes (her split refusals): id -> until (erules::kCampNoTakeWorld: this world; review rv-gameplay 1)
 std::map<std::uint32_t, double> g_no_take;
 unsigned g_stragglers = 0;
-// her body's last place (held erules::kGuestPlaceHoldMs when it is missing: review rv-gameplay 14)
-double g_guest_last[3] = {}, g_guest_last_t = -1e18;
+// (her body's last place, g_guest_last / g_guest_last_t: with the round-17 menu keep above)
 bool NoTake(std::uint32_t id, double now) {
     const auto it = g_no_take.find(id);
     if (it == g_no_take.end()) return false;
@@ -4554,6 +4754,18 @@ void NoteVitals(std::uintptr_t entity, bool& have_base, float& bh, float& bs, bo
 // ---- the camps (2 Hz): the MULE manager's CP ids -> the CP actors -> their members -> the camp phase
 void WalkActorsById(const std::vector<std::uint32_t>& want, std::vector<LocalEnemy>& out) {
     out.clear();
+    // round 17 (R3, actor_index=1): the camp actors from the shared index, each header read again now (in use, the same id)
+    if (!want.empty() && actidx::Take(actidx::Use::esync_ids, actidx::CallMaxAgeMs(), "[enemy] camps:")) {
+        for (const actidx::Entry& e : actidx::Current()) {
+            if (!e.in_use || !std::binary_search(want.begin(), want.end(), e.id)) continue;
+            std::uint8_t head[0x28] = {};
+            std::uint32_t id = 0;
+            if (!mem::Read(e.o, head, sizeof(head)) || !head[kActInUse]) continue;
+            std::memcpy(&id, head + kActId, 4);
+            if (id == e.id) out.push_back(LocalEnemy{e.id, e.o});
+        }
+        return;
+    }
     const std::uintptr_t reg = mem::Q(A(kRegGlobal));
     std::int32_t ngroups = 0;
     if (want.empty() || !reg || !mem::Rd(reg + 0x440, ngroups) || ngroups <= 0 || ngroups > 512) return;
@@ -4876,10 +5088,11 @@ void FollowerGuardTick(std::uint32_t id, std::uintptr_t actor, const ActorNow& a
     } else {
         g_fbad_since.erase(id);
     }
-    // round 45 (M11 G94): her paused world is not a reason: no follower hidden or shown while the pause keep holds
-    const bool hide = erules::PauseGuardHide(erules::FollowerGuard(now - t_rx, bad ? now - since : 0) == erules::Guard::hide, g_pause_keep);
+    // round 45 (M11 G94): her paused world is not a reason: no follower hidden or shown while the pause keep holds (round 17: or
+    // her menu keep: her owned enemies' frames stop while her Sam sleeps in a menu)
+    const bool hide = erules::PauseGuardHide(erules::FollowerGuard(now - t_rx, bad ? now - since : 0) == erules::Guard::hide, CampKeep());
     const bool hidden = g_fhid.count(id) != 0;
-    if (g_pause_keep && hidden) return;
+    if (CampKeep() && hidden) return;
     if (hide && !hidden) {
         FollowHid h;
         h.actor = actor, h.pre = (a.a88 & 1u) != 0;
@@ -5274,10 +5487,9 @@ bool CampStraggler(std::uint64_t key, const std::vector<const HostEnemy*>& ms, d
 void CampHostTick(double now, const double (&guest_in)[3], bool have_guest_in, const double (&hs)[3], bool have_host, bool host_cut, bool guard_ready) {
     // her place: held kGuestPlaceHoldMs when her body is missing (a vehicle, a respawn, a hiccup: review rv-gameplay 14)
     double guest[3] = {guest_in[0], guest_in[1], guest_in[2]};
-    bool have_guest = have_guest_in;
-    if (have_guest) std::memcpy(g_guest_last, guest, sizeof(guest)), g_guest_last_t = now;
-    // round 45 (M11 G94): held for as long as the pause keep holds too
-    else if (g_guest_last_t > 0 && erules::HoldGuestPlace(now - g_guest_last_t, g_pause_keep)) std::memcpy(guest, g_guest_last, sizeof(guest)), have_guest = true;
+    bool have_guest = have_guest_in;  // (round 17: HostTick writes g_guest_last whenever her body is here, and passes her menu-held place)
+    // round 45 (M11 G94): held for as long as the pause keep holds too (round 17: or her menu keep)
+    if (!have_guest && g_guest_last_t > 0 && erules::HoldGuestPlace(now - g_guest_last_t, CampKeep())) std::memcpy(guest, g_guest_last, sizeof(guest)), have_guest = true;
     std::map<std::uint64_t, std::vector<const HostEnemy*>> views;
     std::set<std::uint32_t> seen;
     for (const HostEnemy& h : g_host)
@@ -5331,7 +5543,7 @@ void CampHostTick(double now, const double (&guest_in)[3], bool have_guest_in, c
         ci.range_m = range;
         ci.refused = cr.refused;
         ci.outcomes_ok = carry_ok;
-        ci.paused = g_pause_keep;  // round 45 (M11 G94)
+        ci.paused = CampKeep();  // round 45 (M11 G94); round 17 (R2): her menu keep too
         erules::OwnVerdict v = erules::CampDecide(ci);
         if (cr.force_take && ci.owner == erules::Owner::host && !ci.pending && !took) v = {erules::OwnAct::take, erules::OwnReason::forced};
         if (down_freeze && v.act != erules::OwnAct::none) v = {erules::OwnAct::none, v.reason}, ++down_kept;
@@ -5378,7 +5590,7 @@ void CampHostTick(double now, const double (&guest_in)[3], bool have_guest_in, c
         ci.hold_over = now >= cr.hold_until;
         ci.range_m = range;
         ci.outcomes_ok = carry_ok;
-        ci.paused = g_pause_keep;  // round 45 (M11 G94)
+        ci.paused = CampKeep();  // round 45 (M11 G94); round 17 (R2): her menu keep too
         const erules::OwnVerdict v = erules::CampDecide(ci);
         if (v.act != erules::OwnAct::back && v.act != erules::OwnAct::forced_back) continue;
         if (down_freeze) {
@@ -5418,7 +5630,7 @@ void CampHostTick(double now, const double (&guest_in)[3], bool have_guest_in, c
         ci.hold_over = false;
         ci.range_m = range;
         ci.outcomes_ok = carry_ok;
-        ci.paused = g_pause_keep;  // round 45 (M11 G94)
+        ci.paused = CampKeep();  // round 45 (M11 G94); round 17 (R2): her menu keep too
         const erules::OwnVerdict v = erules::CampDecide(ci);
         if (v.act != erules::OwnAct::forced_back) continue;
         if (down_freeze) {
@@ -5562,6 +5774,47 @@ void SingleTick(double now, const double (&guest)[3], bool have_guest, const dou
             h->id, left, CampName(key), hers, r.d_g, r.d_h, r.e.epoch);
     }
     for (const SingleReq& q : keep) g_single_req.push_back(q);
+}
+// ---- round 17 (R2, enemy_menu_keep; docs/enemy-sync.md 43): the two menu runs (both roles, every tick, before the host's and the
+// guest's ticks) and, on the host, her camps kept hers while her menu keep holds
+void MenuTick(const TickIn& in, double now) {
+    const wire::Activity la = sync::LocalActivity(nullptr, nullptr);
+    const wire::Activity pa = in.net ? sync::PartnerActivity(nullptr, nullptr, nullptr) : wire::Activity::none;
+    // round 17 review (finding 1, erules::ScreenSleep): our Sam asleep in the world with no menu state named and none of the
+    // not-a-screen states (a cutscene, a load, the private room, death, ...) counts as a screen too: which state a vehicle's cargo
+    // screen, a MULE postbox or a locker sets is not proven, so the keep does not hang on the activity code alone
+    const bool asleep = in.local && sync::LocalAsleepSinceMs() > 0 && !sync::LocalAwake();
+    bool screen = false;
+    if (g_mk_want && in.net && asleep && la == wire::Activity::none && !InCutscene()) {
+        std::uint64_t gc = 0, gr = 0;
+        const bool gs_ok = game::ReadGameState(&gc, &gr);
+        screen = erules::ScreenSleep(asleep, gs_ok, gc, gr);
+    }
+    const bool ours = g_mk_want && in.net && asleep && (wire::MenuActivity(la) || screen);
+    const bool peer = g_mk_want && in.net && wire::MenuActivity(pa);
+    if (peer && !g_mk_peer.on) g_mk_bs_logged.clear();  // the backstop logs once per mirror per partner menu run
+    g_mk_ours.Step(ours, la, now);
+    g_mk_peer.Step(peer, pa, now);
+    const bool her = g_role == 1 && g_own_on && erules::MenuKeepNow(g_mk_peer.CapMs(), g_mk_peer.on, g_mk_peer.RunMs(now), g_mk_peer.SinceEndMs(now));
+    if (her != g_menu_keep_her) {
+        if (her) {
+            ++g_mk_her_camp_runs;
+            Log("[enemy] menu keep (host): her %s: her camps stay hers (n=%u members; no silence, range, unrealized or proximity back, no take; up to %.0f s "
+                "and 6 s after)", wire::ActivityName(g_mk_peer.act), GuestOwnedCount(), g_mk_peer.CapMs() / 1000.0);
+        } else {
+            Log("[enemy] menu keep (host): her camps: the ordinary rules again (%s; n=%u members hers)",
+                !g_own_on || g_role != 1 ? "ownership off" : g_mk_peer.on ? "the cap" : "her menu closed and its 6 s tail ended", GuestOwnedCount());
+        }
+        g_menu_keep_her = her;
+    }
+}
+void MenuReset(double now, const char* why) {
+    MenuHostEnd(now, why);
+    MenuGuestEnd(now, why, true);
+    g_mk_guest_end = 0;
+    g_mk_ours = MenuRun{}, g_mk_peer = MenuRun{};
+    g_mk_bs_logged.clear(), g_mk_tail_logged.clear();
+    g_menu_keep_her = false;
 }
 // ---- round 45 (M11 G94): the co-op pause policy (both roles, every tick; docs/enemy-sync.md 38)
 void PauseTick(const TickIn& in, double now) {
@@ -6972,6 +7225,7 @@ void P1Tick(const TickIn& in, double now) {
         g_tracks.clear(), g_prx.clear(), g_clock.Reset();
         if (world_changed) g_fp_done = false, g_count = 0, g_ids = g_guids = 0, g_differ_logged = false, g_fp_retry = 0;
         IdtReset(counter != g_world || ready != g_ready, gen != g_gen, now);  // round 45 (G87)
+        MenuReset(now, world_changed ? "the world changed" : "the link changed");  // round 17 (R2)
         g_ready = ready, g_world = counter, g_gen = gen;
         g_ready_ms = now;
         g_mirroring = false;
@@ -7066,6 +7320,8 @@ void P1Tick(const TickIn& in, double now) {
         }
     }
     if (in.net) OwnDrain(now);
+    MenuTick(in, now);   // round 17 (R2): before PauseTick and the host's / guest's ticks
+    if (g_mk_host_on && !(on && g_role == 1)) MenuHostEnd(now, "enemy sync off or not the host");
     PauseTick(in, now);  // round 45 (M11 G94)
     // round 45 (G87): her reinforcement calls refused while her enemy sync is on in the open world
     g_reinf_block.store(g_reinf_on && g_role == 2 && on && !g_in_section, std::memory_order_relaxed);
@@ -7220,6 +7476,15 @@ void Install(const Config& config) noexcept {
                                              : "off (enemy_corpses=0: a dead mirror is hidden at its release, the old rule)");
     // round 45 (M11 G94 + G95): the pause keep and her camp alerts
     g_pause_keep_ms = erules::ClampPauseKeepS(config.enemy_pause_keep_s) * 1000.0;
+    // round 17 (R2): the menu keep (its cap: the larger of enemy_pause_keep_s and 600 s; enemy_pause_keep_s=0 turns it off too)
+    g_mk_want = config.enemy_menu_keep;
+    g_mk_cap_ms = g_mk_want ? erules::MenuKeepCapMs(config.enemy_pause_keep_s) : 0.0;
+    g_mk_pause_keep_s = config.enemy_pause_keep_s;
+    Log("[enemy] menu keep: %s", !g_mk_want ? "off (enemy_menu_keep=0: a menu's sleeping Sam gives the frozen mirrors back, the v1.0.12 rules)"
+                                 : g_mk_cap_ms <= 0 ? "off (enemy_pause_keep_s=0)"
+                                                    : "on (enemy_menu_keep=1: while either player's Sam sleeps in a terminal, the cargo menu, the pause menu, the map or "
+                                                      "another screen, and 6 s after (the host: 20 s while her poses arrive), the host sends from her place and her "
+                                                      "frozen mirrors are kept; up to 600 s a terminal or cargo menu, enemy_pause_keep_s a pause menu or map)");
     g_alert_want = config.enemy_camp_alert;
     Log("[enemy] pause keep: %s; camp alerts: %s", g_pause_keep_ms > 0 ? "on (her camps stay hers while her game is stopped, up to enemy_pause_keep_s)" : "off (enemy_pause_keep_s=0)",
         g_alert_want ? "on (her world's alert of a host-owned camp raises the host's members to at most Caution, when the partner takes it too: kCap2EnemyAlert)"
@@ -7604,11 +7869,21 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             for (const Mirror& m : g_mirrors) {
                 const auto it = g_tracks.find(m.id);
                 const auto pr = g_prx.find(m.id);
-                Log("[enemy] mirror id=%05X frozen %d err %.2f m lease age %.0f ms slot %d pose age %.0f ms a88 0x%X ea4 0x%X entity %p", m.id, m.frozen ? 1 : 0, m.err,
-                    it != g_tracks.end() ? g_tnow - it->second.rx_ms : -1.0, m.slot, pr != g_prx.end() ? g_tnow - pr->second.rx : -1.0, U32(m.actor + kActFlags88),
-                    U32(m.actor + kMuleSeq), reinterpret_cast<void*>(m.entity));
+                // round 17 (R2): + the host's newest SEN1 state bits (kHidden 0x40 answers whether his MULEs hide during his menu) and its outcome
+                const erules::Sample* z = it != g_tracks.end() ? it->second.Newest() : nullptr;
+                Log("[enemy] mirror id=%05X frozen %d err %.2f m lease age %.0f ms slot %d pose age %.0f ms a88 0x%X ea4 0x%X entity %p host state 0x%02X outcome %s", m.id,
+                    m.frozen ? 1 : 0, m.err, it != g_tracks.end() ? g_tnow - it->second.rx_ms : -1.0, m.slot, pr != g_prx.end() ? g_tnow - pr->second.rx : -1.0,
+                    U32(m.actor + kActFlags88), U32(m.actor + kMuleSeq), reinterpret_cast<void*>(m.entity), z ? z->state : 0u,
+                    erules::DefeatText(ecombat::GuestDefeat(m.id)));
             }
             Log("[enemy] mirror table: %zu (tracks %zu)", g_mirrors.size(), g_tracks.size());
+            // round 17 (R2, enemy_menu_keep): the menu keep's state on this game
+            Log("[enemy] menu keep (round 17): %s; our menu %s%s, the partner's %s%s; host keep %s (runs %u, place used %u ticks), her camps kept %s (runs %u); "
+                "guest keep %s (runs %u, mirrors kept %u, down %u; tail held %u); backstop kept %u",
+                !g_mk_want ? "off (enemy_menu_keep=0)" : g_mk_cap_ms <= 0 ? "off (enemy_pause_keep_s=0)" : "on", g_mk_ours.on ? MenuRunName(g_mk_ours.act) : "none",
+                g_mk_ours.on ? " now" : "", g_mk_peer.on ? wire::ActivityName(g_mk_peer.act) : "none", g_mk_peer.on ? " now" : "",
+                g_mk_host_on ? (g_mk_host_used ? "ON (her place held)" : "armed") : "off", g_mk_host_runs, g_mk_host_ticks, g_menu_keep_her ? "ON" : "no",
+                g_mk_her_camp_runs, g_mk_guest_on ? "ON" : "off", g_mk_guest_runs, g_mk_guest_kept, g_mk_guest_down, g_mk_tail_held, g_mk_bs_kept);
             return std::snprintf(msg, cap, "%zu mirrors", g_mirrors.size()), true;
         }
         case 4:

@@ -12,6 +12,7 @@
 #include <map>
 #include <vector>
 
+#include "actor_index.hpp"
 #include "automation.hpp"
 #include "carrier_rules.hpp"
 #include "coop_session.hpp"
@@ -22,6 +23,8 @@
 #include "link.hpp"
 #include "log.hpp"
 #include "partner_source.hpp"
+#include "perf_cost.hpp"
+#include "perf_rules.hpp"
 #include "real_body.hpp"
 #include "ride_together.hpp"
 #include "scene_sync.hpp"
@@ -374,22 +377,42 @@ void Walk() {
     }
     const std::uintptr_t garr = mem::Q(reg + kRegGroups);
     if (!garr) return;
-    const bool full = g_now - g_last_full >= 10000 || (g_cart_groups.empty() && g_now - g_last_full >= 2000);
+    // Round 17 (R3; perf_rules.hpp CartFullWalkDue): every 10 s, and every 2 s while no cart group is known; with perf_alone=1 and
+    // no fresh actor index that 2 s is 10 s (the full walk was 4.3 ms here, about 12 ms on the tester's PC, every 2 s in a world
+    // with no carriers). With actor_index=1 and a fresh index the full walk is a filter over it (no registry walk).
+    const bool index_fresh = actidx::On() && actidx::Fresh(actidx::MaxAgeMs());
+    const bool full = perfrules::CartFullWalkDue(g_now - g_last_full, !g_cart_groups.empty(), index_fresh, perfcost::AloneOn());
+    std::vector<std::uintptr_t> found, objs;
+    const std::uintptr_t cvt = A(kCartVt);
+    // the index's carts (their vtable at the pass), each read again now (its vtable, ReadCar's header), grouped by their group
+    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> from_index;  // {group, actor}
+    const bool use_index = full && actidx::Take(actidx::Use::carshare, actidx::MaxAgeMs(), "[carriers]");
     std::vector<std::uintptr_t> groups;
-    if (full) {
+    if (use_index) {
+        g_last_full = g_now;
+        for (const actidx::Entry& e : actidx::Current()) {
+            if (e.vt != cvt) continue;
+            from_index.emplace_back(e.grp, e.o);
+            if (std::find(groups.begin(), groups.end(), e.grp) == groups.end()) groups.push_back(e.grp);
+        }
+    } else if (full) {
         g_last_full = g_now;
         groups.resize(static_cast<std::size_t>(ng));
         if (!mem::Read(garr, groups.data(), groups.size() * 8)) return;
     } else groups = g_cart_groups;
-    std::vector<std::uintptr_t> found, objs;
-    const std::uintptr_t cvt = A(kCartVt);
     for (const std::uintptr_t g : groups) {
         std::int32_t cnt = 0;
-        if (!g || !mem::Rd(g + kGrpCount, cnt) || cnt <= 0 || cnt > 8192) continue;
-        const std::uintptr_t arr = mem::Q(g + kGrpActors);
-        if (!arr) continue;
-        objs.resize(static_cast<std::size_t>(cnt));
-        if (!mem::Read(arr, objs.data(), objs.size() * 8)) continue;
+        if (use_index) {
+            objs.clear();
+            for (const auto& ga : from_index)
+                if (ga.first == g) objs.push_back(ga.second);
+        } else {
+            if (!g || !mem::Rd(g + kGrpCount, cnt) || cnt <= 0 || cnt > 8192) continue;
+            const std::uintptr_t arr = mem::Q(g + kGrpActors);
+            if (!arr) continue;
+            objs.resize(static_cast<std::size_t>(cnt));
+            if (!mem::Read(arr, objs.data(), objs.size() * 8)) continue;
+        }
         bool any = false;
         for (const std::uintptr_t o : objs) {
             if (!o || mem::Q(o) != cvt) continue;

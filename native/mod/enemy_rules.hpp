@@ -1825,6 +1825,107 @@ inline constexpr const char* PauseNoticeText(int role) noexcept {
     return role == 1 ? "Co-op: your partner paused: the fight near her waits" : "Co-op: the host paused: the enemies near you wait";
 }
 
+// ---------------------------------------------------------------- round 17 (R2): the enemy menu keep (enemy_menu_keep)
+// docs/enemy-sync.md 43. A terminal, a postbox, a MULE post, a locker, the cargo menu, the pause menu or the cuff map puts that
+// player's Sam to sleep (pose_wire.hpp MenuActivity). On the guest a knocked-down MULE is a frozen mirror posed lying from the
+// host's frames; its own state in her world is alive, so a mirror given back (released) during a menu stood up there until it was
+// frozen lying again after the menu (the report: "makes all knocked down mules revive for the guest until I close the cargo menu").
+// The keep: the host goes on sending SEN1 / SEP1 from her last place (or her live pose place) while either game is in a menu; the
+// guest holds every frozen mirror as it is while her Sam sleeps in a menu; a down mirror's silence or host-hidden release waits
+// while the host's menu is fresh. Every part holds for kMenuTailMs after the menu ends (the host needs up to about 3.5 s to have
+// her body back and send SEN1 again), and at most MenuKeepCapMs of one menu run. A load, cutscene or world change ends it.
+inline constexpr double kMenuTailMs = 6000.0;
+// The cap of one menu run: max(enemy_pause_keep_s, 600 s) after the clamp (an ordinary cargo-sorting session passes 2 minutes);
+// 0 (enemy_pause_keep_s=0) turns the keep off.
+inline constexpr double MenuKeepCapMs(double pause_keep_s) noexcept {
+    const double s = ClampPauseKeepS(pause_keep_s);
+    return s <= 0 ? 0.0 : (s < kPauseKeepMaxS ? kPauseKeepMaxS : s) * 1000.0;
+}
+// Round 17 review (finding 3): the cap of one menu run by its kind. A terminal, the cargo menu, or a screen that names no menu
+// state (ui: sorting cargo passes 2 minutes): MenuKeepCapMs. The pause menu or the cuff map: enemy_pause_keep_s itself (the pause
+// keep's own cap, default 120 s: the key still limits a long pause, as before round 17). 0 turns both off.
+inline constexpr double MenuRunCapMs(double pause_keep_s, bool ui) noexcept {
+    const double s = ClampPauseKeepS(pause_keep_s);
+    return s <= 0 ? 0.0 : ui ? MenuKeepCapMs(pause_keep_s) : s * 1000.0;
+}
+// Round 17 review (finding 1): which game state a vehicle's cargo screen, a MULE postbox or a locker sets is not proven (the
+// activity code knows TerminalOperation(Simple) 0 / 1 and BaggageSelect 4 only). Sam asleep in the world with none of the states
+// below is taken as such a screen too: PrivateRoom 3, Cutscene 6, KnotSpace 9, FastTravel 12, GameOver 13, Faint 14,
+// Annihilation 17, Movie 18, InGameCutscene 19, InGameActing 20, Loading 22, HeartmanRoom 23, Renovation 24, Onsen 25, Setup 26,
+// SystemPause 28, AreaChanging 29, DirectIntoPrivateRoom 30, StayPrivateRoom 39 (game_actions.hpp GameStateFlagName).
+inline constexpr std::uint64_t kSleepNotScreenGs = (1ull << 3) | (1ull << 6) | (1ull << 9) | (1ull << 12) | (1ull << 13) | (1ull << 14) | (1ull << 17) |
+                                                   (1ull << 18) | (1ull << 19) | (1ull << 20) | (1ull << 22) | (1ull << 23) | (1ull << 24) | (1ull << 25) |
+                                                   (1ull << 26) | (1ull << 28) | (1ull << 29) | (1ull << 30) | (1ull << 39);
+// Sam asleep (for any time) in a screen the activity code does not name: the game state read and none of kSleepNotScreenGs set.
+inline constexpr bool ScreenSleep(bool asleep, bool gs_ok, std::uint64_t gs_cur, std::uint64_t gs_req) noexcept {
+    return asleep && gs_ok && ((gs_cur | gs_req) & kSleepNotScreenGs) == 0;
+}
+// Within the tail of a menu run (since_end_ms: since its end; negative: no menu run ended yet).
+inline constexpr bool InMenuTail(double since_end_ms) noexcept { return since_end_ms >= 0 && since_end_ms < kMenuTailMs; }
+// A menu keep holds now: a menu open (its run at most cap_ms) or the tail after one. cap_ms 0: never.
+inline constexpr bool MenuKeepNow(double cap_ms, bool menu, double run_ms, double since_end_ms) noexcept {
+    return cap_ms > 0 && (menu ? run_ms >= 0 && run_ms <= cap_ms : InMenuTail(since_end_ms));
+}
+// Round 17 review (finding 2): the host's tail is longer while her live pose place is fresh. After his menu her body comes back
+// only once his Sam has been awake 1 s (body_ui_hold), her load and the next walk; a stall, a load timeout or a retry passes 6 s,
+// and without SEN1 then her down mirrors were released alive 1.5 s later. While her poses still arrive (she is here, only her
+// body is not yet) the place is held up to kMenuTailLiveMs after the menu; her body back ends it at once.
+inline constexpr double kMenuTailLiveMs = 20000.0;
+inline constexpr bool InHostMenuTail(double since_end_ms, bool live) noexcept {
+    return since_end_ms >= 0 && since_end_ms < (live ? kMenuTailLiveMs : kMenuTailMs);
+}
+// One side's menu keeps her place on the host: its menu open (its run at most cap_ms, the run's own cap: MenuRunCapMs) or its
+// host tail. cap_ms 0: never.
+inline constexpr bool MenuSideKeeps(double cap_ms, bool on, double run_ms, double since_end_ms, bool live) noexcept {
+    return cap_ms > 0 && (on ? run_ms >= 0 && run_ms <= cap_ms : InHostMenuTail(since_end_ms, live));
+}
+// The host: her place while her body is missing here (HoldGuestPlace's menu form). Held while either side's menu keeps it
+// (MenuSideKeeps); it STARTS only while her place is still held by the ordinary rule (her body here, or missing under
+// kGuestPlaceHoldMs: never a place from another region) and goes on once started (was_on). Neither side keeping: the old 3 s rule
+// alone (the caller's HoldGuestPlace).
+inline constexpr bool MenuHoldsGuestPlace(double since_seen_ms, bool ours_keeps, bool hers_keeps, bool was_on) noexcept {
+    return (ours_keeps || hers_keeps) && (was_on || since_seen_ms <= kGuestPlaceHoldMs);
+}
+// The guest: her Sam is not there (GuestTick's "no local Sam" release). keep: every frozen mirror held as it is (nothing placed,
+// posed or posted). usual: the old rules (the key off, her sync off, the host's Sam down: DownKeep first, a cutscene, her Sam
+// awake or not in a menu). cap / load: the keep ends and the old release follows.
+enum class MenuKeepAct : std::uint8_t { usual = 0, keep = 1, cap = 2, load = 3 };
+inline constexpr MenuKeepAct GuestMenuKeep(double cap_ms, bool off, bool host_down_keeps, bool cutscene, bool asleep, bool menu, bool load, double run_ms) noexcept {
+    if (cap_ms <= 0 || off || host_down_keeps || cutscene || !asleep || !menu) return MenuKeepAct::usual;
+    if (load) return MenuKeepAct::load;
+    if (run_ms < 0 || run_ms > cap_ms) return MenuKeepAct::cap;
+    return MenuKeepAct::keep;
+}
+// A menu's first frames: Sam may fall asleep a frame or two before the game state says which menu (the activity still none); asleep
+// with no activity yet for under kMenuFirstMs counts as a menu (nothing is written while it holds; a load says system pause and a
+// cutscene ends it through its own release).
+inline constexpr double kMenuFirstMs = 1000.0;
+inline constexpr bool MenuOrFirstFrames(bool menu_activity, bool no_activity, double asleep_ms) noexcept {
+    return menu_activity || (no_activity && asleep_ms >= 0 && asleep_ms < kMenuFirstMs);
+}
+inline const char* MenuKeepActText(MenuKeepAct a) noexcept {
+    return a == MenuKeepAct::keep ? "kept" : a == MenuKeepAct::cap ? "the cap" : a == MenuKeepAct::load ? "a load" : "the usual rules";
+}
+// The guest, after her menu keep ended at keep_end (0: none this session): a mirror's silence clock counts from max(its newest
+// SEN1, its freeze, keep_end), and for a mirror whose host outcome is down from keep_end + kMenuTailMs (even a new host has her
+// body back and sends SEN1 only up to about 3.5 s after her menu: without the tail every down mirror stood up just after it). A
+// SEN1 entry newer than keep_end ends the tail at once.
+inline constexpr double MenuSilenceFrom(double rx_ms, double t_frozen, double keep_end, bool down) noexcept {
+    const double from = rx_ms > t_frozen ? rx_ms : t_frozen;
+    if (keep_end <= 0 || rx_ms > keep_end) return from;
+    const double held = keep_end + (down ? kMenuTailMs : 0.0);
+    return held > from ? held : from;
+}
+// The guest's backstop (a v1.0.12 host that stops SEN1 during his menu, or his MULEs hidden while he is in one): a mirror whose
+// host outcome is down (not dead: the corpse rules) and whose verdict is release_silence or release_host_hidden is kept frozen
+// (its last lying frame) while the host's activity is a fresh menu (that run at most cap_ms), or within the tail of his menu run
+// unless a SEN1 entry for it came after his menu ended (sen_after_end).
+inline constexpr bool MenuBackstopKeeps(double cap_ms, bool down, bool dead, LeaseVerdict v, bool host_menu, double host_run_ms, double since_host_end_ms,
+                                        bool sen_after_end) noexcept {
+    return cap_ms > 0 && down && !dead && (v == LeaseVerdict::release_silence || v == LeaseVerdict::release_host_hidden) &&
+           (host_menu ? host_run_ms >= 0 && host_run_ms <= cap_ms : InMenuTail(since_host_end_ms) && !sen_after_end);
+}
+
 // ---------------------------------------------------------------- round 45 (M11 G95): her camp alert relayed (ALERT, SCB1 type 15)
 // docs/enemy-sync.md 38.3. A camp the host owns is frozen mirrors in her world, but its CP (DSMuleCPGameActor) and her world's
 // sensor poles still run there: when her world alerts that camp (its CP phase +0x210 rises to Caution or above: the poles sensing

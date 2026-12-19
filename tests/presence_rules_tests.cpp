@@ -236,8 +236,47 @@ void TestDoubles() {
 }
 }  // namespace
 
+// Round 17 (R1, body_ui_hold): the UI and menu classes for every activity code, the load gate with its stuck-bit guard, and the
+// receiver's hold of the partner's body at its terminal.
+void TestUiGates() {
+    using wire::Activity;
+    struct Row {
+        Activity a;
+        bool ui, menu;
+    };
+    constexpr Row rows[] = {{Activity::none, false, false},        {Activity::system_pause, false, false}, {Activity::pause_menu, false, true},
+                        {Activity::map, false, true},          {Activity::terminal, true, true},       {Activity::cargo, true, true},
+                        {Activity::photo, false, false},       {Activity::weapon, false, false},       {Activity::radio, false, false}};
+    static_assert(sizeof(rows) / sizeof(rows[0]) == wire::kActivityCount, "every activity code has a row");
+    for (const Row& r : rows) {
+        CHECK(wire::UiActivity(r.a) == r.ui);
+        CHECK(wire::MenuActivity(r.a) == r.menu);
+    }
+    // the load gate: awake under 1 s holds, a terminal / cargo menu holds until 10 s awake (the stuck-bit guard)
+    CHECK(UiBlocksLoad(0, false));      // asleep
+    CHECK(UiBlocksLoad(-5, false));
+    CHECK(UiBlocksLoad(500, false));    // a wake-up between screens
+    CHECK(UiBlocksLoad(999, false));
+    CHECK(!UiBlocksLoad(1000, false));
+    CHECK(!UiBlocksLoad(1500, false));
+    CHECK(UiBlocksLoad(1500, true));
+    CHECK(UiBlocksLoad(5000, true));
+    CHECK(UiBlocksLoad(9999, true));
+    CHECK(!UiBlocksLoad(10000, true));
+    CHECK(!UiBlocksLoad(11000, true));
+    CHECK(UiBlocksLoad(500, true));
+    CHECK(!UiStuck(5000, true) && UiStuck(11000, true) && !UiStuck(11000, false));
+    // the receiver: fresh within kStopFreshMs of the newest terminal / cargo pose, none before the first
+    CHECK(!UiHoldsBody(0, 1000));
+    CHECK(UiHoldsBody(1000, 1000));
+    CHECK(UiHoldsBody(1000, 2499));
+    CHECK(!UiHoldsBody(1000, 2500));
+    CHECK(!UiHoldsBody(1000, 12000));
+}
+
 int main() {
     TestActivityWire();
+    TestUiGates();
     TestTagGates();
     TestActivityWatch();
     TestNoBodyWhileLoading();

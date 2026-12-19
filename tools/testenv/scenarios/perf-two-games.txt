@@ -1,0 +1,75 @@
+# Round 17 (R3, a tester's host-only stutter): both games' per-frame mod work, the host first alone in the world and then with
+# the partner linked (a late join), hidden:
+#   pwsh -NoProfile -File tools/testenv/Run-Batch.ps1 -Scenarios perf-two-games -SeedSaves complete-100 -GuestSeed profile-only
+# Two games on the launcher's own Local test files (launcherini local-test, host_save=1, partner_body=real), so every round-17
+# key is at its default (the launcher writes none of them). The link is cut on both sides from the title (`@both action
+# coop_session 1 ...`: every received datagram dropped, hidden runs only) while the host Continues and stands in the world
+# ALONE, as the tester did: the MULE table's registration waits for a partner (perf_alone=1) and the host's '[perf] 60 s' line
+# shows at most 2 ticks over 8 ms. Then the link is restored: the partner's HELLO registers the table at once, the guest joins
+# late (the host's newest save) and both games walk the registry from the shared actor index (actor_index=1); each game's
+# '[perf] 60 s' line linked shows at most 6 ticks over 8 ms (two games on one PC: contention).
+# Passed: 20261219-111434-perf-two-games (docs/hidden-testing.md "r17: B2").
+# covers: perf launcher host-save
+role host
+graphics low
+timeout 600
+launcherini local-test
+waitready 90
+@guest waitready 120
+waitlog 120 \[overlay\] input attached
+@guest waitlog 120 \[overlay\] input attached
+waitlog 10 \[config\] host_save=1
+@guest waitlog 10 \[config\] host_save=1
+waitlog 10 \[config\] perf_log=1 perf_alone=1 actor_index=1
+@guest waitlog 10 \[config\] perf_log=1 perf_alone=1 actor_index=1
+waitlog 60 \[coop\] this game: build
+@guest waitlog 60 \[coop\] this game: build
+# no link from here until the host is in the world: the host plays alone
+@both action coop_session 1 300000
+wait 20000
+@guest pad A 150
+wait 2500
+@guest pad A 150
+wait 2500
+pad A 150
+waitlog 30 \[coop\] host: title Continue
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+waitlog 60 \[coop\] host: in the world \(load #1\)
+waitlog 30 \[perf\] machine: CPU
+screenshot 01-host-alone
+snapshot
+# the host alone in the world (the tester's case): the registration waits; a whole minute of the cost line (the first minute
+# holds the world's own entry: the self view's body realize, about 85 ms here, so up to two lines are read)
+waitnew 150 \[perf\] 60 s: .*over 8 ms: [0-2];
+waitlog 5 \[enemy\] tgt: registration waits for a partner \(hosting alone; perf_alone=1\)
+nolog \[enemy\] tgt: registry walks from the actor index
+@guest nolog \[coop\] guest: offer #
+# the partner arrives
+@both action coop_session 1 0
+waitnew 90 \[enemy\] tgt: a partner linked: the MULE table registers now
+waitlog 60 \[coop\] host: the partner is waiting while you are in the world: offering the newest save \(late join, load #2\)
+@guest waitlog 90 \[coop\] guest: offer #2 .*late join
+@guest waitlog 90 \[coop\] guest: wrote the host's save #2 as manualsave5
+@guest waitlog 180 \[coop\] guest: in the world after .* save #2
+@guest waitplayer 60
+waitlog 60 \[enemy\] tgt: registry walks from the actor index \(actor_index=1\)
+@guest waitlog 60 registry walks from the actor index \(actor_index=1\)
+waitlog 60 \[enemy\] sync: registry walks from the actor index \(actor_index=1\)
+wait 5000
+screenshot 02-host-linked
+@guest screenshot 02-guest-linked
+snapshot
+@guest snapshot
+# a whole minute linked on each game (the first linked minute holds the join: the partner body's realize, her world entry)
+waitnew 150 \[perf\] 60 s: .*over 8 ms: [0-6];
+@guest waitlog 150 \[perf\] 60 s: .*over 8 ms: [0-6];
+wait 5000
+@both action perf 0
+waitlog 10 \[actidx\] now:
+@guest waitlog 10 \[actidx\] now:
+action coop_session 0
+@guest action coop_session 0
+@guest quit
+wait 3000
+quit

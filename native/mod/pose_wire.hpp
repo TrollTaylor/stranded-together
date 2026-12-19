@@ -94,6 +94,15 @@ inline constexpr const char* ActivityName(Activity a) noexcept {
     }
     return "?";
 }
+// Round 17 (R1 "player that interacts with postbox turns the other player into a hologram"; docs/real-partner-body.md "A
+// terminal is not a refusal"): a full-screen terminal or cargo UI (a delivery terminal, a postbox, a MULE post, a locker, a
+// structure's UI, the cargo menu). The game puts the player's Sam to sleep in it, with short wake-ups (15-860 ms) between screens.
+inline constexpr bool UiActivity(Activity a) noexcept { return a == Activity::terminal || a == Activity::cargo; }
+// ... and every menu that puts Sam to sleep while the player stays at his place: UiActivity, the pause menu, the cuff map
+// (round 17 R2: the enemy menu keep, enemy_sync.cpp).
+inline constexpr bool MenuActivity(Activity a) noexcept {
+    return UiActivity(a) || a == Activity::pause_menu || a == Activity::map;
+}
 
 struct Quat {
     float x = 0, y = 0, z = 0, w = 1;

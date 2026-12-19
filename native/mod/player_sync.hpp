@@ -12,6 +12,7 @@
 #include <string>
 
 #include "config.hpp"
+#include "pose_wire.hpp"
 
 namespace st::debug {
 struct Snapshot;
@@ -61,6 +62,17 @@ double PartnerRoomLeftMs() noexcept;
 bool PartnerStopped(double* last_rx_ms, double* since_ms) noexcept;
 // Round 45 (M11 G94): this game is in a stop state now (sent on our poses).
 bool LocalStopped() noexcept;
+// Round 17 (shared helpers: R1 body_ui_hold, R2 the enemy menu keep; game thread, link::NowMsPrecise's clock). Ours: the activity
+// we send (pose_wire.hpp ActivityOf), since when, and when our activity last left a menu (wire::MenuActivity; 0: not yet);
+// whether our Sam is awake now, and since when he sleeps (0 while awake). The partner's: the activity this game shows for it
+// (presence ActivityWatch: none once no pose with it came for wire::kStopFreshMs), since when, its newest pose with it, and when
+// its activity last left a menu (0: not this link session). PartnerPosePlace: where the partner's pose stream puts it (the
+// interpolated place, sampled also while no partner body is shown) while its newest live pose is under max_age_ms old.
+wire::Activity LocalActivity(double* since_ms, double* menu_end_ms) noexcept;
+bool LocalAwake() noexcept;
+double LocalAsleepSinceMs() noexcept;
+wire::Activity PartnerActivity(double* since_ms, double* last_rx_ms, double* menu_end_ms) noexcept;
+bool PartnerPosePlace(double (&p)[3], double max_age_ms) noexcept;
 // Round 13 (the hologram report; docs/debug-actions.md "Body chain"): the partner body chain's status line and its test ops
 // (game thread; the debug action body_chain).
 bool BodyChainCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept;

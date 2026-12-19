@@ -301,6 +301,11 @@ struct BodySlot {
     // gone": SelfTick then spawns again after 0.5 s, not 10 s).
     double resident_since_ms = 0;
     bool last_gone = false;
+    // Round 17 (R1, body_chain_rules.hpp OnValidateFailed): the last failed poll was a realize while this game's Sam was asleep
+    // (no skeleton to map it to): torn down, not refused and not counted (the retries treat it like last_gone).
+    bool last_local = false;
+    // round 17 review (finding 4, bodychain::OnValidateFailed): those failures in a row (reset when a body goes live or is refused)
+    unsigned local_row = 0;
     // Update frequency (DriveFreq): the entity it was read on, its own value then, attempts.
     std::uintptr_t freq_e = 0;
     std::uint8_t freq_orig = 0xFF;
@@ -3574,6 +3579,8 @@ bool g_chain_recover = false;
 bool g_chain_pause_defer = false;  // round 13 (body_pause_defer=1): the partner slots' load clocks held while this game is stopped
 bool g_local_stopped = false;      // ... this game is stopped (player_sync's g_local_stop, every tick)
 unsigned g_test_fail_loads = 0;    // round 13 test op body_chain 1: the next n first-partner loads end as a load timeout
+double g_test_hold_until_ms = 0;   // round 17 test op body_chain 7: the first partner's realize held while our Sam is awake (until)
+bool g_tick_local_active = false;  // round 17: this tick's "our Sam is up" (Tick's local_active), for body_chain 7's hold
 void LoadFailed(BodySlot& slot, const bodies::Body* b, const char* why) {
     if (!b) return;
     const bool self = &slot == &g_me;
@@ -3690,7 +3697,9 @@ const char* Validate(BodySlot& b, std::uintptr_t e) {
         ps.skel && ps.skel == ss.skel ? " (the same object)" : "");
     if (!ps.skel || ps.count != static_cast<std::int32_t>(kJ)) return "body skeleton is not a 77-joint skeleton";
     if (ps.layout != wire::kSamLayoutHash) return "body skeleton layout is not BE39C83F";
-    if (!ss.skel || ss.count != static_cast<std::int32_t>(kJ)) return "Sam's skeleton not available";
+    // round 17 (R1): a state of THIS game (our Sam asleep, e.g. in a terminal UI), not of the body: PollSlot does not refuse it
+    if (!ss.skel) return bodychain::kValidateNoSam;
+    if (ss.count != static_cast<std::int32_t>(kJ)) return bodychain::kValidateSamNot77;  // round 17 review: a property, refused
     // Joint map by name (identity when it is Sam's own Skeleton object).
     unsigned diff_order = 0, missing = 0;
     std::string sam_names[kJ];
@@ -3857,6 +3866,7 @@ double g_next_stats_ms = 0;
 PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
     slot.last_stall = false;
     slot.last_gone = false;
+    slot.last_local = false;
     if (slot.phase == Phase::idle) return PollResult::idle;
     if (slot.phase == Phase::live) {
         // round 27 M4 (docs/enemy-sync.md 16.2): the destroy guard saw the game begin removing the partner entity (its
@@ -3909,8 +3919,27 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
         }
         slot.started_ms = c.started_ms, slot.last_poll_ms = c.last_poll_ms, slot.held_ms = c.held_ms;
     }
+    // Round 17 (test op body_chain 7, hidden runs or dev tools; R1): the first partner's realize is not processed (the spawner is
+    // not polled at all) while our Sam is awake, until he is asleep or 10 s have passed; then exactly as always. A deterministic
+    // stand-in for the race of a load started on a wake-up inside a terminal UI and realized after Sam fell asleep again.
+    bool test_released = false;
+    if (&slot == &g_p && g_test_hold_until_ms > 0) {
+        if (g_tick_local_active && now_ms < g_test_hold_until_ms) return PollResult::loading;
+        g_test_hold_until_ms = 0;
+        test_released = true;
+    }
     char w[200] = {};
-    switch (holo::SpawnPoll(slot.spawn, w, sizeof(w))) {
+    const holo::SpawnState sst = holo::SpawnPoll(slot.spawn, w, sizeof(w));
+    if (test_released) {
+        if (sst == holo::SpawnState::realized)
+            Log("[real] body_chain 7: realize of '%s' processed with our Sam %s", slot.body ? slot.body->key : "?",
+                g_tick_local_active ? "awake (the 10 s limit)" : "asleep");
+        else
+            Log("[real] body_chain 7: the load was not done when our Sam fell asleep ('%s' %s, %.2f s since its start)",
+                slot.body ? slot.body->key : "?", sst == holo::SpawnState::loading ? "still loading" : "cancelled or failed",
+                (now_ms - slot.started_ms) / 1000);
+    }
+    switch (sst) {
         case holo::SpawnState::loading: {
             // Issue #33 (body_load_fast=1): a fresh load whose resource became resident while it ran (box prio negative, object
             // set) and that has not finished body_stall_ms after that is stuck too (the user's v1.0.6 Local tests: prepper,
@@ -4025,6 +4054,26 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
         }
     }
     if (const char* bad = Validate(slot, reinterpret_cast<std::uintptr_t>(e))) {
+        // Round 17 (R1, body_chain_rules.hpp OnValidateFailed): this game's Sam asleep at the realize (a terminal UI's wake-up was
+        // too short for the load) is no fact about the body: torn down, not refused, not counted; loaded again when he is up
+        // (DriveReal's 1 s retry, TrySpawn's awake gates; the second partner's and the self view's retries the same)
+        // round 17 review (finding 4): bounded (8 in a row asleep at the realize, 2 with our Sam up but no skeleton published)
+        const bool sam_up = g_tick_local_active;
+        if (bodychain::OnValidateFailed(bad, sam_up, slot.local_row) == bodychain::ValidateFail::retry_local) {
+            ++slot.local_row;
+            Set(why, cap, "'%s' realized while this game's Sam is asleep: not refused", b ? b->key : "?");
+            Log("[%s] '%s' realized while this game's Sam is %s (no skeleton to map it to): not refused; tried again when he is up (%u in a row, at most %u)",
+                slot.tag, b ? b->key : "?", sam_up ? "up but his skeleton is not published" : "asleep", slot.local_row,
+                sam_up ? bodychain::kLocalRetryAwakeMax : bodychain::kLocalRetryAsleepMax);
+            Teardown(slot, "Sam asleep at the realize");
+            slot.last_local = true;
+            return PollResult::failed;
+        }
+        if (bodychain::ValidateIsLocalState(bad))
+            Log("[%s] '%s': Sam's skeleton not available at %u realizes in a row (our Sam %s): refused for the session as before round 17 (a new "
+                "link session or the climb's once-per-world forget gives it back)",
+                slot.tag, b ? b->key : "?", slot.local_row + 1, sam_up ? "up" : "asleep");
+        slot.local_row = 0;
         Set(why, cap, "'%s' refused: %s", b ? b->key : "?", bad);
         Log("[%s] %s", slot.tag, why);
         Teardown(slot, "refused");
@@ -4048,6 +4097,7 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
     slot.live_tick = GetTickCount64();
     ++slot.lives;
     selfload::Forget(slot.fails);  // issue #1: a body that loads starts its failure count anew
+    slot.local_row = 0;            // round 17 review (finding 4)
     // round 27 M4: the destroy guard watches the partner entity (the game's removal seen before the free; PollSlot drops it)
     if (&slot == &g_p) rmhook::Watch(rmhook::kWatchBody, reinterpret_cast<std::uintptr_t>(e));
     if (&slot == &g_p2) rmhook::Watch(rmhook::kWatchBody2, reinterpret_cast<std::uintptr_t>(e));  // the second partner (its own slot)
@@ -4633,7 +4683,8 @@ bool MenuTick(std::uintptr_t sam, double now_ms) {
     }
     char why[200] = {};
     if (PollSlot(g_me, now_ms, why, sizeof(why)) == PollResult::failed) {
-        g_self_retry_ms = now_ms + selfload::RetryDelayMs(g_me.last_stall);  // issue #1: a stall respawns after 0.25 s
+        // issue #1: a stall respawns after 0.25 s; round 17 (R1): a realize while Sam slept 0.5 s (then the menu's own gates)
+        g_self_retry_ms = now_ms + (g_me.last_local ? selfload::kRetryAfterGoneMs : selfload::RetryDelayMs(g_me.last_stall));
         return true;
     }
     if (g_me.phase != Phase::live) return true;
@@ -5024,9 +5075,10 @@ void SelfTick(game::Entity* local, bool local_active, double now_ms) {
     char why[200] = {};
     const PollResult pr = PollSlot(g_me, now_ms, why, sizeof(why));
     if (pr == PollResult::failed) {
-        // issue #1: a stall respawns after 0.25 s; issue #33 (body_load_fast=1): a body the game removed after 0.5 s
-        g_self_retry_ms = now_ms + selfload::RetryDelayMs(g_me.last_stall, g_me.last_gone, g_body_load_fast);
-        ++g_self_lt.fails;
+        // issue #1: a stall respawns after 0.25 s; issue #33 (body_load_fast=1): a body the game removed after 0.5 s; round 17
+        // (R1): a realize while Sam slept counts like a body the game removed (no load failure)
+        g_self_retry_ms = now_ms + selfload::RetryDelayMs(g_me.last_stall, g_me.last_gone || g_me.last_local, g_body_load_fast);
+        if (!g_me.last_local) ++g_self_lt.fails;
         return;
     }
     if (g_me.phase != Phase::live) return;
@@ -6336,6 +6388,21 @@ unsigned CountBits(const selfload::BodyBits& b) {
 }  // namespace
 bool ForgetLoadRefusals() noexcept { return ForgetSlotLoadRefusals(g_p); }
 bool ForgetExtraLoadRefusals() noexcept { return ForgetSlotLoadRefusals(g_p2); }
+// Round 17 (R1 F1b, body_recover=1, body_chain_rules.hpp RefusedAfterNewSession): a new link session forgets every refusal of
+// both partner slots (also Validate's), so no fallback outlives a reconnect.
+bool ForgetSessionRefusals() noexcept {
+    bool any = false;
+    for (BodySlot* s : {&g_p, &g_p2}) {
+        any = any || s->refused.Any() || s->fails.n;
+        s->refused = bodychain::RefusedAfterNewSession(true, s->refused, s->refused_transient);
+        s->refused_transient = selfload::BodyBits{};
+        selfload::Forget(s->fails);
+    }
+    return any;
+}
+bool LastFailLocal() noexcept { return g_p.last_local; }
+bool ExtraLastFailLocal() noexcept { return g_p2.last_local; }
+void TestHoldRealize(double until_ms) noexcept { g_test_hold_until_ms = until_ms; }
 void ConfigureBodyChain(bool pause_defer, bool recover, int tries) noexcept {
     g_chain_pause_defer = pause_defer;
     g_chain_recover = recover;
@@ -7864,6 +7931,7 @@ EnemySlotStats GetEnemySlotStats(bool reset) noexcept { return GetEnemySlotStats
 
 void Tick(game::Entity* local, bool local_active, double now_ms) noexcept {
     g_now = now_ms;
+    g_tick_local_active = local_active;  // round 17: body_chain 7's hold (PollSlot)
     HeadMeterSam();  // hidden tests: before this tick moves Sam (section 26.8)
     // Publish Sam's model to the detour (0 while asleep / loading / absent).
     std::uintptr_t sm = 0;

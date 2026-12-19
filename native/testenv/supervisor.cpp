@@ -2132,7 +2132,11 @@ int RunGame(Args& a) {
             for (const std::string& w : te::SteamStatWrites(log)) stat_writes.push_back("guest: " + w);
             online_blocked += te::OnlineBlocked(log);
         }
-        if (need_gate && r.g.on) {
+        // round 17 (R3): a guest refused in DllMain as the scenario expects ("guest unredirected", the refusal confirmed) never ran
+        // the game, so it cannot write to the server: its gate and stats guard lines are not required
+        const bool guest_refused_ok = r.g.expect_refused && r.g.refused_ok;
+        if (guest_refused_ok) Out("online gate: guest refused in DllMain as expected (no game ran): its gate and stats guard lines are not required");
+        if (need_gate && r.g.on && !guest_refused_ok) {
             const std::string gs = guest_log ? te::GateState(log) : std::string();
             gate_states.push_back("guest: " + (gs.empty() ? std::string("no gate line") : gs));
             if (gs != "on" && gs.rfind("inactive", 0) != 0) gate_missing = true;

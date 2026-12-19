@@ -2915,7 +2915,96 @@ void TestCampChangeWindow() {
     static_assert(kCampFlipMaxPerMin == 2 && kCampHoldMs >= 15000.0, "the hold caps the camp rules at 4 changes a minute");
 }
 
+// Round 17 (R2, enemy_menu_keep): knocked-down MULEs kept lying on the guest while either player is in a menu
+void TestMenuKeep() {
+    // the cap: max(enemy_pause_keep_s, 600 s) after the clamp; 0 = off
+    CHECK(MenuKeepCapMs(0) == 0 && MenuKeepCapMs(-3) == 0 && MenuKeepCapMs(120) == 600000.0 && MenuKeepCapMs(600) == 600000.0 && MenuKeepCapMs(900) == 600000.0);
+    CHECK(MenuKeepCapMs(1) == 600000.0);
+    const double cap = MenuKeepCapMs(120);
+    // the tail
+    CHECK(!InMenuTail(-1) && InMenuTail(0) && InMenuTail(kMenuTailMs - 1) && !InMenuTail(kMenuTailMs) && kMenuTailMs == 6000.0);
+    CHECK(MenuKeepNow(cap, true, 0, -1) && MenuKeepNow(cap, true, cap, -1) && !MenuKeepNow(cap, true, cap + 1, -1) && !MenuKeepNow(cap, true, -1, -1));
+    CHECK(MenuKeepNow(cap, false, -1, 5999) && !MenuKeepNow(cap, false, -1, 6000) && !MenuKeepNow(cap, false, -1, -1) && !MenuKeepNow(0, true, 10, -1));
+    // round 17 review (finding 3): the run's cap by its kind: a terminal / cargo menu / unnamed screen up to 600 s, the pause menu /
+    // map enemy_pause_keep_s (default 120 s); 0 turns both off
+    CHECK(MenuRunCapMs(120, true) == 600000.0 && MenuRunCapMs(120, false) == 120000.0 && MenuRunCapMs(30, false) == 30000.0);
+    CHECK(MenuRunCapMs(900, false) == 600000.0 && MenuRunCapMs(0, true) == 0 && MenuRunCapMs(0, false) == 0 && MenuRunCapMs(-1, false) == 0);
+    const double pcap = MenuRunCapMs(120, false);
+    CHECK(MenuKeepNow(pcap, true, 119000, -1) && !MenuKeepNow(pcap, true, 121000, -1));  // a 2-minute pause menu: the ordinary rules again
+    // round 17 review (finding 1): Sam asleep with no menu state named counts as a screen unless a not-a-screen state is set
+    CHECK(ScreenSleep(true, true, 0, 0) && ScreenSleep(true, true, 1ull << 21, 0) && ScreenSleep(true, true, 1ull << 4, 1ull << 7));
+    CHECK(!ScreenSleep(false, true, 0, 0) && !ScreenSleep(true, false, 0, 0));
+    for (int b : {3, 6, 9, 12, 13, 14, 17, 18, 19, 20, 22, 23, 24, 25, 26, 28, 29, 30, 39}) {
+        CHECK(!ScreenSleep(true, true, 1ull << b, 0));
+        CHECK(!ScreenSleep(true, true, 0, 1ull << b));
+    }
+    // round 17 review (finding 2): the host's tail: 6 s, or 20 s while her live pose place is fresh
+    CHECK(kMenuTailLiveMs == 20000.0 && InHostMenuTail(5999, false) && !InHostMenuTail(6000, false) && InHostMenuTail(19999, true) &&
+          !InHostMenuTail(20000, true) && !InHostMenuTail(-1, true));
+    CHECK(MenuSideKeeps(cap, true, 1000, -1, false) && !MenuSideKeeps(cap, true, cap + 1, -1, true) && !MenuSideKeeps(0, true, 10, -1, true));
+    CHECK(MenuSideKeeps(cap, false, -1, 9000, true) && !MenuSideKeeps(cap, false, -1, 9000, false) && !MenuSideKeeps(cap, false, -1, -1, true));
+    CHECK(MenuSideKeeps(pcap, true, 100000, -1, false) && !MenuSideKeeps(pcap, true, 130000, -1, false));
+    // the host's place hold: ours / hers / both / neither; it starts only while her place is still held by the 3 s rule, then
+    // goes on (her body gone for the menu's whole length)
+    CHECK(MenuHoldsGuestPlace(0, true, false, false));
+    CHECK(MenuHoldsGuestPlace(0, false, true, false));
+    CHECK(MenuHoldsGuestPlace(0, true, true, false));
+    CHECK(!MenuHoldsGuestPlace(0, false, false, true));
+    CHECK(MenuHoldsGuestPlace(2900, true, false, false) && !MenuHoldsGuestPlace(3100, true, false, false));
+    CHECK(MenuHoldsGuestPlace(400000, true, false, true));
+    // the composed host hold: past the cap / the tail -> the ordinary rules
+    CHECK(!MenuHoldsGuestPlace(0, MenuSideKeeps(cap, true, cap + 1, -1, false), false, true));
+    CHECK(MenuHoldsGuestPlace(50000, MenuSideKeeps(cap, false, -1, 3000, false), false, true));
+    CHECK(!MenuHoldsGuestPlace(50000, MenuSideKeeps(cap, false, -1, 6500, false), false, true));
+    CHECK(MenuHoldsGuestPlace(50000, MenuSideKeeps(cap, false, -1, 6500, true), false, true));  // her poses still arrive: her body is due
+    // the guest's verdict with her Sam not there
+    CHECK(GuestMenuKeep(cap, false, false, false, true, true, false, 1000) == MenuKeepAct::keep);
+    CHECK(GuestMenuKeep(cap, false, false, false, true, true, true, 1000) == MenuKeepAct::load);
+    CHECK(GuestMenuKeep(cap, false, false, true, true, true, false, 1000) == MenuKeepAct::usual);   // a cutscene
+    CHECK(GuestMenuKeep(cap, true, false, false, true, true, false, 1000) == MenuKeepAct::usual);   // her sync off
+    CHECK(GuestMenuKeep(0, false, false, false, true, true, false, 1000) == MenuKeepAct::usual);     // the key off
+    CHECK(GuestMenuKeep(cap, false, false, false, true, true, false, cap + 1) == MenuKeepAct::cap);
+    CHECK(GuestMenuKeep(cap, false, true, false, true, true, false, 1000) == MenuKeepAct::usual);   // the host's Sam down: DownKeep first
+    CHECK(GuestMenuKeep(cap, false, false, false, false, true, false, 1000) == MenuKeepAct::usual);  // her Sam awake (no Sam: a load or a fault)
+    CHECK(GuestMenuKeep(cap, false, false, false, true, false, false, 1000) == MenuKeepAct::usual);  // asleep but not a menu (a load, a cutscene)
+    CHECK(MenuOrFirstFrames(true, false, -1) && MenuOrFirstFrames(false, true, 0) && MenuOrFirstFrames(false, true, 999) && !MenuOrFirstFrames(false, true, 1000) &&
+          !MenuOrFirstFrames(false, false, 10) && !MenuOrFirstFrames(false, true, -1));
+    CHECK(std::strcmp(MenuKeepActText(MenuKeepAct::cap), "the cap") == 0 && std::strcmp(MenuKeepActText(MenuKeepAct::load), "a load") == 0);
+    // the silence clock after her keep: down -> keep_end + the tail; others -> keep_end; a fresh SEN1 ends the tail
+    CHECK(MenuSilenceFrom(100, 50, 0, true) == 100 && MenuSilenceFrom(40, 50, 0, false) == 50);
+    CHECK(MenuSilenceFrom(100, 50, 1000, true) == 1000 + kMenuTailMs);
+    CHECK(MenuSilenceFrom(100, 50, 1000, false) == 1000);
+    CHECK(MenuSilenceFrom(1200, 50, 1000, true) == 1200);  // a SEN1 entry after the keep ended
+    CHECK(MenuSilenceFrom(100, 9000, 1000, true) == 9000);  // frozen again after the tail: its freeze counts
+    {
+        LeaseIn l;
+        l.frozen_by_us = true, l.cls = Class::near10;
+        const double keep_end = 10000, now = keep_end + 3500;  // her body back on the host only 3.5 s after her menu
+        l.frame_age_ms = now - MenuSilenceFrom(2000, 500, keep_end, true);
+        CHECK(l.frame_age_ms < 0 && Lease(l) == LeaseVerdict::keep);
+        l.frame_age_ms = now - MenuSilenceFrom(2000, 500, keep_end, false);
+        CHECK(Lease(l) == LeaseVerdict::release_silence);  // a standing one: the usual 1.5 s after the keep
+        l.frame_age_ms = (keep_end + kMenuTailMs + kSilenceNearMs + 1) - MenuSilenceFrom(2000, 500, keep_end, true);
+        CHECK(Lease(l) == LeaseVerdict::release_silence);  // nothing came in the tail either: the old release
+    }
+    // the backstop: down + silence / hidden + the host's menu or its tail -> keep; not down, dead, another verdict, past the tail,
+    // a SEN1 after his menu, past the cap -> the old release
+    CHECK(MenuBackstopKeeps(cap, true, false, LeaseVerdict::release_silence, true, 2000, -1, false));
+    CHECK(MenuBackstopKeeps(cap, true, false, LeaseVerdict::release_host_hidden, true, 2000, -1, true));  // during his menu a fresh SEN1 changes nothing
+    CHECK(MenuBackstopKeeps(cap, true, false, LeaseVerdict::release_silence, false, -1, 2500, false));
+    CHECK(!MenuBackstopKeeps(cap, true, false, LeaseVerdict::release_silence, false, -1, 2500, true));
+    CHECK(!MenuBackstopKeeps(cap, true, false, LeaseVerdict::release_silence, false, -1, 6000, false));
+    CHECK(!MenuBackstopKeeps(cap, false, false, LeaseVerdict::release_silence, true, 2000, -1, false));
+    CHECK(!MenuBackstopKeeps(cap, true, true, LeaseVerdict::release_silence, true, 2000, -1, false));
+    CHECK(!MenuBackstopKeeps(cap, true, false, LeaseVerdict::release_range, true, 2000, -1, false));
+    CHECK(!MenuBackstopKeeps(cap, true, false, LeaseVerdict::release_host_unrealized, true, 2000, -1, false));
+    CHECK(!MenuBackstopKeeps(cap, true, false, LeaseVerdict::release_silence, true, cap + 1, -1, false));
+    CHECK(!MenuBackstopKeeps(0, true, false, LeaseVerdict::release_silence, true, 2000, -1, false));
+    CHECK(DownDefeat(static_cast<std::uint8_t>(Defeat::faint)) && !DownDefeat(0));
+}
+
 int main() {
+    TestMenuKeep();
     TestVitals();
     TestCampChangeWindow();
     TestTieKeep();

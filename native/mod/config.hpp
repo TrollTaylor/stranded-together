@@ -100,6 +100,49 @@ struct Config {
     bool body_wait_stopped = true;
     bool body_pause_defer = true;
     bool body_recover = true;
+    // Round 17 (R1, the report "player that interacts with postbox turns the other player into a hologram", "seems to be
+    // permanent until reconnecting"; docs/real-partner-body.md "A terminal is not a refusal"; presence_rules.hpp UiBlocksLoad /
+    // UiHoldsBody). The root cause is fixed without a key: a partner body realized while this game's Sam sleeps (a load started
+    // on one of a terminal UI's 15-860 ms wake-ups) failed Validate with "Sam's skeleton not available" and was refused for the
+    // session, so the chain fell to the hologram until F7 or a restart; that is now a teardown and a retry once Sam is up
+    // (body_chain_rules.hpp OnValidateFailed; the review bounds it: 8 in a row with our Sam asleep at the realize, 2 with him up
+    // and no skeleton published, then the old session refusal), and with body_recover=1 a new link session forgets every refusal
+    // and the climb back forgets them once per world.
+    //   body_ui_hold=1: (a) no partner body load starts (the first and the second partner, the climb back) unless our Sam has
+    //     been awake for 1 s without a break and our activity is not a terminal or the cargo menu (the activity half ignored
+    //     after 10 s awake: a lingering game-state bit cannot keep the body away); (b) the receiver: while the partner's
+    //     terminal / cargo-menu code is fresh (and 1.5 s after), its body stays where it stood: no "partner silent for 10 s"
+    //     removal and no starvation fallback to the hologram. 0: the v1.0.12 loads and removals.
+    // Default 1 since hidden run r17 two-games-body-terminal (the launcher's Local test ini, the defaults; see
+    // docs/hidden-testing.md "r17: B1"), on the final DLL 20261219-125025-two-games-body-terminal ("r17: review fixes").
+    bool body_ui_hold = true;
+    // Round 17 (R3, one tester's game stutters when they host, smooth as guest; docs/features.md "Performance", docs/enemy-sync.md
+    // "The actor index"; perf_rules.hpp). The cause was ours: whole-registry walks (about 12,100 actors in every world, 12,000+
+    // ReadProcessMemory calls each) in one frame: the MULE table's registration once a second on the host with or without a guest
+    // (8.5-9.5 ms on the test PC, about 23 ms on the tester's, whose mod reads are about 2.7x slower), the carriers' census every 2 s
+    // in a world with no carriers, the boss census every 30 s, enemy sync's two walks twice a second linked, and our gear read 10
+    // times a second (probe runs 20261219-093325-perf-host-alone, 20261219-094051-perf-two-games).
+    //   perf_log=1: the mod's own cost in its log, never on screen: '[perf] machine: ...' once (the CPU, a mod-read and a timer
+    //     bench) and '[perf] 60 s: ...' every minute in the world (the tick's mean / max, the ticks over 2 / 4 / 8 ms, the frames
+    //     over 20 / 33 ms, the modules with a call over 2 ms), then the actor index's '[actidx]' line. Per-module timers off on a
+    //     machine whose timer costs over 0.5 us per call. 0: none of it.
+    //   perf_alone=1: with no partner (no HELLO on the link): no MULE table registration (its table retired after 5 s alone; an empty
+    //     table is a pure pass-through in the target detours), our gear read once a second instead of 10 (unless the self view is
+    //     on), and without a fresh actor index the carriers' empty-world walk every 10 s instead of 2. 0: the v1.0.12 rates.
+    //   actor_index=1: the walks of enemy target, enemy sync (its enemies and its camps), the boss census, the carriers and the bots
+    //     read one shared index of the registry, read a slice per frame (one pass per 500 ms with a partner, 2 s alone); each falls
+    //     back to its own walk while the index is not fresh. The target table's fallback walk is the bulk form (one array read and
+    //     one header read per actor instead of three reads per slot). 0: each module walks the registry itself.
+    // Default 1 (all three) since hidden runs r17 20261219-110551-perf-host-alone (host alone: 0-1 ticks over 8 ms a minute, was
+    // about 60) and 20261219-111434-perf-two-games (the launcher's Local test ini, no key lines: alone, then a late join), with the
+    // consumers re-run on the index: 20261219-112628-two-games-carrier-guard, 20261219-112815-two-games-bot-follow,
+    // 20261219-113742-two-games-enemy-target-defaults PASS, 20261219-113334-two-games-enemy-camp and
+    // 20261219-114131-two-games-boss-share-ww1 every required behaviour step ok (docs/hidden-testing.md "r17: B2"); on the final
+    // DLL (the index dedupes every pass, the MULE table keeps a MULE one missed pass) 20261219-125845-perf-host-alone,
+    // 20261219-125235-perf-two-games, 20261219-130538-two-games-enemy-target-defaults PASS ("r17: review fixes").
+    bool perf_log = true;
+    bool perf_alone = true;
+    bool actor_index = true;
     // Round 13 (the Discord report "the guest is flying in the air infinitely even after reloading save"; docs/real-partner-body.md
     // "The self body throws Sam"; self_throw_rules.hpp): the self view's body is a solid entity the mod spawned at Sam and
     // places on him every update.
@@ -1527,6 +1570,29 @@ struct Config {
     // (RisePhase). The launcher writes neither.
     int enemy_pause_keep_s = 120;
     bool enemy_camp_alert = true;
+    // Round 17 (R2, the report "using a mule postbox or interacting with any inventory thing like the vehicle cargos makes all
+    // knocked down mules revive for the guest until I close the cargo menu, then they fall again"; docs/enemy-sync.md 43
+    // "The enemy menu keep"; enemy_rules.hpp MenuKeepNow / MenuHoldsGuestPlace / GuestMenuKeep / MenuSilenceFrom /
+    // MenuBackstopKeeps). On the guest a knocked-down MULE is a frozen mirror posed lying from the host's frames, alive in her
+    // world. A terminal, postbox, MULE post, locker, the cargo menu, the pause menu or the map puts that player's Sam to sleep:
+    // in HIS menu his game removed her body after 1 s, his enemy sync stopped sending, and her mirrors were given back alive for
+    // silence (they stood up until he closed it); in HER menu her enemy sync gave every mirror back at once ("no local Sam").
+    //   enemy_menu_keep=1: (a) the host goes on sending SEN1 (SEP1 only while his world runs) from her live pose place (else
+    //     her last body place) while either game is in a menu and 6 s after (erules::kMenuTailMs: her body comes back only after
+    //     his Sam is up and her load; 20 s while her live poses arrive, erules::kMenuTailLiveMs), and her camps stay hers during
+    //     her menu (the pause keep's rules; not its native notice); (b) the guest holds
+    //     every frozen mirror as it is while her Sam sleeps in a menu, and a down mirror's silence counts from 6 s after her menu;
+    //     (c) the guest's backstop: a down mirror's silence or host-hidden release waits while the host's menu is fresh or in its
+    //     6 s tail (a v1.0.12 host). "A menu" is our Sam asleep in a terminal, the cargo menu, the pause menu or the map, or
+    //     (the review) asleep in the world with no menu state named and no cutscene, load, private room or death
+    //     (erules::ScreenSleep: which state a vehicle's cargo screen or a MULE postbox sets is unproven). The cap of one menu
+    //     run (erules::MenuRunCapMs): a terminal / cargo menu / unnamed screen the larger of enemy_pause_keep_s and 600 s, the
+    //     pause menu / map enemy_pause_keep_s; enemy_pause_keep_s=0 turns it off too. A load, a cutscene or a world change ends
+    //     every keep. 0: the v1.0.12 releases.
+    // Default 1 since hidden run r17 two-games-enemy-menu (the launcher's Local test ini, the defaults; see
+    // docs/hidden-testing.md "r17: B3"), on the final DLL 20261219-124742-two-games-enemy-menu ("r17: review fixes"). The
+    // launcher writes none of it.
+    bool enemy_menu_keep = true;
     // Round 49 (r12-health, docs/enemy-sync.md "Round 49: shared MULE vitals"): enemy_vitals=0|1 (default 1 since hidden run
     // 20261211-205606-two-games-enemy-vitals passed: her owned MULE's stamina on the host's follower, kept through the forced
     // handover, the host's health 600 on her mirror, his KO on her mirror; on the defaults again in 20261211-210503): the game that runs an enemy (the host for his, the guest for the ones she owns) sends that MULE's health, stamina and

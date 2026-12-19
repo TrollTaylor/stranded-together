@@ -354,7 +354,7 @@ The host's partner body chain (real, hologram, marker, echo; docs/real-partner-b
 `[sync] body chain: body '<body>' (pos n of m), present 0|1, state <s>; last fallback: <why>; starved 0|1; climb: tries n, next
 in s, total n, <may climb | why not>; real refused n (transient n, failed loads n of '<id>'), test fails left n; holo rejected n
 (timed out twice n), items with timeouts n, test fails left n; this game stopped 0|1; partner stopped 0|1 (activity <a>),
-character known | not known; keys body_wait_stopped=.. body_pause_defer=.. body_recover=..`. Hidden runs or `dev_tools=1`
+character known | not known; keys body_wait_stopped=.. body_pause_defer=.. body_recover=.. body_ui_hold=..` (`body_ui_hold` since round 17). Hidden runs or `dev_tools=1`
 only (refused otherwise):
 
 | Op | What it does |
@@ -363,9 +363,30 @@ only (refused otherwise):
 | `2 <ms>` | This game's live poses say stopped (kPoseStopped, activity system pause) and carry no joint frame (STJ1) for ms: a long paused or loading partner, simulated, for the other game. `2 0` ends it. |
 | `3` | The receiver forgets the partner's character as a new link session does (`g_peer_body`, the frame ring; the body removed); the chain position is kept. With `2` on the other game: the user's state of a late join whose character is not known yet. |
 | `5 <ms>` | This game counts as stopped for the partner body only (body_pause_defer's gate, the load clocks, the climb's block) for ms; the game itself runs and nothing is sent. It does not prove that a real pause menu stalls the game's streaming. |
+| `7` | Round 17 (R1, docs/real-partner-body.md section 56): the first partner's body removed and its load started at once (`[sync] body chain test: the next partner load is realized only once our Sam is asleep (body_chain 7, at most 10 s)`); realbody does not poll that load's spawner while our Sam is awake, until he is asleep (open a terminal UI right after) or 10 s have passed, then PollSlot runs as always (`[real] body_chain 7: realize of '<key>' processed with our Sam asleep`, or `the load was not done when our Sam fell asleep`). The race of a load started on a terminal UI's wake-up and realized after Sam fell asleep again, made deterministic against the real Validate. Refused when the chain is not at 'real'. |
 
 Scenarios: `two-games-body-recover` and its keys-0 twin `two-games-body-recover-off` (hidden-testing.md "Round 13: the
-hologram report").
+hologram report"); `two-games-body-terminal` (op 7; hidden-testing.md "r17: B1").
+
+### Perf (`perf`, Tools tab; round 17)
+
+The mod's own cost on the game thread (perf_cost.hpp; R3, a tester's stutter while hosting). Log only, no UI; any game, no
+partner needed. With `perf_log=1` (default) the same lines come by themselves: `[perf] machine: CPU '<brand>', <n> logical; mod
+read <x> us per call (2000-call mem::Rd bench); timer <q> us per call (2000-call QPC bench)` once 5 s into the first world, and
+every 60 s in the world `[perf] 60 s: mod tick mean <ms>, max <ms>; ticks over 2 ms: a, over 4 ms: b, over 8 ms: c; frames over
+20 ms: d, over 33 ms: e (mean f ms, max g ms); slow modules: <module> (n calls over 2 ms, mean X us, max Y ms), ... | none`,
+then `[actidx] 60 s: <n> generations; actor_index=..; generation ..; last pass .. ms (period .., overrun .., max age ..); reads
+per tick mean .., max ..; its tick mean .. us, max .. us; resets ..; uses / fallbacks: etarget a / b, esync .., esync camps ..,
+census .., carriers .., bots ..`. In hidden runs a third line names the ten modules with the largest max (`[perf] 60 s modules
+by max (hidden runs): ...`). A timer over 0.5 us per call turns the per-module timers off for the session (`slow modules: not
+timed`).
+
+| Op | What it does |
+|---|---|
+| `0` | The current window now: `[perf] now (<s> s): ...` (the same format, since the last minute line), the hidden-run module list, and `[actidx] now: ...`. |
+| `1` | The machine benches again: `[perf] machine (the perf action): ...`. |
+
+Scenarios: `perf-host-alone`, `perf-two-games` (hidden-testing.md "r17: B2").
 
 ### Voice ping (`voice_ping`, Partner tab)
 
@@ -1054,7 +1075,13 @@ SEP1 frames, and replays the host MULEs' rounds from them.
   Round 28 T1: `posed=../.. (all N seated in a V3 truck)` when every remaining mirror is seated in a V3 truck (kept beyond her
   radius on purpose; [enemy-sync.md](enemy-sync.md) 14.21).
 * `enemy_sync 1` / `2`: on / off (2 releases every mirror at once: `[enemy] sync off (debug action): n mirrors released`).
-* `enemy_sync 3`: the mirror table (`[enemy] mirror id=.. frozen .. err .. m lease age .. ms slot .. pose age .. ms a88 .. ea4 ..`).
+* `enemy_sync 3`: the mirror table (`[enemy] mirror id=.. frozen .. err .. m lease age .. ms slot .. pose age .. ms a88 .. ea4 ..`;
+  round 17: `.. entity .. host state 0x.. outcome <none|faint|sleep|restrained|dead|down>`, the host's newest SEN1 state bits
+  (kRealized 0x01, kDead 0x02, kPosed 0x20, kHidden 0x40, kSeqHeld 0x80) and the host's outcome as known here). Round 17 (R2)
+  adds one line: `[enemy] menu keep (round 17): <on | off (enemy_menu_keep=0) | off (enemy_pause_keep_s=0)>; our menu <activity
+  | screen (no menu state named; Sam asleep) now | none>, the partner's <activity now | none>; host keep <off | armed | ON (her place held)> (runs n, place used n ticks),
+  her camps kept <ON | no> (runs n); guest keep <ON | off> (runs n, mirrors kept n, down n; tail held n); backstop kept n`
+  (docs/enemy-sync.md 43).
 * `enemy_sync 6 <0|1>` (hidden runs): the far placement's variant A (save, place, restore) / B (also +0x1089 and the re-path).
 * `enemy_sync 7 <0|3>` (hidden runs): the driver's teleport cadence: 3 a teleport every 500 ms between the sets.
 * `enemy_sync 9 <1|2> <0|1|2>` (hidden runs; round 23 C, [enemy-sync.md](enemy-sync.md) 14.9): fakes a player down. 1 is the host's
@@ -1454,7 +1481,8 @@ camp), `two-games-enemy-single-walk` and its -know, -camp, -tickets, -hold, -rol
   mismatch id=XXXXX: pick her|Sam|none, place says her|Sam|none (entry type 1|85 age a s)`. A pick change logs the rule that made
   that change (run 3), not the rule of the tick after it.
   * 0: status: `[enemy] tgt status: stim key .. (made | none), pick key .. live .., redirect key .. live sites 0x.., fresh .. ms,
-    registered .., SPV1 fresh | stale`, the `[enemy] pstim: ...` and `[enemy] spv1 sent n recv n stale n bad n; aim ours .. m,
+    registered .. (a missed pass kept n), SPV1 fresh | stale` (round 17 review: n counts registered MULEs a registration pass
+    did not list while the MULE manager still did, kept one pass; docs/enemy-sync.md 42), the `[enemy] pstim: ...` and `[enemy] spv1 sent n recv n stale n bad n; aim ours .. m,
     hers .. m (SPV1 | default); our down 0|1` lines and a `[enemy] tgt status: engaging her n, Sam n; ...` summary.
   * 1 `<0 | 1>`: the partner stimulus forced off (removed at once: `[enemy] pstim removed (forced off (op 1 0); ..)`) / back to
     the key (made again by the next tick: `[enemy] pstim made #n (...)`). The gate scenario turns it off while a camp re-calms.

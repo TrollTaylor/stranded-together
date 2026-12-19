@@ -73,6 +73,7 @@
 #include "order_timers.hpp"
 #include "coop_session.hpp"
 #include "player_tab_rules.hpp"
+#include "perf_cost.hpp"
 
 namespace st::debug {
 namespace {
@@ -311,6 +312,7 @@ bool DoEnemyHitSend(const Request& r, char* msg, std::size_t cap) { return ecomb
 bool DoEnemyHitWatch(const Request& r, char* msg, std::size_t cap) { return ecombat::HitWatch(r.v, msg, cap); }
 bool DoEnemyVitalsTest(const Request& r, char* msg, std::size_t cap) { return ecombat::VitalsTest(r.v, msg, cap); }
 bool DoBodyChain(const Request& r, char* msg, std::size_t cap) { return sync::BodyChainCommand(r.v, msg, cap); }  // round 13
+bool DoPerf(const Request& r, char* msg, std::size_t cap) { return perfcost::Command(r.v, msg, cap); }  // round 17 (R3)
 bool DoEnemyTarget(const Request& r, char* msg, std::size_t cap) { return ecombat::TargetProbe(r.v, msg, cap); }
 bool DoFriendlyFire(const Request& r, char* msg, std::size_t cap) { return ff::Command(r.v, msg, cap); }
 bool DoMoveFade(const Request& r, char* msg, std::size_t cap) { return movefade::DevCommand(r.v, msg, cap); }
@@ -564,7 +566,7 @@ constexpr Row kRows[] = {
      &DoEnemyHitWatch},
     {{Action::enemy_vitals_test, Tab::tools, "Enemy vitals test", "Hidden runs (round 49, shared MULE vitals; the owner game): <id | 0> <health> <stamina> (negative: unchanged) written into its own MULE's damage component, so the next VITALS carries them to the partner's copy.", false},
      &DoEnemyVitalsTest},
-    {{Action::body_chain, Tab::partner, "Body chain", "Round 13 (the partner shown as the hologram or the marker): 0 the status line ('[sync] body chain: body ... last fallback ... climb ... refusals ... keys'). Hidden runs or dev tools: 1 <real n> [holo n, default 3] the next partner loads end as a load timeout (the user's cascade without a pause); 2 <ms> this game's poses say stopped (system pause) and carry no joint frames (a long paused partner, simulated); 3 the partner's character forgotten as a new link session does (its body removed); 5 <ms> this game counts as stopped for the partner body only (the game itself runs: no real pause).", false},
+    {{Action::body_chain, Tab::partner, "Body chain", "Round 13 (the partner shown as the hologram or the marker): 0 the status line ('[sync] body chain: body ... last fallback ... climb ... refusals ... keys'). Hidden runs or dev tools: 1 <real n> [holo n, default 3] the next partner loads end as a load timeout (the user's cascade without a pause); 2 <ms> this game's poses say stopped (system pause) and carry no joint frames (a long paused partner, simulated); 3 the partner's character forgotten as a new link session does (its body removed); 5 <ms> this game counts as stopped for the partner body only (the game itself runs: no real pause); round 17: 7 the partner body removed and loaded again at once, its realize processed only once our Sam is asleep (open a terminal UI at once; at most 10 s): the realize-while-asleep race, made deterministic.", false},
      &DoBodyChain},
     {{Action::enemy_target, Tab::tools, "Enemy target", "Hidden runs, the host (round 20 M1 probe): <op> [id | 0] [arg]: 0 read her body / our Sam / the MULE (AI agent, faction, hostility), 1 / 2 L1 alert (perfect / plain) -> 0 her body | 1 our Sam, 3 L3 phase 1..5, 4 0/1 her body's hit watch, 7 s follow (the MULE's facing), 8 the visual stimuli read, 9 <0 remove | 1 her agent | 2 + Sam's message | 3 the decoy> her body's visual stimulus (round 20 M2).", false},
      &DoEnemyTarget},
@@ -957,6 +959,13 @@ constexpr Row kRows[] = {
       "the visit ruleset's refusals.",
       false},
      &DoVisitSelftest},
+    {{Action::perf, Tab::tools, "Perf",
+      "Round 17 (R3, perf_cost.hpp; log only): 0 the mod's own cost in the current window now ('[perf] now (<s> s): mod tick mean / max, the "
+      "ticks over 2 / 4 / 8 ms, the frames over 20 / 33 ms, the modules with a call over 2 ms', then '[actidx] now: ...' with the actor index's "
+      "generations, reads per tick and each consumer's uses / fallbacks). 1 the machine benches again ('[perf] machine (the perf action): the "
+      "CPU, a 2,000-call mem::Rd bench and a 2,000-call QPC bench'). The same lines come every 60 s in the world with perf_log=1.",
+      true},
+     &DoPerf},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 static_assert(kRowCount == static_cast<std::size_t>(Action::count), "every Action needs exactly one registry row");

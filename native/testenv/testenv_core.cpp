@@ -388,6 +388,9 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "gate_test_late", "gate_host_vanilla", "net_probe", "login_ticket_guard", "partner_room_hide", "partner_activity_notice", "npc_double_guard", "notice_language", "native_notices", "overlay_banners", "overlay_layers", "startup_hint",
                                            "self_keep_load", "body_load_tries", "body_stall_ms", "body_load_fast",  // GitHub issues #1, #33
                                            "body_wait_stopped", "body_pause_defer", "body_recover",  // round 13: the partner body chain
+                                           "body_ui_hold",  // round 17 (R1): terminals and the cargo menu
+                                           "enemy_menu_keep",  // round 17 (R2): the enemy menu keep
+                                           "perf_log", "perf_alone", "actor_index",  // round 17 (R3): the cost line, the alone gates, the index
                                            "body_collision_off", "self_throw_guard",  // round 13: the self body throwing Sam
                                            "newgame_together", "newgame_together_wait_s", "newgame_together_adopt",  // GitHub issue #3
                                            "newgame_together_auto",  // GitHub issue #5
@@ -484,6 +487,9 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "native_notices", "overlay_banners", "overlay_layers", "startup_hint",
                                            "self_keep_load", "body_load_tries", "body_stall_ms", "body_load_fast",  // GitHub issues #1, #33
                                            "body_wait_stopped", "body_pause_defer", "body_recover",  // round 13: the partner body chain
+                                           "body_ui_hold",  // round 17 (R1): terminals and the cargo menu
+                                           "enemy_menu_keep",  // round 17 (R2): the enemy menu keep
+                                           "perf_log", "perf_alone", "actor_index",  // round 17 (R3): the cost line, the alone gates, the index
                                            "body_collision_off", "self_throw_guard",  // round 13: the self body throwing Sam
                                            "newgame_together", "newgame_together_wait_s", "newgame_together_adopt",  // GitHub issue #3
                                            "newgame_together_auto"};  // GitHub issue #5

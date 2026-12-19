@@ -1,0 +1,103 @@
+# Round 17 R2 (docs/enemy-sync.md 43 "The enemy menu keep"; the report "using a mule postbox or interacting with any inventory
+# thing like the vehicle cargos makes all knocked down mules revive for the guest until I close the cargo menu, then they fall
+# again"). On the guest a knocked-down MULE is a frozen mirror posed lying from the host's frames, alive in her own world. A menu
+# puts that player's Sam to sleep: in HIS menu his game removed her body after 1 s and stopped sending SEN1, so her mirrors were
+# given back alive for silence (they stood up until he closed it); in HER menu every mirror was given back at once ("no local
+# Sam"). With enemy_menu_keep=1 the host sends from her place through his menu and its 6 s tail, and the guest holds her mirrors
+# through her menu (a down one's silence waits 6 s after it).
+# K a MULE down: the host's test hits on his nearest MULE until his OUTCOME says faint; her mirror faints; her Sam 30 m from it.
+# H his cargo menu (START, the map, A: the cargo menu) for about 10 s, closed (B, START); his menu keep's start and end lines; her
+#   mirror table during his menu (the host's newest state bits: whether his MULEs hide during his menu).
+# G her cargo menu, the same steps on her game: her menu keep with the down mirror kept; closed; the table again.
+# (No re-knock before G: no hidden run has ever logged a MULE's faint ending; run 20261206-201457 kept one fainted 97 s.)
+# Covered UI class: the START map's cargo menu (BaggageSelect) and the map, not a MULE postbox, delivery terminal or vehicle
+# cargo (TerminalOperation): the keep keys on Sam asleep + the menu activity, terminal included (unit-tested).
+# Hidden (the defaults on the launcher's Local test ini):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-menu -SeedSaves complete-100 -GuestSeed profile-only -Id r17
+# Pass: every step; no down mirror given back alive, no "every mirror released (no local Sam)"; no FAULT / FAILED lines; the
+# run's own checks (saves unchanged, 0 game-server writes). The guest's byte-check nolog is scoped to enemy / sync / real: her
+# [mtheft] can-move check 0x142CD2390 fails in every guest log since r15 (not this round's).
+# covers: enemy-mirror enemy-hits enemy-pause presence
+role host
+graphics low
+timeout 420
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] enemy_menu_keep=1
+@guest waitlog 5 \[config\] enemy_menu_keep=1
+waitlog 30 \[enemy\] menu keep: on
+@guest waitlog 30 \[enemy\] menu keep: on
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+wait 4000
+?@both action dev_god 2
+@both action dev_enemies 1
+waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+waitlog 40 \[enemy\] sync on \(host\)
+@guest waitlog 40 \[enemy\] sync on \(guest\)
+waitlog 30 \[enemy\] hits on \(host\)
+@guest waitlog 30 \[enemy\] hits on \(guest\)
+@guest waitlog 30 \[enemy\] mirror on id=
+wait 4000
+log K. A MULE DOWN
+action enemy_look 0 5
+wait 1500
+until 60 3000 \[enemy\] OUTCOME id=[0-9A-F]{5} none -> faint => action enemy_hit 0x47 6 0
+@guest waitlog 15 \[enemy\] OUTCOME id=[0-9A-F]{5} (none|[a-z]+) -> faint
+# (the MULE his body faces: -9 needs an outcome set or carried on her game, run 20261219-120805)
+@guest action enemy_look -1 30 0.3
+wait 3000
+@guest action enemy_sync 3
+@guest waitnew 5 \[enemy\] mirror id=[0-9A-F]{5} frozen 1 .*outcome faint
+@guest screenshot 01-lying
+log H. HIS CARGO MENU
+pad START 150
+wait 3000
+until 25 3000 \[menu\] subspace state 5 .*\(opens 1\) => pad A 150
+waitnew 10 \[sync\] sending the activity keepalive \(Sam asleep, cargo menu\)
+waitlog 10 \[enemy\] menu keep \(host\): our (map|cargo menu)
+wait 8000
+@guest screenshot 02-during-his-menu
+@guest action enemy_sync 3
+@guest waitnew 5 \[enemy\] mirror id=[0-9A-F]{5} frozen 1 .*outcome faint
+@guest waitlog 5 \[enemy\] menu keep \(round 17\): on; our menu none, the partner's (map|cargo menu) now
+until 25 2500 \[menu\] subspace state 2 .*\(opens 1\) => pad B 150
+wait 1500
+pad START 150
+wait 4000
+@guest screenshot 03-after-his-menu
+waitlog 15 \[enemy\] menu keep \(host\) over after [0-9.]+ s: 
+@guest action enemy_sync 3
+@guest waitnew 5 \[enemy\] mirror id=[0-9A-F]{5} frozen 1 .*outcome faint
+log G. HER CARGO MENU
+@guest pad START 150
+@guest wait 3000
+@guest until 25 3000 \[menu\] subspace state 5 .*\(opens 1\) => pad A 150
+@guest waitlog 10 \[enemy\] menu keep \(guest\): .*down [1-9]
+?waitlog 10 \[enemy\] menu keep \(host\): her (map|cargo menu)
+wait 6000
+@guest until 25 2500 \[menu\] subspace state 2 .*\(opens 1\) => pad B 150
+@guest wait 1500
+@guest pad START 150
+@guest waitlog 15 \[enemy\] menu keep \(guest\) over after [0-9.]+ s: her game runs again
+@guest wait 4000
+@guest action enemy_sync 3
+@guest waitnew 5 \[enemy\] mirror id=[0-9A-F]{5} frozen 1 .*outcome faint
+@guest screenshot 04-after-her-menu
+action enemy_sync 3
+waitnew 5 \[enemy\] menu keep \(round 17\): on; .*host keep [a-zA-Z( )]+ \(runs [1-9]
+@guest nolog \[enemy\] mirror id=[0-9A-F]{5} released while (faint|asleep|restrained|down|sleep)[a-z ]* on the host
+@guest nolog \[enemy\] every mirror released \(no local Sam\)
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog byte check FAILED
+@guest nolog \[(enemy|sync|real)\].*byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+?@both action dev_god 0
+@guest quit
+wait 3000
+quit

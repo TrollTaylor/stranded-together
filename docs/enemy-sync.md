@@ -7275,3 +7275,115 @@ Seed complete-100, guest profile-only:
 * The gazer side is proven with `bt_sync 14`, not with a real blood grenade or hematic round.
 * Warrior (WW1) soldiers' vitals are read only and never written.
 * Gazer health is not shared with a guest on her own real save, as with kills.
+
+## 42. Round 17 (R3): the actor index and the alone gates
+
+A tester's game stuttered once a second while hosting (smooth as guest). The cause was the mod: five modules walked the game's
+whole actor registry (about 12,100 actors in every world, not the ~2,900 older comments assumed) in one frame each, and every
+read is a ReadProcessMemory call whose cost depends on the machine (the tester's reads are about 2.7x slower than the test
+PC's). The biggest was the MULE table's registration (`enemy_target.cpp` `Register()` -> `WalkActors()`, three reads per slot):
+8.5-9.5 ms once a second on the host with or without a guest here, about 23 ms there (probe runs
+20261219-093325-perf-host-alone, 20261219-094051-perf-two-games; docs/hidden-testing.md "r17: the host's stutter (R3) perf
+probes").
+
+**The actor index** (`actor_index.cpp`, key `actor_index`, default 1). One resumable pass over the registry on the game thread,
+spread over the frames of one period (500 ms with a partner, 2 s alone; `perf_rules.hpp` `IndexBudget`: last total x frame gap
+/ period header reads a tick, 128..3000): each tick it reads the registry's group count and group array again, the current
+group's object, count and slot array again, one slice of slot pointers, then one 0x28-byte header per actor (vtable +0, id
++0x08, in use +0x20). A group that moved or grew mid-visit is continued from the same slot (clamped; a miss is found next pass).
+Duplicates are dropped at the end of every pass (round 17 review: also after a pass with no visible move, since an actor removed
+and another added in one group between two ticks shifts the slots with the same count and array); the registry or its group array moving, a load or no world restarts the pass and marks the
+current list stale. A finished pass keeps registry order (group, slot), as every walker did (CampWalk's "the first camp listing
+a MULE keeps it" depends on it). A consumer takes it while it is at most `MaxAgeMs()` old (the period + the last overrun +
+500 ms; consumers that make game calls on listed actors at most 1 s with a partner), else it walks as before:
+
+| Consumer | From the index | Re-read before acting |
+|---|---|---|
+| enemy target (`WalkActors`, `ActorOf` / `NearestEnemy` / `GeomNow`) | in use and a human enemy id -> `g_actors`; a newer generation is copied instead of a re-walk | `ActorOf` (vtable = MULE, in use, id) and `EntityOf` (state, entity ref) on every use |
+| enemy sync `WalkEnemies` (HostWalk, the guest's local list, the dev paths) | in use and a human enemy id | `ReadActor` (vtable = MULE, in use, id, state, entity) before every use; posts go by id |
+| enemy sync `WalkActorsById` (CampWalk) | in use and a wanted CP id | the header read again in the walk (in use, the same id); CampWalk only reads |
+| boss census `BossActors(full)` | entries whose vtable maps to Cliff / Higgs | `one(o)` reads the vtable and the 0x70 header again |
+| carriers `Walk()` (full) | vtable = the cart's; their groups become the between-walk groups | the vtable again, then `ReadCar` (header, entity) |
+| bots `Walk()` (full) | vtable = the bot's; their groups as above | the vtable again, then `ReadBot` (header, in use) |
+
+The target table's own fallback walk is the bulk form now (one array read per group, one header read per actor: about 3x
+cheaper), unconditionally. Because a pass spans frames, one actor can be missed in one generation: the MULE table drops a
+registered MULE that a pass did not list only when the MULE manager no longer lists its id or it was missed two passes in a row
+(`perf_rules.hpp` `IndexMissKeeps`; its registration time is renewed only while its entity still has the same agent, individual
+and K), so a single miss does not reset its pick; `enemy_tgt 0` shows `registered n (a missed pass kept m)` (13 in 2 minutes in
+20261219-130538-two-games-enemy-target-defaults: misses also include a MULE leaving the realized set, which is then dropped a
+pass later). Accepted effects: a newly spawned enemy reaches enemy sync / enemy target up to one pass later (about
+0.5-1 s with a partner); `ActorOf` / `NearestEnemy` / `GeomNow` no longer walk on a miss while the index is fresh. Each
+consumer logs once `<tag> registry walks from the actor index (actor_index=1)`; the `[actidx]` minute line counts each one's
+uses and fallbacks.
+
+**The alone gates** (key `perf_alone`, default 1; "a partner" = the partner's HELLO, `scene::PeerHelloKnown`): the MULE
+table's registration waits for a partner (`[enemy] tgt: registration waits for a partner (hosting alone; perf_alone=1)`; at
+once when the HELLO comes: `[enemy] tgt: a partner linked: the MULE table registers now`); a table left by a partner who left
+is retired after 5 s alone through the same tombstones as a MULE that left, and `g_table_ok` false turns every live bit off
+(`Recompute`), so every detour (the redirects by `Live()`, the sense hooks by `g_pick_live`, the shoot record by `g_rec_live`)
+is a pure pass-through to the game's own pick with an empty table. The other M3 parts (UpdateOwn, PlaceTick) run over the empty
+table. The carriers' full walk keeps 2 s in an empty world only with a fresh index (10 s otherwise); our gear read is once a
+second with no partner and no self view (partner_gear.cpp).
+
+The cost line (`perf_cost.cpp`, key `perf_log`): docs/debug-actions.md "Perf". Not on the index yet (not in the profile): bt_sync,
+enemy_combat, war_gimmicks, truck_v3, actor_census, enemy_l1_probe; the linked gear read (about 40 reads per node) is the largest
+steady linked cost left (docs/open-work.md).
+
+## 43. Round 17 (R2): the enemy menu keep
+
+The report (the user hosts): "using a mule postbox or interacting with any inventory thing like the vehicle cargos makes all
+knocked down mules revive for the guest until I close the cargo menu, then they fall again". On the guest a knocked-down MULE is
+a frozen mirror posed lying from the host's SEP1 frames; its own state in her world is alive (9.4, 36.4). A terminal, a postbox,
+a MULE post, a locker or the cargo menu puts that player's Sam to sleep (proven for the cargo menu in run
+20261206-151738-two-games-presence and B1's watchtower UI; the cuff map leaves Sam awake, run 20261219-121410), and two paths then gave every frozen mirror
+back alive (Occupied{0}); a down one ran her world's AI and stood up until it was frozen and posed lying again after the menu:
+
+- **His menu:** his game removes her partner body 1 s after his Sam falls asleep; `HostTick` returned with no partner body ("the
+  guest is in another region"): no SEN1 / SEP1, her leases went silent (1.5 s) and `PostRelease` logged "released while faint on
+  the host: given back alive here".
+- **Her menu:** `ein.local_ok` is false from the first menu frame, so `GuestTick` released every mirror ("every mirror released
+  (no local Sam)") unless the host's Sam was down.
+
+**The keep** (key `enemy_menu_keep`, default 1; `enemy_rules.hpp` `MenuKeepNow` / `MenuHoldsGuestPlace` / `GuestMenuKeep` /
+`MenuSilenceFrom` / `MenuBackstopKeeps`). Each game tracks two menu runs every tick (`MenuTick`, before the host's and the
+guest's ticks): ours (our Sam asleep while our activity is a menu, `MenuActivity`: a terminal, the cargo menu, the pause menu,
+the map; or, round 17 review, asleep in the world with no menu state named at all and none of the not-a-screen states set:
+`ScreenSleep` / `kSleepNotScreenGs` = the private room, a cutscene, KnotSpace, fast travel, Game Over, Faint, Annihilation, a
+movie, InGameActing, a load, the Heartman room, renovation, the onsen, Setup, the system pause, an area change; because which game
+state a vehicle's cargo screen, a MULE postbox or a locker sets is not proven) and the partner's (its shown activity a menu, kept
+fresh by its keepalive). The cap of one run depends on its kind (`MenuRunCapMs`, round 17 review): a terminal, the cargo menu or
+an unnamed screen up to the larger of `enemy_pause_keep_s` and 600 s (`MenuKeepCapMs`: sorting cargo passes 2 minutes); the pause
+menu or the map `enemy_pause_keep_s` itself (default 120 s, as the pause keep: the key still limits a long pause);
+`enemy_pause_keep_s=0` turns the keep off too. Every part also holds for `kMenuTailMs` = 6 s after the run ends, because after
+either menu the host has her body back (his Sam up, plus `body_ui_hold`'s 1 s, plus her load, plus the next 500 ms walk) about
+1-4 s later; the host's place hold holds up to `kMenuTailLiveMs` = 20 s after the menu while her live pose place is fresh (she is
+here, only her body is not back yet: a stall, a load timeout or a retry; `InHostMenuTail`), and ends at once when her body is back.
+
+| Part | Where | What |
+|---|---|---|
+| Host: her place | `HostTick` -> `MenuHostPlace` | her body's last place is written in HostTick whenever her body is here (moved from CampHostTick). With her body missing while either game's run keeps it (`MenuSideKeeps`: the run within its own cap, or its host tail), SEN1, the walk, the pose slots, the shooters and the camps go on from her live pose place (`sync::PartnerPosePlace`, under 1 s old: she keeps walking during his menu), else her last place. SEP1 (the MULE poses) goes on only while his game's world runs: in run 20261219-121410 it was 0/s from his map through his cargo menu, so her mirrors keep their last pose (a down one stays lying). It only STARTS while her place is still held by the 3 s rule (never a place from another region); it ends when her body is back after the menu, at the tail's end or the cap. Every callee takes `guest`, none reads `in.body`; `PartnerPlace` stays false while her body is gone (the cargo / store code expects it). |
+| Host: her camps | `MenuTick`, `CampKeep()` | while her menu (or its tail) holds: `ci.paused`, the follower guard and her held place as the pause keep's (38): no silence, range, unrealized or proximity back, no take. The native pause notice is not extended to menus. |
+| Guest: her menu | `GuestTick` (`GuestMenuKeep`) | her Sam asleep in a menu or an unnamed screen (`ScreenSleep`; or the first 1 s of a sleep before the game state names it, `MenuOrFirstFrames`), no load (`ReadStopGates`' mask 0), her sync on, no cutscene, the host's Sam not down (the down hold first): every frozen mirror held as it is (its own state, not `DownKeep`: nothing placed, posed or posted, a shown seated one hidden again; the apply slot keeps re-applying its last frame). After it a down mirror's silence counts from 6 s after the keep's end, the others' from its end; a SEN1 entry for it since then ends that (`MenuSilenceFrom`). |
+| Guest: backstop | the lease (`MenuBackstop`) | a mirror down on the host (not dead: the corpse rules) whose verdict is `release_silence` or `release_host_hidden` while the host's activity is a fresh menu, or in its 6 s tail with no SEN1 entry for it since: kept frozen lying. Covers a v1.0.12 host (no host part) and his MULEs hiding during his menu, if they do. |
+
+A load, a cutscene, a world or link change ends every keep with the old rules; past the cap the old rules apply. Log lines:
+`[enemy] menu keep (host): <our|her> <activity | screen (no menu state named; Sam asleep)>: SEN1 goes on from her <live pose
+place|last place> (n m away, up to N s; SEP1 only while this game's world runs)` / `[enemy] menu keep (host) over after N s: <her
+body is back here | the menu closed and its tail ended with no body here (6 s; 20 s while her poses arrive) | the cap of the menu
+run ...>`, `[enemy] menu keep (host): her <activity>: her camps stay hers ...`, `[enemy] menu keep (guest): her <activity>: n mirrors
+kept frozen (down d), none given back alive (up to N s)` / `[enemy] menu keep (guest) over after N s: <her game runs again | a
+load (mask ..) | the cap | ...>`, `[enemy] menu keep (guest) tail: mirror id=... not given back for silence ...`, `[enemy] menu
+keep (backstop) id=...: <outcome> on the host while his <activity> ...`. `enemy_sync 3` adds the host's newest SEN1 state bits
+and outcome to each mirror line and one `menu keep (round 17)` state line (docs/debug-actions.md).
+
+Older partners: nothing on the wire changes (the activity code rides the poses and keepalives since round 48). A new host with
+a v1.0.12 guest: his menu is fixed (SEN1 goes on); her own menu keeps the old release. A v1.0.12 host with a new guest: her menu
+is held, and his menu is covered by the backstop.
+
+Proof: hidden run two-games-enemy-menu (docs/hidden-testing.md "r17: B3"; on the final DLL 20261219-124742, "r17: review
+fixes"). Not run: a real MULE postbox, delivery terminal, locker or vehicle cargo UI (the scenario uses the START map's cargo
+menu, BaggageSelect), whose Sam-asleep mechanism is the same by B1's watchtower UI run but is not proven for those screens; the
+unnamed-screen rule (`ScreenSleep`), the 20 s host tail and the pause-menu cap are unit-tested only. Not covered: the partner's
+side of an unnamed screen (her keepalive goes only with a stop state or a named activity, so the host sees silence or hidden poses,
+not a menu): her own keep holds her mirrors through it, but the host does not keep her camps hers or hold her place for it.

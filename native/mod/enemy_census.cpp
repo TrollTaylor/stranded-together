@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "actor_index.hpp"
 #include "dev_tools.hpp"
 #include "game_api.hpp"
 #include "log.hpp"
@@ -1076,13 +1077,30 @@ static int BossActorsImpl(bool full, BossActor* out, int max) {
     LARGE_INTEGER q0{}, q1{}, qf{};
     if (!g_ba_cost_logged) QueryPerformanceCounter(&q0);
     std::vector<std::uintptr_t> found;
-    const int walked = ForEachActor(reg, [&](std::uintptr_t o) {
-        if (n >= max) return true;
-        if (one(o)) found.push_back(o);
-        return false;
-    });
+    int walked = 0;
+    bool from_index = false;
+    // Round 17 (R3, actor_index=1): the candidates from the shared actor index (their vtable at the pass maps to Cliff / Higgs);
+    // `one` reads each one's vtable and header again now. The full walk of its own (12.5 ms every 30 s on the tester's PC, every
+    // 5 s in a linear area) only while the index is not fresh.
+    if (actidx::Take(actidx::Use::census, actidx::MaxAgeMs(), "[boss] census:")) {
+        from_index = true;
+        const std::vector<actidx::Entry>& all = actidx::Current();
+        walked = static_cast<int>(all.size());
+        for (const actidx::Entry& e : all) {
+            if (n >= max) break;
+            const int c = ClassOfVt(e.vt, ok);
+            if (c != kBcCliffActor && c != kBcHiggsActor) continue;
+            if (one(e.o)) found.push_back(e.o);
+        }
+    } else {
+        walked = ForEachActor(reg, [&](std::uintptr_t o) {
+            if (n >= max) return true;
+            if (one(o)) found.push_back(o);
+            return false;
+        });
+    }
     g_ba_objs.swap(found);
-    if (!g_ba_cost_logged) {
+    if (!g_ba_cost_logged && !from_index) {
         g_ba_cost_logged = true;
         QueryPerformanceCounter(&q1);
         QueryPerformanceFrequency(&qf);

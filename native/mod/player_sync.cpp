@@ -103,6 +103,8 @@
 #include "texture_share.hpp"
 #include "automation.hpp"
 #include "body_chain_rules.hpp"
+#include "actor_index.hpp"
+#include "perf_cost.hpp"
 
 namespace st::sync {
 namespace {
@@ -339,6 +341,20 @@ wire::Activity g_local_act = wire::Activity::none;
 double g_local_act_since_ms = 0;
 std::uint32_t g_act_keep_tx = 0;
 presence::ActivityWatch g_rx_act;
+// Round 17 (R1, body_ui_hold=1; presence_rules.hpp UiBlocksLoad / UiHoldsBody): since when our Sam is awake without a break (0
+// while asleep); the once-per-spell lines of the load gate; our clock at the partner's newest pose or keepalive with a terminal
+// or cargo-menu code (0: none this link session) and the once-per-spell lines of the receiver's holds.
+double g_local_awake_since_ms = 0;
+bool g_ui_hold_logged = false, g_ui_stuck_logged = false;
+double g_rx_ui_last_ms = 0;
+bool g_rx_ui_silence_logged = false, g_rx_ui_starve_logged = false;
+// Round 17 (R2's shared helpers, LocalActivity / PartnerActivity): when our activity and the partner's last left a menu
+// (wire::MenuActivity: a terminal, the cargo menu, the pause menu, the map; 0: not this session).
+double g_local_menu_end_ms = 0;
+bool g_rx_menu_on = false;
+double g_rx_menu_end_ms = 0;
+// Round 17 (R1 F1b, body_recover=1): the climb back forgot the session refusals once in this world (bodychain::ForgetAllOnceInWorld).
+bool g_climb_forgot_all = false;
 // GitHub issue #1 (presence_rules.hpp NoBodyWhileLoading): the real body was taken away because the partner's game is in a system
 // pause (a load) with her character known; no body (no hologram) until the pause ends.
 bool g_loading_nobody = false;
@@ -783,6 +799,43 @@ const char* BodyStopWhy(double now) {
     return "its pause menu, map, system pause or a load";
 }
 
+// Round 17 (R1, body_ui_hold=1; presence_rules.hpp UiBlocksLoad): no partner body load (the first partner, the second partner,
+// the climb back) while our Sam is in a terminal or the cargo menu, or up for under 1 s without a break (the UI's wake-ups between
+// screens are 15-860 ms; a load realized after he fell asleep again had no skeleton to map onto). True: hold the load. Logs once
+// per spell (re-armed when the gate passes), and once when the stuck-bit guard ignores a lingering terminal / cargo code.
+// Round 17 (R2's shared helpers): the end of the partner's menu run (its shown activity left wire::MenuActivity), at clock t.
+void RxMenuEdge(double t) {
+    const bool m = wire::MenuActivity(g_rx_act.shown);
+    if (g_rx_menu_on && !m) g_rx_menu_end_ms = t;
+    g_rx_menu_on = m;
+}
+
+bool UiLoadHeld(double now) {
+    if (!g_cfg.body_ui_hold) return false;
+    const double awake_ms = g_local_awake_since_ms > 0 ? now - g_local_awake_since_ms : 0;
+    const bool ui = wire::UiActivity(g_local_act);
+    if (presence::UiBlocksLoad(awake_ms, ui)) {
+        if (!g_ui_hold_logged) {
+            g_ui_hold_logged = true;
+            Log("[sync] partner body: not loading while our Sam is in a terminal or the cargo menu, or up for under 1 s (body_ui_hold=1; "
+                "activity %s, awake %.2f s)",
+                wire::ActivityName(g_local_act), awake_ms / 1000.0);
+        }
+        return true;
+    }
+    g_ui_hold_logged = false;
+    if (presence::UiStuck(awake_ms, ui)) {
+        if (!g_ui_stuck_logged) {
+            g_ui_stuck_logged = true;
+            Log("[sync] partner body: our activity still says %s after %.0f s awake: loading anyway (body_ui_hold=1)",
+                wire::ActivityName(g_local_act), presence::kUiStuckMs / 1000.0);
+        }
+    } else {
+        g_ui_stuck_logged = false;
+    }
+    return false;
+}
+
 // Round 13 (body_recover=1): after a fallback below 'real' that ReturnToReal does not own (a load timeout, a refusal, a hologram
 // rejection), the real body is tried again while the partner's joint frames flow (body_chain_rules.hpp: 60 s / 120 s / 300 s, at
 // most 5 per world; at once after a new world, a new link session, the end of our stop or her new character). The user's
@@ -798,11 +851,19 @@ void ClimbToReal(double now) {
     in.joints_age_ms = g_last_joints_ms > 0 ? now - g_last_joints_ms : 1e9;
     in.local_stop = BodyStopNow(now);
     in.local_active = g_local_active;
+    in.local_ui = g_local_active && UiLoadHeld(now);  // round 17 (body_ui_hold=1)
     in.available = realbody::Available();
     in.loading = holo::GetPhase() == holo::Phase::loading || (RealOurs() && realbody::GetPhase() == realbody::Phase::loading);
     if (bodychain::ClimbBlock(in)) return;  // stays due: the next tick that may climb does
     const bool forgot_real = realbody::ForgetLoadRefusals(), forgot_holo = holo::ForgetTimeouts();
     const bodies::Body* want = RealBodyToShow();
+    // Round 17 (R1 F1b): every real body refused for good (Validate's refusals): forgotten once in this world, so a refusal that
+    // was wrong (a local state of an older build's kind) cannot keep the hologram for the whole session; at most one extra load
+    if (!want && bodychain::ForgetAllOnceInWorld(g_climb_forgot_all)) {
+        realbody::ResetRefused();
+        Log("[sync] partner body: every real body was refused for good: the refusals forgotten once in this world (body_recover)");
+        want = RealBodyToShow();
+    }
     bodychain::Tried(g_climb, now);
     if (!want) {
         Log("[sync] partner body: the real body cannot be tried again (every real body refused for good; last fallback: %s)", g_fallback_why);
@@ -844,9 +905,11 @@ void StoppedNoHolo(double now) {
 
 // Round 13: the forgets of body_recover (a new world, a new link session): the partner slots' load refusals and the hologram's
 // timeouts; true if any were forgotten.
-bool ForgetBodyRefusals() {
-    const bool a = realbody::ForgetLoadRefusals();
-    const bool b = realbody::ForgetExtraLoadRefusals();
+// Round 17 (R1 F1b): `session` (a new link session): every refusal of both partner slots (Validate's too), not only the load
+// failures' transient ones.
+bool ForgetBodyRefusals(bool session) {
+    const bool a = session ? realbody::ForgetSessionRefusals() : realbody::ForgetLoadRefusals();
+    const bool b = session ? false : realbody::ForgetExtraLoadRefusals();
     const bool c = holo::ForgetTimeouts();
     return a || b || c;
 }
@@ -879,6 +942,9 @@ void TrySpawn(const WorldTransform& at, double now) {
     }
     if (now - g_local_since_ms < 2000) return;  // the player entity is swapped a few times while a save loads
     if (g_net && g_link_down_since_ms > 0) return;  // session ended / reconnecting: no body until the link is back
+    // Round 17 (R1, body_ui_hold=1): no real body load while our Sam is in a terminal / the cargo menu or up for under 1 s (the
+    // hologram, the marker and the echo need no skeleton of ours)
+    if (CurrentBody() == PartnerBody::real && UiLoadHeld(now)) return;
 
     char why[200] = {};
     switch (CurrentBody()) {
@@ -1418,6 +1484,7 @@ void ExtraTick(double now) {
             // 20261210-011806-three-games-presence: guest 2's 'sam_child' load ran into her 60 s world load) or while the
             // game removes its echoes.
             if (g_local_stop || partner::GameRemovingEchoes() || holo::DbChanged()) break;
+            if (UiLoadHeld(now)) break;  // round 17 (R1, body_ui_hold=1): as the first partner's TrySpawn
             const realbody::BeginResult r = realbody::BeginExtra(*want, target, now, why, sizeof(why));
             if (r == realbody::BeginResult::started) {
                 ++g_x.spawns;
@@ -1434,6 +1501,10 @@ void ExtraTick(double now) {
                 g_x.fails = 0;
                 char name[48];
                 Log("[players] second partner body: real '%s' is live for '%s'", realbody::ExtraBody() ? realbody::ExtraBody()->key : "?", ExtraName(name));
+            } else if (r == realbody::PollResult::failed && realbody::ExtraLastFailLocal()) {
+                // round 17 (R1): realized while our Sam slept: not a failure of the body (no count), again once he is up
+                Log("[players] second partner body realized while our Sam was asleep: loaded again when he is up (%s)", why);
+                g_x.next_spawn_ms = now + 1000;
             } else if (r == realbody::PollResult::failed) {
                 Log("[players] second partner body failed: %s", why);
                 g_x.next_spawn_ms = now + (++g_x.fails < 3 ? 2000 : 30000);
@@ -1712,6 +1783,8 @@ void Init(const Config& config, const std::wstring& mod_dir) noexcept {
     nametags::Init(config);
     collision::Init(config);
     gear::Init(config);
+    perfcost::Init(config);  // round 17 (R3): the cost line, the alone gates
+    actidx::Init(config);    // round 17 (R3): the shared actor index
     vsync::Init(config);
     if (!config.partner_character.empty()) {
         if (bodies::FindByKey(config.partner_character.c_str()))
@@ -1723,7 +1796,7 @@ void Init(const Config& config, const std::wstring& mod_dir) noexcept {
     }
 }
 
-void Tick() noexcept {
+static void TickBody() noexcept {
     const double now = link::NowMsPrecise();
     ++g_frames;
     if (g_first_tick_ms == 0) {
@@ -1742,12 +1815,12 @@ void Tick() noexcept {
         g_rate_window_frames = g_frames;
     }
 
-    if ((g_net && g_cfg.transport == Transport::steam) || steam::PumpWanted()) steam::Pump();  // round 49: also for the Steam self-test
-    if (g_net) invite::Tick();  // round 48 (M14 G25): rich presence, join requests; the link's worker lines (both transports)
+    if ((g_net && g_cfg.transport == Transport::steam) || steam::PumpWanted()) ST_PERF("steam::Pump", steam::Pump());  // round 49: also for the Steam self-test
+    if (g_net) ST_PERF("invite::Tick", invite::Tick());  // round 48 (M14 G25): rich presence, join requests; the link's worker lines (both transports)
 
     // ---- local player (identity = pointer + per-creation GUID)
     Entity* local = nullptr;
-    game::TryGetLocalPlayer(&local);
+    ST_PERF("game::TryGetLocalPlayer", game::TryGetLocalPlayer(&local));
     if (OurEntity(local)) local = g_local;  // never mistake our partner for the player
     game::Guid guid;
     if (local && !partner::ReadGuid(local, &guid)) local = nullptr;
@@ -1761,8 +1834,9 @@ void Tick() noexcept {
         // round 13 (body_recover=1): a new world (no local player before): the partner slots' load refusals and the hologram's
         // timeouts are forgotten, the climb back armed
         if (g_cfg.body_recover && !g_local && local) {
-            if (ForgetBodyRefusals()) Log("[sync] a new world: the partner body's load refusals are forgotten (body_recover=1)");
+            if (ForgetBodyRefusals(false)) Log("[sync] a new world: the partner body's load refusals are forgotten (body_recover=1)");
             bodychain::Arm(g_climb, now);
+            g_climb_forgot_all = false;  // round 17 (R1 F1b): the climb may forget the session refusals once in this world
         }
         if (g_lift.on) Log("[room] lift hold #%u dropped: the local player changed", g_lift.holds);
         g_lift.on = false;  // round 48 (M14 G121)
@@ -1779,13 +1853,15 @@ void Tick() noexcept {
     }
     g_local_valid = g_local && game::TryGetTransform(g_local, &g_local_wt);
     g_local_active = g_local && (Flags(g_local) & game::kEntityFlagSleeping) == 0;
+    if (!g_local_active) g_local_awake_since_ms = 0;  // round 17 (R1, body_ui_hold): awake without a break since
+    else if (g_local_awake_since_ms == 0) g_local_awake_since_ms = now;
     // D5: the cutscene rule is stricter with a body that is not Sam on this screen (ours or the partner's), before its tick
     const bool own_not_sam = OwnNotSam(), partner_not_sam = PartnerNotSam();
     realbody::SetCutsceneBodies(own_not_sam, partner_not_sam);
-    realbody::Tick(g_local, g_local_active && g_local_valid, now);  // pose capture publication, debug bodies
+    ST_PERF("realbody::Tick", realbody::Tick(g_local, g_local_active && g_local_valid, now));  // pose capture publication, debug bodies
     if (g_local_active || !g_local) g_local_asleep_since_ms = 0;
     else if (g_local_asleep_since_ms == 0) g_local_asleep_since_ms = now;
-    LocalCutUpdate(now, own_not_sam, partner_not_sam);
+    ST_PERF("LocalCutUpdate", LocalCutUpdate(now, own_not_sam, partner_not_sam));
     {
         // Round 42 (M8 G65): the private room here (PrivateRoom / DirectIntoPrivateRoom / StayPrivateRoom, current or
         // requested; not a fast travel): hidden poses with kPoseRoom while it lasts.
@@ -1828,6 +1904,7 @@ void Tick() noexcept {
                 Log("[sync] our activity: %s (sent to the partner on the poses, code %u)", wire::ActivityName(a), static_cast<unsigned>(a));
             else
                 Log("[sync] our activity: playing again after %.1f s of %s", (now - g_local_act_since_ms) / 1000.0, wire::ActivityName(g_local_act));
+            if (wire::MenuActivity(g_local_act) && !wire::MenuActivity(a)) g_local_menu_end_ms = now;  // round 17 (R2's helpers)
             g_local_act = a, g_local_act_since_ms = now, g_act_keep_tx = 0;
         }
     }
@@ -1869,6 +1946,7 @@ void Tick() noexcept {
         // the game's own info log once one activity has lasted 30 s; partner_activity_notice=1; no UI of the mod's)
         const wire::Activity was = g_rx_act.shown;
         const presence::ActEv ev = presence::ActivityTick(g_rx_act, now, g_cfg.partner_activity_notice);
+        RxMenuEdge(now);  // round 17 (R2's helpers)
         if (ev == presence::ActEv::changed)
             Log("[sync] partner activity: playing again after %s (no pose with it for %.1f s) (#%u)", wire::ActivityName(was),
                 wire::kStopFreshMs / 1000.0, g_rx_act.changes);
@@ -2179,6 +2257,9 @@ void Tick() noexcept {
                 g_rx_ms = 0;                                // round 33 S2: no pose of the new partner's yet
                 g_rx_stop_ms = g_rx_stop_since_ms = 0;      // round 45 (M11 G94): not stopped
                 presence::Reset(g_rx_act);                   // round 48 (M14 G122): playing
+                g_rx_ui_last_ms = 0;                         // round 17 (R1): no terminal / cargo menu of the new partner's yet
+                g_rx_ui_silence_logged = g_rx_ui_starve_logged = false;
+                g_rx_menu_on = false, g_rx_menu_end_ms = 0;  // round 17 (R2's helpers)
                 g_loading_nobody = false;                    // issue #1
                 pvoice::NewSession();
                 psound::NewSession();
@@ -2191,9 +2272,9 @@ void Tick() noexcept {
                 // Round 13 (body_recover=1): a new partner session starts the chain at 'real' with the load refusals forgotten (the user's
                 // marker survived three new link sessions)
                 if (g_cfg.body_recover && g_chain_len > 0) {
-                    const bool forgot = ForgetBodyRefusals();
+                    const bool forgot = ForgetBodyRefusals(true);  // round 17 (R1 F1b): every refusal, Validate's too
                     if (g_chain_pos != 0 || g_chain_exhausted || forgot)
-                        Log("[sync] new link session: the body chain starts at '%s' again (was '%s'; load refusals forgotten: %s; body_recover=1)",
+                        Log("[sync] new link session: the body chain starts at '%s' again (was '%s'; refusals forgotten: %s; body_recover=1)",
                             PartnerBodyName(g_chain[0]), PartnerBodyName(CurrentBody()), forgot ? "yes" : "none");
                     g_chain_pos = 0;
                     g_chain_exhausted = false;
@@ -2213,6 +2294,8 @@ void Tick() noexcept {
                 if (presence::OnActivity(g_rx_act, a, static_cast<double>(recv)) == presence::ActEv::changed)
                     Log("[sync] partner activity: %s (%s) (#%u)", wire::ActivityName(a),
                         (p.flags & wire::kPoseValid) ? "on its live poses" : "its keepalive", g_rx_act.changes);
+                if (wire::UiActivity(a)) g_rx_ui_last_ms = static_cast<double>(recv);  // round 17 (R1, body_ui_hold)
+                RxMenuEdge(static_cast<double>(recv));                                 // round 17 (R2's helpers)
             }
             // Round 45 (M11 G94): the partner's stop state (on a live pose, or alone on its keepalive: dropped below as before)
             if (p.flags & wire::kPoseStopped) {
@@ -2345,18 +2428,30 @@ void Tick() noexcept {
 
     // ---- partner body
     TeardownTriggers(now);
-    RoomTick(now);
+    ST_PERF("RoomTick", RoomTick(now));
     DriveHolo(now);
     DriveReal(now);
     FollowPeerCharacter(now);
     ReturnToReal(now);
     ClimbToReal(now);    // round 13 (body_recover)
     StoppedNoHolo(now);  // round 13 (body_wait_stopped)
-    CutHideTick(now);  // D5: after the spawns of this tick (a body gone live in a cutscene is hidden before its first frame)
+    ST_PERF("CutHideTick", CutHideTick(now));  // D5: after the spawns of this tick (a body gone live in a cutscene is hidden before its first frame)
     const double delay = g_net ? static_cast<double>(g_cfg.interp_delay_ms) : g_cfg.echo_delay_s * 1000.0;
     const bool remote_fresh = g_last_remote_ms > 0 && now - g_last_remote_ms < 10000;
     // round 45 (M11 G94): a partner whose stop keepalive comes is not silent: its body stays (frozen where it stood)
-    if ((BodyPresent() || g_voice.e) && !remote_fresh && !wire::StopFresh(g_rx_stop_ms, now)) RemoveBody("partner silent for 10 s");
+    // round 17 (R1, body_ui_hold=1): nor one whose terminal / cargo-menu keepalive comes (presence::UiHoldsBody)
+    const bool rx_ui_hold = g_cfg.body_ui_hold && presence::UiHoldsBody(g_rx_ui_last_ms, now);
+    if (!rx_ui_hold) g_rx_ui_silence_logged = g_rx_ui_starve_logged = false;
+    if ((BodyPresent() || g_voice.e) && !remote_fresh && !wire::StopFresh(g_rx_stop_ms, now)) {
+        if (!rx_ui_hold) {
+            RemoveBody("partner silent for 10 s");
+        } else if (!g_rx_ui_silence_logged) {
+            g_rx_ui_silence_logged = true;
+            Log("[sync] the partner is at a terminal or the cargo menu: its body stays where it stood (no silence removal; body_ui_hold=1; "
+                "activity %s)",
+                wire::ActivityName(g_rx_act.shown));
+        }
+    }
     // The first-joint wait counts only while positions arrive over a live link (TrySpawn runs).
     if (!remote_fresh || (g_net && g_link_down_since_ms > 0)) g_first_joints_wait_ms = 0;
 
@@ -2404,7 +2499,15 @@ void Tick() noexcept {
                     // pose, so the next body in the chain (the hologram) takes over until joints return.
                     // Issue #1: not while her game is in a system pause (a load) and her character is known: no body then
                     // (the hologram read as "not her character" on the host); TrySpawn brings the real body back after it.
-                    if (presence::NoBodyWhileLoading(g_rx_act, now, g_peer_body.Known())) {
+                    // Round 17 (R1, body_ui_hold=1): nor just after her terminal / cargo menu (her first live poses after a sleep
+                    // carry no joint frame): the real body waits, it does not become the hologram.
+                    if (rx_ui_hold) {
+                        if (!g_rx_ui_starve_logged) {
+                            g_rx_ui_starve_logged = true;
+                            Log("[sync] no joint frames from the partner just after its terminal / cargo menu: the real body waits (not the "
+                                "hologram; body_ui_hold=1)");
+                        }
+                    } else if (presence::NoBodyWhileLoading(g_rx_act, now, g_peer_body.Known())) {
                         Log("[sync] the partner's game is in a system pause (a load) and moves without joint frames: no partner body "
                             "until it ends (not the hologram)");
                         RemoveBody("the partner's game is loading");
@@ -2414,7 +2517,7 @@ void Tick() noexcept {
                         StarvedFallBack("the partner sends positions but no joint frames (STJ1)", now);
                     }
                 } else if (!g_pin) {
-                    realbody::SamplePublish(g_ring.PlayTime(now, delay));  // joints on the transform's timeline
+                    ST_PERF("realbody::SamplePublish", realbody::SamplePublish(g_ring.PlayTime(now, delay)));  // joints on the transform's timeline
                 }
             }
         } else if (holo::GetPhase() == holo::Phase::live) {
@@ -2441,8 +2544,8 @@ void Tick() noexcept {
     vin.partner_present = BodyPresent();
     vin.pose_age_ms = g_last_remote_ms > 0 ? now - g_last_remote_ms : 1e9;
     vin.local = g_local;
-    vsync::Tick(vin, now);
-    vsync::SenderTick(g_local, now);
+    ST_PERF("vsync::Tick", vsync::Tick(vin, now));
+    ST_PERF("vsync::SenderTick", vsync::SenderTick(g_local, now));
     // The real shared vehicles (vehicle_sync=5 with host_save=1; vehicle_share.hpp): after vsync, whose partner vehicle place
     // tells the host's eviction refusal which vehicle the partner rides.
     {
@@ -2451,7 +2554,7 @@ void Tick() noexcept {
         sin.local_ok = vin.local_ok;
         sin.have_partner = vin.have_body;
         sin.partner = vin.body;
-        vshare::Tick(sin, now);
+        ST_PERF("vshare::Tick", vshare::Tick(sin, now));
         // shared structures (world_share.hpp): the census, the join check, the mirrors
         {
             wshare::TickIn win;
@@ -2459,7 +2562,7 @@ void Tick() noexcept {
             win.local_ok = vin.local_ok;
             win.have_partner = vin.have_body;
             win.partner = vin.body;
-            wshare::Tick(win, now);
+            ST_PERF("wshare::Tick", wshare::Tick(win, now));
         }
         // remote driving, ownership and state on them (vehicle_drive.hpp): the partner's inputs at the body's play time
         vdrive::TickIn din;
@@ -2469,9 +2572,9 @@ void Tick() noexcept {
         din.play_ms = vin.play_ms;
         din.have_partner = vin.have_body;
         din.partner = vin.body;
-        vdrive::Tick(din, now);
+        ST_PERF("vdrive::Tick", vdrive::Tick(din, now));
         // the save guard (save_guard.hpp): watches the game's saves (before the ride, which reads its hold)
-        saveguard::Tick(g_local, g_local_active, now);
+        ST_PERF("saveguard::Tick", saveguard::Tick(g_local, g_local_active, now));
         // riding together (ride_together.hpp): boarding, the carried passenger, the driver's side
         ride::TickIn rin;
         rin.local = g_local;
@@ -2483,13 +2586,13 @@ void Tick() noexcept {
         rin.partner_flags = g_rx_flags;
         rin.have_play = vin.have_play;
         rin.play_ms = vin.play_ms;
-        ride::Tick(rin, now);
+        ST_PERF("ride::Tick", ride::Tick(rin, now));
         // vehicle hits (partner_tackle.hpp): the partner's vehicle hits our Sam (the game's own attack), the crash hit (D3-3)
         vhit::TickIn hin;
         hin.local = g_local;
         hin.local_ok = g_local_valid;
         hin.local_active = g_local_active;
-        vhit::Tick(hin, now);
+        ST_PERF("vhit::Tick", vhit::Tick(hin, now));
         // the players' shots (shot_sync.hpp; docs/enemy-sync.md P3a): ours captured and sent, the partner's replayed at the
         // body's play time from its gun
         shots::TickIn shin;
@@ -2500,20 +2603,22 @@ void Tick() noexcept {
         shin.play_ms = vin.play_ms;
         shin.net = g_net;
         shin.role = static_cast<std::uint8_t>(g_cfg.role == Role::host ? 1 : g_cfg.role == Role::guest ? 2 : 0);
-        shots::Tick(shin, now);
+        ST_PERF("shots::Tick", shots::Tick(shin, now));
         // round 46 (M12 G101, throw_sync.hpp): this game's throwables streamed, the partner's drawn as props along their arc
         throws::TickIn thin;
         thin.local = shin.local;
         thin.local_ok = shin.local_ok;
         thin.net = shin.net;
         thin.role = shin.role;
-        throws::Tick(thin, now);
+        ST_PERF("throws::Tick", throws::Tick(thin, now));
         // round 47 (M13 G111, war_gimmicks.hpp): the war sections' gimmicks: her launchers frozen while the host is in the section, the census
         war::TickIn win;
         win.local = shin.local;
         win.local_ok = shin.local_ok;
         win.role = shin.role;
-        war::Tick(win, now);
+        ST_PERF("war::Tick", war::Tick(win, now));
+        // round 17 (R3, actor_index.hpp): the shared registry index, a slice a frame, before its first consumer (enemy sync below)
+        ST_PERF("actidx::Tick", actidx::Tick(now, g_local_valid && !game::LoadOrSetup(nullptr, nullptr), scene::PeerHelloKnown()));
         // enemy sync (enemy_sync.hpp; docs/enemy-sync.md 8): the host's sender, the guest's mirrors; and the P1-0 probe
         esync::TickIn ein;
         ein.local = g_local;
@@ -2521,7 +2626,7 @@ void Tick() noexcept {
         ein.body = shin.body;
         ein.net = g_net;
         ein.role = shin.role;
-        esync::Tick(ein, now);
+        ST_PERF("esync::Tick", esync::Tick(ein, now));
         // enemy sync P2 (enemy_combat.hpp; docs/enemy-sync.md 9): her hits on the host's enemies, their outcomes
         ecombat::TickIn cin;
         cin.local = ein.local;
@@ -2529,12 +2634,12 @@ void Tick() noexcept {
         cin.body = ein.body;
         cin.net = ein.net;
         cin.role = ein.role;
-        ecombat::Tick(cin, now);
-        l1probe::Tick(cin, now);  // round 27 M1 (enemy_l1_probe.hpp): the L1 probe, hidden runs; its release's second step
-        etarget::Tick(cin, now);  // round 27 M2 / M3 (enemy_target.hpp): the partner stimulus, SPV1, the target pick (keys default off)
-        ephit::Tick(cin, now);    // round 28 P1 (enemy_phit.hpp): the attack probe's body record, ring drain and watch (key default off)
-        ff::Tick(cin, now);       // friendly fire (friendly_fire.hpp): the capture target, FHIT sends, the applies on our Sam
-        truckv3::Tick(now);  // round 28 P2 (truck_v3.hpp): the get-off ring drained, the watch (vehicle_truck_probe=1 only)
+        ST_PERF("ecombat::Tick", ecombat::Tick(cin, now));
+        ST_PERF("l1probe::Tick", l1probe::Tick(cin, now));  // round 27 M1 (enemy_l1_probe.hpp): the L1 probe, hidden runs; its release's second step
+        ST_PERF("etarget::Tick", etarget::Tick(cin, now));  // round 27 M2 / M3 (enemy_target.hpp): the partner stimulus, SPV1, the target pick (keys default off)
+        ST_PERF("ephit::Tick", ephit::Tick(cin, now));    // round 28 P1 (enemy_phit.hpp): the attack probe's body record, ring drain and watch (key default off)
+        ST_PERF("ff::Tick", ff::Tick(cin, now));       // friendly fire (friendly_fire.hpp): the capture target, FHIT sends, the applies on our Sam
+        ST_PERF("truckv3::Tick", truckv3::Tick(now));  // round 28 P2 (truck_v3.hpp): the get-off ring drained, the watch (vehicle_truck_probe=1 only)
     }
 
     // Player collision (partner_collision.hpp): only the partner slot's real body, never the
@@ -2548,21 +2653,21 @@ void Tick() noexcept {
     }
 
     // Gear (partner_gear.hpp): our gear read, the partner's and the self view's props kept on their bodies.
-    gear::Tick(g_local, g_local_active && g_local_valid, now);
+    ST_PERF("gear::Tick", gear::Tick(g_local, g_local_active && g_local_valid, now));
 
     // Round 48 (M14 G129, npc_double.hpp): a story NPC of the partner's character near the partner body (the porter body meanwhile;
     // FollowPeerCharacter respawns the body on the guard's change next tick)
     npcdouble::NoteOurs(holo::LastRealized());  // a hologram stand-in (refused ones too) is ours, never a double
     if (CurrentBody() == PartnerBody::real) {
         const bodies::PartnerChoice c = bodies::ChoosePartner(g_cfg.partner_character.c_str(), g_peer_body.Known(), g_peer_body.Shown());
-        npcdouble::Tick(RealOurs() ? realbody::LiveEntity() : nullptr, c.body, now);
+        ST_PERF("npcdouble::Tick", npcdouble::Tick(RealOurs() ? realbody::LiveEntity() : nullptr, c.body, now));
     }
 
     // Name tags (nametags.hpp): the partner's name above their head, our own name to the link.
-    ExtraTick(now);  // more than two players, stage 1: the second partner (its tag goes with the first one's)
-    nametags::Tick(g_local, g_local_active && g_local_valid, BodyEntity(), remote_fresh, now);
+    ST_PERF("ExtraTick", ExtraTick(now));  // more than two players, stage 1: the second partner (its tag goes with the first one's)
+    ST_PERF("nametags::Tick", nametags::Tick(g_local, g_local_active && g_local_valid, BodyEntity(), remote_fresh, now));
     // Round 30 BT S1 (bt_markers.hpp): the partner's BT trouble as small marks, under the same gates.
-    btmarks::Tick(g_local, g_local_active && g_local_valid, BodyEntity(), remote_fresh, now);
+    ST_PERF("btmarks::Tick", btmarks::Tick(g_local, g_local_active && g_local_valid, BodyEntity(), remote_fresh, now));
 
     // Partner voice (partner_voice.hpp, voice_sync=1): our talks out (STS1), the partner's played on the talking entity.
     {
@@ -2572,12 +2677,12 @@ void Tick() noexcept {
         vf.body = BodyEntity();
         vf.emitter = g_voice.e ? g_voice.e : (CurrentBody() == PartnerBody::echo ? vf.body : nullptr);
         vf.net = g_net;
-        pvoice::Tick(vf, now);
-        hey::Tick(vf, now);  // round 42: the 'Hey' call, this player's out and the partner's played on the same talking entity
+        ST_PERF("pvoice::Tick", pvoice::Tick(vf, now));
+        ST_PERF("hey::Tick", hey::Tick(vf, now));  // round 42: the 'Hey' call, this player's out and the partner's played on the same talking entity
     }
-    likes::Tick(g_local, g_local_active && g_local_valid, now);  // round 48 (M14 G123): the guest's likes out, shown on the host
-    plook::Tick(g_local, g_local_active && g_local_valid, now);  // round 48 (M14 G120 / G128): our look out, the partner's on its body
-    setmatch::Tick(g_local, g_local_active && g_local_valid, now);  // round 48 (M14 G126): our difficulty out, compared with the partner's
+    ST_PERF("likes::Tick", likes::Tick(g_local, g_local_active && g_local_valid, now));  // round 48 (M14 G123): the guest's likes out, shown on the host
+    ST_PERF("plook::Tick", plook::Tick(g_local, g_local_active && g_local_valid, now));  // round 48 (M14 G120 / G128): our look out, the partner's on its body
+    ST_PERF("setmatch::Tick", setmatch::Tick(g_local, g_local_active && g_local_valid, now));  // round 48 (M14 G126): our difficulty out, compared with the partner's
 
     // Partner sounds (partner_sound.hpp, sound_sync=1): the partner's sound events posted at the pose play time on our
     // emitters at the body's joints; our own drained (they went out with the pose above).
@@ -2585,7 +2690,7 @@ void Tick() noexcept {
     sndf.local_ok = g_local_active && g_local_valid;
     sndf.body = BodyEntity();
     sndf.net = g_net;
-    psound::Tick(sndf, now);
+    ST_PERF("psound::Tick", psound::Tick(sndf, now));
 
 
     // One-shot diagnostics: did the partner stay where we put it, and is Sam fine?
@@ -2614,51 +2719,57 @@ void Tick() noexcept {
     LogTraffic(now);
     Hotkeys(now);
     PublishStatus(now);
-    audioprobe::Tick(g_local, now);  // audio_probe=1 only: drains the probe rings (docs/audio-research.md section 9)
-    odra::Tick(g_local, now);        // odradek_probe=1 only: the local inventory, the request timeouts, the "[odra]" lines
-    bosssync::Tick(now);
-    bossshare::Tick(now);            // round 35 S1: the shared Cliff (the host's SBS1 and her hits' applies; the guest's frozen copy)             // round 34 F / G: the boss census, BST1, the modes, the guest's banner, the buff's scales
-    bpuppet::Tick(now, g_local, g_local_active);  // round 35 puppet Build 1: nothing until boss_puppet 1 (the solo loopback puppet)
-    bossprobe::Tick(now, g_local);   // round 34 P0a, boss_probe=1 only: the site summaries, the boss vitals, the gs bits ("[boss]" lines)
-    bosswatch::Tick(now);            // round 34 H (boss_watch=1): the 1 Hz watchdog in a section or with a boss known, its fallbacks
-    selfvoice::Tick(g_local, now);   // self_voice muting only: publishes the local player and the menu figure, logs counts
-    coop::Tick(now);     // host_save=1 only: the host-held save session (docs/coop-session.md)
-    visit::Tick(now);    // friendly visits (visits=1 / visit=1 only): the host's and the visitor's controllers (visit.hpp)
-    scene::Tick(now, g_local);  // round 32 B, every mode: the cutscene presence, the guest's hold, the "scene" probe (scene_sync.hpp)
-    orders::Tick(now, g_local);  // round 39 G40: the host's orders over ORD1, the guest's log, follow and holds (order_relay.hpp)
-    content::Tick(now);          // round 47 (M13 G112 + G113): the story content / rematch watch, the host's post-game return (section_content.hpp)
-    pmap::Tick(now, g_local);    // round 41 G59: the host on the guest's map (one native user marker; partner_map.hpp)
-    ping::Tick(now, g_local);    // round 41 G60: pings, a new map marker to the partner (her native marker / his info log; ping_relay.hpp)
-    farapart::Tick(now, g_local);  // round 41 G61: the host far away / back in range (her info log; vshare::Regroup on the return; far_apart.hpp)
-    subrelay::Tick(now);         // round 39 G48: the host's subtitle lines over SUB1, shown in the guest's own subtitles (sub_relay.hpp)
-    ordertimers::Tick(now);      // round 39 G46: the order timers' lines, the guest's hold snapshot and her timer sync (order_timers.hpp)
-    cargostrip::Tick(now);       // round 40 G50: her copy of the host's order cargo after each load (cargo_strip.hpp)
-    guestkit::Tick(now);         // round 42 G62: her own kit across loads of the host's save, after G50's strip (guest_kit.hpp)
-    guestcos::Tick(now);         // GitHub issue #29: her own cosmetics across loads of the host's save (guest_cosmetics.hpp)
-    gstate::Tick(now);           // round 50 (r14): the guest's saved state on the host's machine (guest_state.hpp)
-    ledger::Tick(now);           // round 42 G63: the host pays for what the guest spends (res_ledger.hpp)
-    bbstate::Tick(now, g_local);  // round 42 G64: this game's BB to the partner, the partner's on its pod prop (bb_state.hpp)
-    wcargo::Tick(now);            // round 43 G68: cargo on the ground to the partner, the partner's as props, the host's table
-    handover::Tick(now);          // round 43 G69: the host's pieces granted to the guest, her proxies of them
-    delivery::Tick(now);          // round 43 G67: her deliveries of his pieces, his deliveries of them in his world
-    vcargo::Tick(now);            // round 43 G71: the host's cargo in shared vehicles (his census, her cleared copy and props)
-    mtheft::Tick(now);            // round 43 G73: a MULE's grab at her (the host's theft step), her camp flag (the guest)
-    botshare::Tick(now);          // round 44 G75: the host's BOT1; the guest's hold, dispatch refusal and mirrors
-    carshare::Tick(now);          // round 44 G76: the floating carriers (census, claims, the owner's CAR1, mirrors)
-    vbattery::Tick(now);          // round 44 G83: the VOWN owner's battery (VBT1)
-    garage::Tick(now);            // round 44 G82: the parking census (PARK), her store guard's sharing flag
-    storylock::Tick(now);        // round 39 G41: the guest lock's relay lines and checks, her terminal note (story_lock.hpp)
-    moviefollow::Tick(now);      // GitHub issue #2 extra D3: the host's private-room flashbacks in her own room (movie_follow.hpp); dev_flashback's watch
-    movefade::Tick(now);         // GitHub issue #27: the fade in after an automatic move's cover (move_fade.hpp)
-    missionwatch::Tick(now);     // round 39 G45: the mission steps' lines, the host's NODE, the guest's hold state (mission_watch.hpp)
-    texshare::Tick(now, coop::WorldReady(nullptr) || (!coop::Active() && g_local_valid));  // Fragile's edited textures over the link (texture_share.hpp)
+    ST_PERF("audioprobe::Tick", audioprobe::Tick(g_local, now));  // audio_probe=1 only: drains the probe rings (docs/audio-research.md section 9)
+    ST_PERF("odra::Tick", odra::Tick(g_local, now));        // odradek_probe=1 only: the local inventory, the request timeouts, the "[odra]" lines
+    ST_PERF("bosssync::Tick", bosssync::Tick(now));
+    ST_PERF("bossshare::Tick", bossshare::Tick(now));            // round 35 S1: the shared Cliff (the host's SBS1 and her hits' applies; the guest's frozen copy)             // round 34 F / G: the boss census, BST1, the modes, the guest's banner, the buff's scales
+    ST_PERF("bpuppet::Tick", bpuppet::Tick(now, g_local, g_local_active));  // round 35 puppet Build 1: nothing until boss_puppet 1 (the solo loopback puppet)
+    ST_PERF("bossprobe::Tick", bossprobe::Tick(now, g_local));   // round 34 P0a, boss_probe=1 only: the site summaries, the boss vitals, the gs bits ("[boss]" lines)
+    ST_PERF("bosswatch::Tick", bosswatch::Tick(now));            // round 34 H (boss_watch=1): the 1 Hz watchdog in a section or with a boss known, its fallbacks
+    ST_PERF("selfvoice::Tick", selfvoice::Tick(g_local, now));   // self_voice muting only: publishes the local player and the menu figure, logs counts
+    ST_PERF("coop::Tick", coop::Tick(now));     // host_save=1 only: the host-held save session (docs/coop-session.md)
+    ST_PERF("visit::Tick", visit::Tick(now));    // friendly visits (visits=1 / visit=1 only): the host's and the visitor's controllers (visit.hpp)
+    ST_PERF("scene::Tick", scene::Tick(now, g_local));  // round 32 B, every mode: the cutscene presence, the guest's hold, the "scene" probe (scene_sync.hpp)
+    ST_PERF("orders::Tick", orders::Tick(now, g_local));  // round 39 G40: the host's orders over ORD1, the guest's log, follow and holds (order_relay.hpp)
+    ST_PERF("content::Tick", content::Tick(now));          // round 47 (M13 G112 + G113): the story content / rematch watch, the host's post-game return (section_content.hpp)
+    ST_PERF("pmap::Tick", pmap::Tick(now, g_local));    // round 41 G59: the host on the guest's map (one native user marker; partner_map.hpp)
+    ST_PERF("ping::Tick", ping::Tick(now, g_local));    // round 41 G60: pings, a new map marker to the partner (her native marker / his info log; ping_relay.hpp)
+    ST_PERF("farapart::Tick", farapart::Tick(now, g_local));  // round 41 G61: the host far away / back in range (her info log; vshare::Regroup on the return; far_apart.hpp)
+    ST_PERF("subrelay::Tick", subrelay::Tick(now));         // round 39 G48: the host's subtitle lines over SUB1, shown in the guest's own subtitles (sub_relay.hpp)
+    ST_PERF("ordertimers::Tick", ordertimers::Tick(now));      // round 39 G46: the order timers' lines, the guest's hold snapshot and her timer sync (order_timers.hpp)
+    ST_PERF("cargostrip::Tick", cargostrip::Tick(now));       // round 40 G50: her copy of the host's order cargo after each load (cargo_strip.hpp)
+    ST_PERF("guestkit::Tick", guestkit::Tick(now));         // round 42 G62: her own kit across loads of the host's save, after G50's strip (guest_kit.hpp)
+    ST_PERF("guestcos::Tick", guestcos::Tick(now));         // GitHub issue #29: her own cosmetics across loads of the host's save (guest_cosmetics.hpp)
+    ST_PERF("gstate::Tick", gstate::Tick(now));           // round 50 (r14): the guest's saved state on the host's machine (guest_state.hpp)
+    ST_PERF("ledger::Tick", ledger::Tick(now));           // round 42 G63: the host pays for what the guest spends (res_ledger.hpp)
+    ST_PERF("bbstate::Tick", bbstate::Tick(now, g_local));  // round 42 G64: this game's BB to the partner, the partner's on its pod prop (bb_state.hpp)
+    ST_PERF("wcargo::Tick", wcargo::Tick(now));            // round 43 G68: cargo on the ground to the partner, the partner's as props, the host's table
+    ST_PERF("handover::Tick", handover::Tick(now));          // round 43 G69: the host's pieces granted to the guest, her proxies of them
+    ST_PERF("delivery::Tick", delivery::Tick(now));          // round 43 G67: her deliveries of his pieces, his deliveries of them in his world
+    ST_PERF("vcargo::Tick", vcargo::Tick(now));            // round 43 G71: the host's cargo in shared vehicles (his census, her cleared copy and props)
+    ST_PERF("mtheft::Tick", mtheft::Tick(now));            // round 43 G73: a MULE's grab at her (the host's theft step), her camp flag (the guest)
+    ST_PERF("botshare::Tick", botshare::Tick(now));          // round 44 G75: the host's BOT1; the guest's hold, dispatch refusal and mirrors
+    ST_PERF("carshare::Tick", carshare::Tick(now));          // round 44 G76: the floating carriers (census, claims, the owner's CAR1, mirrors)
+    ST_PERF("vbattery::Tick", vbattery::Tick(now));          // round 44 G83: the VOWN owner's battery (VBT1)
+    ST_PERF("garage::Tick", garage::Tick(now));            // round 44 G82: the parking census (PARK), her store guard's sharing flag
+    ST_PERF("storylock::Tick", storylock::Tick(now));        // round 39 G41: the guest lock's relay lines and checks, her terminal note (story_lock.hpp)
+    ST_PERF("moviefollow::Tick", moviefollow::Tick(now));      // GitHub issue #2 extra D3: the host's private-room flashbacks in her own room (movie_follow.hpp); dev_flashback's watch
+    ST_PERF("movefade::Tick", movefade::Tick(now));         // GitHub issue #27: the fade in after an automatic move's cover (move_fade.hpp)
+    ST_PERF("missionwatch::Tick", missionwatch::Tick(now));     // round 39 G45: the mission steps' lines, the host's NODE, the guest's hold state (mission_watch.hpp)
+    ST_PERF("texshare::Tick", texshare::Tick(now, coop::WorldReady(nullptr) || (!coop::Active() && g_local_valid)));  // Fragile's edited textures over the link (texture_share.hpp)
     if (coop::PlainNoticeWanted()) {   // host_save=0 for a host / guest: the features it costs (round 40: the log and the F9 menu header; no banner)
         char off[200];
         FeaturesOff(off, sizeof(off));
-        coop::NoticeTick(off, g_local_valid, now);
+        ST_PERF("coop::NoticeTick", coop::NoticeTick(off, g_local_valid, now));
     }
-    debug::OnTick(now);  // debug-menu actions + snapshot (game thread)
-    nativeui::Tick(now);  // round 40: the queued notices to the game's info log, one a tick at most (native_ui.hpp)
+    ST_PERF("debug::OnTick", debug::OnTick(now));  // debug-menu actions + snapshot (game thread)
+    ST_PERF("nativeui::Tick", nativeui::Tick(now));  // round 40: the queued notices to the game's info log, one a tick at most (native_ui.hpp)
+}
+// Round 17 (R3, perf_cost.hpp): the whole tick timed (and each module call in it, ST_PERF), the '[perf]' lines every minute.
+void Tick() noexcept {
+    const double t0 = perfcost::NowUs();
+    TickBody();
+    perfcost::TickDone(t0, link::NowMsPrecise(), g_local_valid && g_local_active && !game::LoadOrSetup(nullptr, nullptr));
 }
 
 // ------------------------------------------------------------------ debug menu
@@ -2837,9 +2948,31 @@ bool PartnerStopped(double* last_rx_ms, double* since_ms) noexcept {
 }
 bool LocalStopped() noexcept { return g_local_stop; }
 
+// Round 17 (shared helpers for R1 / R2, game thread).
+wire::Activity LocalActivity(double* since_ms, double* menu_end_ms) noexcept {
+    if (since_ms) *since_ms = g_local_act_since_ms;
+    if (menu_end_ms) *menu_end_ms = g_local_menu_end_ms;
+    return g_local_act;
+}
+bool LocalAwake() noexcept { return g_local_active; }
+double LocalAsleepSinceMs() noexcept { return g_local_asleep_since_ms; }
+wire::Activity PartnerActivity(double* since_ms, double* last_rx_ms, double* menu_end_ms) noexcept {
+    if (since_ms) *since_ms = g_rx_act.since;
+    if (last_rx_ms) *last_rx_ms = g_rx_act.last_rx;
+    if (menu_end_ms) *menu_end_ms = g_rx_menu_end_ms;
+    return g_rx_act.shown;
+}
+bool PartnerPosePlace(double (&p)[3], double max_age_ms) noexcept {
+    const double now = link::NowMsPrecise();
+    if (!g_last_target_valid || g_last_remote_ms <= 0 || now - g_last_remote_ms >= max_age_ms) return false;
+    p[0] = g_last_target[0], p[1] = g_last_target[1], p[2] = g_last_target[2];
+    return true;
+}
+
 // Round 13 (docs/debug-actions.md "Body chain"): 0 the status line; hidden runs or dev tools: 1 <real n> [holo n, default 3] the
 // next loads end as a load timeout; 2 <ms> our poses say stopped (system pause) and carry no joint frames; 3 the partner's
-// character forgotten as a new link session does (the body removed); 5 <ms> this game counts as stopped for the partner body.
+// character forgotten as a new link session does (the body removed); 5 <ms> this game counts as stopped for the partner body;
+// round 17 (R1): 7 the partner body removed and loaded again at once, its realize held until our Sam is asleep (at most 10 s).
 bool BodyChainCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     const double now = link::NowMsPrecise();
     const int op = static_cast<int>(v[0]);
@@ -2862,13 +2995,13 @@ bool BodyChainCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept
             const char* block = bodychain::ClimbBlock(in);
             Log("[sync] body chain: body '%s' (pos %u of %u%s), present %d, state %s; last fallback: %s; starved %d; climb: tries %u, "
                 "next in %.1f s, total %u, %s; %s; %s; this game stopped %d; partner stopped %d (activity %s), character %s; keys "
-                "body_wait_stopped=%d body_pause_defer=%d body_recover=%d",
+                "body_wait_stopped=%d body_pause_defer=%d body_recover=%d body_ui_hold=%d",
                 PartnerBodyName(CurrentBody()), g_chain_pos, g_chain_len, g_chain_exhausted ? ", exhausted" : "", BodyPresent() ? 1 : 0,
                 g_remote_state, g_fallback_why[0] ? g_fallback_why : "none", g_starved_fallback ? 1 : 0, g_climb.tries,
                 g_climb.next_ms > 0 ? (g_climb.next_ms - now) / 1000.0 : -1.0, g_climb.total, block ? block : "may climb", real, hol,
                 BodyStopNow(now) ? 1 : 0, wire::StopFresh(g_rx_stop_ms, now) ? 1 : 0, wire::ActivityName(g_rx_act.shown),
                 g_peer_body.Known() ? "known" : "not known", g_cfg.body_wait_stopped ? 1 : 0, g_cfg.body_pause_defer ? 1 : 0,
-                g_cfg.body_recover ? 1 : 0);
+                g_cfg.body_recover ? 1 : 0, g_cfg.body_ui_hold ? 1 : 0);
             std::snprintf(msg, cap, "body chain: '%s', climb %s", PartnerBodyName(CurrentBody()), block ? block : "may climb");
             return true;
         }
@@ -2909,8 +3042,21 @@ bool BodyChainCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept
             std::snprintf(msg, cap, "body_chain 5: %.0f ms", ms);
             return true;
         }
+        case 7: {
+            // Round 17 (R1): a deterministic stand-in for the race of a partner load started on a wake-up inside a terminal UI and
+            // realized after our Sam fell asleep again: the load starts now (Sam up and playing: the body_ui_hold gates pass) and
+            // realbody holds the processing of its realize until our Sam is asleep (the caller opens a terminal UI) or 10 s
+            if (CurrentBody() != PartnerBody::real || !realbody::Available())
+                return std::snprintf(msg, cap, "body_chain 7: the partner body is not at 'real' (or the real body is unavailable)"), false;
+            Log("[sync] body chain test: the next partner load is realized only once our Sam is asleep (body_chain 7, at most 10 s)");
+            if (BodyPresent()) RemoveBody("test: body_chain 7");
+            realbody::TestHoldRealize(now + 10000);
+            g_next_spawn_ms = now;
+            std::snprintf(msg, cap, "body_chain 7: armed");
+            return true;
+        }
         default:
-            std::snprintf(msg, cap, "body_chain: 0 status, 1 <real n> [holo n], 2 <ms>, 3, 5 <ms>");
+            std::snprintf(msg, cap, "body_chain: 0 status, 1 <real n> [holo n], 2 <ms>, 3, 5 <ms>, 7");
             return false;
     }
 }

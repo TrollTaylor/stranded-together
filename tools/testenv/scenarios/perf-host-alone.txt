@@ -1,0 +1,41 @@
+# Round 17 (R3, a tester's host-only stutter): the host's per-frame mod work with NO partner connected, hidden:
+#   pwsh -NoProfile -File tools/testenv/Run-Batch.ps1 -Scenarios perf-host-alone -SeedSaves complete-100 -GuestSeed profile-only
+# role host with "guest unredirected": the guest game is refused in DllMain within seconds, so the host plays on alone with
+# its link listening, as a player who hosts and waits for a friend (the tester's logs). The host continues its save and stands
+# in the world for about three minutes. Round 17 B2: the mod's own cost line (perf_log=1: '[perf] machine' once, '[perf] 60 s'
+# every minute: the ticks over 8 ms at most 2 a minute, the frames over 20 / 33 ms, the slow modules), the alone gates
+# (perf_alone=1: the MULE table's registration waits for a partner, our gear read once a second) and the actor index's minute
+# line (actor_index=1). partner_body=real puts the pose hook in (as the launcher's files do), so the gear read runs. The
+# supervisor does not require the refused guest's gate and stats guard lines (it never ran the game).
+# covers: perf host-save
+role host
+guest unredirected
+timeout 360
+ini host_save=1
+ini partner_body=real
+waitready 90
+waitlog 120 \[overlay\] input attached
+waitlog 30 \[coop\] host-held save session ON \(host
+waitlog 10 \[config\] perf_log=1 perf_alone=1 actor_index=1
+wait 25000
+?screenshot 01-title
+pad A 150
+wait 4000
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+waitlog 30 \[perf\] machine: CPU
+waitlog 60 \[enemy\] tgt: registration waits for a partner \(hosting alone; perf_alone=1\)
+waitlog 60 \[gear\] no partner and no self body: our gear read every 1 s \(perf_alone=1\)
+wait 20000
+screenshot 02-in-world
+snapshot
+waitnew 75 \[perf\] 60 s: .*over 8 ms: [0-2];
+waitlog 5 \[actidx\] [0-9]+ s: [0-9]+ generations
+wait 5000
+waitnew 75 \[perf\] 60 s: .*over 8 ms: [0-2];
+action perf 0
+waitlog 10 \[perf\] now \(
+snapshot
+nolog \[enemy\] tgt: a partner linked
+screenshot 03-later
+quit

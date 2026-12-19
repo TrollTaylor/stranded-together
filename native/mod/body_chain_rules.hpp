@@ -8,6 +8,9 @@
 // item, so the chain fell to the marker prop and nothing climbed back for 38 minutes (until the host's F9 Respawn partner).
 #pragma once
 #include <cstdint>
+#include <cstring>
+
+#include "self_load_rules.hpp"
 
 namespace st::bodychain {
 
@@ -60,6 +63,7 @@ struct ClimbIn {
     double joints_age_ms = 1e9; // since the newest playable STJ1 frame
     bool local_stop = false;    // this game is paused / loading (no load would finish)
     bool local_active = false;  // our Sam is awake
+    bool local_ui = false;      // round 17 (body_ui_hold=1, presence::UiBlocksLoad): a terminal / the cargo menu, or up under 1 s
     bool available = false;     // realbody::Available()
     bool loading = false;       // a partner body load is in flight
 };
@@ -73,6 +77,7 @@ inline const char* ClimbBlock(const ClimbIn& in) noexcept {
     if (in.joints_age_ms > kJointsFreshMs) return "no fresh joint frames";
     if (in.local_stop) return "this game is stopped";
     if (!in.local_active) return "our Sam is asleep";
+    if (in.local_ui) return "our Sam is in a terminal or the cargo menu, or up for under 1 s";
     if (in.loading) return "a body load is in flight";
     return nullptr;
 }
@@ -91,6 +96,47 @@ enum class LoadFail : std::uint8_t { retry, refuse_world, refuse_session };
 inline LoadFail OnLoadFailed(bool self_slot, bool recover, bool tries_used_up) noexcept {
     if (self_slot) return tries_used_up ? LoadFail::refuse_world : LoadFail::retry;
     return recover ? LoadFail::refuse_world : LoadFail::refuse_session;
+}
+
+// ---------------------------------------------------------------- round 17 R1: a realize while this game's Sam is asleep
+// The report "player that interacts with postbox turns the other player into a hologram" (permanent until reconnecting;
+// docs/real-partner-body.md "A terminal is not a refusal"). Validate maps the realized body's joints onto THIS game's Sam
+// skeleton, which is published only while our Sam is awake (or the map's Manage Cargo / the wardrobe figure). A partner load
+// started on one of the short wake-ups inside a terminal UI and realized after our Sam fell asleep again failed with "Sam's
+// skeleton not available", and PollSlot refused the body for the whole session: the next Begin had no real body left, so the
+// chain fell to the hologram, and nothing but F7 or a game restart brought the real body back. That reason is a state of this
+// game, not of the body: the body is torn down and loaded again once our Sam is up (no refusal, no load-failure count, the
+// chain position untouched). Every other Validate reason (RTTI, GUID, AI components, no model, not 77 joints, the layout,
+// joint names) is a property of the body and stays a session refusal.
+inline constexpr char kValidateNoSam[] = "Sam's skeleton not available";
+// round 17 review (finding 6): Sam's skeleton read but not 77 joints (only the menu figure can give one): a session refusal
+inline constexpr char kValidateSamNot77[] = "Sam's skeleton is not a 77-joint skeleton";
+inline bool ValidateIsLocalState(const char* reason) noexcept { return reason && std::strcmp(reason, kValidateNoSam) == 0; }
+enum class ValidateFail : std::uint8_t { refuse_session, retry_local };
+// Round 17 review (finding 4): the retry is bounded. sam_up: our Sam was up at the realize (Tick's local_active, or the cargo
+// menu's figure published); local_row: the slot's earlier "no skeleton" failures in a row (reset when a body goes live). Asleep at
+// the realize (the terminal race): retried up to kLocalRetryAsleepMax in a row (each new load waits for our Sam to be up 1 s first,
+// body_ui_hold). Up at the realize, yet no Sam skeleton published (a local model that is not Sam's layout, ModelOf failing): no
+// state that a wait cures; retried kLocalRetryAwakeMax times (a skeleton published a frame late), then the old session refusal
+// (a new link session and the climb's once-per-world forget still give it back), so no endless load-and-teardown every second.
+inline constexpr unsigned kLocalRetryAsleepMax = 8, kLocalRetryAwakeMax = 2;
+inline ValidateFail OnValidateFailed(const char* reason, bool sam_up, unsigned local_row) noexcept {
+    if (!ValidateIsLocalState(reason)) return ValidateFail::refuse_session;
+    return local_row < (sam_up ? kLocalRetryAwakeMax : kLocalRetryAsleepMax) ? ValidateFail::retry_local : ValidateFail::refuse_session;
+}
+// body_recover=1 (F1b): every fallback recoverable without a restart. A new link session forgets ALL of a partner slot's
+// refusals (a body that truly cannot be used fails Validate again within one load); body_recover=0 keeps the round-13 rule (the
+// load failures' transient refusals only).
+inline selfload::BodyBits RefusedAfterNewSession(bool recover, const selfload::BodyBits& refused,
+                                                 const selfload::BodyBits& transient) noexcept {
+    return recover ? selfload::BodyBits{} : selfload::RefusedAfterNewWorld(refused, transient);
+}
+// ... and the climb back, when every real body is refused for good, forgets the session refusals once per world (at most one
+// extra load per world): true the first time (the flag is cleared at a new world).
+inline bool ForgetAllOnceInWorld(bool& forgot_in_world) noexcept {
+    if (forgot_in_world) return false;
+    forgot_in_world = true;
+    return true;
 }
 
 // ---------------------------------------------------------------- the load clocks held while this game is stopped

@@ -705,3 +705,32 @@
 20261217-143835-two-games-lost-take            # PASS: r16 fixer, final DLL 3862a995: E 1 of 1 re-taken, E3 6 of 6 re-taken, holds kept, side teleports
 20261217-144314-two-games-delivery-lost        # PASS: r16 fixer, final DLL 3862a995: his lost-cargo order delivered, 60 Likes, her receipt
 20261217-144557-two-games-region-follow        # PASS: r16 fixer, final DLL 3862a995: both area follows landed 1.5 m to the host's right (follow_tp_beside)
+20261219-093325-perf-host-alone               # FAIL (supervisor: the refused guest has no gate line) kept as evidence: r17 R3 perf probe, host alone, temporary per-module tick timers: etarget Register 8.7 ms at 1 Hz, carshare 4.4 ms / 10 s, boss census 4.5 ms / 30 s
+20261219-094051-perf-two-games                # PASS: r17 R3 perf probe, two games linked (launcher Local test ini), temporary tick timers: host tick 2.0 ms mean, esync 10 ms at 2 Hz both, etarget up to 17.7 ms at 1 Hz host, gear 0.7 ms/tick
+# r17 B1 (2026-12-19, devdash r17): R1 the hologram after a postbox, body_ui_hold (docs/hidden-testing.md "r17: B1")
+20261219-103023-two-games-body-terminal       # FAIL (scenario) cited in hidden-testing r17 B1: waited for real 'sam' (the Local test host shows as Fragile); nothing of the fix had run
+20261219-103303-two-games-body-terminal       # PASS: r17 B1, body_ui_hold=1 default (launcher Local test ini): realize while her Sam slept not refused, body back 1.03 s after the UI; host kept her body at the terminal
+# r17 B2 (2026-12-19, devdash r17): R3 the host's stutter, perf_log / perf_alone / actor_index (docs/hidden-testing.md "r17: B2")
+20261219-110551-perf-host-alone               # PASS: r17 B2, the host alone (guest refused, F4): registration waits, gear 1 s, 0-1 ticks over 8 ms a minute (was ~60)
+20261219-111007-perf-two-games                # FAIL (scenario) cited in hidden-testing r17 B2: the first alone minute holds the world entry (realbody 84 ms); now two windows read
+20261219-111434-perf-two-games                # PASS: r17 B2, defaults (launcher Local test ini): host alone 0 over 8 ms, then the late join, every consumer on the index; linked 1 over 8 ms
+20261219-112628-two-games-carrier-guard       # PASS: r17 B2 consumer regression (carriers / bots / census / esync on the actor index)
+20261219-112815-two-games-bot-follow          # PASS: r17 B2 consumer regression (bots on the actor index)
+20261219-112110-two-games-enemy-target-defaults # FAIL kept as evidence: r17 B2, TS: the parked stimulus left the AI manager's live list on the next tick (passed in the next two runs)
+20261219-113055-two-games-enemy-target-defaults # FAIL kept as evidence: r17 B2, every behaviour step ok; the game built an OTGC mission-progress write after op 13 (dropped by the gate)
+20261219-113742-two-games-enemy-target-defaults # PASS: r17 B2 consumer regression (enemy target on the actor index; gate: TO INCONCLUSIVE, the rest PASS)
+20261219-112334-two-games-enemy-camp          # FAIL (scenario timing) cited in hidden-testing r17 B2: her camp alerted after 58 s, the next enemy_look too soon after the last
+20261219-113334-two-games-enemy-camp          # FAIL kept as evidence: r17 B2, every behaviour step ok; only the stale guest mtheft byte-check nolog (in every guest log since r15)
+20261219-114131-two-games-boss-share-ww1      # FAIL kept as evidence: r17 B2, every required step ok (shared Cliff both ways); only the optional intro-cutscene wait failed
+# r17 B3 (2026-12-19, devdash r17): R2 knocked-down MULEs standing up during a menu, enemy_menu_keep (docs/hidden-testing.md "r17: B3")
+20261219-120805-two-games-enemy-menu          # FAIL (scenario) cited in hidden-testing r17 B3: her enemy_look -9 needs an outcome set on her game; nothing of the keep had run
+20261219-121125-two-games-enemy-menu          # FAIL (scenario) cited in hidden-testing r17 B3: the state line's waitnew after the same action; his menu keep already held her mirrors
+20261219-121410-two-games-enemy-menu          # PASS: r17 B3, enemy_menu_keep=1 default (launcher Local test ini): his cargo menu (SEN1 from her pose place) and hers (10 mirrors kept, down 1); none given back alive
+20261219-121803-two-games-enemy-pause         # FAIL kept as evidence: r17 B3 regression, every behaviour step ok (pause keep n=10, her map's camp keep); only the stale guest mtheft byte-check nolog
+# r17 review fixes (2026-12-19, devdash r17, the fixer; final DLL 74b99c11): docs/hidden-testing.md "r17: review fixes"
+20261219-124742-two-games-enemy-menu          # PASS: r17 fixer, final DLL: his cargo menu (SEN1 from her pose place), her map's pause cap (120 s), her cargo menu (10 mirrors kept, down 1)
+20261219-125025-two-games-body-terminal       # PASS: r17 fixer, final DLL: realized while asleep, not refused (1 in a row, at most 8); real refused 0 on both games
+20261219-125235-perf-two-games                # PASS: r17 fixer, final DLL: host alone 0 ticks over 8 ms, linked 2 over 8 ms / 345 over 4 ms a steady minute
+20261219-125845-perf-host-alone               # PASS: r17 fixer, final DLL: host alone, gear read 1 s, tick mean 0.5 ms, 0 over 8 ms
+20261219-130156-two-games-enemy-camp          # FAIL kept as evidence: r17 fixer regression, every behaviour step ok; only the stale guest mtheft byte-check nolog
+20261219-130538-two-games-enemy-target-defaults # PASS: r17 fixer regression, final DLL: Register's one-pass grace (a missed pass kept 13)

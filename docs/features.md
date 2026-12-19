@@ -38,6 +38,10 @@ developer material.
   light grey and mustard).
   A player who is not Sam appears as their character on their own screen too. If the real character cannot be shown, the partner appears as a hologram
   instead. See [real-partner-body.md](real-partner-body.md).
+  Using a terminal, postbox, MULE post, locker or the cargo menu no longer turns the other player into the hologram for the
+  rest of the session; while one player is at a terminal the other still sees them standing there, and their body comes back
+  about a second after the menu closes (round 17, `body_ui_hold`; tested with a structure's UI and a test trigger that forces
+  the timing, not yet with a real postbox; real-partner-body.md section 56).
 - The partner's name floats above their head (your co-op name, or your Steam name), in the
   game's own menu font, read from your installed game (Segoe UI for characters it lacks).
 - Players cannot walk through each other: on foot, your partner's body stops you like
@@ -214,7 +218,10 @@ developer material.
   frozen in the air; when he comes back they follow his again. When one player's Sam dies or
   goes to the Seam, the MULEs near the other player now stay where they are, frozen (a downed
   or tied-up one stays down), until that Sam is back, instead of all getting up and walking off
-  (new in round 23; tested with a test trigger, not yet with a real death). MULE trucks are no
+  (new in round 23; tested with a test trigger, not yet with a real death). Knocked-down MULEs no
+  longer stand up on the guest's screen while either player has a menu open (a terminal, postbox, MULE post, locker, vehicle
+  cargo, the cargo menu, the pause menu or the map) or just after it closes (round 17, `enemy_menu_keep`; tested with the
+  cargo menu, not yet with a real postbox or vehicle cargo; enemy-sync.md section 43). MULE trucks are no
   longer dragged across the other screen: each game's MULEs drive their own truck, so a truck a
   MULE drives off can be in a different place on each screen. A MULE that gets into a vehicle is
   left to each game the same way. There is no launcher switch yet.
@@ -240,6 +247,14 @@ developer material.
   theirs does (both need this version).
 - New in round 28: the BTs compare their fields across both games; when the host's BTs reset, the guest's do too
   (only when Host holds the save), and when a BT senses one player, the other is told. Both need this version.
+- Performance (round 17): hosting no longer stutters once a second (tested on the test PC, not yet on the reporter's; hosting
+  with a partner still costs about 0.8 ms ten times a second for the gear read, see coop-session.md). The mod used to walk the game's whole actor list (about
+  12,000 actors in every world) in a single frame several times a minute, and once a second on the host even with no guest
+  joined; on a PC whose memory reads are slow that cost a dropped frame each time. Now the mod reads that list a slice per frame
+  into one shared index (`actor_index`), skips the work nobody needs while you host alone (`perf_alone`: no enemy-target table,
+  your gear read once a second instead of ten times), and writes its own cost to its log every minute (`perf_log`: the
+  `[perf] machine:` and `[perf] 60 s:` lines; nothing on screen). A log from a stuttering game now shows which part of the mod
+  (if any) took the time. All three are on by default.
 - Not yet: the tools' effects (the PCC's and anchor's build holograms, the spray), the cuff device,
   the chiral cylinder, the exoskeleton on non-Sam characters,
   facial animation, the partner's gear sounds (footsteps, movement and

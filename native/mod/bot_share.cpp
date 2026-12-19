@@ -12,6 +12,7 @@
 #include <map>
 #include <vector>
 
+#include "actor_index.hpp"
 #include "automation.hpp"
 #include "bot_rules.hpp"
 #include "coop_session.hpp"
@@ -244,21 +245,38 @@ void Walk(std::vector<Live>& out) {
     if (!garr) return;
     const bool full = g_now - g_last_full >= 10000 || (g_bot_groups.empty() && g_now - g_last_full >= 2000);
     std::vector<std::uintptr_t> groups;
-    if (full) {
+    std::vector<std::uintptr_t> found;
+    std::vector<std::uintptr_t> objs;
+    const std::uintptr_t bvt = A(kBotVt);
+    // Round 17 (R3, actor_index=1): the full walk as a filter over the shared actor index (the bots by their vtable at the pass, each
+    // read again now: its vtable here, ReadBot's header); the walk of its own only while the index is not fresh
+    std::vector<std::pair<std::uintptr_t, std::uintptr_t>> from_index;  // {group, actor}
+    const bool use_index = full && actidx::Take(actidx::Use::botshare, actidx::MaxAgeMs(), "[bots]");
+    if (use_index) {
+        g_last_full = g_now;
+        for (const actidx::Entry& e : actidx::Current()) {
+            if (e.vt != bvt) continue;
+            from_index.emplace_back(e.grp, e.o);
+            if (std::find(groups.begin(), groups.end(), e.grp) == groups.end()) groups.push_back(e.grp);
+        }
+    } else if (full) {
         g_last_full = g_now;
         groups.resize(static_cast<std::size_t>(ng));
         if (!mem::Read(garr, groups.data(), groups.size() * 8)) return;
     } else groups = g_bot_groups;
-    std::vector<std::uintptr_t> found;
-    std::vector<std::uintptr_t> objs;
-    const std::uintptr_t bvt = A(kBotVt);
     for (const std::uintptr_t g : groups) {
-        std::int32_t cnt = 0;
-        if (!g || !mem::Rd(g + kGrpCount, cnt) || cnt <= 0 || cnt > 8192) continue;
-        const std::uintptr_t arr = mem::Q(g + kGrpActors);
-        if (!arr) continue;
-        objs.resize(static_cast<std::size_t>(cnt));
-        if (!mem::Read(arr, objs.data(), objs.size() * 8)) continue;
+        if (use_index) {
+            objs.clear();
+            for (const auto& ga : from_index)
+                if (ga.first == g) objs.push_back(ga.second);
+        } else {
+            std::int32_t cnt = 0;
+            if (!g || !mem::Rd(g + kGrpCount, cnt) || cnt <= 0 || cnt > 8192) continue;
+            const std::uintptr_t arr = mem::Q(g + kGrpActors);
+            if (!arr) continue;
+            objs.resize(static_cast<std::size_t>(cnt));
+            if (!mem::Read(arr, objs.data(), objs.size() * 8)) continue;
+        }
         bool any = false;
         for (const std::uintptr_t o : objs) {
             if (!o || mem::Q(o) != bvt) continue;

@@ -9699,3 +9699,72 @@ parts, the realize census); Fragile (porter suit) has 0 of 1, the porter 0 of 2.
 camera ray first hits, so a partner drawn as anyone but Sam let the ray through and the rounds flew past her. Nothing is added
 to the body (no shape): shot_sync re-aims the shooter's own rounds onto her instead. See docs/coop-session.md "Friendly fire"
 (the partner aim) for the rule, the lines and the runs (`20261212-013428-two-games-ff-shots` and later).
+
+## 56. A terminal is not a refusal: the hologram after a postbox (round 17, 2026-12-19; no key for the fix, `session.ini body_ui_hold`, default 1)
+
+The report (v1.0.12) "player that interacts with postbox turns the other player into a hologram", "seems to be permanent until
+reconnecting". The hologram is the body chain's fallback (section 53). Which screen the reporter saw is not stated; both are
+handled. No log came with the report, and the refusal line below was never seen in any log: the cause is the code plus the
+measured race (r17 investigation, `holo.md`). "Until reconnecting" does not clearly fit this refusal: in v1.0.12 a link
+reconnect (the in-game "Connection lost: reconnecting" path, no restart) did NOT clear it (only the load failures' refusals, the
+hologram timeouts and the chain position were forgotten), so if the reporter meant the link coming back, a load-timeout refusal
+(loads started on terminal wake-ups that timed out, `refuse_world` with `body_recover=1`) or the starvation fallback is as
+likely. `body_ui_hold` (no load inside a terminal, no starvation fallback just after one) covers those too; whether the tester
+meant restarting the games or the link coming back is asked in the reply.
+
+- **The player AT the terminal (the permanent case).** A terminal / postbox / MULE post / locker / structure UI or the cargo
+  menu (game state TerminalOperation / BaggageSelect) puts our Sam to sleep, with wake-ups of 15-860 ms between screens. After
+  1 s asleep TeardownTriggers removes the partner body; TrySpawn started a new load on the first awake tick of a wake-up. If
+  that load realized after Sam fell asleep again, `Validate` had no skeleton of this game's Sam to map the body onto (`g_sam_sm`
+  is published only while he is awake; `g_menu_sm` only for Manage Cargo and the wardrobe) and returned "Sam's skeleton not
+  available", and PollSlot refused the body **for the session**. With every real body refused the chain fell to the hologram,
+  and nothing undid it: the climb, a new world and a new link session forget only the load failures' refusals; only F7 / Respawn
+  partner or a game restart (rejoining through the launcher) did. Run `20261206-201928-two-games-host-pays` shows a load started
+  on a 47 ms wake-up passing Validate by 15 ms; 'fragile_suit' loads take up to 1.41 s.
+- **The player at the terminal as the OTHER game sees him.** His UI sends the 2 Hz activity keepalive with no kPoseValid and
+  no stop bit, so after 10 s the other game removed his body ("partner silent for 10 s") and reloaded it later (more loads, more
+  chances for the race); a starvation fallback to the hologram was possible on his first live poses after a sleep (no joint
+  frame yet) if the game moved him more than 1 m while he slept.
+
+**What changed.**
+
+- No key (`real_body.cpp` PollSlot, `body_chain_rules.hpp OnValidateFailed`): Validate's "Sam's skeleton not available" is a
+  state of this game. The body is torn down, never refused, never counted as a load failure, the chain position untouched:
+  `[real] '<key>' realized while this game's Sam is asleep (no skeleton to map it to): not refused; tried again when he is up
+  (n in a row, at most 8)`. DriveReal tries again 1 s later; the second partner retries after 1 s without counting a failure;
+  the self view retries after 0.5 s as for a body the game removed. Round 17 review: the retry is bounded per slot
+  (`OnValidateFailed(reason, sam_up, local_row)`, reset when a body goes live): 8 in a row while our Sam was asleep at the
+  realize (each new load first waits for him to be up 1 s), but only 2 while he was up and still no Sam skeleton was published
+  (a local model not of Sam's layout, `ModelOf` failing: no wait cures that), then the old session refusal (`[real] '<key>':
+  Sam's skeleton not available at n realizes in a row (our Sam up|asleep): refused for the session as before round 17 ...`), so a
+  persistent state cannot load and tear the body down every second (one realize is an 85-165 ms frame). Sam's skeleton read
+  but not 77 joints (only the menu figure could give one) is its own reason, `Sam's skeleton is not a 77-joint skeleton`, a
+  session refusal. Every other Validate reason stays a session refusal.
+- `body_recover=1` (round 13's key, F1b): a new link session forgets **every** refusal of both partner slots (Validate's too:
+  `refusals forgotten: yes`); when the climb back finds every real body refused for good it forgets the refusals once per world
+  (`[sync] partner body: every real body was refused for good: the refusals forgotten once in this world (body_recover)`).
+- `body_ui_hold=1` (`presence_rules.hpp UiBlocksLoad / UiHoldsBody`): no partner body load (the first and the second partner,
+  the climb back) unless our Sam has been awake for 1 s without a break and our activity is not a terminal or the cargo menu
+  (`[sync] partner body: not loading while our Sam is in a terminal or the cargo menu, or up for under 1 s`, once per spell;
+  after 10 s awake with the code still set it loads anyway: `our activity still says <activity> after 10 s awake`). The
+  receiver: while the partner's terminal / cargo-menu code is fresh (and 1.5 s after) its body stays where it stood (`[sync]
+  the partner is at a terminal or the cargo menu: its body stays where it stood (no silence removal; ...)`) and no starvation
+  fallback runs (`[sync] no joint frames from the partner just after its terminal / cargo menu: the real body waits`). The
+  hologram's own load is not gated (it needs no skeleton of ours). Cost: the partner body comes back 1 s after our Sam wakes
+  from a menu (it used to start at once).
+- Test op `body_chain 7` (docs/debug-actions.md): the partner body is loaded again at once and its realize processed only
+  once our Sam is asleep (at most 10 s): the race made deterministic, against the real Validate and a real terminal UI.
+
+**Proof** (hidden, `-SeedSaves complete-100 -GuestSeed profile-only`, `launcherini local-test`, the defaults;
+docs/hidden-testing.md "r17: B1"):
+
+| Run | What it shows |
+|---|---|
+| `20261219-125025-two-games-body-terminal` | PASS on the final DLL (round 17 review: the bounded retry, `... not refused; tried again when he is up (1 in a row, at most 8)`; `real refused 0` on both games; 53 steps, 108 s). |
+| `20261219-103303-two-games-body-terminal` | PASS (an earlier DLL, before later edits of body_chain_rules.hpp and player_sync.cpp). A: on the guest, `body_chain 7` then the watchtower's UI (START held): her Sam asleep 0.11 s after `our activity: terminal`, the realize processed asleep, `'fragile_suit' realized while this game's Sam is asleep ...: not refused`, no refusal, no hologram; the UI closed, `not loading while our Sam is in a terminal ...` once, the real 'fragile_suit' 1.03 s after her Sam woke; `real refused 0`. B: she stays 17.5 s in the UI; the host keeps her body (`its body stays where it stood`, the status line `present 1, state visible` 12 s in; no `partner silent for 10 s`). Saves unchanged, 0 game-server writes. |
+
+**Not proven.** The natural race (a load started on a short wake-up) is replaced by `body_chain 7`; her top-level UI in the run
+had no wake-ups between screens. The structure's UI stands in for a real postbox / MULE post / locker / delivery terminal. The
+F1b forgets, the second partner's and the self view's realize-while-asleep paths, the retry bound, the starvation hold and the
+stuck-bit guard are unit-tested (`st_body_chain_rules_tests`, `st_presence_rules_tests`) or code-read only. A v1.0.12 game keeps its own
+refusal: the fix must be on the game that shows the hologram.
