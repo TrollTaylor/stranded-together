@@ -446,8 +446,16 @@ struct Dead {  // guest: her copies the mod just deleted (his_first): never trac
 Dead g_dead[8];
 unsigned g_dead_next = 0;
 bool DeadNow(std::uint16_t idx, std::uint32_t code, double now) {
-    for (const Dead& d : g_dead)
-        if (d.code == code && d.idx == idx && now < d.until) return true;
+    for (Dead& d : g_dead) {
+        if (d.code != code || d.idx != idx || d.until <= 0) continue;
+        // review fix (r19): a delete deferred under a cargo screen (cargo_strip's gate) keeps its piece ignored until it is made,
+        // then the usual 5 s while it lands (her census never tracks the still-present copy as hers meanwhile)
+        if (cargostrip::DeletePending(idx, code)) {
+            if (d.until < now + 5000) d.until = now + 5000;
+            return true;
+        }
+        if (now < d.until) return true;
+    }
     return false;
 }
 struct GNear {  // guest: her ground pieces within kGNearM of her Sam (the census' read), re-read at 4 Hz for her pick-ups
@@ -1421,8 +1429,8 @@ void FollowTick(double now) {
                     ++g_spawn_unmade;
                     g_follow_hidden[k] = nullptr, g_follow_check_ms[k] = 0;
                     FollowLog("the host's piece #%u NameCode 0x%08X sid %u is her proxy now (the hand-over): her made copy (slot #%d) deleted from her world with the "
-                              "game's DeleteBaggage (one of his piece in her world)",
-                              f.host_idx, f.code, f.sid, idx);
+                              "game's DeleteBaggage (one of his piece in her world)%s",
+                              f.host_idx, f.code, f.sid, idx, cargostrip::DeferredSuffix(why));
                     R::FollowDone(f, R::FollowDo::unmake, true, p);
                 } else {
                     FollowLog("the host's piece #%u sid %u is her proxy now: her made copy (slot #%d) could not be deleted yet (%s)", f.host_idx, f.sid, idx,
@@ -1473,8 +1481,8 @@ void FollowTick(double now) {
                     ++g_spawn_unmade;
                     g_follow_hidden[k] = nullptr, g_follow_check_ms[k] = 0;
                     FollowLog("%s his piece #%u NameCode 0x%08X sid %u: her made copy (slot #%d) deleted from her world with the game's DeleteBaggage (no hidden piece "
-                              "left by her; his next drop makes a new one)",
-                              p ? "the host picked up" : "his census no longer has", f.host_idx, f.code, f.sid, idx);
+                              "left by her; his next drop makes a new one)%s",
+                              p ? "the host picked up" : "his census no longer has", f.host_idx, f.code, f.sid, idx, cargostrip::DeferredSuffix(why));
                     R::FollowDone(f, d, true, p);
                 } else {  // not deleted: hidden where it lies, as a copy from the save (moved to his next drop)
                     ++g_spawn_kept;
@@ -3609,8 +3617,8 @@ void OnGoneMsg(const D::GoneMsg& m, double now) {
                 LtSend(L::Picked::released, h->her_idx, sid, m.code);
                 *h = L::Hold{};
                 LtPublish();
-                DrLog("her GONE #%u (her piece #%u NameCode 0x%08X: %s): his held piece #%d DELETED from his world (DeleteBaggage; the host pays)", m.id, m.her_idx, m.code,
-                      D::GoneText(m.reason), idx);
+                DrLog("her GONE #%u (her piece #%u NameCode 0x%08X: %s): his held piece #%d DELETED from his world (DeleteBaggage; the host pays)%s", m.id, m.her_idx,
+                      m.code, D::GoneText(m.reason), idx, cargostrip::DeferredSuffix(w));
                 break;
             }
             DrLog("her GONE #%u: his held piece #%d NOT deleted (%s): shown again instead", m.id, idx, w ? w : "?");

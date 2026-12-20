@@ -686,7 +686,9 @@ constexpr Row kRows[] = {
       "Round 40 M6 G50, her copy of the host's order cargo (cargo_strip.cpp, '[cargo] ...' lines): 0 the status line (strip_order_cargo, "
       "the delete path's byte checks, passes, stripped / locked / left counts, broken orders) and a census of every piece this game's Sam "
       "carries with its verdict (order cargo: list item attribute 0 with an order link, not a gear case). Dev tools or a hidden run, a "
-      "host_save=1 guest in the host's world: 1 the after-load pass now (strip_order_cargo decides: strip, lock or only log).",
+      "host_save=1 guest in the host's world: 1 the after-load pass now (strip_order_cargo decides: strip, lock or only log); 2 [mode] "
+      "(round 19, bag_edit_gate) strip_order_cargo for this session (1 strip, 2 lock; 0 unchanged) and this world's pass re-armed through "
+      "the gate (it waits while a terminal / cargo menu, a cutscene or a load is up). 0 also logs the gate's line.",
       false},
      &DoOrderCargo},
     {{Action::partner_map, Tab::dev, "Partner map",
@@ -973,7 +975,10 @@ constexpr Row kRows[] = {
       "Round 18 (B1, the dead-copy escape; cut_follow.hpp): 0 the game's Cutscene and InGameCutscene request maps to the log ('[scene] cut requests: "
       "Cutscene n (0x<id> ref r owner <network guid|none>, ...); InGameCutscene m (...); gs cur 0x.. req 0x..'; read only, any session). 1 (hidden "
       "runs or dev tools, the guest): the dead-copy escape's act now on her current followed copy (the request her copy left dropped, the fade "
-      "lifted, the resync asked); refused when the rule would not act (a sequence here, a terminal, nothing of hers).",
+      "lifted, the resync asked); refused when the rule would not act (a sequence here, a terminal, nothing of hers). Round 19 (B2, hidden runs "
+      "or dev tools, either role): 2 [1] the stall stand-in 0x5354DEAD raised (a rootless cutscene state, as the tester's stalled chain; 1: the "
+      "test black too, refused while a sequence plays here); 3 it dropped and a black fade lifted ('[scene] cut requests: test request "
+      "0x5354DEAD raised|dropped ...').",
       false},
      &DoCutReq},
 };

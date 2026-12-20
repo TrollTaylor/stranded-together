@@ -1411,6 +1411,11 @@ bool Filter(std::uintptr_t req) {
             const std::uintptr_t li = Rv<std::uintptr_t>(bag + kItem);
             const std::uint32_t code = li ? Rv<std::uint32_t>(li + kLiCode) : 0;
             if (!code) continue;
+            if (cargostrip::DeletePending(static_cast<std::uint32_t>(idx), code)) {  // round 19 (B1, K5): the mod already removes it (a screen
+                const std::uint8_t f = Rv<std::uint8_t>(pe + kPieceFlags);              // was up): never handed over, only deselected
+                W8(pe + kPieceFlags, static_cast<std::uint8_t>(f & ~1u)), ++g_deselected;
+                continue;
+            }
             const std::uint16_t sid = handover::ProxySidAt(static_cast<std::uint32_t>(idx), code);
             std::uint32_t porder = 0;
             for (unsigned k = 0; sid && k < npv; ++k)
@@ -1673,7 +1678,8 @@ unsigned RemoveGroup(const D::Dlv2& r) {
             Piece now;
             const char* why = nullptr;
             if (ReadPiece(p.slot, now) && now.use && now.code == p.code) removed = cargostrip::ProxyDelete(p.slot, p.code, &why);
-            Log("[dlv] guest: her own copy #%u (NameCode 0x%08X) of the delivered order: %s", p.slot, p.code, removed ? "removed (the game's DeleteBaggage)" : why ? why : "gone already");
+            Log("[dlv] guest: her own copy #%u (NameCode 0x%08X) of the delivered order: %s%s", p.slot, p.code, removed ? "removed (the game's DeleteBaggage)" : why ? why : "gone already",
+                removed ? cargostrip::DeferredSuffix(why) : "");
         }
         gone += removed ? 1u : 0u;
     }

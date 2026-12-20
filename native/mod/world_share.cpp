@@ -2386,8 +2386,8 @@ void GiveBackGain(const PickGain& g) {
     const char* why = nullptr;
     if (cargostrip::KitDelete(static_cast<std::uint32_t>(g.got.idx), g.got.code, &why)) {
         ++c_pick_given_back;
-        Log("[world] guest: both picked up hid %u at once: her %s piece (idx %d) given back in her sandbox: one item in all (the host's)", g.hid,
-            PieceName(g.got.code), g.got.idx);
+        Log("[world] guest: both picked up hid %u at once: her %s piece (idx %d) given back in her sandbox: one item in all (the host's)%s", g.hid,
+            PieceName(g.got.code), g.got.idx, cargostrip::DeferredSuffix(why));
     } else {
         Log("[world] guest: both picked up hid %u at once: her %s piece (idx %d) could NOT be given back: %s (two items in all)", g.hid, PieceName(g.got.code),
             g.got.idx, why ? why : "?");

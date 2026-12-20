@@ -17,6 +17,7 @@
 #include "partner_source.hpp"
 #include "partner_voice.hpp"
 #include "scene_sync.hpp"
+#include "story_jump.hpp"
 #include "sub_rules.hpp"
 
 namespace st::subrelay {
@@ -246,6 +247,34 @@ double g_test_remove_at = 0;  // 0 none, -1 set on the next tick (g_test_secs fr
 double g_test_secs = 4;
 std::uintptr_t g_test_ui = 0;
 double g_last_now = 0;  // the tick's clock (player_sync's now)
+// Round 19 (B3, sub_stall_show): whether her cutscene state really plays something of her own (subrules::HerLive). Game thread.
+bool g_stall_show = true;
+double g_own_ms = -1;           // her game's last own subtitle request (GuestOwn; the tick's clock)
+double g_rootless_since = -1;   // her rootless, unbound Cutscene state (kind 1) began, linked or not (the tick's clock; -1 none)
+std::uint32_t g_stall_shown = 0;  // lines shown while her cutscene state played nothing of hers
+bool GuidZero16(const std::uint8_t (&g)[16]) {
+    for (std::uint8_t b : g)
+        if (b) return false;
+    return true;
+}
+// Her cutscene state's verdict now (subrules::HerLiveWhy); Live::none with no cutscene state. Game thread.
+R::Live HerLiveNow(const scene::CutSync& cs, double now) {
+    if (cs.kind == 0) return R::Live::none;
+    R::LiveIn li;
+    li.rule_on = g_stall_show;
+    li.kind = cs.kind;
+    li.root = !GuidZero16(cs.guid);
+    li.bound = cs.bound;
+    li.linked = cs.linked;
+    li.now = now;
+    li.own_ms = g_own_ms;
+    li.rootless_since = g_rootless_since;
+    if (g_stall_show && cs.kind == 1 && !li.root && !li.bound) {  // review fix (r19): linked or not
+        const storyjump::FollowCopy fc = storyjump::FollowCopyView();
+        li.copy_ms = fc.running ? fc.started_ms : -1;
+    }
+    return R::HerLiveWhy(li);
+}
 
 // Round 18: the text as UTF-8 (the r18 tester's Russian lines were mojibake through a byte-per-character decoder).
 void Text(const std::uint8_t* b, std::size_t n, char* out, std::size_t cap) { R::TextForLog(b, n, out, cap); }
@@ -326,6 +355,7 @@ void HostSend(const Rec& r, double now) {
 void GuestOwn(const Rec& r, double now) {
     if (r.type != R::kTypeShow) return;
     ++g_own;
+    g_own_ms = now;
     g_seen.Add(r.text_guid, now);
     if (UiOk(r.ui)) g_seen_ui = r.ui;
 }
@@ -356,6 +386,12 @@ void GuestShow(const R::ShowMsg& m, double now) {
     in.radio = (m.ctx & R::kCtxRadio) != 0;
     in.held = view.hold;
     in.her_kind = cs.kind;
+    // Round 19 (B3): a stalled rootless cutscene state of hers draws nothing: her_kind refuses only while something of hers plays
+    R::Live live = R::Live::none;
+    if (cs.kind != 0) {
+        live = HerLiveNow(cs, now);
+        in.her_live = live != R::Live::stalled;
+    }
     in.dup = g_seen.Recent(m.text_guid, now);
     in.loading = load != 0;
     in.ui = ui != 0;
@@ -372,6 +408,7 @@ void GuestShow(const R::ShowMsg& m, double now) {
         g_pool_last[slot] = now;
         if (called > 0) {
             ++g_shown;
+            if (cs.kind != 0 && !in.her_live) ++g_stall_shown;
             g_screen.Add(m.key, m.line_no, now);
             g_screen_ui = ui;
         } else {
@@ -383,13 +420,16 @@ void GuestShow(const R::ShowMsg& m, double now) {
         ++g_not_shown;
         ++g_why[static_cast<int>(why)];
     }
-    Log("[sub] rx %u: line %u (host: %s%s; seq %u) %s%s\"%s\"%s -> %s%s", g_rx, m.line_no, R::KindText(m.kind, m.ctx),
+    // round 19 (B3): a refusal for her cutscene names what of hers plays (sub_stall_show=1)
+    char live_txt[72] = "";
+    if (called <= 0 && why == R::Why::her_cut && g_stall_show) std::snprintf(live_txt, sizeof(live_txt), "; live: %s", R::LiveText(live));
+    Log("[sub] rx %u: line %u (host: %s%s; seq %u) %s%s\"%s\"%s -> %s%s%s", g_rx, m.line_no, R::KindText(m.kind, m.ctx),
         (m.kind && (m.ctx & R::kCtxRadio)) ? " + radio" : "", m.seq, s[0] ? s : "", s[0] ? ": " : "", t, (m.ctx & R::kCtxCut) ? " (cut)" : "",
         called > 0 ? "shown in her game's own subtitles" : called < 0 ? "the subtitle request FAULTED: " : "not shown: ",
-        called > 0 ? "" : R::WhyText(why));
+        called > 0 ? "" : R::WhyText(why), live_txt);
     if (called > 0)
-        Log("[sub] line %u: her subtitle owner %p, text slot %d, %d line(s) up; held %d, her cutscene %d", m.line_no, reinterpret_cast<void*>(ui), slot,
-            g_screen.Count(), view.hold ? 1 : 0, cs.kind);
+        Log("[sub] line %u: her subtitle owner %p, text slot %d, %d line(s) up; held %d, her cutscene %d%s", m.line_no, reinterpret_cast<void*>(ui), slot,
+            g_screen.Count(), view.hold ? 1 : 0, cs.kind, cs.kind != 0 && !in.her_live ? ", nothing of hers plays" : "");
 }
 
 void GuestRemove(const R::RemoveMsg& m) {
@@ -406,13 +446,20 @@ void LogCounts(const char* why) {
     Log("[sub] %s: role %s, %s | observed %u requests, %u removals, %u ring drops | host: sent %u lines, %u removals; not sent: %u (his game "
         "dropped it / no text / never shown), %u (no guest taking SUB1), %u (rate), %u (the link) | guest: received %u lines, %u removals (link %llu "
         "in, %llu dropped, %u bad); shown %u, removed %u (+%u after 15 s), not shown %u (field %u, her cutscene %u, duplicate %u, loading %u, no "
-        "path %u, pool %u, other %u), faults %u; her own requests %u; %d line(s) up",
+        "path %u, pool %u, other %u), faults %u; her own requests %u; %d line(s) up; shown over her stalled cutscene state %u",
         why, g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo", g_on ? "on" : g_off, g_obs_seen.load(), g_obs_removes.load(), g_obs_dropped.load(), g_tx,
         g_tx_removes, g_tx_skipped, g_tx_nopeer, g_tx_rate, g_tx_fail, g_rx, g_rx_removes, static_cast<unsigned long long>(lrx),
         static_cast<unsigned long long>(ldrop), g_rx_bad, g_shown, g_removed, g_expired, g_not_shown, g_why[static_cast<int>(R::Why::field)],
         g_why[static_cast<int>(R::Why::her_cut)], g_why[static_cast<int>(R::Why::dup)], g_why[static_cast<int>(R::Why::loading)],
         g_why[static_cast<int>(R::Why::no_ui)], g_why[static_cast<int>(R::Why::pool_busy)],
-        g_why[static_cast<int>(R::Why::empty)] + g_why[static_cast<int>(R::Why::never)], g_faults, g_own, g_screen.Count());
+        g_why[static_cast<int>(R::Why::empty)] + g_why[static_cast<int>(R::Why::never)], g_faults, g_own, g_screen.Count(), g_stall_shown);
+    if (g_role == 2 && std::strcmp(why, "status") == 0) {  // review fix (r19): her cutscene state's verdict now (linked or not; sub_relay 0)
+        const scene::CutSync cs = scene::GetCutSync();
+        const double now = g_last_now;
+        char age[48] = "";
+        if (cs.kind == 1 && g_rootless_since >= 0) std::snprintf(age, sizeof(age), ", rootless %.1f s", (now - g_rootless_since) / 1000.0);
+        Log("[sub] %s: her cutscene now: kind %d%s%s: %s", why, cs.kind, cs.linked ? ", linked" : "", age, R::LiveText(HerLiveNow(cs, now)));
+    }
 }
 
 bool Check(bool ok, const char* what, const char** why) {
@@ -455,6 +502,7 @@ void InstallRemoveHook() {
 void Install(const Config& cfg) noexcept {
     g_role = cfg.role == Role::host ? 1 : cfg.role == Role::guest ? 2 : 0;
     g_dev = dev::Enabled();
+    g_stall_show = cfg.sub_stall_show;
     const bool want = cfg.sub_relay && (((g_role == 1 || g_role == 2) && cfg.cutscene_sync) || g_dev);
     if (!want) {
         g_off = !cfg.sub_relay ? "off (sub_relay=0)" : !cfg.cutscene_sync ? "off (cutscene_sync=0)" : "off (not a host or guest)";
@@ -504,6 +552,12 @@ void Tick(double now_ms) noexcept {
         else if (g_role == 2) GuestOwn(r, now_ms);
     }
     if (g_on && g_role == 2) {
+        // round 19 (B3): the age of her rootless, unbound Cutscene state (kind 1), before the host's lines are decided; review fix
+        // (r19): linked or not (the presence stays linked through her real stall: subrules::kLinkedLiveMs bounds it)
+        const scene::CutSync cs = scene::GetCutSync();
+        const bool rootless = cs.kind == 1 && GuidZero16(cs.guid) && !cs.bound;
+        if (!rootless) g_rootless_since = -1;
+        else if (g_rootless_since < 0) g_rootless_since = now_ms;
         std::uint8_t b[link::kSubMax];
         std::size_t n = 0;
         std::uint32_t gen = 0;

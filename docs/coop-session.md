@@ -909,7 +909,8 @@ after `pvoice::Install`, ticked from player_sync after `orders::Tick`), the pure
   second. Lines: `[sub] tx line 1 (cutscene, text 789e382d-..., mode 0, 104 B): Deadman: "Something wrong, Sam?"`, `[sub] tx
   remove line 1`, `[sub] tx line N NOT sent (...)`.
 * **The guest** (`subrules::Decide`, in order): not shown when the text is empty, its mode is "never", her own game plays a
-  cutscene (her own subtitles run: a followed cutscene shows its lines natively), her game showed the same text (its GUID)
+  cutscene (her own subtitles run: a followed cutscene shows its lines natively; since round 19 only while something of hers
+  really plays, see "Her stalled cutscene state" below), her game showed the same text (its GUID)
   in the last 4 s, the host is in the field (no cutscene, no movie, no radio call) and she is not held, she is loading, her
   subtitle owner is not found, or no text slot is free. Else shown: a LocalizedTextResource of the mod's (one of 32, reused
   at least 20 s apart: its vtable `0x143C1E730`, the host's GUID, a refcount the game never brings to 1, the host's bytes,
@@ -945,6 +946,33 @@ after `pvoice::Install`, ticked from player_sync after `orders::Tick`), the pure
   `20261219-205013-two-games-sub-relay-language` PASS (docs/hidden-testing.md "r18: B3"). Not tried: Hangul and Arabic
   lines on a Latin-script game; her native line was seen posted to the game's ring (suppression 0) but not caught on a
   screenshot.
+* **Her stalled cutscene state (round 19 B3, `sub_stall_show`, default 1)**: the r19 tester saw the host's subtitles "sometimes"
+  during their black screen. Her cutscene kind is 1 for ANY Cutscene state (`scenerules::KindOf`), including the stalled,
+  rootless one her game sat in after her refused order completion (gs 0x40, no root, Sam not bound, nothing drawn; docs "The
+  host's chained sequence (r19)"): v1.0.14 refused all 14 of the host's lines in that black (`her own game is in a cutscene`)
+  and showed the 30 that came while she was held with kind 0. Now `Decide` refuses for her cutscene only when `ShowIn.her_live`
+  (`subrules::HerLive` / `HerLiveWhy`, pure, `TestStallShow`): live is a movie or an in-game cutscene (kind 3 / 2: they need no
+  root GUID on Sam and may be silent for long; critique K17), a non-zero root sequence GUID, Sam bound, her own subtitle
+  request under 4 s ago (`GuestOwn` stamps it), her running followed copy started under 6 s ago (`storyjump::FollowCopyView`,
+  a copy streaming in), the rootless state younger than 3 s or of unknown age, or the presence linked while the rootless state
+  is younger than 8 s (`kLinkedLiveMs`: the 4-6 s rootless gap between two of her own chained networks while the host, ~1 s
+  ahead, already sends the next line). Review fix (r19): "linked" alone is no longer live, and sub_relay's tick keeps the age
+  (`g_rootless_since`: kind 1, zero GUID, unbound) linked or not: scene_sync's presence stays linked for as long as both
+  games' kinds are non-zero, so in the tester's real stall (cut_follow=1: her copy linked at 686.5 s, her kind non-zero to
+  966 s) it was linked through the whole black and the first B3 rule still refused every line there; now a line shows from
+  8 s into such a stall. `sub_relay 0` (status) adds `[sub] status: her cutscene now: kind K[, linked][, rootless S s]:
+  <verdict>` on the guest. Otherwise
+  the line goes on to the other tests: a host cutscene / movie line is shown, a host field line still needs her held. Lines:
+  the shown line's detail ends `her cutscene 1, nothing of hers plays`; a refusal for her cutscene ends `; live: <why>` (e.g.
+  `a root sequence plays`); the counts end `shown over her stalled cutscene state N`. `sub_stall_show=0`: v1.0.14 (any
+  cutscene state of hers refuses). Proof: run `20261220-134153-two-games-sub-relay-stall` PASS (docs/hidden-testing.md "r19:
+  B3": held behind row 16 with cut_follow=0, `cut_req 2 1`'s stand-in and black, lines 1-2 shown on the black, 3-4 after the
+  drop; an unlinked stall only), rerun on the review-fixed DLL; the linked shape of a real stall: the status verdict in
+  two-games-cutscene-chain-knot (docs/hidden-testing.md "r19: fixes"; the lab host sends no line there, so a host line shown
+  over a linked stall is unit-tested only). Known
+  trade-off: a cutscene of her own in which Sam is not bound (no root GUID read: the root is read from Sam's sequence) and that
+  shows no line of hers for 4 s would let a host line through; with the 1:1 follow that is the host's line of the same
+  cutscene, and her game's own copy of the same text is still caught by the duplicate check once she shows it.
 * **Proof**: `two-games-sub-relay` (docs/hidden-testing.md "Round 39 G48"), run **`20261204-113438-two-games-sub-relay`
   PASS**: the guest's test line in her native subtitles (`00-guest-test-line`), then the host's cutscene cs02_s00850
   (story point 13; the guest's cut_follow=0, so her game does not follow it: held): all 4 of his lines shown in her native
@@ -1651,6 +1679,77 @@ The escape (the guest, game thread; pure part `scenerules::CutDead`, `tests/scen
   (ref r, owner none) dropped (k call(s)); n dropped, m kept`, then `dev copy cleared: the game left the cutscene state x s
   after the drop` or `the dev copy NOT cleared ...` (60 s without a verdict: given up). Seen on the host in the cremation runs
   (his story_cut 2 stopped his hung copy; its id 0x28018AA5 dropped, cleared 0.3 s after).
+
+#### The host's chained sequence (r19 B2: key `cut_stall_rescue`)
+
+The same tester on v1.0.14: after the knot arrival she watched row 11 cs01_s00800 with the host, then sat about 150 s in black
+(sometimes with the host's subtitles) while he watched the rest of the chain (his results, the private room, row 12
+cs02_s00100), and was back in the world only after his cut ended. Cause (her bundle and lab run
+`20261220-103209-two-games-cutscene-chain-knot`): her own copy of the chain played on to the end of sqCs01S00810 (network
+sqn_sqcs01s00800_after), whose graph calls RequestDSMissionSuccess for Order 3. The guest lock refused it (her completion counts
+on the host's game), and her game stalled there: game state 0x40 (Cutscene), no root, the Cutscene request 0x0015DF5D (ref 0,
+owner none) left in the map, a black fade. The host's next CUTPLAN (row 12) then waited behind WorldGate's `a cutscene is
+playing` and was held after 3 s for good; only the stuck-copy escape (18 s after the end of his whole cut) freed her. r18's
+dead-copy escape did not act: her copy had played (roots seen), so neither of its quiet triggers applied.
+
+The stall rescue (the guest, game thread; pure parts in `scene_rules.hpp`: `CutStallCounts`, `CutStallSince`,
+`CutStallRefusedDue`, `CutStallNextDue`, `CutStallHostMovedDue`, `CutStallWindowMs`, `CutReopen`, `CutDeadLineSkip`, and two
+soft triggers in `CutDead`; `tests/scene_rules_tests.cpp` `TestCutStall`):
+
+* **S1, the refusal is published**: story_lock's guest lock stores the refused completion's order id and a counter (two
+  atomics; the hook thread does nothing else). cut_follow reads them each tick: `[scene] cut follow: her game's completion of
+  order id N was refused during her copy of host cut #M (the host completed it within the last 30 s | the host has not completed
+  it | his ORD1 is not fresh): the stall rescue watches her game (8 s)`. The guest lock is unchanged: the completion stays refused.
+* **S2/S3, trigger "her game's refused order completion"**: a refusal during an open run of her followed copies (at most 30 s
+  before the stall began), then her game 8 s (`kCutStallRefusedMs`) in a cutscene state with no root and Sam unbound (`CutStallCounts`: gs
+  0x40, not the results bit 11, none of the excluded terminal / room / load bits; review fix (r19): never InGameCutscene bit 19,
+  the game's own in-game cutscenes are rootless and unbound by design, e.g. the tester's 0x800080000 at 683.4 s, so a soft
+  trigger can never end one of hers part way). The act is r18's `DeadAct` (the
+  leftover ids dropped through the game's own DSNotifyEndSequence, the fade lifted, contained, the resync asked), with the
+  trigger named in the died line.
+* **S4, trigger "the host's next cutscene"**: a host plan that waits here because of the stall: wait point (a) CutFollowGate's
+  `this game plays a cutscene of its own` (a new host cut), (b) WorldGate's `a cutscene is playing` (a chain plan), (c) `the last
+  followed cutscene is still being watched`, with the planned network waiting in her registry (`FollowCutsceneHere` present)
+  and her copy having played (a root, a binding or a frame: a copy that never played is r18's quiet triggers'), stalled at
+  least 3 s (`kCutStallNextMs`; 15 s, `kCutDeadChainHoldMs`, at wait point (c), where her own network may still hand over, and,
+  review fix (r19), for any chain plan, i.e. the next network of the host cut she follows: her own chain may bridge to it
+  through a helper network that holds a rootless request and owns nothing; 3 s stays for a plan of a new host cut): `[scene] cut follow: the host's plan for <row> (his cut #N[, the next
+  network of the cut she follows]) meets her stalled copy of host cut #M (wait point a|b|c: <why>; stalled x s): the stall
+  rescue`, then the act, then the plan starts here at once (its start window stretched to cut_follow's stream window, 15 s, for
+  a chain or rescued plan: never shorter than before). A host root that moved on to a new sequence while her played copy is stalled 15 s
+  (`kCutDeadChainHoldMs`) is the same trigger (`the host moved on to <root> (his cut #N) while her copy is stalled x s`).
+* **Soft triggers**: they act only when there is something of hers to drop (`droppable`: the maps read, 1..4 ids new since her
+  copy's snapshot, at least one owned by no live network). Otherwise `the stall rescue finds nothing of hers to drop (...): left
+  to the stuck-copy escape`. They never quit to the title: still in the state 3 s after the act, `the stall rescue's drop did not
+  clear it (...): left to the stuck-copy escape`, and no more soft triggers for that copy (the r18 triggers and fallback stay as
+  they were). The strong triggers (the host's skip, the stuck-copy deadline, the 10 min cap) come first.
+* **S5, a held plan re-opened**: a host plan held at a wait point while her copy was stalled there (or rescued for it; review
+  fix (r19): never a plan held behind a real cutscene of her own, `CutHoldRemembered`) is remembered; a start of that plan by
+  any other path (her follow's own start, MergeHeldIntoPlan, her own copy already playing it) forgets it (`the held plan of host
+  cut #N started here meanwhile: not re-opened`), and a row she already watched with the host in this world is never re-opened
+  (`CutReopenIn.followed`); if she is freed within 30 s
+  (`kCutReopenMs`) and it is still the host's newest plan in the same world and his cut still runs, it is re-opened: `the host's
+  plan for <row> (his cut #N, held x s ago: a cutscene was playing here) re-opened: her game left the stalled cutscene state`
+  (older: `... too old to re-open`).
+* **S6, the text**: the died line names the copy's own row and network (not the host's latest plan); her native "could not play
+  here" line is not posted after a soft trigger (the host's next part follows here) or once his cut is over (`dead copy cleared:
+  ...; her line not posted (<why>)`); a new run of the same host cut keeps the resync already asked (`its resync was asked
+  already in this cut (not asked again)`).
+* **cut_stall_rescue=1** (default: see the runs in docs/hidden-testing.md "r19: B2"; 0: the soft triggers log only: `...
+  logged only (cut_stall_rescue=0)`). Guest-local: a v1.0.14 host works unchanged; a v1.0.14 guest keeps the stall.
+* **Never**: while a sequence plays here (a root or a binding now), in a terminal / private room / movie / load, on a host, on
+  her own still-registered chain network, an id the host's world owns; no save or server write; the refused completion stays
+  refused.
+* `cut_req 2` / `cut_req 3` (hidden runs or dev tools; debug-actions.md "Cut requests") raise and drop a stand-in request
+  0x5354DEAD to make a stall on demand.
+* **Runs** (docs/hidden-testing.md "r19: B2"): `20261220-131439-two-games-cutscene-chain-knot` PASS on the launcher ini (the
+  tester's chain in the lab: her refusal at 229.5 s, the drop of 0x0015DF5D 8.0 s later, the fade lifted, out of the state 0.0 s
+  after; before, 175 s of black in run 103209). Run `20261220-123045-two-games-cutscene-next-plan` showed S4's act and start end to
+  end (row 48 started 0.3 s after the drop, linked at frame 1) but on row 59's rootless network, which is no stall: since then S4
+  needs a copy that played and waits 15 s at wait point (c). A real host plan meeting a played copy's stall has not run (story
+  point 13's scene spawns no further network after its chain).
+* **Still per player**: the private-room cuts of the chain (s00900) play in each game on its own; her chain's own sequence may
+  still run ahead of the host's (the rescue frees her and starts his next plan; it does not keep both chains in step).
 
 #### The cremation probe (r18 B2a; no key: logs only)
 
@@ -3389,6 +3488,71 @@ load (guest_kit.cpp; pure part kit_rules.hpp, `st_kit_rules_tests`).
 * **Not kept:** ammo counts, PCC charges and boots / gear wear (a piece comes back new); materials, chiral crystals and her other
   (non-allow-listed) cargo; her kit across sessions (no kit file: the coop-guest folder is fresh each session). Not run in a
   hidden run: a late join or rejoin load, her Game Over's reload, the guest_kit=2 control, a real two-PC session.
+
+### The baggage-edit gate (r19)
+
+Round 19, builder B1; session.ini `bag_edit_gate` (default 1; both roles; the launcher writes none); cargo_strip.cpp /
+cargo_rules.hpp (`BagEditBlock`, `DeferQueue`, unit-tested in tests/cargo_rules_tests.cpp), guest_kit.cpp.
+
+* **What happened (v1.0.14):** the tester's guest crashed at ds.exe+0x319A0C0 (read 0x3E on the game thread, 'Main'). The host
+  walked into the Distribution Center West terminal; his game wrote its terminal-entry autosave ("Order in progress No. 4")
+  before his delivery and it was offered for story follow. A DS save made in a terminal loads back into that terminal: her game
+  resumed inside it, her Sam (the host's Sam from the save) carrying her copy of the Order 4 piece, and the hand-over screen came
+  up (`TerminalOperation|HandcuffDevice|Cutscene`). 0.9 s later the after-load strip ("Order cargo is the host's") deleted that
+  piece. The hand-over menu (DeviceHandOverMenu: refresh 0x143199480 -> 0x1431B7750 -> the row binder 0x1431B7B00) keeps raw
+  pointers into the baggage manager's slot array; on its next refresh it read the cleared slot's list item (`[slot+0x28]` = 0)
+  and that item's `+0x3E` (its volume byte, mapped to an icon by 0x14319A0C0). No mod detour is on that path; the strip was
+  the deleter (docs/hidden-testing.md "r19: B1"; the r19 crash notes).
+* **Now:** no mod DeleteBaggage while a screen that lists cargo slots is up in this game: DSGameState TerminalOperation 0,
+  TerminalOperationSimple 1, PauseMenu 2, BaggageSelect 4, HandcuffDevice 5 (the map / cuff device and the terminal's device
+  menus), RelocateBaggage 21 (`cargorules::kBagMenuGs`), nor for 1.5 s after those bits clear (`kBagClearMs`: the screen may
+  outlive its bit by its close animation; a guess, not measured). An unreadable game state blocks too (never delete blind):
+  a caller's delete is then refused (`[cargo] DeleteBaggage of #N (...) refused: the game state is unreadable (never edited
+  blind)`; its why `the game state is unreadable (no baggage edit blind)`, the caller keeps its not-removed path), never queued
+  (review fix: a queued one was reported made and could be dropped unmade).
+  * **The after-load work** (the strip pass, its 2.5 s retry, order_cargo_once, the kit pass) also waits for a cutscene, a load
+    or Game Over (`kBagPassGs`, the same 17 bits as the D2 order mirror's `kMirrorDeleteGsBlock`; a static_assert keeps them
+    equal). The playable private room (Cutscene with a room bit 3 / 30 / 39) is not a cutscene for it (as
+    roomoutfit::CutsceneState); the room's own cargo screens still block. The pass keeps its load pending while blocked (no cap,
+    no drop: while she is in the terminal her copy cannot be delivered, the guest lock refuses its success) and runs 4 s after the
+    screen closed (and the 1.5 s settle): `[cargo] guest: load #N: the pass waits: <why> (gs 0x..)` once per load and reason
+    (only once it would have run), then `[cargo] guest: load #N: the pass runs: the screen closed X s ago` before the pass's usual
+    lines. `PassSettled` stays false meanwhile, so order_cargo_once and the kit pass wait too; the kit pass logs `[kit] guest: load
+    #N: the kit pass waits: <why>` and the blocked time does not count toward its 20 s fallback.
+  * **The callers' deletes** (KitDelete / ProxyDelete / CarrierDelete: delivery answers, hand-over ends, world cargo, vehicle
+    cargo, the host's spends, the pack clean) under a cargo screen (the menu bits only: a cutscene alone does not defer them)
+    check the piece as always, queue it (32 entries, one per baggage index; full: refused as before) and return "removed" with
+    the pointer `cargostrip::kDeferred`; their line gets ` (deferred: a cargo screen is up)` (or `: deferred: a cargo screen is
+    up` where the line already prints the why), every other line stays as it was. `[cargo] DeleteBaggage of #N (NameCode ...,
+    kit|proxy|carrier) deferred: ...`; the drain (Tick, both roles) re-checks each slot with its caller's own checks (KitDelete's
+    "held by Sam", CarrierDelete's carrier compared as a value, ProxyDelete's NameCode; a slot that became a granted proxy since
+    is refused) right before the call: `[cargo] deferred DeleteBaggage of #N (...) made: the screen closed (X s later)`, or
+    `dropped: a load replaced the world | <the check's why>`. Review fixes (r19): the drain waits, besides the menu bits and
+    their settle, while a load, an area change, Game Over, a faint, a movie, an in-game cutscene, a radio call or the system
+    pause is up (`cargorules::BagDrainBlock`, `kBagDrainGs`: the after-load set minus Cutscene 6, which the callers' own deletes
+    always ran in): a terminal that closes straight into an area change or a load no longer gets the delete mid-transition. An
+    entry is never aged out while blocked (the caller already reported the piece removed: a dropped entry left it duplicated);
+    past 120 s one line `[cargo] deferred DeleteBaggage of #N (...) still waits after S s: <why> (kept until it clears or a load
+    replaces the world)`; only a new world (another serial) drops it. World cargo's 5 s ignore of her copy it just deleted
+    (the host's HIS FIRST answer) is extended while that delete waits (`cargostrip::DeletePending`), so her census never tracks
+    the still-present copy as hers meanwhile. A call queued inside the online
+    gate's ScopeMirroring is made inside one. While a piece waits, delivery's evaluation detour deselects it (she cannot hand
+    over a piece the mod is removing) and the host's spend check (res_ledger) postpones its "k of n gone" line.
+  * **Every other mod delete** (the debug action's pass, `dev_cargo 9`) is refused under a screen by CallDelete's last line:
+    `[cargo] DeleteBaggage of #N refused: <why> (a cargo screen may list it)` (once per 10 s). A refusal is never a fault (no
+    FAULTED line, no fault count, no "broken" order); the pass that met one re-arms itself through the gate.
+  * On the HOST a deferred delete leaves the piece usable in his open terminal until it closes (for example a piece the guest
+    took): accepted (a crash is worse), logged by the drain / drop lines.
+* **Debug action:** "Order cargo" `0` adds `[cargo] gate (bag_edit_gate=1): now clear|<why>; n wait(s) of the pass, n delete(s)
+  refused, n deferred (k waiting), n made after the screen closed, n dropped`; `2 [mode]` sets the strip mode for this session
+  and re-arms this world's pass through the gate (docs/debug-actions.md).
+* **Proof:** `20261220-113451-two-games-cargo-strip-terminal` PASS (her story-follow load's pass and kit pass waited 33 s under
+  her open map, the pass ran 5.5 s after it closed and stripped 6/6, no crash), and again on the review-fixed DLL (see
+  docs/hidden-testing.md "r19: fixes"). Not run: the real hand-over screen (the crash shape is the tester's log and RE), the
+  deferred deletes, the drain's transition wait and the unreadable-state refusal (unit-tested, code-read). The drain re-checks a
+  slot by index and NameCode only: a same-NameCode piece that reused a freed slot during the screen would pass (docs/open-work.md).
+  `bag_edit_gate=0` is v1.0.14.
+* **Older partners:** local to the game that deletes; nothing on the wire. A v1.0.14 guest keeps the crash (both should update).
 
 ### Order cargo exists once (GitHub issue #37)
 

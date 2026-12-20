@@ -4024,8 +4024,13 @@ inline constexpr std::uint64_t kCutDeadExcludedGs = (1ull << 0) | (1ull << 1) | 
 inline constexpr std::uint64_t kCutDeadGs = 0x40ull | (1ull << 19);  // Cutscene, InGameCutscene
 inline bool CutDeadExcluded(std::uint64_t gs) { return (gs & kCutDeadExcludedGs) != 0; }
 inline bool CutDeadGsCut(std::uint64_t gs) { return (gs & kCutDeadGs) != 0; }
-enum class CutDeadStep : std::uint8_t { none, wait, log_only, act, quit, done };
-enum class CutDeadTrigger : std::uint8_t { none, quiet, host_skip, stuck, cap, quiet_chain };
+// Round 19 (B2, cut_stall_rescue): soft_none: a soft trigger (refused / next_plan) found nothing of hers to drop (no act, the soft
+// triggers are spent for the copy); soft_failed: a soft act did not clear her state kCutDeadClearMs later (no quit: the act is
+// reset, the soft triggers spent, the strong ones then run as before, critique K9).
+enum class CutDeadStep : std::uint8_t { none, wait, log_only, act, quit, done, soft_none, soft_failed };
+enum class CutDeadTrigger : std::uint8_t { none, quiet, host_skip, stuck, cap, quiet_chain, refused, next_plan };
+// Round 19 (B2): the two soft triggers (strong for a played copy, but no quit fallback and a droppable pre-check)
+inline bool CutDeadSoft(CutDeadTrigger t) { return t == CutDeadTrigger::refused || t == CutDeadTrigger::next_plan; }
 struct CutDeadIn {
     bool on = false;            // cut_dead_escape=1 (0: log only)
     bool copy = false;          // a run of her followed copies of host cut N is open (its chain included)
@@ -4047,12 +4052,21 @@ struct CutDeadIn {
     bool quit_done = false;
     bool told = false;          // the log-only line is out
     double now = 0;
+    // Round 19 (B2, cut_stall_rescue; docs/coop-session.md "The host's chained sequence (r19)"): the soft triggers
+    bool refused_due = false;   // CutStallRefusedDue: her refused order completion, then 8 s rootless in a cutscene state
+    bool next_due = false;      // CutStallNextDue (the host's next plan meets the stall) or CutStallHostMovedDue (his root moved on)
+    bool soft_on = false;       // cut_stall_rescue=1 (0: the soft triggers logged only)
+    bool soft_spent = false;    // a soft trigger found nothing to drop, or its act did not clear: no more soft triggers for this copy
+    bool droppable = true;      // the maps read, 1..4 new ids, at least one owned by no live network (the soft triggers' pre-check)
+    bool soft_act = false;      // the act made was a soft trigger's (never the quit fallback)
 };
 inline bool CutDeadPlayed(const CutDeadIn& in) { return in.root_ever || in.bound_ever || in.frame_max > 0; }
 inline CutDeadTrigger CutDeadTriggerOf(const CutDeadIn& in) {
     if (in.host_skip) return CutDeadTrigger::host_skip;
     if (in.stuck_due) return CutDeadTrigger::stuck;
     if (in.cap_due) return CutDeadTrigger::cap;
+    if (!in.soft_spent && in.refused_due) return CutDeadTrigger::refused;
+    if (!in.soft_spent && in.next_due) return CutDeadTrigger::next_plan;
     if (!CutDeadPlayed(in) && in.watch_ended && in.now - in.end_ms >= (in.chain_wait ? kCutDeadChainHoldMs : kCutDeadQuietMs))
         return in.chain_wait ? CutDeadTrigger::quiet_chain : CutDeadTrigger::quiet;
     return CutDeadTrigger::none;
@@ -4064,6 +4078,8 @@ inline const char* CutDeadTriggerName(CutDeadTrigger t) {
         case CutDeadTrigger::stuck: return "the stuck-copy escape";
         case CutDeadTrigger::cap: return "the 10 min cap";
         case CutDeadTrigger::quiet_chain: return "quiet 15 s (a plan of that cut pending, or the host's root not seen)";
+        case CutDeadTrigger::refused: return "her game's refused order completion";
+        case CutDeadTrigger::next_plan: return "the host's next cutscene";
         case CutDeadTrigger::none: break;
     }
     return "none";
@@ -4074,11 +4090,121 @@ inline CutDeadStep CutDead(const CutDeadIn& in) {
     if (!in.gs_cut) return CutDeadStep::none;
     if (in.root_now) return CutDeadStep::none;  // a sequence plays here now: never touched
     if (in.excluded) return CutDeadStep::wait;
-    if (in.acted) return in.now - in.act_ms >= kCutDeadClearMs && !in.quit_done ? CutDeadStep::quit : CutDeadStep::wait;
-    if (CutDeadTriggerOf(in) == CutDeadTrigger::none) return CutDeadStep::wait;
+    if (in.acted) {
+        if (in.now - in.act_ms < kCutDeadClearMs || in.quit_done) return CutDeadStep::wait;
+        return in.soft_act ? CutDeadStep::soft_failed : CutDeadStep::quit;  // round 19 (K9): a soft act never quits
+    }
+    const CutDeadTrigger t = CutDeadTriggerOf(in);
+    if (t == CutDeadTrigger::none) return CutDeadStep::wait;
     if (!in.leaked) return CutDeadStep::wait;  // nothing of hers to drop (a played copy's own LocalSkip stays the stuck-copy escape's)
+    if (CutDeadSoft(t)) {
+        if (!in.on || !in.soft_on) return in.told ? CutDeadStep::wait : CutDeadStep::log_only;
+        if (!in.droppable) return CutDeadStep::soft_none;
+        return CutDeadStep::act;
+    }
     if (!in.on) return in.told ? CutDeadStep::wait : CutDeadStep::log_only;
     return CutDeadStep::act;
+}
+
+// Round 19 (B2, cut_stall_rescue; docs/coop-session.md "The host's chained sequence (r19)"): the tester's 150 s black after the
+// first cutscene of the host's knot-arrival sequence. Her copy of row 11 played linked and her own game chained on (the s00900
+// movie, sqCs01S00810); at the end of s00810 her mission graph asked for Order 3's success, the guest lock refused it, and her
+// flow stopped: gs Cutscene, no root, Sam not bound, request 0x0015DF5D raised, the fade black. The host's next plan (row 12)
+// was held "not startable within 3 s: a cutscene is playing", and only the stuck-copy deadline (18 s after HIS whole cut) freed
+// her. The stall: rootless in a cutscene state, never in an excluded state or a results screen (gs Result bit 11: it draws
+// something). It counts from the first such tick (`rootless_since`; an excluded tick, a root or a results screen restarts it).
+inline constexpr double kCutStallRefusedMs = 8000;        // stalled this long after her refused completion (the longest legit
+                                                          // rootless streaming of a next network measured: 5.9 s, r18)
+inline constexpr double kCutStallNextMs = 3000;           // stalled this long when the host's next plan meets it
+inline constexpr double kCutStallRefusedBeforeMs = 30000; // a refusal counts only if no earlier than this before the stall began
+inline constexpr std::uint64_t kGsResult = 1ull << 11;    // DSGameState Result (the results screen)
+// This tick counts toward the stall (critique K7). Review fix (r19): only a Cutscene (sequence) state, never the game's own
+// in-game cutscene (InGameCutscene 19: rootless and unbound by design, the tester's 0x800080000 at 683.4 s): a soft trigger must
+// never end a live in-game cutscene of hers (subrules::HerLive treats that state as live too).
+inline constexpr std::uint64_t kGsInGameCut = 1ull << 19;
+inline bool CutStallCounts(bool gs_cut, bool root_now, std::uint64_t gs) {
+    return gs_cut && (gs & 0x40ull) != 0 && (gs & kGsInGameCut) == 0 && !root_now && !CutDeadExcluded(gs) && (gs & kGsResult) == 0;
+}
+// The stall's start after this tick (0: no stall now).
+inline double CutStallSince(double since, bool counts, double now) { return counts ? (since > 0 ? since : now) : 0; }
+struct CutStallIn {
+    bool run_open = false;        // a run of her followed copies is open (any host cut)
+    double rootless_since = 0;    // CutStallSince (0: no stall now)
+    double now = 0;
+    bool refused_seen = false;    // S3: her game's order completion was refused during this copy (its FIRST refusal: K8)
+    double refused_ms = 0;
+    bool plan_waits = false;      // S4: a host plan waits at one of the three wait points here
+    bool plan_here = false;       // ... and its network is in her registry, waiting (FollowCutsceneHere present: not playing here)
+    // Run 20261220-123045 (two-games-cutscene-next-plan, first version): row 59 cs02_s01910's network runs ~14 s with gs 0x40 and
+    // NO root by design, then hands over to row 48; the host's row 48 plan reached her ~0.1 s before her own network did and met
+    // her "stall" at wait point (c) (her watch of row 59 still running): the rescue stopped her healthy network. So S4 needs a
+    // copy that PLAYED (a root, a binding or a frame: a never-played copy is r18's quiet triggers'), and a watch still running
+    // (wait point c: her own network may still hand over) waits kCutDeadChainHoldMs instead of kCutStallNextMs.
+    bool played = true;           // CutDeadPlayed: root_ever / bound_ever / frame_max > 0 for this copy
+    bool watch_running = false;   // her copy's watch still runs (its network registered)
+    // Review fix (r19): the plan is the next network of the host cut she follows (a chain plan): her own game may bridge to that
+    // network through a helper network that raises a rootless request and owns nothing (r18) while the next network still waits
+    // in its loop, so S4 waits kCutDeadChainHoldMs as for a running watch (3 s stays for a plan of a new host cut).
+    bool chain = false;
+};
+inline bool CutStallRefusedDue(const CutStallIn& in) {
+    if (!in.run_open || in.rootless_since <= 0 || !in.refused_seen) return false;
+    if (in.refused_ms < in.rootless_since - kCutStallRefusedBeforeMs) return false;  // an old refusal: not this stall's (K8)
+    const double from = in.refused_ms > in.rootless_since ? in.refused_ms : in.rootless_since;
+    return in.now - from >= kCutStallRefusedMs;
+}
+inline bool CutStallNextDue(const CutStallIn& in) {
+    if (!in.run_open || !in.played || !in.plan_waits || !in.plan_here || in.rootless_since <= 0) return false;
+    return in.now - in.rootless_since >= (in.watch_running || in.chain ? kCutDeadChainHoldMs : kCutStallNextMs);
+}
+// S4 with no plan (critique K13): the host's partner root of the SAME host cut is a non-zero GUID none of her copies of this run
+// showed (`host_moved`, a level test), and she has been stalled kCutDeadChainHoldMs (her own chain's next network streams
+// rootless 4-6 s ~1 s behind him, and a helper network may hold its request).
+// A copy that never played is never this (run 20261220-123045: row 59's rootless network; r18's quiet triggers own that case).
+inline bool CutStallHostMovedDue(bool run_open, bool played, bool host_moved, double rootless_since, double now) {
+    return run_open && played && host_moved && rootless_since > 0 && now - rootless_since >= kCutDeadChainHoldMs;
+}
+// S4's start window: cut_follow_stream_s instead of kCutFollowStartMs for a chain plan, or while the stall holds at this tick
+// (critique K11: a non-chain plan while she plays a real cutscene of her own keeps 3 s); the other windows unchanged.
+inline double CutStallWindowMs(bool on, bool chain, bool stall_now, double window_ms, int stream_s) {
+    if (!on || !(chain || stall_now) || window_ms != kCutFollowStartMs) return window_ms;
+    const double s = 1000.0 * stream_s;
+    return s > window_ms ? s : window_ms;
+}
+// S5: a plan held at one of S4's wait points (a cutscene playing here) is re-opened once when her game is freed (the dead-copy
+// state cleared, or gs left the cutscene state) within kCutReopenMs of that hold, while the host's cut of that plan still runs,
+// that plan is still his newest and her world was not replaced since. drop: forget the hold (no line); too_old: freed later than
+// that (logged once, not re-opened: she would start far behind him).
+inline constexpr double kCutReopenMs = 30000;
+// Review fix (r19): a plan held at a wait point is remembered for S5 only when her copy was stalled there (or the rescue acted for
+// it): a plan held behind a real cutscene of her own is not one S5 re-opens.
+inline bool CutHoldRemembered(bool on, bool at_wait_point, bool stall_now, bool rescued) { return on && at_wait_point && (stall_now || rescued); }
+enum class CutReopenStep : std::uint8_t { none, drop, reopen, too_old };
+struct CutReopenIn {
+    bool on = false;          // cut_stall_rescue=1
+    bool held = false;        // a hold of that kind is remembered
+    bool world_same = false;  // coop::LocalWorldSerial unchanged since the hold
+    bool plan_newest = false; // the host's newest plan is still that one
+    bool his_cut_on = false;  // the host's cut of that plan still runs
+    bool freed = false;       // this tick: the dead-copy state cleared, or gs left the cutscene state
+    double held_ms = 0;
+    double now = 0;
+    // Review fix (r19): she already watched that row with the host in this world (another path started it after the hold, e.g. her
+    // own trigger or MergeHeldIntoPlan): never started a second time
+    bool followed = false;
+};
+inline CutReopenStep CutReopen(const CutReopenIn& in) {
+    if (!in.held) return CutReopenStep::none;
+    if (!in.on || !in.world_same || !in.plan_newest || !in.his_cut_on || in.followed) return CutReopenStep::drop;
+    if (!in.freed) return CutReopenStep::none;
+    return in.now - in.held_ms <= kCutReopenMs ? CutReopenStep::reopen : CutReopenStep::too_old;
+}
+// S6: her native "dead copy cleared" line ("... you wait until it ends") is posted only when the host's cut still runs and the
+// act was not a soft trigger's (after the rescue she is about to watch the host's next part). nullptr: posted.
+inline const char* CutDeadLineSkip(CutDeadTrigger t, bool his_cut_on) {
+    if (CutDeadSoft(t)) return "the stall rescue: the host's next part follows here";
+    if (!his_cut_on) return "the host's cutscene is over";
+    return nullptr;
 }
 
 // Round 18 (B2c, cut_black_lift; docs/coop-session.md "The black screen of a sequence (r18)"): the tester's report 2, "one cutscene,

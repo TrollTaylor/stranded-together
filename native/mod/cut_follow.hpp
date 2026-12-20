@@ -97,7 +97,10 @@ bool VisitProbeAsk(char* msg, std::size_t cap) noexcept;
 bool DeadHostSkip(std::uint32_t cut_no, double now_ms, double* ago_s) noexcept;
 // The debug action cut_req (docs/debug-actions.md "Cut requests"): 0 the game's Cutscene / InGameCutscene request maps to the log
 // (any build, read only); 1 (hidden runs or dev tools) the dead-copy escape's act now on her current followed copy (refused when
-// scenerules::CutDead would not act).
+// scenerules::CutDead would not act). Round 19 (B2, hidden runs or dev tools, either role): 2 [1] the stall stand-in 0x5354DEAD
+// raised in the Cutscene map (a rootless cutscene state with no follow change; 1: the test black too, refused while a sequence
+// plays here); 3 it dropped (the game's own end call) and a black fade lifted. Refused out of a world, in a load, or when the
+// stand-in is already raised (2) / not raised (3).
 bool CutReqCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 }  // namespace st::cutfollow

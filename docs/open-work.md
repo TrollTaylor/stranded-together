@@ -1,6 +1,71 @@
-# Open work after v1.0.14
+# Open work after v1.0.15
 
-What v1.0.14 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+What v1.0.15 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(round 19 / r19, B1: the same tester's guest crashed at ds.exe+0x319A0C0 when a story-follow load of the host's terminal-entry
+autosave put her back inside his terminal and the after-load strip deleted her copy of his order cargo under the hand-over
+screen; docs/coop-session.md "The baggage-edit gate (r19)", docs/hidden-testing.md "r19: B1". Fixed: `bag_edit_gate=1`
+(default since run 20261220-113451-two-games-cargo-strip-terminal on the launcher ini): no mod DeleteBaggage while a terminal /
+cargo menu / map is up (or 1.5 s after), the after-load work waits (also for a cutscene or load), the callers' deletes are
+deferred until the screen closes. Open from B1: the real hand-over screen was never driven in a hidden run (its pad route is not
+calibrated), so the crash shape itself rests on the tester's log and RE, and no control run (`bag_edit_gate=0` under the
+hand-over) reproduced it; the deferred deletes (a DLV answer, a hand-over end, the host's spend under his own terminal) are
+unit-tested and code-read only; the 1.5 s settle after a screen closes is a guess (the hand-over's teardown was not measured); a
+guard on the hand-over row binder (0x1431B7B00) for a game-internal delete is not built (only worth it if a bundle shows the crash
+with the gate on); the host still offers his pre-delivery terminal autosave for story follow (she loads twice; harmless now);
+the minidump (crash-20261220-190748-4992.dmp) was not in the bundle.)
+(round 19 / r19, B2: the same tester's guest watched the first cutscene after the knot arrival, then about a minute of black
+(sometimes with the host's subtitles) while the host watched the rest of the chain; docs/coop-session.md "The host's chained
+sequence (r19)", docs/hidden-testing.md "r19: B2". Cause: her own copy of the chain played on to the end of sqCs01S00810, whose
+graph asks for Order 3's success; the guest lock refused it and her game stalled (gs 0x40, no root, request 0x0015DF5D, black)
+until the stuck-copy escape after his whole cut; his row 12 plan was held "a cutscene is playing". Fixed: `cut_stall_rescue=1`
+(default since run 20261220-131439-two-games-cutscene-chain-knot on the launcher ini): 8 s after her refused completion (or when the host's next plan
+meets the stall of a copy that played) what her game was left holding is dropped through the game's own end call, the black
+lifted, and the waiting plan started; never back to the title for it. Open from B2: no run had a real host plan meet a played
+copy's stall (story point 13's scene chains row 19 into row 48 in both games and then spawns no other network; the only S4 act in a
+run was the pre-fix false one on row 59's rootless network, which also proved the act + start path end to end); S5 (re-opening a
+held plan), the host-moved path, `cut_stall_rescue=0` and `cut_req 3` are unit-tested or code-read only; the row 12 half of the
+tester's chain never ran in the lab (the host's results screen stays black and takes no pad); her chain can still run ahead of
+the host's (the rescue frees her, it does not keep both chains in step); the private-room parts stay per player; the resync it
+asks still says "her copy was stuck and skipped here (the stuck-copy escape)" (reason 5's shared text); the tester's crash at
+the terminal is B1's.)
+(round 19 / r19, B3: the same tester's "sometimes there were subtitles from the current cutscene ... sometimes I see them,
+sometimes I don't"; docs/coop-session.md "The host's subtitles on the guest" (her stalled cutscene state), docs/hidden-testing.md
+"r19: B3". Cause: the relay refused every host line while her cutscene kind was non-zero, and her stalled rootless Cutscene
+state (nothing drawn) is kind 1: 14 of 14 lines refused during the black, 30 shown while she was held with kind 0. Fixed:
+`sub_stall_show=1` (default since run 20261220-134153-two-games-sub-relay-stall on the launcher ini): her cutscene state refuses
+a line only while something of hers plays (a movie / in-game cutscene, a root, Sam bound, a line of her own under 4 s
+ago, her followed copy under 6 s old, the rootless state under 3 s old, or under 8 s while still linked). Open from B3: the run used B2's stand-in stall
+(`cut_req 2 1`), not a real refused completion; her own in-game cutscene / movie / chained-network gap meeting a host line
+(K17's live cases) and `sub_stall_show=0` are unit-tested only; a cutscene of her own with Sam unbound (no root read) and no line
+of hers for 4 s would let a host line through (with the 1:1 follow, his line of the same cutscene); the first 3 s of a stall
+still refuse; the r19 testenv change: `cut_follow` is now a launcher-ini override in scenarios (the stall run's held guest).)
+(round 19 / r19, the review fixes (docs/hidden-testing.md "r19: fixes"): fixed: a deferred delete is no longer dropped after
+120 s while the screen stays up (it waits, logged once past 120 s; only a new world drops it); the drain also waits through a
+load, an area change, Game Over, a faint, a movie or an in-game cutscene; an unreadable game state refuses a delete instead of
+queueing it; world cargo's ignore of her just-deleted copy lasts while its delete waits; an in-game cutscene of hers is never a
+stall (no soft trigger can end it); S4 waits 15 s for any chain plan (a helper network may bridge her own chain); S5 remembers
+only a hold made while her copy was stalled and forgets a plan started by another path; the subtitle relay's "linked" counts as
+live only for the first 8 s of a rootless state (the presence stayed linked through the tester's whole real stall); the
+next-plan scenario is select: probe. Still open from the review: the drain re-checks a slot by index, NameCode and state only (a
+same-NameCode piece that reused a freed slot while the screen was up, common materials share one code, would be deleted
+instead, and a proxy she moved into a locker or onto a carrier during the screen still passes ProxyCheck): no per-piece identity
+is known in the baggage slot (its list item at +0x28 is per type: NameCode +0x34, volume +0x3E), and adding the holder (+0x90 / +0x28) or held flag to the check
+could drop a legitimate delete (a proxy the hand-over screen itself moves), turning it into a duplicate; needs RE of a per-instance
+id first. A host line shown over a LINKED stall is unit-tested only (the chain-knot run checks the guest's status verdict in the
+real linked stall; the lab host sends no line there). The drain's transition wait, the unreadable refusal and the long-wait line
+are unit-tested and code-read only.)
+(round 19 / r19, later (the design's "Later" list, with the reason): letting her own completion of an order the host just
+completed run inside a followed cut (a true 1:1 chain; her results screen is unknown ground: the lab host's results screen
+stays black, and it would write her order state and Steam stats; needs a probe run with `story_guest_lock` relaxed for one id);
+the host's private-room cuts after row 12 (sqCs50S00811, sqCs71S00720_02, the Amelia movie, BindPlayer) shown 1:1 (room cuts
+stay per player since GitHub issue #27; she waits behind them, now with his lines shown); why her copy of row 10 (the
+cremation) dies (lead H2, the terminal camera; needs an ep1-order03 seed); why the host sent no CUTPLAN for rows 7/8/9 at the
+first knot arrival (the v1.0.13 prev log; needs the host's log, asked in the reply); the resync after a stall never served (300
+s cap, no host save came); the hand-over row binder guard (only if a bundle shows the crash with `bag_edit_gate=1`); the host
+holding back the follow offer of a save written at a terminal; the fact mirror's [P order state] writes while her copy has a root
+(a 0.3-0.6 s load hitch); the deferred DLV delete under the real hand-over screen in a run (its pad route is not calibrated); the
+host's at-most-4 plans per host cut (`g_host.planned[4]`); a stall that begins after her run already ended (S3/S4 need an open
+run; the r18 nets still apply).)
 (round 18 / r18, B1: a tester's guest saw a black screen and stayed in her game's cutscene state while the host watched and
 skipped (Order 3's cremation, row 10 cs01_s00700; "host in cutscene, waiting 60s", the debug menu still "cutscene" after the
 host was back in the world); docs/coop-session.md "The dead copy (r18)", docs/hidden-testing.md "r18: B1 the dead copy". Fixed:

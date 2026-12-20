@@ -587,6 +587,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.cut_black_test = ParseBool(v);
             continue;
         }
+        if (k == "cut_stall_rescue") {  // round 19 (B2): the guest's chained-sequence rescue (0: its triggers logged only)
+            c.cut_stall_rescue = ParseBool(v);
+            continue;
+        }
         if (k == "newgame_together") {  // GitHub issue #3: newgame_together.cpp
             c.newgame_together = ParseBool(v);
             continue;
@@ -893,6 +897,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.order_track_mirror = ParseBool(v);
             continue;
         }
+        if (k == "bag_edit_gate") {  // round 19 (B1): cargo_strip.cpp (no mod DeleteBaggage under a cargo screen)
+            c.bag_edit_gate = ParseBool(v);
+            continue;
+        }
         if (k == "strip_order_cargo") {  // round 40 M6 G50: cargo_strip.cpp (her copy of the order cargo after each load)
             if (v == "0" || v == "1" || v == "2") c.strip_order_cargo = v[0] - '0';
             else Log("[config] strip_order_cargo=%s is not 0..2: %d", v.c_str(), c.strip_order_cargo);
@@ -939,6 +947,10 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "sub_relay") {  // round 39 G48: sub_relay.cpp (the host's subtitle lines in the guest's own subtitles)
             c.sub_relay = ParseBool(v);
+            continue;
+        }
+        if (k == "sub_stall_show") {  // round 19 (B3): sub_relay.cpp (her stalled cutscene state no longer refuses the host's lines)
+            c.sub_stall_show = ParseBool(v);
             continue;
         }
         if (k == "sub_lang") {  // round 18 (B3b): the language in SETS and the guest's note (0 off)
@@ -1652,6 +1664,9 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] cut_diff=%d cut_diff_lock_s=%d", c.cut_diff ? 1 : 0, c.cut_diff_lock_s);
     Log("[config] cut_dead_escape=%d cut_dead_test=%d", c.cut_dead_escape ? 1 : 0, c.cut_dead_test);  // round 18 (B1): its own line
     Log("[config] cut_black_lift=%d cut_black_test=%d", c.cut_black_lift ? 1 : 0, c.cut_black_test ? 1 : 0);  // round 18 (B2c): its own line
+    Log("[config] bag_edit_gate=%d", c.bag_edit_gate ? 1 : 0);  // round 19 (B1): its own line
+    Log("[config] cut_stall_rescue=%d", c.cut_stall_rescue ? 1 : 0);  // round 19 (B2): its own line
+    Log("[config] sub_stall_show=%d", c.sub_stall_show ? 1 : 0);  // round 19 (B3): its own line
     Log("[config] section_intro_link=%d", c.section_intro_link ? 1 : 0);
     Log("[config] section_rescue=%d", c.section_rescue ? 1 : 0);
     Log("[config] down_rejoin=%d", c.down_rejoin ? 1 : 0);

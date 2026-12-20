@@ -1149,6 +1149,17 @@ void SandboxRules() {
     for (const char* k : {"cut_black_lift", "cut_black_test"})
         Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r18 (B2c): the black-screen lift keys may be set on the launcher's files and in a scenario ini");
     Check(!te::ScenarioIniKeyAllowed("cut_black") && !te::LauncherIniOverrideAllowed("cut_black_tes"), "r18 (B2c): only the exact black-screen lift keys");
+    Check(te::LauncherIniOverrideAllowed("bag_edit_gate") && te::ScenarioIniKeyAllowed("bag_edit_gate"),
+          "r19 (B1): bag_edit_gate may be set on the launcher's files and in a scenario ini");
+    Check(!te::ScenarioIniKeyAllowed("bag_edit") && !te::LauncherIniOverrideAllowed("bag_edit_gat"), "r19 (B1): only the exact baggage-edit gate key");
+    Check(te::LauncherIniOverrideAllowed("cut_stall_rescue") && te::ScenarioIniKeyAllowed("cut_stall_rescue"),
+          "r19 (B2): cut_stall_rescue may be set on the launcher's files and in a scenario ini");
+    Check(!te::ScenarioIniKeyAllowed("cut_stall") && !te::LauncherIniOverrideAllowed("cut_stall_rescu"), "r19 (B2): only the exact stall rescue key");
+    Check(te::LauncherIniOverrideAllowed("sub_stall_show") && te::ScenarioIniKeyAllowed("sub_stall_show"),
+          "r19 (B3): sub_stall_show may be set on the launcher's files and in a scenario ini");
+    Check(!te::ScenarioIniKeyAllowed("sub_stall") && !te::LauncherIniOverrideAllowed("sub_stall_sho"), "r19 (B3): only the exact subtitle stall key");
+    Check(te::LauncherIniOverrideAllowed("cut_follow") && !te::LauncherIniOverrideAllowed("cut_follo"),
+          "r19 (B3): cut_follow (exactly) may be set on the launcher's files (two-games-sub-relay-stall: the guest held behind a host cut)");
     for (const char* k : {"sub_lang", "sub_lang_test"})
         Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r18 (B3b): the subtitle language keys may be set on the launcher's files and in a scenario ini");
     Check(!te::ScenarioIniKeyAllowed("sub_lan") && !te::LauncherIniOverrideAllowed("sub_lang_tes"), "r18 (B3b): only the exact subtitle language keys");

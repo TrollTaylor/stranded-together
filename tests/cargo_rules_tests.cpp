@@ -6,6 +6,7 @@
 #include <initializer_list>
 
 #include "cargo_rules.hpp"
+#include "story_rules.hpp"
 
 using namespace st::cargorules;
 
@@ -484,9 +485,139 @@ void TestMenuGround() {
     static_assert(kCarGround == 0xC, "the ground carrier type");
 }
 
+// Round 19 (B1, bag_edit_gate): no mod DeleteBaggage under a screen that lists cargo slots (the guest's crash at
+// ds.exe+0x319A0C0: the hand-over menu read a slot the after-load strip cleared under it).
+void TestBagEdit() {
+    const double kOpen = 1e9;  // the menu bits clear for long
+    // the shared constant: the after-load work waits for the same 17 bits as the D2 mirror delete
+    static_assert(kBagPassGs == st::storyrules::kMirrorDeleteGsBlock, "kBagPassGs == kMirrorDeleteGsBlock");
+    static_assert((kBagPassGs & kBagMenuGs) == kBagMenuGs, "the menu bits are in the pass set");
+    // each menu bit blocks both sets
+    for (int bit : {0, 1, 2, 4, 5, 21}) {
+        CHECK(BagEditBlock(true, 1ull << bit, false, kOpen) == BagEdit::menu);
+        CHECK(BagEditBlock(true, 1ull << bit, true, kOpen) == BagEdit::menu);
+    }
+    // the pass-only bits: busy for the after-load work, clear for the callers' deletes
+    for (int bit : {6, 13, 14, 17, 18, 19, 22, 26, 27, 28, 29}) {
+        CHECK(BagEditBlock(true, 1ull << bit, true, kOpen) == BagEdit::busy);
+        CHECK(BagEditBlock(true, 1ull << bit, false, kOpen) == BagEdit::clear);
+    }
+    // bits of neither: WeaponSelector 7, Subspace 8, KnotSpace 9, Result 11, bit35
+    for (int bit : {7, 8, 9, 11, 35}) {
+        CHECK(BagEditBlock(true, 1ull << bit, true, kOpen) == BagEdit::clear);
+        CHECK(BagEditBlock(true, 1ull << bit, false, kOpen) == BagEdit::clear);
+    }
+    // the tester's states: TerminalOperation (0x1), TerminalOperation|HandcuffDevice (0x21), +Cutscene (0x61)
+    CHECK(BagEditBlock(true, 0x1, true, kOpen) == BagEdit::menu);
+    CHECK(BagEditBlock(true, 0x21, false, kOpen) == BagEdit::menu);
+    CHECK(BagEditBlock(true, 0x61, false, kOpen) == BagEdit::menu);
+    CHECK(BagEditBlock(true, 0x61, true, kOpen) == BagEdit::menu);
+    CHECK(BagEditBlock(true, 0x20 | (1ull << 8), false, kOpen) == BagEdit::menu);  // the map over the cargo menu (HandcuffDevice|Subspace)
+    // the open world
+    CHECK(BagEditBlock(true, 0, true, kOpen) == BagEdit::clear);
+    CHECK(BagEditBlock(true, 0, false, kOpen) == BagEdit::clear);
+    // critique K1: the playable private room (Cutscene + a room bit, nothing else): clear for both
+    for (std::uint64_t room : {1ull << 3, 1ull << 30, 1ull << 39, (1ull << 3) | (1ull << 39)}) {
+        CHECK(BagEditBlock(true, 0x40 | room, true, kOpen) == BagEdit::clear);
+        CHECK(BagEditBlock(true, 0x40 | room, false, kOpen) == BagEdit::clear);
+        CHECK(BagEditBlock(true, 0x40 | room | 0x1, true, kOpen) == BagEdit::menu);   // the room's cargo screen (TerminalOperation)
+        CHECK(BagEditBlock(true, 0x40 | room | 0x1, false, kOpen) == BagEdit::menu);
+        CHECK(BagEditBlock(true, room | (1ull << 18), true, kOpen) == BagEdit::busy);  // a movie in the room is still one
+        CHECK(BagEditBlock(true, room | (1ull << 22), true, kOpen) == BagEdit::busy);  // a load too
+    }
+    // unread: blocked, whatever was asked (never delete blind)
+    CHECK(BagEditBlock(false, 0, false, kOpen) == BagEdit::unread);
+    CHECK(BagEditBlock(false, 0, true, kOpen) == BagEdit::unread);
+    // critique K2: the settle after the menu bits clear (1.5 s), for both sets
+    CHECK(BagEditBlock(true, 0, false, 0) == BagEdit::menu);
+    CHECK(BagEditBlock(true, 0, false, kBagClearMs - 1) == BagEdit::menu);
+    CHECK(BagEditBlock(true, 0, false, kBagClearMs) == BagEdit::clear);
+    CHECK(BagEditBlock(true, 0, true, 100) == BagEdit::menu);
+    CHECK(BagEditBlock(true, 1ull << 6, true, 100) == BagEdit::busy);  // a cutscene says busy before the settle
+    // the reasons
+    CHECK(std::strcmp(BagEditWhy(BagEdit::menu), "a terminal or cargo menu is up in this game") == 0);
+    CHECK(std::strcmp(BagEditWhy(BagEdit::busy), "a cutscene, load or Game Over is up in this game") == 0);
+    CHECK(std::strcmp(BagEditWhy(BagEdit::unread), "the game state is unreadable") == 0);
+    CHECK(std::strcmp(BagEditWhy(BagEdit::clear), "nothing is up in this game") == 0);
+}
+
+// The deferred deletes' queue (G3): one entry per index, full at kDeferMax, dropped only on a new world (review fix: never aged
+// out while the screen stays up).
+void TestDefer() {
+    DeferQueue q;
+    CHECK(q.Count() == 0);
+    Deferred d;
+    d.kind = DeferKind::proxy, d.idx = 36, d.code = 0x33490454u, d.serial = 5, d.t = 1000;
+    CHECK(q.Add(d));
+    CHECK(q.Count() == 1);
+    CHECK(q.Pending(36, 0x33490454u));
+    CHECK(!q.Pending(36, 0x11111111u));  // another NameCode in that slot: not this entry
+    CHECK(!q.Pending(37, 0x33490454u));
+    // dedupe by index: a newer request for slot 36 replaces the older (one call per slot)
+    Deferred d2 = d;
+    d2.kind = DeferKind::kit, d2.code = 0x22222222u, d2.t = 2000;
+    CHECK(q.Add(d2));
+    CHECK(q.Count() == 1);
+    CHECK(q.Pending(36, 0x22222222u));
+    CHECK(!q.Pending(36, 0x33490454u));
+    // full: kDeferMax distinct indices, the next refused
+    DeferQueue f;
+    for (int i = 0; i < kDeferMax; ++i) {
+        Deferred x = d;
+        x.idx = static_cast<std::uint32_t>(100 + i);
+        CHECK(f.Add(x));
+    }
+    CHECK(f.Count() == kDeferMax);
+    Deferred y = d;
+    y.idx = 999;
+    CHECK(!f.Add(y));
+    Deferred same = d;
+    same.idx = 100;  // an index already queued still fits (replaced)
+    CHECK(f.Add(same));
+    CHECK(f.Count() == kDeferMax);
+    // the drain's steps
+    CHECK(DeferDecide(d, false, 5) == DeferStep::wait);       // the screen still up
+    CHECK(DeferDecide(d, true, 5) == DeferStep::go);          // closed: made
+    CHECK(DeferDecide(d, true, 6) == DeferStep::drop_world);  // a load replaced the world
+    CHECK(DeferDecide(d, false, 6) == DeferStep::drop_world);
+    // review fix: the host in his terminal (or she in her map) for 5 minutes: the entry still waits, then is made (no drop)
+    CHECK(DeferDecide(d, false, 5) == DeferStep::wait);
+    CHECK(!DeferLong(d, 1000 + kDeferLongMs - 1));
+    CHECK(DeferLong(d, 1000 + kDeferLongMs));  // the long-wait line once
+    Deferred told = d;
+    told.told = true;
+    CHECK(!DeferLong(told, 1000 + 300000));
+    CHECK(DeferDecide(told, true, 5) == DeferStep::go);
+    CHECK(std::strcmp(DeferStepText(DeferStep::drop_world), "a load replaced the world") == 0);
+    // review fix: the drain's gate: the menu bits and their settle, then no load / area change / Game Over / faint / movie /
+    // in-game cutscene; a cutscene alone (6) and the private room do not hold it
+    const double kOpen = kBagClearMs + 1;
+    CHECK(BagDrainBlock(true, 0, kOpen) == BagEdit::clear);
+    CHECK(BagDrainBlock(true, 1ull << 6, kOpen) == BagEdit::clear);
+    CHECK(BagDrainBlock(true, (1ull << 6) | (1ull << 3), kOpen) == BagEdit::clear);
+    for (int bit : {13, 14, 17, 18, 19, 22, 26, 27, 28, 29}) CHECK(BagDrainBlock(true, 1ull << bit, kOpen) == BagEdit::busy);
+    CHECK(BagDrainBlock(true, (1ull << 0) | (1ull << 29), kOpen) == BagEdit::menu);  // the terminal closing into an area change
+    CHECK(BagDrainBlock(true, 1ull << 29, kOpen) == BagEdit::busy);                  // ... its menu bit gone: still waits
+    CHECK(BagDrainBlock(true, 0, kBagClearMs - 1) == BagEdit::menu);                 // the settle
+    CHECK(BagDrainBlock(false, 0, kOpen) == BagEdit::unread);
+    static_assert((kBagDrainGs & kBagMenuGs) == 0 && (kBagDrainGs & (1ull << 6)) == 0, "the drain set: no menu bit, no Cutscene");
+    // review fix: only a real screen defers; an unreadable state refuses (never a reported-but-unmade delete)
+    CHECK(BagEditDefers(BagEdit::menu));
+    CHECK(!BagEditDefers(BagEdit::unread));
+    CHECK(!BagEditDefers(BagEdit::busy));
+    CHECK(!BagEditDefers(BagEdit::clear));
+    // the proxy re-check: a slot that became a granted proxy since it was queued is refused; one that was is kept as asked
+    CHECK(DeferProxyOk(false, false));
+    CHECK(!DeferProxyOk(false, true));
+    CHECK(DeferProxyOk(true, true));
+    CHECK(DeferProxyOk(true, false));
+}
+
 }  // namespace
 
 int main() {
+    TestBagEdit();
+    TestDefer();
     TestMenuGround();
     TestModels();
     TestSend();

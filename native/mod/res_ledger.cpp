@@ -608,6 +608,10 @@ void Apply(const L::Spend& s, double now) {
 }
 
 void HostTick(double now) {
+    bool pverify_pending = false;  // round 19 (B1, K5): a deferred delete (a cargo screen up) is pending, not "still held"
+    for (int i = 0; g_pverify.at > 0 && now >= g_pverify.at && i < g_pverify.n && !pverify_pending; ++i)
+        pverify_pending = cargostrip::DeletePending(g_pverify.idx[i], g_pverify.code[i]);
+    if (pverify_pending) g_pverify.at = now + 1000.0;
     if (g_pverify.at > 0 && now >= g_pverify.at) {
         static cargostrip::HeldPiece held[96];
         int n = 0, total = 0, still = 0;

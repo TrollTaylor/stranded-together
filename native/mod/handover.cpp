@@ -479,8 +479,8 @@ void Remove(H::Proxy& p, const char* why, bool tell) {
     const bool ok = p.slot >= 0 && cargostrip::ProxyDelete(static_cast<std::uint32_t>(p.slot), p.code, &w);
     if (ok) ++g_px.removed;
     else ++g_not_removed;
-    Log("[hand] guest: proxy of the host's piece sid %u (NameCode 0x%08X, her slot #%d): %s (%s)", p.sid, p.code, p.slot,
-        ok ? "removed from her world with the game's DeleteBaggage" : "could NOT be removed", ok ? why : (w ? w : "no slot"));
+    Log("[hand] guest: proxy of the host's piece sid %u (NameCode 0x%08X, her slot #%d): %s (%s)%s", p.sid, p.code, p.slot,
+        ok ? "removed from her world with the game's DeleteBaggage" : "could NOT be removed", ok ? why : (w ? w : "no slot"), ok ? cargostrip::DeferredSuffix(w) : "");
     if (tell && ok) SendProxy(p, H::PState::removed, nullptr);
     Post(H::Line::her_back);
     p = H::Proxy{};
@@ -740,8 +740,8 @@ bool ProxyDelivered(std::uint16_t sid, bool* removed) noexcept {
     if (ok) ++g_px.delivered;
     else ++g_not_removed;
     if (removed) *removed = ok;
-    Log("[hand] guest: proxy of the host's piece sid %u (NameCode 0x%08X, her slot #%d): %s (the host's game delivered his piece: it left the hand-over)", p->sid, p->code,
-        p->slot, ok ? "removed from her world with the game's DeleteBaggage" : w ? w : "could NOT be removed");
+    Log("[hand] guest: proxy of the host's piece sid %u (NameCode 0x%08X, her slot #%d): %s (the host's game delivered his piece: it left the hand-over)%s", p->sid,
+        p->code, p->slot, ok ? "removed from her world with the game's DeleteBaggage" : w ? w : "could NOT be removed", ok ? cargostrip::DeferredSuffix(w) : "");
     *p = H::Proxy{};
     return true;
 }
@@ -782,8 +782,8 @@ bool ProxyStolen(std::uint16_t sid, bool* removed) noexcept {
     if (ok) ++g_px.stolen;
     else ++g_not_removed;
     if (removed) *removed = ok;
-    Log("[hand] guest: proxy of the host's piece sid %u (NameCode 0x%08X, her slot #%d): %s (a MULE stole it: his piece is in his MULE post)", p->sid, p->code, p->slot,
-        ok ? "removed from her world with the game's DeleteBaggage" : w ? w : "could NOT be removed");
+    Log("[hand] guest: proxy of the host's piece sid %u (NameCode 0x%08X, her slot #%d): %s (a MULE stole it: his piece is in his MULE post)%s", p->sid, p->code,
+        p->slot, ok ? "removed from her world with the game's DeleteBaggage" : w ? w : "could NOT be removed", ok ? cargostrip::DeferredSuffix(w) : "");
     *p = H::Proxy{};
     return true;
 }

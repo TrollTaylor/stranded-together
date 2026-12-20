@@ -3710,6 +3710,249 @@ void TestCutDead() {
     static_assert(kCutDeadChainHoldMs > kCutDeadQuietMs, "the chain hold is longer than the quiet");
 }
 
+// Round 19 (B2, cut_stall_rescue): the chained-sequence stall (the tester's host cut #2: her refused Order 3 completion at the end of
+// her own s00810, then 150 s rootless and black), the soft triggers, the window, the re-open, the cleared line
+void TestCutStall() {
+    // the stall's ticks (critique K7): rootless in a cutscene state, never excluded, never a results screen
+    CHECK(CutStallCounts(true, false, 0x40));
+    CHECK(!CutStallCounts(false, false, 0));                        // no cutscene state
+    CHECK(!CutStallCounts(true, true, 0x40));                       // a root or Sam bound
+    CHECK(!CutStallCounts(true, false, 0x40 | (1ull << 18)));       // a movie (her s00900)
+    CHECK(!CutStallCounts(true, false, 0x40 | (1ull << 22)));       // her 0.6 s Loading at 815.89
+    CHECK(!CutStallCounts(true, false, 0x40 | 0x8 | (1ull << 39))); // the playable private room
+    CHECK(!CutStallCounts(true, false, 0x40 | kGsResult));          // a results screen draws something
+    // review fix (r19): the game's own in-game cutscene (rootless, unbound by design: the tester's 0x800080000 at 683.4 s) is
+    // never a stall, alone or with Cutscene: no soft trigger can end it
+    CHECK(!CutStallCounts(true, false, 0x800080000ull));
+    CHECK(!CutStallCounts(true, false, 1ull << 19));
+    CHECK(!CutStallCounts(true, false, 0x40 | (1ull << 19)));
+    CHECK(CutStallCounts(true, false, 0x40 | (1ull << 35)));        // bit 35 alone with Cutscene still counts
+    {
+        // ... so its rootless_since stays 0 through a 60 s in-game cutscene, and no soft trigger is due on it
+        double since = 0;
+        for (double t = 683437; t < 743437; t += 250) since = CutStallSince(since, CutStallCounts(true, false, 0x800080000ull), t);
+        CHECK(since == 0);
+        CutStallIn ig;
+        ig.run_open = true;
+        ig.rootless_since = since;
+        ig.refused_seen = true;
+        ig.refused_ms = 690000;
+        ig.now = 743437;
+        CHECK(!CutStallRefusedDue(ig));
+        ig.plan_waits = ig.plan_here = true;
+        CHECK(!CutStallNextDue(ig));
+        CHECK(!CutStallHostMovedDue(true, true, true, since, 743437));
+    }
+    CHECK(CutStallSince(0, true, 816530) == 816530);
+    CHECK(CutStallSince(816530, true, 820000) == 816530);
+    CHECK(CutStallSince(816530, false, 820000) == 0);
+    // the tester's timeline: rootless from 816.53 (after her load), the refusal 816.765 -> due 824.765 (8 s after the refusal)
+    CutStallIn si;
+    si.run_open = true;
+    si.rootless_since = 816530;
+    si.refused_seen = true;
+    si.refused_ms = 816765;
+    si.now = 824700;
+    CHECK(!CutStallRefusedDue(si));
+    si.now = 824765;
+    CHECK(CutStallRefusedDue(si));
+    si.run_open = false;
+    CHECK(!CutStallRefusedDue(si));  // no run of hers open
+    si.run_open = true;
+    si.rootless_since = 0;
+    CHECK(!CutStallRefusedDue(si));  // a root appeared (a legit next network): never due while it plays
+    si.rootless_since = 830000;      // ... and its rootless gap later counts from its own start
+    si.now = 837999;
+    CHECK(!CutStallRefusedDue(si));
+    si.now = 838000;
+    CHECK(CutStallRefusedDue(si));
+    // a refusal 40 s before the stall began is not this stall's (K8)
+    si.rootless_since = 900000;
+    si.refused_ms = 860000;
+    si.now = 990000;
+    CHECK(!CutStallRefusedDue(si));
+    si.refused_ms = 900000 - kCutStallRefusedBeforeMs;  // exactly 30 s before: counts (the stall's start + 8 s)
+    si.now = 908000;
+    CHECK(CutStallRefusedDue(si));
+    si.refused_seen = false;
+    CHECK(!CutStallRefusedDue(si));  // no refusal in this copy
+    static_assert(kCutStallRefusedMs > 5900, "longer than the longest legit rootless streaming measured (r18: 5.9 s)");
+    // S4: the host's next plan meets the stall (3 s), its network waiting in her registry
+    CutStallIn ni;
+    ni.run_open = true;
+    ni.rootless_since = 816530;
+    ni.plan_waits = true;
+    ni.plan_here = true;
+    ni.now = 816530 + kCutStallNextMs - 1;
+    CHECK(!CutStallNextDue(ni));
+    ni.now = 835800;  // the tester's row 12 plan
+    CHECK(CutStallNextDue(ni));
+    ni.plan_here = false;  // absent / unknown / her own chain plays it (never): not due
+    CHECK(!CutStallNextDue(ni));
+    ni.plan_here = true;
+    ni.plan_waits = false;
+    CHECK(!CutStallNextDue(ni));
+    ni.plan_waits = true;
+    ni.rootless_since = 0;
+    CHECK(!CutStallNextDue(ni));
+    // run 20261220-123045: row 59's rootless network (never played) met by the host's row 48 plan 14.2 s in: never due
+    ni.rootless_since = 47656;
+    ni.now = 61859;
+    ni.played = false;
+    ni.watch_running = true;
+    CHECK(!CutStallNextDue(ni));
+    ni.played = true;  // a played copy whose watch still runs (wait point c): 15 s, not 3 s
+    CHECK(!CutStallNextDue(ni));
+    ni.now = 47656 + kCutDeadChainHoldMs;
+    CHECK(CutStallNextDue(ni));
+    ni.watch_running = false;  // her watch over (wait points a / b): 3 s
+    ni.now = 47656 + kCutStallNextMs;
+    CHECK(CutStallNextDue(ni));
+    ni.played = false;
+    CHECK(!CutStallNextDue(ni));
+    // review fix (r19): a chain plan (the next network of the cut she follows) waits 15 s even with her watch over: a helper
+    // network of her own chain may hold a rootless request while that network still waits in its loop
+    ni.played = true;
+    ni.chain = true;
+    ni.now = 47656 + kCutStallNextMs;
+    CHECK(!CutStallNextDue(ni));
+    ni.now = 47656 + kCutDeadChainHoldMs - 1;
+    CHECK(!CutStallNextDue(ni));
+    ni.now = 47656 + kCutDeadChainHoldMs;
+    CHECK(CutStallNextDue(ni));
+    ni.chain = false;
+    // S4 with no plan: the host's root moved on (a level test) and she is stalled 15 s (K13)
+    CHECK(!CutStallHostMovedDue(true, true, true, 100000, 100000 + 3000));
+    CHECK(!CutStallHostMovedDue(true, true, true, 100000, 100000 + kCutDeadChainHoldMs - 1));
+    CHECK(CutStallHostMovedDue(true, true, true, 100000, 100000 + kCutDeadChainHoldMs));
+    CHECK(!CutStallHostMovedDue(true, true, false, 100000, 200000));
+    CHECK(!CutStallHostMovedDue(false, true, true, 100000, 200000));
+    CHECK(!CutStallHostMovedDue(true, false, true, 100000, 200000));  // never played (row 59's rootless network): r18's
+    // the start window (K11): 15 s for a chain plan or a stall; a non-chain plan during her own real cutscene keeps 3 s
+    CHECK(CutStallWindowMs(true, true, false, kCutFollowStartMs, 15) == 15000);
+    CHECK(CutStallWindowMs(true, false, true, kCutFollowStartMs, 15) == 15000);
+    CHECK(CutStallWindowMs(true, false, false, kCutFollowStartMs, 15) == kCutFollowStartMs);
+    CHECK(CutStallWindowMs(false, true, true, kCutFollowStartMs, 15) == kCutFollowStartMs);  // cut_stall_rescue=0: as v1.0.14
+    CHECK(CutStallWindowMs(true, true, true, kForceNetMs, 15) == kForceNetMs);              // the other windows unchanged
+    CHECK(CutStallWindowMs(true, true, true, kCutFollowStartMs, 2) == kCutFollowStartMs);   // never shorter
+    // the soft triggers in CutDead: a played copy (row 11 bound, 4546 frames), stalled; refused -> act
+    CutDeadIn in;
+    in.on = true;
+    in.soft_on = true;
+    in.copy = true;
+    in.root_ever = in.bound_ever = true;
+    in.frame_max = 4546;
+    in.gs_cut = true;
+    in.leaked = true;
+    in.droppable = true;
+    in.now = 824765;
+    CHECK(CutDead(in) == CutDeadStep::wait);  // no trigger yet: a played copy never takes the quiet ones
+    in.refused_due = true;
+    CHECK(CutDeadTriggerOf(in) == CutDeadTrigger::refused && CutDeadSoft(CutDeadTrigger::refused));
+    CHECK(CutDead(in) == CutDeadStep::act);
+    CHECK(std::strcmp(CutDeadTriggerName(CutDeadTrigger::refused), "her game's refused order completion") == 0);
+    CHECK(std::strcmp(CutDeadTriggerName(CutDeadTrigger::next_plan), "the host's next cutscene") == 0);
+    // the guards stay first: a root this tick, an excluded state (a movie), nothing of hers
+    in.root_now = true;
+    CHECK(CutDead(in) == CutDeadStep::none);
+    in.root_now = false;
+    in.excluded = true;
+    CHECK(CutDead(in) == CutDeadStep::wait);
+    in.excluded = false;
+    in.leaked = false;
+    CHECK(CutDead(in) == CutDeadStep::wait);
+    in.leaked = true;
+    // K9a: nothing droppable (maps unread, > 4 ids, all owned): no act, its own step (the caller spends the soft triggers)
+    in.droppable = false;
+    CHECK(CutDead(in) == CutDeadStep::soft_none);
+    in.soft_spent = true;
+    CHECK(CutDeadTriggerOf(in) == CutDeadTrigger::none && CutDead(in) == CutDeadStep::wait);
+    in.soft_spent = false;
+    in.droppable = true;
+    // cut_stall_rescue=0 (or cut_dead_escape=0): logged once
+    in.soft_on = false;
+    CHECK(CutDead(in) == CutDeadStep::log_only);
+    in.told = true;
+    CHECK(CutDead(in) == CutDeadStep::wait);
+    in.told = false;
+    in.soft_on = true;
+    in.on = false;
+    CHECK(CutDead(in) == CutDeadStep::log_only);
+    in.on = true;
+    // next_plan after refused; the strong triggers first
+    in.refused_due = false;
+    in.next_due = true;
+    CHECK(CutDeadTriggerOf(in) == CutDeadTrigger::next_plan && CutDead(in) == CutDeadStep::act);
+    in.stuck_due = true;
+    CHECK(CutDeadTriggerOf(in) == CutDeadTrigger::stuck && !CutDeadSoft(CutDeadTrigger::stuck));
+    in.stuck_due = false;
+    // K9b: a soft act that does not clear: soft_failed (never quit) 3 s after
+    in.acted = true;
+    in.soft_act = true;
+    in.act_ms = 824765;
+    in.now = 824765 + kCutDeadClearMs - 1;
+    CHECK(CutDead(in) == CutDeadStep::wait);
+    in.now = 824765 + kCutDeadClearMs;
+    CHECK(CutDead(in) == CutDeadStep::soft_failed);
+    // ... the caller resets the act and spends the soft triggers; then the stuck trigger acts and may quit as before
+    in.acted = false;
+    in.soft_act = false;
+    in.soft_spent = true;
+    CHECK(CutDead(in) == CutDeadStep::wait);  // next_due spent: nothing
+    in.stuck_due = true;
+    in.droppable = false;                     // the strong triggers never need the soft pre-check
+    CHECK(CutDead(in) == CutDeadStep::act);
+    in.acted = true;
+    in.act_ms = 990000;
+    in.now = 990000 + kCutDeadClearMs;
+    CHECK(CutDead(in) == CutDeadStep::quit);
+    in.gs_cut = false;
+    CHECK(CutDead(in) == CutDeadStep::done);
+    // S5: the re-open of a plan held at a wait point
+    CutReopenIn ri;
+    CHECK(CutReopen(ri) == CutReopenStep::none);  // nothing held
+    ri.held = true;
+    ri.on = true;
+    ri.world_same = ri.plan_newest = ri.his_cut_on = true;
+    ri.held_ms = 838890;
+    ri.now = 845000;
+    CHECK(CutReopen(ri) == CutReopenStep::none);  // not freed yet
+    ri.freed = true;
+    CHECK(CutReopen(ri) == CutReopenStep::reopen);
+    ri.now = 838890 + kCutReopenMs;
+    CHECK(CutReopen(ri) == CutReopenStep::reopen);
+    ri.now = 838890 + kCutReopenMs + 1;
+    CHECK(CutReopen(ri) == CutReopenStep::too_old);
+    ri.now = 845000;
+    ri.world_same = false;  // a load replaced her world
+    CHECK(CutReopen(ri) == CutReopenStep::drop);
+    ri.world_same = true;
+    ri.plan_newest = false;  // a newer plan came
+    CHECK(CutReopen(ri) == CutReopenStep::drop);
+    ri.plan_newest = true;
+    ri.his_cut_on = false;  // his cut is over
+    CHECK(CutReopen(ri) == CutReopenStep::drop);
+    ri.his_cut_on = true;
+    ri.on = false;  // cut_stall_rescue=0: no re-open
+    CHECK(CutReopen(ri) == CutReopenStep::drop);
+    ri.on = true;
+    ri.followed = true;  // review fix (r19): another path started it meanwhile (she watched it): never a second start
+    CHECK(CutReopen(ri) == CutReopenStep::drop);
+    ri.followed = false;
+    CHECK(CutReopen(ri) == CutReopenStep::reopen);
+    // review fix (r19): only a hold at a wait point while her copy was stalled (or rescued) is remembered
+    CHECK(CutHoldRemembered(true, true, true, false));
+    CHECK(CutHoldRemembered(true, true, false, true));
+    CHECK(!CutHoldRemembered(true, true, false, false));  // held behind a real cutscene of her own: not S5's
+    CHECK(!CutHoldRemembered(true, false, true, true));   // not at a wait point
+    CHECK(!CutHoldRemembered(false, true, true, true));   // cut_stall_rescue=0
+    // S6: her native cleared line
+    CHECK(CutDeadLineSkip(CutDeadTrigger::host_skip, true) == nullptr);
+    CHECK(CutDeadLineSkip(CutDeadTrigger::stuck, false) != nullptr);  // 966.63: posted 18 s after his end
+    CHECK(CutDeadLineSkip(CutDeadTrigger::refused, true) != nullptr);
+    CHECK(CutDeadLineSkip(CutDeadTrigger::next_plan, true) != nullptr);
+}
+
 // Round 18 (B2c, cut_black_lift): a black screen with no cutscene here (report 2): detected, logged once per spell, lifted only
 // when her followed copy ended within 30 s or a cut relay hold of hers is active (critique C10)
 void TestBlackLift() {
@@ -4135,6 +4378,7 @@ int main() {
     TestCutStuck();
     TestCutOrphan();
     TestCutDead();
+    TestCutStall();
     TestBlackLift();
     TestForceFollow();
     TestAreaArrival();

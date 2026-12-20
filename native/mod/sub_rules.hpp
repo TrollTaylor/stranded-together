@@ -220,6 +220,10 @@ struct ShowIn {
     bool radio = false;          // the host's radio call
     bool held = false;           // she is held behind the host's cutscene / section (scene::GetView().hold)
     int her_kind = 0;            // her own cutscene kind (0 none)
+    // Round 19 (B3, sub_stall_show): her cutscene state really plays something of her own (HerLive below). false: a stalled,
+    // rootless cutscene state that draws nothing (the r19 tester's black): her_kind no longer refuses the line. Default true:
+    // the v1.0.14 rule (any non-zero her_kind refuses).
+    bool her_live = true;
     bool dup = false;
     bool loading = false;
     bool ui = false;
@@ -228,13 +232,70 @@ struct ShowIn {
 inline Why Decide(const ShowIn& in) noexcept {
     if (!in.text_len) return Why::empty;
     if (in.mode == kModeNever) return Why::never;
-    if (in.her_kind != 0) return Why::her_cut;
+    if (in.her_kind != 0 && in.her_live) return Why::her_cut;
     if (in.dup) return Why::dup;
     if (in.host_kind == 0 && !in.radio && !in.held) return Why::field;
     if (in.loading) return Why::loading;
     if (!in.ui) return Why::no_ui;
     if (!in.slot) return Why::pool_busy;
     return Why::shown;
+}
+
+// Round 19 (B3, sub_stall_show; docs/coop-session.md "The host's subtitles on the guest"): whether her game's cutscene state
+// really plays something of her own, so its own subtitles run and the host's relayed line must not go on top. Her cutscene
+// kind is 1 for ANY Cutscene state, including a stalled rootless one that draws nothing (the r19 tester's 150 s black: all 14
+// of the host's lines refused "her own game is in a cutscene" while her game showed none of its own). Live when any of:
+//   the rule off (v1.0.14), no cutscene state at all (kind 0: her_cut does not apply anyway), a movie or an in-game cutscene
+//   (kind 3 / 2: they need no root GUID on Sam and may be silent for long: critique K17), a root sequence GUID here, Sam bound
+//   to a sequence, her own subtitle request in the last kOwnLiveMs, her followed copy started under kCopyStreamMs ago (a copy
+//   streaming in), the rootless state younger than kRootlessLiveMs or of unknown age, or the presence linked while the rootless
+//   state is younger than kLinkedLiveMs (the 4-6 s rootless gap between two of her own chained networks, the host ~1 s ahead).
+// Else (a rootless, unbound Cutscene state, no line of hers for 4 s, 3 s old, or 8 s old while linked): not live.
+// Review fix (r19): "linked" alone is no longer live: the presence's episode stays linked for as long as both games' cutscene
+// kinds are non-zero (scene_sync's Presence), so in the tester's real stall (cut_follow=1: her copy linked at 686.5 s, her kind
+// non-zero to 966 s) it was true through the whole black and every host line was still refused.
+inline constexpr double kOwnLiveMs = 4000, kCopyStreamMs = 6000, kRootlessLiveMs = 3000, kLinkedLiveMs = 8000;
+struct LiveIn {
+    bool rule_on = true;           // sub_stall_show=1
+    int kind = 0;                  // her cutscene kind (scene_rules Kind: 0 none, 1 cutscene, 2 in-game cutscene, 3 movie)
+    bool root = false;             // a non-zero root sequence GUID read from her Sam
+    bool bound = false;            // her Sam bound to a sequence
+    bool linked = false;           // the presence's episode linked (live only while the rootless state is under kLinkedLiveMs)
+    double now = 0;
+    double own_ms = -1;            // her game's last own subtitle request (local clock; < 0 none)
+    double copy_ms = -1;           // her running followed copy's start (local clock; < 0 none running)
+    double rootless_since = -1;    // this rootless cutscene state began (local clock; < 0 unknown)
+};
+enum class Live : std::uint8_t { off, none, movie, ingame, root, bound, linked, own_line, copy_streams, rootless_young, stalled };
+inline Live HerLiveWhy(const LiveIn& in) noexcept {
+    if (!in.rule_on) return Live::off;
+    if (in.kind == 0) return Live::none;
+    if (in.kind == 3) return Live::movie;
+    if (in.kind == 2) return Live::ingame;
+    if (in.root) return Live::root;
+    if (in.bound) return Live::bound;
+    if (in.own_ms >= 0 && in.now - in.own_ms < kOwnLiveMs) return Live::own_line;
+    if (in.copy_ms >= 0 && in.now - in.copy_ms < kCopyStreamMs) return Live::copy_streams;
+    if (in.rootless_since < 0 || in.now - in.rootless_since < kRootlessLiveMs) return Live::rootless_young;
+    if (in.linked && in.now - in.rootless_since < kLinkedLiveMs) return Live::linked;
+    return Live::stalled;
+}
+inline bool HerLive(const LiveIn& in) noexcept { return HerLiveWhy(in) != Live::stalled; }
+inline const char* LiveText(Live l) noexcept {
+    switch (l) {
+        case Live::off: return "the stall rule off";
+        case Live::none: return "no cutscene state";
+        case Live::movie: return "a movie plays";
+        case Live::ingame: return "an in-game cutscene plays";
+        case Live::root: return "a root sequence plays";
+        case Live::bound: return "her Sam is bound to a sequence";
+        case Live::linked: return "linked with the host's, rootless under 8 s";
+        case Live::own_line: return "a line of her own game's under 4 s ago";
+        case Live::copy_streams: return "her followed copy started under 6 s ago";
+        case Live::rootless_young: return "rootless under 3 s";
+        case Live::stalled: return "nothing of hers plays";
+    }
+    return "?";
 }
 
 // Round 18 (B3b): the code points of the game's text bytes (UTF-8; the older 0x01 lo hi form for one beyond a byte; a byte that

@@ -1,0 +1,98 @@
+# Round 19 (B3, sub_stall_show; docs/coop-session.md "The host's subtitles on the guest"), the r19 tester: "sometimes there were
+# subtitles from the current cutscene ... sometimes I see them, sometimes I don't". In their v1.0.14 log every host line during
+# the 150 s black was refused "her own game is in a cutscene": her game sat in a rootless Cutscene state (gs 0x40, no root, Sam
+# not bound) that drew nothing. sub_stall_show=1 (the default this run proves) refuses a line for her cutscene state only while
+# something of hers plays (subrules::HerLive). As two-games-sub-relay (story point 13, the host plays P-Cut's demo scene
+# cs02_s00850, row 16, 4 lines), on the launcher's Local test ini; the guest's cut_follow=0 (the only override: her game does not
+# follow the host's cut, so she is held behind it and sees nothing of it but what the relay shows; critique K18: cut_follow is
+# allowed on the launcher's files since r19 B3). Once she is held, 'cut_req 2 1' (B2's stall stand-in 0x5354DEAD + the test
+# black) puts her game in the tester's state: a rootless Cutscene state, black, nothing playing. The host's first line comes
+# ~12 s later (run 20261204-113438), well past the 3 s rootless age: it must be shown, with ", nothing of hers plays"; after
+# the second line 'cut_req 3' drops the stand-in and lifts the fade, and the next line is shown as before (her cutscene 0).
+# No dead-copy / stall rescue acts here (no follow run is open with cut_follow=0) and the black lift needs kind 0: the stand-in
+# stays until cut_req 3. Sandboxed saves only, 0 game-server writes. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-sub-relay-stall -SeedSaves story-pack -GuestSeed profile-only -Id r19
+# covers: subtitles cutscene
+role host
+graphics low
+timeout 360
+launcherini local-test
+@guest ini cut_follow=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] sub_relay=1
+@guest waitlog 5 \[config\] sub_relay=1
+waitlog 5 \[config\] sub_stall_show=1
+@guest waitlog 5 \[config\] sub_stall_show=1
+@guest waitlog 5 \[config\] cut_follow=0
+waitlog 5 \[sub\] native subtitle path: 9 byte checks ok
+@guest waitlog 5 \[sub\] native subtitle path: 9 byte checks ok
+waitlog 5 \[sub\] subtitle removal hook installed
+waitlog 5 \[sub\] subtitle relay on \(host\)
+@guest waitlog 5 \[sub\] subtitle relay on \(guest\)
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*dead copy on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+wait 3000
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene 0;
+# ---- 1. the host plays row 16; her game does not follow it: held
+log HOST: STORY_CUT 5 16 (TO THE SCENE)
+action story_cut 5 16
+waitlog 5 \[story\] cut go cs02_s00850 \(row 16\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 10000
+action story_cut 4 16
+waitlog 5 \[story\] cut row 16: cs02_s00850, .*network 2a5c9947-c960-9948-bbfa-4797e798a102: [1-9][0-9]* of the
+log HOST: STORY_CUT 1 16 (THE PLAY FACT)
+action story_cut 1 16
+waitlog 5 \[story\] cut play cs02_s00850 \(row 16\): the play fact ldfn_00060_Cs02S00850_play \(Global, persistent 0, default 0\) set: 0 -> 1
+waitlog 25 \[story\] cut play row 16: the network left its wait node
+@guest waitlog 30 \[scene\] host cutscene kind [0-9]+ .*guest held
+# ---- 2. her game stalls: the stand-in request + the test black (rootless Cutscene state, nothing of hers plays)
+log GUEST: CUT_REQ 2 1 (THE STALL STAND-IN WITH THE TEST BLACK, WHILE HELD)
+@guest action cut_req 2 1
+@guest waitlog 5 \[scene\] cut requests: test request 0x5354DEAD raised \(.*; the test black made
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene 1 \(.*0x5354DEAD
+waitlog 40 \[sub\] tx line [0-9]+ \(cutscene
+@guest waitlog 10 \[sub\] rx [0-9]+: line [0-9]+ \(host: cutscene.*-> shown in her game's own subtitles
+@guest waitlog 3 \[sub\] line [0-9]+: her subtitle owner .*her cutscene 1, nothing of hers plays
+wait 300
+@guest screenshot 01-guest-line-on-black
+screenshot 01-host-line-1
+# the next line shown over the stall too (a NEW line's detail since the screenshot step: line 2, or line 3 if line 2 came first)
+@guest waitnew 20 \[sub\] line [0-9]+: her subtitle owner .*her cutscene 1, nothing of hers plays
+wait 300
+@guest screenshot 02-guest-line-2-on-black
+# ---- 3. the stand-in dropped, the fade lifted: the next line as before (her cutscene 0)
+log GUEST: CUT_REQ 3 (THE STAND-IN DROPPED)
+@guest action cut_req 3
+@guest waitlog 5 \[scene\] cut requests: test request 0x5354DEAD dropped
+@guest waitnew 20 \[sub\] line [0-9]+: her subtitle owner .*her cutscene 0$
+wait 300
+@guest screenshot 03-guest-line-after-drop
+?waitlog 120 \[story\] cut play cs02_s00850 \(row 16\): network started yes, ran yes
+@guest ?waitlog 30 \[scene\] host cutscene over
+wait 3000
+@guest action sub_relay 0
+@guest waitlog 5 \[sub\] status: .*shown over her stalled cutscene state [1-9]
+action sub_relay 0
+wait 1000
+action story_cut 3
+wait 4000
+@guest nolog \[sub\] rx [0-9]+: .*not shown: her own game is in a cutscene
+@guest nolog \[sub\].*FAULTED
+nolog \[sub\].*FAULTED
+@guest nolog \[sub\] rx: a bad SUB1
+nolog \[sub\] tx line [0-9]+ NOT sent
+nolog \[story\].*FAULT
+@guest nolog \[scene\] cut follow: .*died:
+@guest quit
+wait 3000
+quit

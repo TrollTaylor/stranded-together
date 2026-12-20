@@ -11,11 +11,14 @@
 #include "automation.hpp"
 #include "cargo_rules.hpp"
 #include "coop_session.hpp"
+#include "game_actions.hpp"
 #include "handover.hpp"
 #include "log.hpp"
+#include "online_gate.hpp"
 #include "order_relay.hpp"
 #include "order_rules.hpp"
 #include "partner_source.hpp"
+#include "story_rules.hpp"
 #include "story_state.hpp"
 
 namespace st::cargostrip {
@@ -235,13 +238,71 @@ R::Verdict VerdictOf(const Piece& p) {
     return R::Classify(p.attr, p.kase, p.order, p.contents);
 }
 
-bool CallDelete(std::uint32_t idx) noexcept {
+// ---------------------------------------------------------------- round 19 (B1): the baggage-edit gate (bag_edit_gate)
+// A screen that lists cargo slots keeps raw slot pointers (the hand-over menu's row binder 0x1431B7B00 crashed on a slot the
+// strip cleared under it, ds.exe+0x319A0C0): no mod delete while one is up, nor for R::kBagClearMs after it closed.
+static_assert(R::kBagPassGs == storyrules::kMirrorDeleteGsBlock, "the after-load work waits for the D2 mirror delete's game states");
+bool g_gate = false;
+bool g_menu_was = false;           // the menu bits were set at the newest stamp (Tick, game thread)
+double g_menu_clear_since = -1e12; // the tick the menu bits went clear after a blocked one
+unsigned g_gate_refused = 0, g_gate_deferred = 0, g_gate_drained = 0, g_gate_dropped = 0, g_gate_waits = 0;
+double g_refuse_told = -1e12;
+
+R::BagEdit EditBlockNow(bool pass) {
+    if (!g_gate) return R::BagEdit::clear;
+    std::uint64_t cur = 0, req = 0;
+    const bool ok = game::ReadGameState(&cur, &req);
+    const std::uint64_t gs = cur | req;
+    double clear_ms = g_now - g_menu_clear_since;
+    if (!(gs & R::kBagMenuGs) && g_menu_was) clear_ms = 0;  // closed since the newest stamp: its settle starts now
+    return R::BagEditBlock(ok, gs, pass, clear_ms);
+}
+// Review fix (r19): the drain's gate (R::BagDrainBlock): the menu bits and their settle, then no load / area change / Game Over.
+R::BagEdit DrainBlockNow() {
+    if (!g_gate) return R::BagEdit::clear;
+    std::uint64_t cur = 0, req = 0;
+    const bool ok = game::ReadGameState(&cur, &req);
+    const std::uint64_t gs = cur | req;
+    double clear_ms = g_now - g_menu_clear_since;
+    if (!(gs & R::kBagMenuGs) && g_menu_was) clear_ms = 0;
+    return R::BagDrainBlock(ok, gs, clear_ms);
+}
+// Tick, both roles: the moment the menu bits clear (the settle's start).
+void StampMenu(double now) {
+    if (!g_gate) return;
+    std::uint64_t cur = 0, req = 0;
+    if (!game::ReadGameState(&cur, &req)) return;
+    const bool menu = ((cur | req) & R::kBagMenuGs) != 0;
+    if (!menu && g_menu_was) g_menu_clear_since = now;
+    g_menu_was = menu;
+}
+
+void CallDeleteRaw(std::uint32_t idx, bool* faulted) noexcept {
     __try {
         reinterpret_cast<DeleteFn>(A(kDelThunk))(idx);
-        return true;
+        *faulted = false;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        *faulted = true;
     }
+}
+// Review (round 19, K4): three-valued: a gate refusal is not a fault (no FAULTED line, no fault count, no Broken order).
+enum class Del : std::uint8_t { made = 0, faulted, refused };
+// Every mod DeleteBaggage goes through here. The gate's last line: never under a cargo screen, whichever path asked.
+Del CallDelete(std::uint32_t idx) noexcept {
+    if (g_gate) {
+        const R::BagEdit b = EditBlockNow(false);
+        if (b != R::BagEdit::clear) {
+            ++g_gate_refused;
+            if (g_now - g_refuse_told >= 10000) {
+                g_refuse_told = g_now;
+                Log("[cargo] DeleteBaggage of #%u refused: %s (a cargo screen may list it)", idx, R::BagEditWhy(b));
+            }
+            return Del::refused;
+        }
+    }
+    bool faulted = true;
+    CallDeleteRaw(idx, &faulted);
+    return faulted ? Del::faulted : Del::made;
 }
 
 void LogPiece(const char* who, const Piece& p, R::Verdict v, R::Act a, const char* why) {
@@ -282,7 +343,7 @@ void Pass(double now, const char* why_now) {
     Pending pd;
     pd.t0 = now;
     pd.serial = serial;
-    int stripped = 0, locked = 0, logged = 0, faults = 0;
+    int stripped = 0, locked = 0, logged = 0, faults = 0, refused = 0;
     for (int i = 0; i < s.n; ++i) {
         const Piece& p = s.p[i];
         const R::Verdict v = VerdictOf(p);
@@ -294,8 +355,15 @@ void Pass(double now, const char* why_now) {
         const char* why = nullptr;
         const R::Act a = R::Decide(v, g_mode, v == R::Verdict::order && p.order && Broken(p.order), g_del_ok, p.use, &why);
         if (a == R::Act::strip) {
+            const Del dr = CallDelete(p.idx);
+            if (dr == Del::refused) {  // round 19 (B1): a cargo screen came up (the debug action's pass): kept, the pass runs again
+                ++refused;
+                ++pd.kept_before;
+                LogPiece("guest:", p, v, R::Act::lock, R::BagEditWhy(EditBlockNow(false)));
+                continue;
+            }
             AddOrder(pd, p.order);  // its order's state before the strip
-            if (!CallDelete(p.idx)) {
+            if (dr == Del::faulted) {
                 ++faults;
                 Log("[cargo] guest:   #%u: DeleteBaggage FAULTED (kept on her Sam)", p.idx);
                 LogPiece("guest:", p, v, R::Act::lock, "the delete call faulted");
@@ -316,6 +384,11 @@ void Pass(double now, const char* why_now) {
     g_locked += locked;
     g_logged += logged;
     g_faults += faults;
+    if (refused) {  // round 19 (B1): re-armed through Tick's gated path (never counted as a fault or a lock)
+        g_watch.any = false;
+        Log("[cargo] guest: load #%u: %d order piece(s) kept: the baggage-edit gate refused the delete; the pass runs again once the screen closes", serial,
+            refused);
+    }
     if (logged) Log("[cargo] guest: load #%u: %d order piece(s) LEFT on her Sam (strip_order_cargo=0: the duplicate of the host's)", serial, logged);
     if (stripped || locked) {
         Log("[cargo] guest: load #%u: %d order piece(s) stripped, %d locked; the check in %.1f s", serial, stripped, locked, kVerifyMs / 1000.0);
@@ -340,6 +413,10 @@ bool StillHeld(const Scan& s, const Piece& p) {
 
 void Verify(double now) {
     Pending& pd = g_pend;
+    if (EditBlockNow(true) != R::BagEdit::clear) {  // round 19 (B1): no census verdict, no re-delete under a screen: 1 s later
+        pd.verify_at = now + 1000;
+        return;
+    }
     pd.verify = false;
     Scan s;
     ReadHeld(s);
@@ -368,7 +445,7 @@ void Verify(double now) {
         pd.retried = true;
         int again = 0;
         for (int i = 0; i < pd.n_stripped; ++i)
-            if (StillHeld(s, pd.stripped[i]) && CallDelete(pd.stripped[i].idx)) ++again;
+            if (StillHeld(s, pd.stripped[i]) && CallDelete(pd.stripped[i].idx) == Del::made) ++again;
         Log("[cargo] guest: %d piece(s) still on her Sam: DeleteBaggage again (%d), the check in %.1f s", left, again, kVerifyMs / 1000.0);
         pd.verify = true;
         pd.verify_at = now + kVerifyMs;
@@ -477,6 +554,7 @@ void OnceTick(double now) {
     }
     Check();
     if (!g_bag_ok) return;
+    if (EditBlockNow(true) != R::BagEdit::clear) return;  // round 19 (B1): no delete under a screen (g_once_seen kept: its 5 s go on)
     Scan s;
     ReadHeld(s);
     if (!s.read) return;
@@ -544,7 +622,12 @@ void OnceTick(double now) {
         // remove: its order's state first, then the game's own DeleteBaggage
         story::InfoView iv;
         const bool before_read = story::MissionInfoOf(p.order, &iv);
-        if (!CallDelete(p.idx)) {
+        const Del dr = CallDelete(p.idx);
+        if (dr == Del::refused) {  // round 19 (B1): kept for the next tick (not a fault)
+            if (nn < kOnceSeen) next[nn++] = seen;
+            continue;
+        }
+        if (dr == Del::faulted) {
             ++g_once_faults;
             Log("[cargo] guest: order cargo once:   #%u: DeleteBaggage FAULTED (kept on her Sam)", p.idx);
             if (nn < kOnceSeen) next[nn++] = seen;
@@ -569,6 +652,177 @@ void OnceTick(double now) {
     }
 }
 
+// ---------------------------------------------------------------- round 19 (B1): the callers' checks, the deferred deletes
+// The piece itself again, right before the call: still in use, held by Sam, the same NameCode, a state the request takes.
+bool KitCheck(std::uint32_t idx, std::uint32_t code, const char** why) {
+    const std::uintptr_t mgr = mem::Q(A(kBagMgrGlobal));
+    std::uint8_t use = 0, held = 0;
+    std::uintptr_t li = 0;
+    std::uint32_t c = 0;
+    const std::uintptr_t b = mgr + kBagArray + kBagStride * idx;
+    if (!mgr || !mem::Rd(b + kBagUse, use) || !mem::Rd(b + kBagHeld, held) || !mem::Rd(b + kBagItem, li) || !ListItemOk(li) ||
+        !mem::Rd(li + kListCode, c)) {
+        if (why) *why = "the piece was not read";
+        return false;
+    }
+    if (!use || held != 1 || c != code) {
+        if (why) *why = "the piece is no longer the one held by Sam";
+        return false;
+    }
+    if (!R::DeleteTakesState(use)) {
+        if (why) *why = "the piece's state (+0x21) is not one the delete request takes";
+        return false;
+    }
+    return true;
+}
+// Still in use, the same NameCode, a state the request takes (held or not).
+bool ProxyCheck(std::uint32_t idx, std::uint32_t code, const char** why) {
+    const std::uintptr_t mgr = mem::Q(A(kBagMgrGlobal));
+    std::uint8_t use = 0;
+    std::uintptr_t li = 0;
+    std::uint32_t c = 0;
+    const std::uintptr_t b = mgr + kBagArray + kBagStride * idx;
+    if (!mgr || !mem::Rd(b + kBagUse, use) || !mem::Rd(b + kBagItem, li) || !ListItemOk(li) || !mem::Rd(li + kListCode, c)) {
+        if (why) *why = "the piece was not read";
+        return false;
+    }
+    if (!use || c != code) {
+        if (why) *why = "the slot no longer holds the proxy (another NameCode or not in use)";
+        return false;
+    }
+    if (!R::DeleteTakesState(use)) {
+        if (why) *why = "the piece's state (+0x21) is not one the delete request takes";
+        return false;
+    }
+    return true;
+}
+// DeleteBaggage takes a piece out of its holder only when its +0x80 flag is set: a piece in that carrier's slot, flag set. The
+// carrier's address is only compared with the slot's holder +0x28 (a value), never read through.
+bool CarrierCheck(std::uint32_t idx, std::uintptr_t carrier, const char** why) {
+    const std::uintptr_t mgr = mem::Q(A(kBagMgrGlobal));
+    const std::uintptr_t b = mgr + kBagArray + kBagStride * idx;
+    std::uint8_t held = 0;
+    if (!mgr || !mem::Rd(b + kBagHeld, held)) {
+        if (why) *why = "the piece was not read";
+        return false;
+    }
+    if (!held) {
+        if (why) *why = "its +0x80 flag is not set (the delete would leave it in the carrier's slot)";
+        return false;
+    }
+    const std::uintptr_t slot = mem::Q(b + 0x90);
+    if (!slot || mem::Q(slot + 0x28) != carrier) {
+        if (why) *why = "it is no longer in that carrier";
+        return false;
+    }
+    return true;
+}
+
+R::DeferQueue g_dq;  // game thread (the drain and the callers); DeletePending reads it under g_dq_lock too
+SRWLOCK g_dq_lock = SRWLOCK_INIT;
+
+const char* KindName(R::DeferKind k) { return k == R::DeferKind::kit ? "kit" : k == R::DeferKind::carrier ? "carrier" : "proxy"; }
+
+// Queued after the caller's checks passed: true with *why = kDeferred; false when the queue is full.
+bool Defer(std::uint32_t idx, std::uint32_t code, R::DeferKind kind, std::uintptr_t carrier, const char** why) {
+    R::Deferred d;
+    d.kind = kind, d.idx = idx, d.code = code, d.carrier = carrier, d.t = g_now, d.serial = coop::LocalWorldSerial();
+    d.proxy_then = handover::IsProxy(idx, code);
+    d.mirroring = gate::Mirroring();
+    AcquireSRWLockExclusive(&g_dq_lock);
+    const bool ok = g_dq.Add(d);
+    ReleaseSRWLockExclusive(&g_dq_lock);
+    if (!ok) {
+        ++g_gate_refused;
+        if (why) *why = "a cargo screen is up and the deferred queue is full";
+        return false;
+    }
+    ++g_gate_deferred;
+    Log("[cargo] DeleteBaggage of #%u (NameCode 0x%08X, %s) deferred: %s; made once it closes", idx, code, KindName(kind), R::BagEditWhy(EditBlockNow(false)));
+    if (why) *why = kDeferred;
+    return true;
+}
+// Review fix (r19): only a real screen defers (R::BagEditDefers); an unreadable game state refuses the delete (false: the caller
+// keeps its not-removed path) instead of queueing one that might never be made while reporting it made.
+bool DeferOrRefuse(R::BagEdit b, std::uint32_t idx, std::uint32_t code, R::DeferKind kind, std::uintptr_t carrier, const char** why) {
+    if (R::BagEditDefers(b)) return Defer(idx, code, kind, carrier, why);
+    ++g_gate_refused;
+    if (g_now - g_refuse_told >= 10000) {
+        g_refuse_told = g_now;
+        Log("[cargo] DeleteBaggage of #%u (NameCode 0x%08X, %s) refused: %s (never edited blind)", idx, code, KindName(kind), R::BagEditWhy(b));
+    }
+    if (why) *why = "the game state is unreadable (no baggage edit blind)";
+    return false;
+}
+// The call itself, inside the caller's ScopeMirroring when it queued inside one.
+bool DrainCall(std::uint32_t idx, bool mirroring) {
+    bool faulted = true;
+    if (mirroring) {
+        gate::ScopeMirroring sm;
+        CallDeleteRaw(idx, &faulted);
+    } else {
+        CallDeleteRaw(idx, &faulted);
+    }
+    return !faulted;
+}
+// Tick, both roles (critique K3: the host's deferred deletes drain too).
+void DrainTick(double now) {
+    if (!g_dq.Count()) return;
+    const R::BagEdit blk = DrainBlockNow();  // review fix (r19): no deferred delete mid-load / area change / Game Over either
+    const bool clear = blk == R::BagEdit::clear;
+    const std::uint32_t serial = coop::LocalWorldSerial();
+    for (int i = 0; i < R::kDeferMax; ++i) {
+        R::Deferred d = g_dq.e[i];
+        if (!d.used) continue;
+        const R::DeferStep st = R::DeferDecide(d, clear, serial);
+        if (st == R::DeferStep::wait) {
+            // review fix (r19): never aged out while blocked (the caller already reported it removed); one line past 120 s
+            if (R::DeferLong(d, now)) {
+                g_dq.e[i].told = true;
+                Log("[cargo] deferred DeleteBaggage of #%u (NameCode 0x%08X, %s) still waits after %.0f s: %s (kept until it clears or a load "
+                    "replaces the world)",
+                    d.idx, d.code, KindName(d.kind), (now - d.t) / 1000.0, R::BagEditWhy(blk));
+            }
+            continue;
+        }
+        const char* why = nullptr;
+        bool made = false;
+        if (st == R::DeferStep::go) {
+            bool ok = d.kind == R::DeferKind::kit ? KitCheck(d.idx, d.code, &why)
+                      : d.kind == R::DeferKind::carrier ? CarrierCheck(d.idx, static_cast<std::uintptr_t>(d.carrier), &why) && ProxyCheck(d.idx, d.code, &why)
+                                                        : ProxyCheck(d.idx, d.code, &why);
+            if (ok && !R::DeferProxyOk(d.proxy_then, handover::IsProxy(d.idx, d.code))) ok = false, why = "the slot became a granted proxy (G69) since";
+            if (ok && !g_del_ok) ok = false, why = "the DeleteBaggage path's byte checks failed";
+            if (ok) {
+                made = DrainCall(d.idx, d.mirroring);
+                if (!made) why = "the DeleteBaggage call faulted";
+            }
+        } else {
+            why = R::DeferStepText(st);
+        }
+        AcquireSRWLockExclusive(&g_dq_lock);
+        g_dq.e[i] = R::Deferred{};
+        ReleaseSRWLockExclusive(&g_dq_lock);
+        if (made) {
+            ++g_gate_drained;
+            Log("[cargo] deferred DeleteBaggage of #%u (NameCode 0x%08X, %s) made: the screen closed (%.1f s later)", d.idx, d.code, KindName(d.kind),
+                (now - d.t) / 1000.0);
+        } else {
+            ++g_gate_dropped;
+            Log("[cargo] deferred DeleteBaggage of #%u (NameCode 0x%08X, %s) dropped: %s", d.idx, d.code, KindName(d.kind), why ? why : "?");
+        }
+    }
+}
+
+// The after-load pass's gate (Tick): its serial waits while blocked; one line per serial and reason, only once the pass would
+// have run without the gate (her world ready for kSettleMs).
+std::uint32_t g_wait_serial = 0;
+R::BagEdit g_wait_kind = R::BagEdit::clear;
+bool g_waited = false;               // the pending pass of g_wait_serial waited at least once
+double g_any_since = -1;             // her world ready since (this serial), whatever the gate says
+std::uint32_t g_any_serial = 0;
+double g_blk_last = -1e12;           // the newest tick the pass's gate said blocked
+
 }  // namespace
 
 void Install(const Config& cfg) noexcept {
@@ -577,6 +831,11 @@ void Install(const Config& cfg) noexcept {
     g_dev = cfg.dev_tools || automation::Enabled();
     g_on = g_role == 2 && cfg.host_save;
     if (g_role == 0) return;
+    g_gate = cfg.bag_edit_gate;  // round 19 (B1): both roles (the host's own deletes under his own terminal too)
+    Log("[cargo] %s: baggage-edit gate (round 19, bag_edit_gate=%d): %s", g_role == 1 ? "host" : "guest", cfg.bag_edit_gate ? 1 : 0,
+        g_gate ? "on: no mod DeleteBaggage while a terminal or cargo menu is up in this game (deferred until it closes; the after-load work waits "
+                 "for a cutscene or load too)"
+               : "off (as v1.0.14)");
     if (g_role == 1) Log("[cargo] host: his order cargo is his (strip_order_cargo is the guest's switch: nothing here changes)");
     else if (!g_on) Log("[cargo] guest (host_save=0): her own save, her own cargo: nothing is stripped");
     else Log("[cargo] guest: her copy of the host's order cargo after each load of his save: %s (strip_order_cargo=%d)", R::StripModeName(g_mode),
@@ -590,11 +849,39 @@ void Install(const Config& cfg) noexcept {
 }
 
 void Tick(double now_ms) noexcept {
-    if (!g_on) return;
+    if (g_role == 0) return;
     g_now = now_ms;
+    StampMenu(now_ms);                    // round 19 (B1): both roles, before the guest-only return (critique K3)
+    if (coop::Active()) DrainTick(now_ms);
+    if (!g_on) return;
     const bool active = coop::Active();
     const bool ready = active && coop::WorldReady(nullptr);
-    if (R::LoadPassDue(g_watch, ready, coop::LocalWorldSerial(), now_ms, kSettleMs)) Pass(now_ms, "her world ready");
+    const std::uint32_t serial = coop::LocalWorldSerial();
+    // round 19 (B1): the pass waits while a screen that lists cargo (or a cutscene, a load) is up; "not ready" keeps its serial
+    // pending and restarts the 4 s settle once it closes
+    const R::BagEdit blk = ready ? EditBlockNow(true) : R::BagEdit::clear;
+    if (blk != R::BagEdit::clear) g_blk_last = now_ms;
+    if (!ready) g_any_since = -1;
+    else if (g_any_since < 0 || g_any_serial != serial) g_any_since = now_ms, g_any_serial = serial;
+    const bool pending = !g_watch.any || g_watch.done != serial;
+    if (g_wait_serial != serial) g_waited = false;
+    if (ready && pending && blk != R::BagEdit::clear && now_ms - g_any_since >= kSettleMs) {
+        if (g_wait_serial != serial || g_wait_kind != blk) {
+            std::uint64_t cur = 0, req = 0;
+            game::ReadGameState(&cur, &req);
+            ++g_gate_waits;
+            Log("[cargo] guest: load #%u: the pass waits: %s (gs 0x%llX)", serial, R::BagEditWhy(blk), static_cast<unsigned long long>(cur | req));
+        }
+        g_wait_serial = serial, g_wait_kind = blk, g_waited = true;
+    }
+    if (R::LoadPassDue(g_watch, ready && blk == R::BagEdit::clear, serial, now_ms, kSettleMs)) {
+        if (g_waited && g_wait_serial == serial) {
+            const double closed = g_wait_kind == R::BagEdit::busy ? now_ms - g_blk_last : now_ms - g_menu_clear_since;
+            Log("[cargo] guest: load #%u: the pass runs: the screen closed %.1f s ago", serial, closed / 1000.0);
+            g_waited = false, g_wait_kind = R::BagEdit::clear;
+        }
+        Pass(now_ms, "her world ready");
+    }
     if (!ready) return;
     if (g_pend.verify && now_ms >= g_pend.verify_at) Verify(now_ms);
     if (g_pend.order_at > 0 && now_ms >= g_pend.order_at) OrderCheck(now_ms);
@@ -619,6 +906,13 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         Log("[cargo] status (%s): strip_order_cargo=%d (%s), delete %s; %u pass(es): %u stripped, %u locked, %u left, %u fault(s); broken orders %d",
             g_role == 2 ? (g_on ? "guest" : "guest, host_save=0") : g_role == 1 ? "host" : "solo", static_cast<int>(g_mode), R::StripModeName(g_mode),
             g_del_ok ? "ok" : "OFF", g_passes, g_stripped, g_locked, g_logged, g_faults, g_n_broken);
+    {  // round 19 (B1): its own line (the status line above stays as it was)
+        const R::BagEdit b = EditBlockNow(false);
+        Log("[cargo] gate (bag_edit_gate=%d): now %s; %u wait(s) of the pass, %u delete(s) refused, %u deferred (%d waiting), %u made after the screen closed, %u "
+            "dropped",
+            g_gate ? 1 : 0, b == R::BagEdit::clear ? "clear" : R::BagEditWhy(b), g_gate_waits, g_gate_refused, g_gate_deferred, g_dq.Count(), g_gate_drained,
+            g_gate_dropped);
+    }
         if (!s.read) return std::snprintf(msg, cap, "order_cargo: her Sam's pieces not read"), true;
         int orders = 0;
         for (int i = 0; i < s.n; ++i) {
@@ -629,7 +923,19 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         Log("[cargo] census: Sam carries %d piece(s), %d of them order cargo", s.total, orders);
         return std::snprintf(msg, cap, "order_cargo: Sam carries %d piece(s), %d order cargo", s.total, orders), true;
     }
-    if (op != 1) return std::snprintf(msg, cap, "order_cargo: 0 status + census; 1 run the after-load pass now (guest)"), false;
+    if (op == 2) {  // round 19 (B1): the strip mode for this session, and this world's pass re-armed through Tick's gated path
+        if (!g_on) return std::snprintf(msg, cap, "order_cargo 2: a host_save=1 guest only"), false;
+        if (!g_dev) return std::snprintf(msg, cap, "order_cargo 2: dev_tools=1 or a hidden run only"), false;
+        const int m = static_cast<int>(v[1]);
+        if (m == 1 || m == 2) g_mode = R::StripModeOf(m);
+        g_watch.done = 0;
+        g_watch.any = false;
+        Log("[cargo] guest: order_cargo 2: strip_order_cargo=%d (%s) for this session; this world's after-load pass re-armed (it waits while a cargo "
+            "screen, a cutscene or a load is up)",
+            static_cast<int>(g_mode), R::StripModeName(g_mode));
+        return std::snprintf(msg, cap, "order_cargo 2: mode %d, the pass re-armed", static_cast<int>(g_mode)), true;
+    }
+    if (op != 1) return std::snprintf(msg, cap, "order_cargo: 0 status + census; 1 run the after-load pass now (guest); 2 [mode] re-arm it through the gate"), false;
     if (!g_on) return std::snprintf(msg, cap, "order_cargo 1: a host_save=1 guest only"), false;
     if (!g_dev) return std::snprintf(msg, cap, "order_cargo 1: dev_tools=1 or a hidden run only"), false;
     if (!coop::Active() || !coop::WorldReady(nullptr)) return std::snprintf(msg, cap, "order_cargo 1: not in the host's world"), false;
@@ -647,8 +953,9 @@ bool DevDelete(std::uint32_t idx, const char** why) noexcept {
         if (why) *why = "no such baggage index";
         return false;
     }
-    if (!CallDelete(idx)) {
-        if (why) *why = "the DeleteBaggage call faulted";
+    const Del dr = CallDelete(idx);  // round 19 (B1): a dev tool is refused under a cargo screen (not deferred)
+    if (dr != Del::made) {
+        if (why) *why = dr == Del::refused ? "a terminal or cargo menu is up in this game (the baggage-edit gate)" : "the DeleteBaggage call faulted";
         return false;
     }
     Log("[cargo] dev: DeleteBaggage(%u) requested (sandbox test)", idx);
@@ -714,33 +1021,18 @@ bool KitDelete(std::uint32_t idx, std::uint32_t code, const char** why) noexcept
         if (why) *why = "no such baggage index";
         return false;
     }
-    // the piece itself again, right before the call: still in use, held by Sam, the same NameCode, a state the request takes
-    const std::uintptr_t mgr = mem::Q(A(kBagMgrGlobal));
-    std::uint8_t use = 0, held = 0;
-    std::uintptr_t li = 0;
-    std::uint32_t c = 0;
-    const std::uintptr_t b = mgr + kBagArray + kBagStride * idx;
-    if (!mgr || !mem::Rd(b + kBagUse, use) || !mem::Rd(b + kBagHeld, held) || !mem::Rd(b + kBagItem, li) || !ListItemOk(li) ||
-        !mem::Rd(li + kListCode, c)) {
-        if (why) *why = "the piece was not read";
-        return false;
-    }
-    if (!use || held != 1 || c != code) {
-        if (why) *why = "the piece is no longer the one held by Sam";
-        return false;
-    }
-    if (!R::DeleteTakesState(use)) {
-        if (why) *why = "the piece's state (+0x21) is not one the delete request takes";
-        return false;
-    }
-    if (!CallDelete(idx)) {
+    if (!KitCheck(idx, code, why)) return false;
+    // round 19 (B1): under a cargo screen (the menu bits only: a cutscene alone does not defer it) queued, made once it closes
+    if (const R::BagEdit b = EditBlockNow(false); b != R::BagEdit::clear) return DeferOrRefuse(b, idx, code, R::DeferKind::kit, 0, why);
+    if (CallDelete(idx) != Del::made) {
         if (why) *why = "the DeleteBaggage call faulted";
         return false;
     }
     return true;
 }
 
-bool ProxyDelete(std::uint32_t idx, std::uint32_t code, const char** why) noexcept {
+namespace {
+bool ProxyDeleteAs(std::uint32_t idx, std::uint32_t code, R::DeferKind kind, std::uintptr_t carrier, const char** why) {
     Check();
     if (why) *why = nullptr;
     if (!g_del_ok) {
@@ -751,30 +1043,17 @@ bool ProxyDelete(std::uint32_t idx, std::uint32_t code, const char** why) noexce
         if (why) *why = "no such baggage index";
         return false;
     }
-    // the piece itself again, right before the call: still in use, the same NameCode, a state the request takes (held or not)
-    const std::uintptr_t mgr = mem::Q(A(kBagMgrGlobal));
-    std::uint8_t use = 0;
-    std::uintptr_t li = 0;
-    std::uint32_t c = 0;
-    const std::uintptr_t b = mgr + kBagArray + kBagStride * idx;
-    if (!mgr || !mem::Rd(b + kBagUse, use) || !mem::Rd(b + kBagItem, li) || !ListItemOk(li) || !mem::Rd(li + kListCode, c)) {
-        if (why) *why = "the piece was not read";
-        return false;
-    }
-    if (!use || c != code) {
-        if (why) *why = "the slot no longer holds the proxy (another NameCode or not in use)";
-        return false;
-    }
-    if (!R::DeleteTakesState(use)) {
-        if (why) *why = "the piece's state (+0x21) is not one the delete request takes";
-        return false;
-    }
-    if (!CallDelete(idx)) {
+    if (!ProxyCheck(idx, code, why)) return false;
+    if (const R::BagEdit b = EditBlockNow(false); b != R::BagEdit::clear) return DeferOrRefuse(b, idx, code, kind, carrier, why);  // round 19 (B1)
+    if (CallDelete(idx) != Del::made) {
         if (why) *why = "the DeleteBaggage call faulted";
         return false;
     }
     return true;
 }
+}  // namespace
+
+bool ProxyDelete(std::uint32_t idx, std::uint32_t code, const char** why) noexcept { return ProxyDeleteAs(idx, code, R::DeferKind::proxy, 0, why); }
 
 bool CarrierDelete(std::uint32_t idx, std::uint32_t code, std::uintptr_t carrier, const char** why) noexcept {
     if (why) *why = nullptr;
@@ -782,24 +1061,21 @@ bool CarrierDelete(std::uint32_t idx, std::uint32_t code, std::uintptr_t carrier
         if (why) *why = "no such baggage index or carrier";
         return false;
     }
-    // DeleteBaggage takes a piece out of its holder only when its +0x80 flag is set: a piece in that carrier's slot, flag set
-    const std::uintptr_t mgr = mem::Q(A(kBagMgrGlobal));
-    const std::uintptr_t b = mgr + kBagArray + kBagStride * idx;
-    std::uint8_t held = 0;
-    if (!mgr || !mem::Rd(b + kBagHeld, held)) {
-        if (why) *why = "the piece was not read";
-        return false;
-    }
-    if (!held) {
-        if (why) *why = "its +0x80 flag is not set (the delete would leave it in the carrier's slot)";
-        return false;
-    }
-    const std::uintptr_t slot = mem::Q(b + 0x90);
-    if (!slot || mem::Q(slot + 0x28) != carrier) {
-        if (why) *why = "it is no longer in that carrier";
-        return false;
-    }
-    return ProxyDelete(idx, code, why);
+    if (!CarrierCheck(idx, carrier, why)) return false;
+    return ProxyDeleteAs(idx, code, R::DeferKind::carrier, carrier, why);
+}
+
+bool BagEditBlocked(bool pass, const char** why) noexcept {
+    const R::BagEdit b = EditBlockNow(pass);
+    if (why) *why = b == R::BagEdit::clear ? nullptr : R::BagEditWhy(b);
+    return b != R::BagEdit::clear;
+}
+
+bool DeletePending(std::uint32_t idx, std::uint32_t code) noexcept {
+    AcquireSRWLockShared(&g_dq_lock);
+    const bool p = g_dq.Pending(idx, code);
+    ReleaseSRWLockShared(&g_dq_lock);
+    return p;
 }
 
 int OrderPieces(std::uint32_t order, OrderPiece* out, int cap) noexcept {

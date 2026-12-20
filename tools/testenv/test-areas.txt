@@ -134,7 +134,7 @@ area section-intro         : round 34: the guest's section intro link (IntroTrac
 area dev-tools             : dev tools: spawn, goto, weather, refill, god mode
 area quickstart            : the hidden runs' quickstart (start line)
 area native-ui             : round 40: the mod's notices in the game's own info log (native_ui: the byte checks, the info-log post 0x1430929F0, the ring count, the limiter; gates native-infolog-solo)
-area subtitles             : round 39 G48: the host's subtitle lines in the guest's own native subtitles (sub_relay: the observer on partner_voice's subtitle hook, the removal hook, SUB1, the fake text resources, the guest's decision; round 18 (B3b): sub_lang, the language in SETS (later guests' SETS without it); gates two-games-sub-relay, sub-relay-probe, two-games-sub-relay-language)
+area subtitles             : round 39 G48: the host's subtitle lines in the guest's own native subtitles (sub_relay: the observer on partner_voice's subtitle hook, the removal hook, SUB1, the fake text resources, the guest's decision; round 18 (B3b): sub_lang, the language in SETS (later guests' SETS without it); gates two-games-sub-relay, sub-relay-probe, two-games-sub-relay-language; round 19 (B3): sub_stall_show, the lines over her stalled cutscene state, two-games-sub-relay-stall)
 area new-game-together     : GitHub issue #3: the guest co-starts the host's New Game (STX1 NGT, the guest's own "start a new game?" dialog, the in-world prompts' birthday hold, the first-save join; gates two-games-newgame-together)
 area friendly-fire         : the host's friendly-fire rule (friendly_fire: the launcher's host-only friendly_fire=1, CAPS3 kCap3FriendlyFireRule / kCap3FriendlyFireOn, the guest follows the host; the partner's replayed bullets kept on our Sam by the rule; FHIT SCN1 type 22 from enemy_combat's OnHit catch on the partner body, ff_melee and its query lane on ephit's sphere / capsule detours; gates two-games-ff-shots, two-games-ff-off, two-games-ff-melee; two-games-ff-probe is select: probe)
 
@@ -552,6 +552,23 @@ native/mod/debug_actions.*  ~guest_kit|DoGuestKit|guestkit::                    
 native/mod/coop_session.*   ~guestkit::|guest_kit|BeforeLoad                                    guest-kit
 native/mod/coop_session.*   ~roadrules::|road_follow|HostRoadEdge|RoadMix                       story-follow world-sync
 native/mod/cargo_strip.*    ~ReadSamPieces|KitDelete|PassSettled|HeldPiece                      guest-kit order-cargo
+# round 19 (B1): the baggage-edit gate (no mod DeleteBaggage under a cargo screen; deferred deletes; the after-load work waits)
+native/mod/cargo_rules.hpp  ~BagEdit|kBagMenuGs|kBagPassGs|kBagRoomGs|kBagClearMs|Defer           order-cargo guest-kit delivery
+native/mod/cargo_strip.*    ~BagEdit|Defer|DeletePending|EditBlock|StampMenu|DrainTick|CallDelete order-cargo guest-kit delivery handover
+native/mod/config.*         ~bag_edit_gate                                                      order-cargo guest-kit delivery
+native/testenv/testenv_core.cpp ~bag_edit_gate                                                  order-cargo
+native/mod/guest_kit.*      ~BagEditBlocked|DeferredSuffix|g_blk_                               guest-kit order-cargo
+native/mod/delivery.*       ~DeletePending|DeferredSuffix                                       delivery
+native/mod/handover.*       ~DeferredSuffix                                                     handover
+# round 19 (B2): the stall rescue (cut_stall_rescue; a refused completion or the host's next plan frees her stalled copy)
+native/mod/scene_rules.hpp  ~CutStall|CutReopen|CutDeadLineSkip|CutDeadSoft|soft_                    cut-follow cutscene
+native/mod/story_lock.*     ~SuccessRefusals|g_succ_refused                                         cut-follow orders
+native/mod/story_jump.*     ~kWhyCutPlaying|CutWaitWhy|TestRequest|RaiseTestRequest                  cut-follow cutscene
+native/mod/config.*         ~cut_stall_rescue                                                       cut-follow cutscene
+native/testenv/testenv_core.cpp ~cut_stall_rescue                                                   cut-follow
+# round 19 (B3): the host's lines over her stalled cutscene state (sub_stall_show; gate two-games-sub-relay-stall)
+native/mod/config.*         ~sub_stall_show                                                         subtitles
+native/testenv/testenv_core.cpp ~sub_stall_show|two-games-sub-relay-stall                          subtitles
 native/testenv/testenv_core.cpp ~guest_kit                                                      guest-kit
 native/mod/config.*         ~guest_cosmetics                                                    guest-cosmetics
 native/mod/player_sync.*    ~guestcos::                                                         guest-cosmetics

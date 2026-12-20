@@ -551,4 +551,128 @@ inline MenuWait MenuWaitStep(bool menu_on, bool menu_ground, double first_ms, do
 // The long wait's one log line (the menu open past kMenuWaitOpenMs).
 inline bool MenuWaitLong(double first_ms, double now) noexcept { return first_ms >= 0 && now - first_ms >= kMenuWaitOpenMs; }
 
+// Round 19 (B1, session.ini bag_edit_gate; docs/coop-session.md "The baggage-edit gate (r19)"): no mod DeleteBaggage while a
+// screen that lists cargo slots is up in this game. The terminal's hand-over (delivery) screen (DeviceHandOverMenu: refresh
+// 0x143199480 -> 0x1431B7750 -> row binder 0x1431B7B00) keeps raw slot pointers; a slot the mod cleared under it is read on the
+// next refresh ([slot+0x28] = 0, then its +0x3E in 0x14319A0C0): the guest's crash at ds.exe+0x319A0C0 (v1.0.14), 0.65 s after
+// the after-load strip deleted her copy of the order cargo while a story-follow load had put her back in the host's terminal.
+// DSGameState bits of a screen that lists cargo slots: TerminalOperation 0, TerminalOperationSimple 1, PauseMenu 2,
+// BaggageSelect 4, HandcuffDevice 5, RelocateBaggage 21.
+inline constexpr std::uint64_t kBagMenuGs = (1ull << 0) | (1ull << 1) | (1ull << 2) | (1ull << 4) | (1ull << 5) | (1ull << 21);
+// The after-load work (the strip pass, its retry, order_cargo_once, the kit pass) also waits for a cutscene, a load, Game Over:
+// the same 17 bits as storyrules::kMirrorDeleteGsBlock (tests/cargo_rules_tests.cpp keeps the two equal): the menu bits and
+// Cutscene 6, GameOver 13, Faint 14, Annihilation 17, Movie 18, InGameCutscene 19, Loading 22, Setup 26, CallingRadio 27,
+// SystemPause 28, AreaChanging 29.
+inline constexpr std::uint64_t kBagPassGs = kBagMenuGs | (1ull << 6) | (1ull << 13) | (1ull << 14) | (1ull << 17) | (1ull << 18) | (1ull << 19) |
+                                            (1ull << 22) | (1ull << 26) | (1ull << 27) | (1ull << 28) | (1ull << 29);
+// The playable private room (PrivateRoom 3, DirectIntoPrivateRoom 30, StayPrivateRoom 39) raises Cutscene 6 too: not a
+// cutscene for the after-load work (as roomoutfit::CutsceneState; a follow load of a host save made in his room would hold the
+// strip for her whole stay). The room's own cargo screens raise TerminalOperation: the menu bits still block those.
+inline constexpr std::uint64_t kBagRoomGs = (1ull << 3) | (1ull << 30) | (1ull << 39);
+// The screen object may outlive its game-state bit by its close animation: an edit waits this long after the menu bits clear
+// (a guess: the hand-over's teardown was never measured).
+inline constexpr double kBagClearMs = 1500;
+enum class BagEdit : std::uint8_t { clear = 0, menu, busy, unread };
+// `gs_ok` the DSGameState read worked; `gs` current | requested; `pass` the after-load work's wider set (else the menu bits
+// only); `clear_ms` how long the menu bits have been clear. Never edits blind (an unreadable state blocks).
+inline BagEdit BagEditBlock(bool gs_ok, std::uint64_t gs, bool pass, double clear_ms) noexcept {
+    if (!gs_ok) return BagEdit::unread;
+    if (gs & kBagMenuGs) return BagEdit::menu;
+    if (pass) {
+        std::uint64_t m = kBagPassGs;
+        if (gs & kBagRoomGs) m &= ~(1ull << 6);
+        if (gs & m) return BagEdit::busy;
+    }
+    if (clear_ms < kBagClearMs) return BagEdit::menu;
+    return BagEdit::clear;
+}
+// Review fix (r19, the drain's state): a deferred delete is made later, in a state no caller checked. Besides the menu bits and
+// their settle it also waits while a load, an area change, Game Over, a faint, a movie or an in-game cutscene is up (the pass set
+// minus Cutscene 6: the callers' own deletes ran in a cutscene before r19, and her stalled cutscene state or the private room
+// raise it for long). Waits (never drops) while blocked.
+inline constexpr std::uint64_t kBagDrainGs = kBagPassGs & ~kBagMenuGs & ~(1ull << 6);
+inline BagEdit BagDrainBlock(bool gs_ok, std::uint64_t gs, double clear_ms) noexcept {
+    const BagEdit b = BagEditBlock(gs_ok, gs, false, clear_ms);
+    if (b != BagEdit::clear) return b;
+    return (gs & kBagDrainGs) ? BagEdit::busy : BagEdit::clear;
+}
+// Review fix (r19): a delete asked under a screen is deferred only for a real screen (menu); an unreadable state refuses it (the
+// caller keeps its not-removed path) instead of reporting a delete that may never be made.
+inline bool BagEditDefers(BagEdit b) noexcept { return b == BagEdit::menu; }
+inline const char* BagEditWhy(BagEdit b) noexcept {
+    switch (b) {
+        case BagEdit::clear: return "nothing is up in this game";
+        case BagEdit::menu: return "a terminal or cargo menu is up in this game";
+        case BagEdit::busy: return "a cutscene, load or Game Over is up in this game";
+        case BagEdit::unread: return "the game state is unreadable";
+    }
+    return "?";
+}
+// The deferred deletes: ProxyDelete / KitDelete / CarrierDelete under a cargo screen validate the piece, queue it here and
+// report it removed; the queue is drained once the screen is closed and no load / area change / Game Over is up (BagDrainBlock;
+// each slot re-checked by its caller's own checks right before the call). An entry is dropped only when a load replaced the world
+// (another serial): review fix (r19): never aged out while the screen stays up (the callers already reported the piece removed:
+// a dropped entry left it duplicated); a wait past kDeferLongMs is logged once. Indices and NameCodes only (a carrier's address
+// only as a value compared with the slot's holder), never a pointer read later.
+enum class DeferKind : std::uint8_t { kit = 1, proxy = 2, carrier = 3 };
+struct Deferred {
+    bool used = false;
+    DeferKind kind = DeferKind::proxy;
+    bool proxy_then = false;   // a granted proxy (G69) when queued: the drain refuses a slot that became one since
+    bool mirroring = false;    // queued inside gate::ScopeMirroring: the drain's call is made inside one too
+    std::uint32_t idx = 0, code = 0, serial = 0;
+    std::uint64_t carrier = 0;
+    double t = 0;
+    bool told = false;         // its long-wait line is out
+};
+inline constexpr int kDeferMax = 32;
+inline constexpr double kDeferLongMs = 120000;  // the long-wait line (no drop)
+struct DeferQueue {
+    Deferred e[kDeferMax];
+    // One entry per baggage index (a newer request for the same index replaces the older); false when full.
+    bool Add(const Deferred& d) noexcept {
+        int free_at = -1;
+        for (int i = 0; i < kDeferMax; ++i) {
+            if (e[i].used && e[i].idx == d.idx) {
+                e[i] = d;
+                e[i].used = true;
+                return true;
+            }
+            if (!e[i].used && free_at < 0) free_at = i;
+        }
+        if (free_at < 0) return false;
+        e[free_at] = d;
+        e[free_at].used = true;
+        return true;
+    }
+    bool Pending(std::uint32_t idx, std::uint32_t code) const noexcept {
+        for (const Deferred& d : e)
+            if (d.used && d.idx == idx && d.code == code) return true;
+        return false;
+    }
+    int Count() const noexcept {
+        int n = 0;
+        for (const Deferred& d : e) n += d.used ? 1 : 0;
+        return n;
+    }
+};
+enum class DeferStep : std::uint8_t { wait = 0, go, drop_world };
+inline DeferStep DeferDecide(const Deferred& d, bool clear, std::uint32_t serial) noexcept {
+    if (d.serial != serial) return DeferStep::drop_world;
+    return clear ? DeferStep::go : DeferStep::wait;
+}
+// The long-wait line, once per entry.
+inline bool DeferLong(const Deferred& d, double now) noexcept { return !d.told && now - d.t >= kDeferLongMs; }
+inline const char* DeferStepText(DeferStep s) noexcept {
+    switch (s) {
+        case DeferStep::wait: return "waits";
+        case DeferStep::go: return "made";
+        case DeferStep::drop_world: return "a load replaced the world";
+    }
+    return "?";
+}
+// The proxy re-check at the drain: a slot that became a granted proxy since it was queued (a new grant reused it) is not the
+// piece the caller meant.
+inline bool DeferProxyOk(bool proxy_then, bool proxy_now) noexcept { return proxy_then || !proxy_now; }
+
 }  // namespace st::cargorules

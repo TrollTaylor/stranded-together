@@ -920,6 +920,8 @@ double Dist(const double a[3], const double b[3]) {
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+// Round 19 (B2): WorldGate's cutscene text (FollowCutscene's CutWaitWhy::cut_playing compares against it)
+constexpr const char* kWhyCutPlaying = "a cutscene is playing";
 // The world gate of every write tool: in a world, nothing loading or saving, the area manager idle, no cutscene (unless
 // `cut_ok`; roomoutfit::CutsceneState: the playable private room keeps gs 0x40 with PrivateRoom 0x8 and StayPrivateRoom
 // 1 << 39, and is not a cutscene; Movie / InGameCutscene are), Sam free (no ride, no menu: dev_goto's PlacementGate; `sam_ok` skips this one for the order calls, which do not
@@ -947,7 +949,7 @@ const char* WorldGate(bool cut_ok, char* buf, std::size_t cap, bool sam_ok = fal
     if (!cut_ok) {
         bool bound = false;
         game::LocalBoundToSequence(&bound);
-        if (roomoutfit::CutsceneState(gs) || bound) return "a cutscene is playing";
+        if (roomoutfit::CutsceneState(gs) || bound) return kWhyCutPlaying;
         char why[160] = {};
         if (!sam_ok && game::PlacementGate(why, sizeof(why)) != 0) {
             Put(buf, cap, "Sam is not free: %s", why);
@@ -4656,8 +4658,9 @@ bool MakeHeldSet(const HeldSet& h, int* before, int* after, bool* global_too) no
 }
 
 CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], char* how, std::size_t how_cap, char* msg,
-                        std::size_t cap, const HeldSet* held) noexcept {
+                        std::size_t cap, const HeldSet* held, CutWaitWhy* ww) noexcept {
     g_now = now_ms;
+    if (ww) *ww = CutWaitWhy::none;
     Put(how, how_cap, "%s", "-");
     // round 35 puppet phase 2 (design-final 4.2): a boss-fight mission's cutscene (615 / 20615 / 20610) is never followed (cut_follow
     // holds it first; this is the second guard): no fact set, no network started. Issue #2 stage 2: the row's boss column.
@@ -4672,13 +4675,18 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
     }
     Check();
     if (!Has(kFCut | kFGate, msg, cap)) return CutStart::refused;
-    if (g_cut.on)
+    if (g_cut.on) {
+        if (g_cut.follow && ww) *ww = CutWaitWhy::watch_busy;  // round 19 (B2): wait point (c)
         return g_cut.follow ? (Put(msg, cap, "the last followed cutscene is still being watched"), CutStart::wait)
                             : (Put(msg, cap, "a story_cut play (row %d) is being watched here", g_cut.row), CutStart::refused);
+    }
     char b[200];
     // sam_ok: the cutscene binds Sam itself (as the mission's start does); a ride or a menu here is the game's own business.
     // Issue #2: a held set is her own mission's trigger: her in-game cutscene before it may still run (cut_ok)
-    if (const char* w = WorldGate(held != nullptr, b, sizeof(b), true)) return Put(msg, cap, "%s", w), CutStart::wait;
+    if (const char* w = WorldGate(held != nullptr, b, sizeof(b), true)) {
+        if (ww) *ww = std::strcmp(w, kWhyCutPlaying) == 0 ? CutWaitWhy::cut_playing : CutWaitWhy::other;  // round 19 (B2): wait point (b)
+        return Put(msg, cap, "%s", w), CutStart::wait;
+    }
     const int nn = ReadNets(g_nets, 1024);
     if (nn < 0) return Put(msg, cap, "the sequence network registry is unreadable"), CutStart::wait;
     char gt[40], pt[40];
@@ -4909,6 +4917,25 @@ int DropRequest(bool ingame, std::uint32_t id, int max, bool* gone) noexcept {
         ++calls;
     }
 }
+
+// Round 19 (B2): cut_req 2 / 3 (cut_follow.cpp's CutReqCommand; hidden runs or dev_tools; game thread): the stand-in request
+// kDeadTestId in the Cutscene map (DSNotifyStartSequence with the 0x28-byte stand-in, as cut_dead_test raises it) and its drop.
+int TestRequestRef() noexcept {
+    if (!DeadCallsOk()) return -2;
+    ReqSet st;
+    if (!ReadReqSet(kReqCut, &st)) return -2;
+    for (int i = 0; i < st.n; ++i)
+        if (st.id[i] == kDeadTestId) return st.ref[i];
+    return -1;
+}
+bool RaiseTestRequest(char* msg, std::size_t cap) noexcept {
+    if (!DeadCallsOk()) return Put(msg, cap, "the request maps' byte checks failed (or a fault this run)"), false;
+    alignas(8) std::uint8_t standin[0x28] = {};
+    std::memcpy(standin + 0x20, &kDeadTestId, 4);
+    if (!CallNotifyStartObj(standin)) return Put(msg, cap, "DSNotifyStartSequence not called (the mission system is not there) or FAULTED"), false;
+    return Put(msg, cap, "DSNotifyStartSequence with a stand-in"), true;
+}
+std::uint32_t TestRequestId() noexcept { return kDeadTestId; }
 
 // ---------------------------------------------------------------- issue #2 r5 stage 5: route R2 in the guest's follow
 bool ForceFollowCallsOk() noexcept {

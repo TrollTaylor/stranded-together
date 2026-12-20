@@ -35,7 +35,9 @@ void Tick(double now_ms) noexcept;
 // `serial` (optional) numbers those passes (1, 2, ...).
 bool CurrentNote(const char* host, char* out, std::size_t cap, unsigned* serial = nullptr) noexcept;
 // Debug action "Order cargo" (debug_actions.cpp; game thread): 0 status and a census of what her Sam carries (each piece's
-// verdict); 1 run the after-load pass now (a guest in a session: dev_tools=1 or a hidden run).
+// verdict); 1 run the after-load pass now (a guest in a session: dev_tools=1 or a hidden run); 2 [mode] (round 19, the same
+// gate) set strip_order_cargo for this session (1 strip, 2 lock; 0 / none: unchanged) and re-arm this world's after-load pass
+// through Tick's gated path (it waits while a cargo screen is up).
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 // Round 40 (M6 G52; dev_tools.cpp dev_cargo 9, sandboxed saves only, the caller's gate): delete baggage `idx` through the game's
 // own DeleteBaggage (the same byte checks and __try as the pass), on any role: how a test makes the host's bomb "disposed"
@@ -86,5 +88,19 @@ int OrderPieces(std::uint32_t order, OrderPiece* out, int cap) noexcept;
 bool MirrorDelete(std::uint32_t idx, std::uint32_t code, const char** why) noexcept;
 // strip_order_cargo as read (cargorules::StripMode as an int: 0 off / log, 1 strip, 2 lock).
 int StripModeNow() noexcept;
+
+// Round 19 (B1, bag_edit_gate; docs/coop-session.md "The baggage-edit gate (r19)"): no mod DeleteBaggage while a screen that
+// lists cargo slots (a terminal, its hand-over, the cargo menu, the map) is up in this game, and for 1.5 s after it closed (the
+// guest's crash at ds.exe+0x319A0C0). Game thread, reads only. `pass`: the after-load work's wider set (a cutscene, a load,
+// Game Over block too). true (with `why`, cargorules::BagEditWhy) while blocked; always false with bag_edit_gate=0.
+bool BagEditBlocked(bool pass, const char** why) noexcept;
+// KitDelete / ProxyDelete / CarrierDelete under a cargo screen: the piece is checked as always, queued, and deleted once the
+// screen closed (the slot checked again right before the call); they return true with *why == kDeferred (compare the pointer:
+// every non-deferred line stays as it was).
+inline constexpr char kDeferred[] = "deferred: a cargo screen is up";
+// Game thread. Piece `idx` with NameCode `code` waits in that queue (a post-delete check treats it as pending, not as kept).
+bool DeletePending(std::uint32_t idx, std::uint32_t code) noexcept;
+// " (deferred: a cargo screen is up)" when `why` is kDeferred, else "": a caller's "removed" line suffix.
+inline const char* DeferredSuffix(const char* why) noexcept { return why == kDeferred ? " (deferred: a cargo screen is up)" : ""; }
 
 }  // namespace st::cargostrip

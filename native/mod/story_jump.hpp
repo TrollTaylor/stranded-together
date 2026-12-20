@@ -138,8 +138,11 @@ struct HeldSet {
 // Game thread: makes a held set (its own call, with the static Global GUID), reads the fact back and, if it still reads 0,
 // makes the mod's own Global set too (`global_too`). False: a call faulted. `before` / `after`: 0 / 1, -1 unread.
 bool MakeHeldSet(const HeldSet& h, int* before, int* after, bool* global_too) noexcept;
+// Round 19 (B2, cut_stall_rescue): why a `wait` came (ww, optional): WorldGate's "a cutscene is playing" (cut_playing), "the last
+// followed cutscene is still being watched" (watch_busy), any other (other); none for started / refused.
+enum class CutWaitWhy : std::uint8_t { none, cut_playing, watch_busy, other };
 CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], char* how, std::size_t how_cap, char* msg,
-                        std::size_t cap, const HeldSet* held = nullptr) noexcept;
+                        std::size_t cap, const HeldSet* held = nullptr, CutWaitWhy* ww = nullptr) noexcept;
 bool FollowCutsceneRunning() noexcept;  // the FollowCutscene run is still watched
 // Round 18 (B1, cut_dead_escape; docs/coop-session.md "The dead copy (r18)"; game thread). The game's Cutscene / InGameCutscene
 // request maps ([DSMissionSystem] +8 +0x70 / +0xB0: open-addressing hash maps of u32 ids with a u16 refcount; story_jump.cpp
@@ -180,6 +183,12 @@ void FollowCopyAbandon(const char* why, bool stop) noexcept;
 // `id` is gone, at most `max` (and 8) calls, the map re-read after each. Never 0 / 0xDEADBEEF. Returns the calls made; -1 a call
 // faulted (the drop goes off for the run); -2 off (a byte check). gone: the id is no longer in the map.
 int DropRequest(bool ingame, std::uint32_t id, int max, bool* gone) noexcept;
+// Round 19 (B2): cut_req 2 / 3 (hidden runs or dev_tools; game thread). TestRequestRef: the stand-in id's refcount in the
+// Cutscene map (0 = one holder), -1 not raised, -2 unread / off. RaiseTestRequest: DSNotifyStartSequence with the stand-in (the
+// cut_dead_test raise; the mission system and its +8 read non-zero first). TestRequestId: 0x5354DEAD.
+int TestRequestRef() noexcept;
+bool RaiseTestRequest(char* msg, std::size_t cap) noexcept;
+std::uint32_t TestRequestId() noexcept;
 // Review fixes (cut_follow.cpp asks these before it teleports or starts anything; read only, game thread):
 // whether network `net` is in this game's registry and startable the way the plan says (present: idle and never started, or
 // in its wait loop with a play fact given; never: here but busy / played / its wait loop without a play fact; absent: not

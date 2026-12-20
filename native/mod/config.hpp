@@ -538,6 +538,36 @@ struct Config {
     // test ini (docs/hidden-testing.md "r18: B2").
     bool cut_black_lift = true;
     bool cut_black_test = false;
+    // Round 19 (B2, the tester's "I watched the 1st cutscene completely fine, then a black screen for about a minute, then
+    // gameplay" after the return to Capital Knot City; docs/coop-session.md "The host's chained sequence (r19)"; scenerules::
+    // CutStall*, CutDead's soft triggers). Her copy of row 11 played linked and her own game chained on (the s00900 movie,
+    // sqCs01S00810); at the end of s00810 her mission graph asked for Order 3's success, the guest lock refused it (as it must:
+    // it counts on the host's game) and her flow stopped: gs Cutscene, no root, Sam not bound, request 0x0015DF5D, the fade black.
+    // The host's next plan (row 12 cs02_s00100) was held "not startable within 3 s: a cutscene is playing" and nothing retried
+    // it; the r18 nets could not act on a played copy before the stuck-copy deadline (18 s after the END of his whole cut): 150 s
+    // black (host cut #2 of the v1.0.14 bundle). Hidden run 20261220-103209-two-games-cutscene-chain-knot reproduced the refusal,
+    // the same id and the black (175 s).
+    //   cut_stall_rescue=1: (S3) a refused completion during her followed copy, then 8 s rootless in a cutscene state (no root, Sam
+    //     not bound, no terminal / room / movie / load / results screen): the dead-copy act (drop only the ids new since the run's
+    //     snapshot, at most 4, owned by no live network; the fade lifted); (S4) a host plan that meets such a stall of a copy that
+    //     PLAYED (3 s old; 15 s at wait point c and for a chain plan: run 20261220-123045, row 59's rootless network is no stall;
+    //     review fix: a helper network may bridge her own chain) at one
+    //     of its three wait points ("this game plays a cutscene of its own", "a cutscene is playing", "the last followed cutscene
+    //     is still being watched") while its network waits in her registry: the same act, then the plan starts here (its window
+    //     cut_follow_stream_s for a chain plan or a stall); with no plan, the host's root of the same cut moved to one her copies
+    //     never showed and she is stalled 15 s: the same act; (S5) a plan held at one of those wait points while her copy was
+    //     stalled is re-opened once when she is freed within 30 s while his cut of it runs (never one started meanwhile by another
+    //     path or a row she already watched in this world). A stall is a Cutscene state only, never her own InGameCutscene (review
+    //     fix: those are rootless and unbound by design). These soft triggers never send her to the title: nothing droppable,
+    //     or still stalled 3 s after the drop, and they are spent for the copy (the r18 strong triggers then run as before).
+    //   cut_stall_rescue=0: as v1.0.14 (the triggers logged only, the 3 s window, no re-open).
+    // Default 1 since the hidden run 20261220-131439-two-games-cutscene-chain-knot passed on the launcher's Local test ini (S3:
+    // 0x0015DF5D dropped 8.0 s after her refusal, the fade lifted, out of the state 0.0 s after). S4 / S5 rest on unit tests and
+    // a code read: run 20261220-123045 fired S4 on row 59's healthy rootless network (now a played copy is required and wait
+    // point c waits 15 s), and no lab seed has a host network after a played copy's stall (runs -124550, -125059). Review fixes
+    // rerun: 20261220-141629-two-games-cutscene-chain-knot PASS (dropped 8.0 s after her refusal).
+    // The launcher writes none (docs/hidden-testing.md "r19: B2").
+    bool cut_stall_rescue = true;
     // GitHub issue #2 r5 stage 4 (docs/coop-session.md "The fact mirror"; host_save=1, cutscene_sync=1): the host reads the
     // allow-listed facts (tools/testenv/mirror-facts.txt) in his world (read only) and sends them (FACTS) at cut_mirror_hz, on a
     // change, every 2 s, on her FACTREQ and right before each CUTPLAN; the guest sets those that differ in her world (a throwaway
@@ -1224,6 +1254,22 @@ struct Config {
     // 2: lock: her copy stays on her Sam (the guest lock refuses its delivery), logged. 0: nothing changes (the duplicate is
     // only logged: the control run). The host and a host_save=0 guest never strip (logged once).
     int strip_order_cargo = 1;
+    // Round 19 (B1, docs/coop-session.md "The baggage-edit gate (r19)"; both roles): bag_edit_gate=1: no mod DeleteBaggage
+    // while a screen that lists cargo slots is up in this game (DSGameState TerminalOperation 0/1, PauseMenu 2, BaggageSelect 4,
+    // HandcuffDevice 5, RelocateBaggage 21) nor for 1.5 s after it closed. Why: the tester's guest crashed at ds.exe+0x319A0C0
+    // (v1.0.14, read 0x3E on the game thread): a story-follow load of the host's terminal-entry autosave put her back inside his
+    // terminal with her copy of his Order 4 cargo on her Sam, the delivery / hand-over screen opened, and the after-load strip
+    // deleted that piece 0.9 s later; the hand-over menu (DeviceHandOverMenu, row binder 0x1431B7B00) keeps raw slot pointers and
+    // read the cleared slot's list item (0) +0x3E. Now the after-load pass, its retry, order_cargo_once and the kit pass wait
+    // while such a screen (or a cutscene, a load, Game Over) is up and run once it closed; ProxyDelete / KitDelete /
+    // CarrierDelete (deliveries, hand-over ends, world cargo, vehicle cargo, the host's spends) check the piece, queue it and
+    // delete it once the screen closed and no load / area change / Game Over is up (dropped only on a new world: review fix, never
+    // aged out while the screen stays up; an unreadable game state refuses instead of queueing); every other mod delete is refused there
+    // (CallDelete's last line). 0: as v1.0.14. The launcher writes none. Default 1: hidden run
+    // 20261220-113451-two-games-cargo-strip-terminal passed on the launcher's Local test ini (her story-follow load's pass and
+    // kit pass waited 33 s under her open map, HandcuffDevice; the pass ran 5.5 s after it closed and stripped 6/6; no crash, no
+    // refusal, no fault). The deferred deletes (G3) are unit-tested and code-read only (docs/hidden-testing.md "r19"). Review fixes rerun: 20261220-142859 PASS.
+    bool bag_edit_gate = true;
     // Round 42 (M8 G62, docs/coop-session.md "Her own kit across loads"; a host_save=1 guest only, written by the launcher):
     // guest_kit=1 (default): her kit (dev give's allow list: weapons, grenades, tools, equipment, boots, blood bags, magazines;
     // never order cargo) is snapshotted while she plays and right before each in-world load of the host's save, and after each
@@ -1337,6 +1383,22 @@ struct Config {
     // "r18: B3").
     bool sub_lang = true;
     int sub_lang_test = 0;
+    // Round 19 (B3, the r19 tester: "sometimes there were subtitles from the current cutscene ... sometimes I see them, sometimes
+    // I don't"; docs/coop-session.md "The host's subtitles on the guest"; the guest): subrules::Decide refused every relayed line
+    // while her cutscene kind was non-zero, and a stalled rootless Cutscene state (no root, Sam not bound, nothing drawn) is kind
+    // 1: during the tester's 150 s black (host cut #2 of the v1.0.14 bundle) all 14 of the host's lines were refused "her own game
+    // is in a cutscene" while her game showed none of its own; held with kind 0 (cuts #3, #4, #6) 30 were shown.
+    //   sub_stall_show=1: her cutscene state refuses a line only while something of hers plays (subrules::HerLive): a movie or an
+    //     in-game cutscene, a root sequence GUID, Sam bound, her own subtitle request under 4 s ago, her followed copy started
+    //     under 6 s ago, the rootless state under 3 s old, or under 8 s while the presence is linked (the gap between two of her own
+    //     chained networks; review fix: the presence stays linked through a real stall with cut_follow=1, so linked alone is not
+    //     live). Else the line goes on to the other tests (a host cutscene / movie line is shown; a field line still needs
+    //     her held); the line's log says ", nothing of hers plays".
+    //   sub_stall_show=0: as v1.0.14 (any cutscene state of hers refuses).
+    // Default 1 since the hidden run 20261220-134153-two-games-sub-relay-stall passed on the launcher's Local test ini (her game held
+    // behind the host's row 16 with cut_req 2 1's rootless stand-in and black: lines 1-2 shown on the black with ", nothing of
+    // hers plays", lines 3-4 after the drop; docs/hidden-testing.md "r19: B3"). The launcher writes none. Review fixes rerun: 20261220-142335 PASS.
+    bool sub_stall_show = true;
     // Round 39 (M5 G45, docs/coop-session.md "Mission steps and the guest's hold"; a host or guest of a host_save=1 session with
     // cutscene_sync=1, set on both games): mission_watch=1 (default): each mission graph step (the game's handler run
     // 0x1433A5B50: one mission reacting to one message, e.g. an arrival or a cutscene's end) is logged with the mission, the

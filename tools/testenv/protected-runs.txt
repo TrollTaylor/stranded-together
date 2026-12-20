@@ -761,3 +761,19 @@
 20261219-215111-two-games-cutscene-follow-cremation-bag  # PASS: r18 fixes final DLL, the host's skip dropped her real dead copy at 11.3 s, cleared; his dev copy dropped
 20261219-215427-two-games-cutscene-stuck      # PASS: r18 fixes final DLL, the stuck-copy escape unchanged (DeadOfRun in ResyncTick)
 20261219-215707-two-games-cutscene-follow-cremation  # PASS: r18 fixes final DLL, trigger "quiet 15 s (a plan of that cut pending, or the host's root not seen)", dropped, cleared
+20261220-102857-two-games-cutscene-chain-knot  # FAIL cited in hidden-testing r19: a P-order-state fact write makes the game load 0.3 s (the next set refused)
+20261220-103209-two-games-cutscene-chain-knot  # FAIL (optional probe steps) cited in hidden-testing r19: reproduced her refused Order 3 success, the 0x0015DF5D stall 175 s black
+20261220-113224-two-games-cargo-strip-terminal  # FAIL cited in hidden-testing r19 B1: the scenario's own crash nolog regex matched the boot line (the gate behaved)
+20261220-113451-two-games-cargo-strip-terminal  # PASS: r19 B1 bag_edit_gate=1 on the launcher ini: pass + kit pass waited under her map, stripped 6/6 after it closed
+20261220-121336-two-games-cutscene-chain-knot  # FAIL cited in hidden-testing r19 B2: scenario regex + pad loop only; the stall rescue dropped 0x0015DF5D 8.0 s after her refusal
+20261220-123045-two-games-cutscene-next-plan  # FAIL cited in hidden-testing r19 B2: finding, S4 fired on row 59's healthy rootless network (fixed: a played copy, 15 s at c)
+20261220-124550-two-games-cutscene-next-plan  # FAIL cited in hidden-testing r19 B2: a played copy's stall held with no false rescue; row 19 not spawned after (lab)
+20261220-125059-two-games-cutscene-next-plan  # FAIL cited in hidden-testing r19 B2: row 19 chains into row 48 in both games; no host network after her stall (lab)
+20261220-125712-two-games-cutscene-chain-knot  # FAIL (optional row 12 steps only) cited in hidden-testing r19 B2: every required step ok on the final DLL
+20261220-130833-two-games-cutscene-chain-knot  # FAIL (optional skip of row 12 only) cited in hidden-testing r19 B2: required steps ok, dropped 8.0 s after the refusal
+20261220-131439-two-games-cutscene-chain-knot  # PASS: r19 B2 cut_stall_rescue=1 on the launcher ini: her refused Order 3, 0x0015DF5D dropped 8.0 s later, fade lifted, cleared
+20261220-134153-two-games-sub-relay-stall  # PASS: r19 B3 sub_stall_show=1 on the launcher ini: host lines 1-2 shown on her rootless stand-in stall + black ("nothing of hers plays"), 3-4 after the drop
+# r19 review fixes (2026-12-20, devdash r19): drain gate / no age-out / unread refuses, in-game cut not a stall, S4 chain 15 s, S5 hold rules, linked bounded 8 s (docs/hidden-testing.md "r19: fixes")
+20261220-141629-two-games-cutscene-chain-knot  # PASS: r19 fixes, rescue dropped 0x0015DF5D 8.0 s after her refusal; status verdict in the real stall: linked, rootless 3.4 s
+20261220-142335-two-games-sub-relay-stall  # PASS: r19 fixes, host lines 1-2 shown on her stand-in stall ("nothing of hers plays"), 3-4 after the drop
+20261220-142859-two-games-cargo-strip-terminal  # PASS: r19 fixes final DLL, the pass and kit pass waited under her map, stripped 6/6 after it closed

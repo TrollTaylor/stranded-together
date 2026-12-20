@@ -28,7 +28,9 @@
 #include "scene_sync.hpp"
 #include "story_catalogue.hpp"
 #include "story_jump.hpp"
+#include "story_lock.hpp"
 #include "story_state.hpp"
+#include "order_relay.hpp"
 #include "visit.hpp"
 
 namespace st::cutfollow {
@@ -93,6 +95,7 @@ struct Cfg {
     bool black = false;        // round 18 (B2c): cut_black_lift (0: the black screen logged only)
     bool black_test = false;   // ... cut_black_test in a hidden run (the guest)
     bool dev = false;          // dev_tools=1 (the cut_req action's act)
+    bool stall = false;        // round 19 (B2): cut_stall_rescue (0: its soft triggers logged only, the 3 s window, no re-open)
 } g_cfg;
 bool g_installed = false;
 
@@ -734,6 +737,10 @@ struct GuestState {
     // his area since arrived_ms (the follow's windows count from there)
     bool area_seen = false;
     double arrived_ms = 0;
+    // round 19 (B2, cut_stall_rescue): the wait point this try waits at ('a' CutFollowGate's own cutscene, 'b' WorldGate's
+    // cutscene, 'c' the last followed watch; 0 none: Hold remembers the plan for S5 only then), and the rescue acted for this plan
+    char wait_point = 0;
+    bool rescued = false;
 } g_guest;
 // issue #2 r5 stage 6: the host cut a follow started after an area wait (its link window is FollowLinkWindowMs)
 std::uint32_t g_area_late_cut = 0;
@@ -772,6 +779,8 @@ struct ResyncRun {
     std::uint32_t gen = 0;             // review fix: this run's number (g_rs_gen), the dead-copy state's key
     std::uint32_t copies = 0;          // review fix: her copies started in this run (a chain's next network counts one more)
     std::uint32_t link_gen = 0;        // review fix: the link session it was made in (cut numbers restart in a new one)
+    std::uint8_t copy_net[16] = {};    // round 19 (B2, S6): the network of her newest copy in this run (the died line names it)
+    int copy_row = -1;
 } g_rs;
 std::uint32_t g_rs_gen = 0;
 // Round 18 (B1, cut_dead_escape; docs/coop-session.md "The dead copy (r18)"; scenerules::CutDead): the run's dead-copy state (the
@@ -792,6 +801,17 @@ struct DeadState {
     bool leaked = false;
     double leak_next_ms = 0;
     std::uintptr_t inst = 0;           // her abandoned network (never an owner)
+    // round 19 (B2, cut_stall_rescue; docs/coop-session.md "The host's chained sequence (r19)"): the stall rescue's state
+    bool droppable = false;            // the maps' pre-check of the soft triggers (with `leaked`)
+    char maps_why[96] = {};            // why not droppable
+    double rootless_since = 0;         // scenerules::CutStallSince (0: no stall now)
+    double refused_ms = 0;             // her game's first refused order completion during this copy (0: none)
+    std::uint64_t refused_id = 0;
+    bool soft_act = false, soft_spent = false;
+    R::CutDeadTrigger trig = R::CutDeadTrigger::none;  // the act's trigger (the cleared line's post decision)
+    std::uint8_t roots[8][16] = {};    // the root GUIDs her copies of this run showed (S4's host-root test; per run)
+    int n_roots = 0;
+    bool moved_told = false;
 } g_dead;
 // After the fallback (back to the title): her native line once she is in the world again (the HUD drops native lines in her
 // Cutscene state, critique C12).
@@ -822,6 +842,13 @@ void DeadSync() noexcept {
         g_dead.leaked = false;
         g_dead.leak_next_ms = 0;
         g_dead.inst = 0;
+        g_dead.droppable = false;      // round 19 (B2): a new copy is a new chance
+        g_dead.rootless_since = 0;
+        g_dead.refused_ms = 0;
+        g_dead.refused_id = 0;
+        g_dead.soft_act = g_dead.soft_spent = false;
+        g_dead.trig = R::CutDeadTrigger::none;
+        g_dead.moved_told = false;
         return;
     }
     g_dead = DeadState{};
@@ -927,10 +954,41 @@ void ArmBack() noexcept {
     Log("[scene] cut follow: put-back armed (host cut #%u): %s (%.2f %.2f %.2f)", g_back.cut_no, o.why, g_back.pos[0], g_back.pos[1], g_back.pos[2]);
 }
 
+// Round 19 (B2, S5; scenerules::CutReopen): a plan held at one of the stall rescue's wait points (a cutscene playing here), kept
+// for its re-open once she is freed; the follow as it was then (its chain fields, critique K14). Once per plan.
+struct HeldPlan {
+    bool on = false;
+    GuestState g;
+    double held_ms = 0;
+    std::uint32_t world = 0;
+    char point = 0;
+    std::uint32_t done_cut = 0;        // the plan re-opened (or given up) last: never remembered again
+    std::uint8_t done_net[16] = {};
+} g_held;
+
+// Review fix (r19): a plan that started (or that her own copy plays) is no longer one S5 re-opens.
+void HeldForget(const R::CutPlanMsg& p) noexcept {
+    if (!g_held.on || g_held.g.plan.cut_no != p.cut_no || std::memcmp(g_held.g.plan.net, p.net, 16) != 0) return;
+    g_held.on = false;
+    g_held.done_cut = p.cut_no;
+    std::memcpy(g_held.done_net, p.net, 16);
+    Log("[scene] cut follow: the held plan of host cut #%u started here meanwhile: not re-opened", p.cut_no);
+}
+bool DeadStallNow() noexcept;
 void Hold(const char* why) noexcept {
     char nt[40];
     Guid(g_guest.plan.net, nt, sizeof(nt));
     Log("[scene] cut follow: held: %s (network %s, host cut #%u; this game waits behind the host's cutscene as before)", why, nt, g_guest.plan.cut_no);
+    // round 19 (B2, S5): held at a wait point of the stall rescue: remembered (before ChainBackToEnd changes the follow); review fix:
+    // only when her copy was stalled there (or rescued for it), never a plan held behind a real cutscene of her own
+    if (R::CutHoldRemembered(g_cfg.stall, g_guest.wait_point != 0, DeadStallNow(), g_guest.rescued) &&
+        !(g_held.done_cut == g_guest.plan.cut_no && std::memcmp(g_held.done_net, g_guest.plan.net, 16) == 0)) {
+        g_held.on = true;
+        g_held.g = g_guest;
+        g_held.held_ms = link::NowMsPrecise();
+        g_held.world = coop::LocalWorldSerial();
+        g_held.point = g_guest.wait_point;
+    }
     // issue #2 r5 stage 5: the override made for this plan, its copy never started: every byte back before Sam is put back
     if (g_fs.on && !g_fs.started && g_fs.cut_no == g_guest.plan.cut_no) {
         storyjump::ForceFollowRestore("the follow was held: its copy never started");
@@ -1007,14 +1065,23 @@ void ResyncStarted(double now, bool teleport_mission_off, bool forced) noexcept 
     const std::uint32_t cut = g_guest.plan.cut_no;
     const std::uint32_t lg = link::Generation();
     if (!(g_rs.on && g_rs.cut_no == cut && !g_rs.ended && g_rs.link_gen == lg)) {
+        // round 19 (B2, critique K16): a new run of the same host cut (the stall rescue ended the last one before his next plan) keeps
+        // its resync ask: RESYNC is asked at most once per host cut
+        const bool sent = g_cfg.stall && g_rs.sent && g_rs.cut_no == cut && g_rs.link_gen == lg;
         g_rs = ResyncRun{};
         g_rs.on = true;
         g_rs.cut_no = cut;
         g_rs.her_start_ms = now;
         g_rs.gen = ++g_rs_gen;  // review fix: a new run: a new dead-copy state (DeadSync)
         g_rs.link_gen = lg;
+        if (sent) {
+            g_rs.sent = true;
+            Log("[scene] cut resync: a new run of host cut #%u: its resync was asked already in this cut (not asked again)", cut);
+        }
     }
     ++g_rs.copies;
+    std::memcpy(g_rs.copy_net, g_guest.plan.net, 16);  // round 19 (B2, S6)
+    g_rs.copy_row = storycat::FindDemoNet(g_guest.plan.net, g_guest.plan.play, g_cfg.rows);
     g_rs.teleport_mission_off = g_rs.teleport_mission_off || teleport_mission_off;
     g_rs.forced = g_rs.forced || forced;  // issue #2 r5 stage 5: her Scene was forced active for this copy (reason 2)
     // issue #2 r5 stage 4 (critic C8): the mirror's sets for this copy (30 s before her start on); only a hard one (a success fact
@@ -1177,15 +1244,32 @@ bool DeadCandidates(DeadCand (&out)[8], int* n) noexcept {
 // CutDead's `leaked`: a request of hers may be held. False only when every new id is owned by another live network (a chained
 // network loading: never dropped). True when the maps are unread (the fallback), nothing new is in them (the leak is elsewhere:
 // the fallback still recovers her) or an id is owned by nobody.
-bool DeadLeaked(const storyjump::FollowCopy& fc) noexcept {
+// Round 19 (B2, critique K9): `droppable` (the soft triggers' pre-check): the maps read, 1..4 new ids, at least one owned by no live
+// network (what DeadAct drops); `why` says why not.
+void DeadMaps(const storyjump::FollowCopy& fc, bool* leaked, bool* droppable, char* why, std::size_t cap) noexcept {
     DeadCand c[8];
     int n = 0;
-    if (!DeadCandidates(c, &n) || n == 0 || n > 4) return true;
+    *droppable = false;
+    if (!DeadCandidates(c, &n) || n == 0 || n > 4) {
+        *leaked = true;
+        if (why) std::snprintf(why, cap, "%s", n == 0 ? "the request maps unreadable or no new id in them" : "more than 4 new ids");
+        return;
+    }
     for (int i = 0; i < n; ++i) {
         std::uint8_t g[16];
-        if (storyjump::ReqOwner(c[i].id, fc.net, g) <= 0) return true;
+        if (storyjump::ReqOwner(c[i].id, fc.net, g) <= 0) {
+            *leaked = *droppable = true;
+            if (why) why[0] = 0;
+            return;
+        }
     }
-    return false;
+    *leaked = false;
+    if (why) std::snprintf(why, cap, "every new id is owned by a live network");
+}
+bool DeadLeaked(const storyjump::FollowCopy& fc) noexcept {
+    bool leaked = true, droppable = false;
+    DeadMaps(fc, &leaked, &droppable, nullptr, 0);
+    return leaked;
 }
 const char* DeadOwnerName(std::uint32_t id, const storyjump::FollowCopy& fc) noexcept {
     if (id && id == fc.inst_id) return "inst";
@@ -1193,9 +1277,10 @@ const char* DeadOwnerName(std::uint32_t id, const storyjump::FollowCopy& fc) noe
     return "none";
 }
 void DeadCopyText(const storyjump::FollowCopy& fc, double now, char* out, std::size_t cap) noexcept {
-    const int row = g_guest.plan.cut_no == g_rs.cut_no ? storycat::FindDemoNet(g_guest.plan.net, g_guest.plan.play, g_cfg.rows) : -1;
+    // round 19 (B2, S6): the row and network of the copy whose watch it prints (the run's newest copy), not the current plan's
+    const int row = g_rs.copy_row;
     char nt[40] = "?";
-    if (g_guest.plan.cut_no == g_rs.cut_no) R::GuidText(g_guest.plan.net, nt, sizeof(nt));
+    if (!R::GuidZero(g_rs.copy_net)) R::GuidText(g_rs.copy_net, nt, sizeof(nt));
     char watch[220];
     if (!fc.any) std::snprintf(watch, sizeof(watch), "no watch of hers was recorded");
     else if (fc.running) std::snprintf(watch, sizeof(watch), "its watch still runs (%.1f s; network %s)", (now - fc.started_ms) / 1000.0, fc.registered ? "registered" : "gone");
@@ -1207,6 +1292,8 @@ void DeadCopyText(const storyjump::FollowCopy& fc, double now, char* out, std::s
 void DeadAct(double now, R::CutDeadTrigger trig) noexcept {
     g_dead.acted = true;
     g_dead.act_ms = now;
+    g_dead.trig = trig;                    // round 19 (B2)
+    g_dead.soft_act = R::CutDeadSoft(trig);  // ... a soft act never quits (critique K9)
     g_rs.dead = true;
     if (!g_rs.contained) {
         g_rs.contained = true;
@@ -1284,46 +1371,51 @@ void DeadQuitNoteTick(double now) noexcept {
     Log("[scene] cut follow: dead copy: in the world again %.1f s after the fallback's QuitGame; her line %s", (now - g_dead_note.quit_ms) / 1000.0,
         nativeui::PostVerdictText(v));
 }
-// Every guest tick after ResyncTick.
-void DeadTick(double now) noexcept {
-    DeadQuitNoteTick(now);
-    if (!(g_dead.acted && !g_dead.finished && !g_dead.quit_done) && !(g_rs.on && !g_rs.ended)) return;  // nothing to watch
-    std::uint64_t gs = 0;
-    const bool gs_cut = DeadGsCut(&gs);
-    // the clear after the act (GuestPlayTick may end the run in this same tick)
-    if (g_dead.acted && !g_dead.finished && !g_dead.quit_done && !gs_cut) {
-        g_dead.finished = true;
-        char name[64] = {}, t[200];
-        link::PeerName(name, sizeof(name), nullptr, nullptr);
-        notice::rules::CutDeadText(name, false, t, sizeof(t));
-        const nativeui::PostVerdict v = nativeui::PostFrom("cut-dead", t);
-        Log("[scene] cut follow: dead copy cleared: her game left the cutscene state %.1f s after the drop (host cut #%u); her line %s",
-            (now - g_dead.act_ms) / 1000.0, g_dead.cut_no, nativeui::PostVerdictText(v));
-    }
+// Round 19 (B2, S3, critique K10): her game's refused order completions (storylock::SuccessRefusals), consumed every guest tick
+// (a file-scope baseline: a refusal made while no run is open is consumed then and never stamped by a later run). The first one
+// of the open run's copy stamps the stall rescue's refusal (her clock, at most one tick late).
+std::uint32_t g_dead_seen_n = 0;
+void DeadRefusalTick(double now) noexcept {
+    std::uint32_t n = 0;
+    std::uint64_t id = 0;
+    storylock::SuccessRefusals(&n, &id);
+    if (n == g_dead_seen_n) return;
+    g_dead_seen_n = n;
     if (!g_rs.on || g_rs.ended) return;
     DeadSync();
-    const scene::CutSync cs = scene::GetCutSync();
-    const storyjump::FollowCopy fc = storyjump::FollowCopyView();
+    if (g_dead.refused_ms > 0) return;  // critique K8: a repeated ask never re-stamps it
+    g_dead.refused_ms = now;
+    g_dead.refused_id = id;
+    // evidence only (not a condition): the host's ORD1 done list (his completions of the last 30 s)
+    char host[96] = "his ORD1 is not fresh";
+    orderrules::Msg o;
+    double age = 0;
+    if (orders::HostOrders(now, &o, &age)) {
+        bool done = false;
+        for (int i = 0; i < o.n_done; ++i) done = done || o.done[i] == id;
+        std::snprintf(host, sizeof(host), "%s", done ? "the host completed it within the last 30 s" : "the host has not completed it");
+    }
+    Log("[scene] cut follow: her game's completion of order id %llu was refused during her copy of host cut #%u (%s): the stall rescue watches her "
+        "game (%.0f s)%s",
+        static_cast<unsigned long long>(id), g_rs.cut_no, host, R::kCutStallRefusedMs / 1000.0, g_cfg.stall ? "" : " (cut_stall_rescue=0: logged only)");
+}
+bool DeadRootSeen(const std::uint8_t (&g)[16]) noexcept {
+    for (int i = 0; i < g_dead.n_roots; ++i)
+        if (std::memcmp(g_dead.roots[i], g, 16) == 0) return true;
+    return false;
+}
+// The stall holds now (the last DeadTick's view): a run of hers open, rootless in a cutscene state (scenerules::CutStallCounts).
+bool DeadStallNow() noexcept { return g_rs.on && !g_rs.ended && DeadOfRun() && g_dead.rootless_since > 0; }
+// The CutDead input of the open run's current copy (DeadTick's and the stall rescue's; the maps are read only when the rest says act).
+R::CutDeadIn DeadInput(double now, bool gs_cut, std::uint64_t gs, const scene::CutSync& cs, const storyjump::FollowCopy& fc, bool next_due) noexcept {
     const bool fc_this = fc.any && fc.started_ms >= g_rs.her_start_ms - 1;
-    if (fc_this && !g_dead.have_snap) {
-        g_dead.have_snap = true;
-        g_dead.snap = fc.snap;
-    }
-    const bool root_now = !R::GuidZero(cs.guid) || cs.bound;
-    if (!R::GuidZero(cs.guid)) g_dead.root_ever = true;
-    if (cs.bound) g_dead.bound_ever = true;
-    if (fc_this) {
-        g_dead.root_ever = g_dead.root_ever || fc.root_seen;
-        g_dead.bound_ever = g_dead.bound_ever || fc.bound;
-        if (fc.frame_max > g_dead.frame_max) g_dead.frame_max = fc.frame_max;
-    }
     R::CutDeadIn in;
     in.on = g_cfg.dead;
     in.copy = true;
     in.root_ever = g_dead.root_ever;
     in.bound_ever = g_dead.bound_ever;
     in.frame_max = g_dead.frame_max;
-    in.root_now = root_now;
+    in.root_now = !R::GuidZero(cs.guid) || cs.bound;
     in.gs_cut = gs_cut;
     in.leaked = true;  // first pass: the maps are read only when the rest says act
     in.excluded = R::CutDeadExcluded(gs);
@@ -1341,23 +1433,54 @@ void DeadTick(double now) noexcept {
     in.quit_done = g_dead.quit_done;
     in.told = g_dead.told;
     in.now = now;
+    // round 19 (B2): the soft triggers
+    R::CutStallIn si;
+    si.run_open = g_rs.on && !g_rs.ended;
+    si.rootless_since = g_dead.rootless_since;
+    si.now = now;
+    si.refused_seen = g_dead.refused_ms > 0;
+    si.refused_ms = g_dead.refused_ms;
+    in.refused_due = R::CutStallRefusedDue(si);
+    in.next_due = next_due;
+    in.soft_on = g_cfg.stall;
+    in.soft_spent = g_dead.soft_spent;
+    in.soft_act = g_dead.soft_act;
+    return in;
+}
+R::CutDeadStep DeadDecide(R::CutDeadIn& in, const storyjump::FollowCopy& fc, double now, bool fresh) noexcept {
     R::CutDeadStep st = R::CutDead(in);
-    if (st == R::CutDeadStep::act || st == R::CutDeadStep::log_only) {
-        if (now >= g_dead.leak_next_ms) {
+    if (st == R::CutDeadStep::act || st == R::CutDeadStep::log_only || st == R::CutDeadStep::soft_none) {
+        if (fresh || now >= g_dead.leak_next_ms) {
             g_dead.leak_next_ms = now + 500;
-            g_dead.leaked = DeadLeaked(fc);
+            DeadMaps(fc, &g_dead.leaked, &g_dead.droppable, g_dead.maps_why, sizeof(g_dead.maps_why));
         }
         in.leaked = g_dead.leaked;
+        in.droppable = g_dead.droppable;
         st = R::CutDead(in);
     }
+    return st;
+}
+void DeadApply(R::CutDeadStep st, const R::CutDeadIn& in, double now, std::uint64_t gs, const storyjump::FollowCopy& fc) noexcept {
+    const R::CutDeadTrigger trig = R::CutDeadTriggerOf(in);
     if (st == R::CutDeadStep::log_only) {
         g_dead.told = true;
         char head[400];
         DeadCopyText(fc, now, head, sizeof(head));
-        Log("[scene] cut follow: %s and her game keeps a cutscene request (trigger: %s): logged only (cut_dead_escape=0)", head,
-            R::CutDeadTriggerName(R::CutDeadTriggerOf(in)));
+        Log("[scene] cut follow: %s and her game keeps a cutscene request (trigger: %s): logged only (%s)", head, R::CutDeadTriggerName(trig),
+            !g_cfg.dead ? "cut_dead_escape=0" : "cut_stall_rescue=0");
     } else if (st == R::CutDeadStep::act) {
-        DeadAct(now, R::CutDeadTriggerOf(in));
+        DeadAct(now, trig);
+    } else if (st == R::CutDeadStep::soft_none) {  // round 19 (B2, critique K9a): no act, no quit; the soft triggers are spent
+        g_dead.soft_spent = true;
+        Log("[scene] cut follow: the stall rescue finds nothing of hers to drop (%s; trigger: %s; host cut #%u): left to the stuck-copy escape",
+            g_dead.maps_why[0] ? g_dead.maps_why : "?", R::CutDeadTriggerName(trig), g_rs.cut_no);
+    } else if (st == R::CutDeadStep::soft_failed) {  // round 19 (B2, critique K9b): never the title for a soft act
+        Log("[scene] cut follow: the stall rescue's drop did not clear it (%.1f s after the drop, gs 0x%llX; host cut #%u): left to the stuck-copy escape",
+            (now - g_dead.act_ms) / 1000.0, static_cast<unsigned long long>(gs), g_rs.cut_no);
+        g_dead.acted = false;
+        g_dead.soft_act = false;
+        g_dead.soft_spent = true;
+        g_dead.act_ms = 0;
     } else if (st == R::CutDeadStep::quit) {
         g_dead.quit_done = true;
         Log("[scene] cut follow: dead copy NOT cleared %.1f s after the drop (gs 0x%llX): back to the title (the fallback)", (now - g_dead.act_ms) / 1000.0,
@@ -1372,6 +1495,160 @@ void DeadTick(double now) noexcept {
         if (g_rs.contained) cutdiff::EndContain(now, g_rs.cut_no);
         coop::GuestQuitToTitle(now, "her copy of the host's cutscene died and her game stayed in its cutscene state");
     }
+}
+// Round 19 (B2, S5; scenerules::CutReopen): the plan held at a stall wait point, re-opened once when she is freed.
+void HeldTick(double now, bool gs_cut) noexcept {
+    if (!g_held.on) return;
+    const scene::CutSync cs = scene::GetCutSync();
+    const R::CutPlanMsg& hp = g_held.g.plan;
+    const int row = storycat::FindDemoNet(hp.net, hp.play, g_cfg.rows);
+    R::CutReopenIn ri;
+    ri.followed = row >= 0 && g_followed.Has(row, g_held.world);  // review fix (r19): started meanwhile by another path
+    ri.on = g_cfg.stall;
+    ri.held = true;
+    ri.world_same = coop::LocalWorldSerial() == g_held.world;
+    ri.plan_newest = g_lastplan.have && g_lastplan.m.cut_no == hp.cut_no && std::memcmp(g_lastplan.m.net, hp.net, 16) == 0;
+    ri.his_cut_on = cs.partner_cut && cs.partner_cut_no == hp.cut_no;
+    ri.freed = !gs_cut && !storyjump::FollowCutsceneRunning();  // wait point (c): the last watch over too
+    ri.held_ms = g_held.held_ms;
+    ri.now = now;
+    const R::CutReopenStep st = R::CutReopen(ri);
+    if (st == R::CutReopenStep::none) return;
+    g_held.on = false;
+    g_held.done_cut = hp.cut_no;
+    std::memcpy(g_held.done_net, hp.net, 16);
+    if (st == R::CutReopenStep::drop) return;
+    if (st == R::CutReopenStep::too_old) {
+        Log("[scene] cut follow: the host's plan for %s (his cut #%u, held %.1f s ago: a cutscene was playing here) is not re-opened: her game left the "
+            "stalled cutscene state more than %.0f s after the hold (she would start far behind him; she waits behind his cutscene)",
+            row >= 0 ? RowName(row) : "?", hp.cut_no, (now - g_held.held_ms) / 1000.0, R::kCutReopenMs / 1000.0);
+        return;
+    }
+    // critique K14: the chain's watch fields as OnPlan carries them for a chain; only the start and the waits are new
+    const GuestState& h = g_held.g;
+    GuestState g = GuestState{};
+    g.on = true;
+    g.plan = hp;
+    g.rx_ms = now;
+    g.chain = h.chain;
+    if (h.chain) {
+        g.started_cut_no = h.started_cut_no;
+        g.chain_end = h.chain_end;
+        g.started_ms = h.started_ms;
+        g.max_behind = h.max_behind;
+        g.gate_counts = h.gate_counts;
+        g.otgc_write0 = h.otgc_write0;
+    }
+    g.back_ok = h.back_ok;
+    g.back_carried = h.back_carried;
+    for (int k = 0; k < 3; ++k) g.back_pos[k] = h.back_pos[k];
+    g.back_face[0] = h.back_face[0];
+    g.back_face[1] = h.back_face[1];
+    g.back_world = h.back_world;
+    g_guest = g;
+    Log("[scene] cut follow: the host's plan for %s (his cut #%u, held %.1f s ago: a cutscene was playing here) re-opened: her game left the stalled "
+        "cutscene state",
+        row >= 0 ? RowName(row) : "?", hp.cut_no, (now - g_held.held_ms) / 1000.0);
+}
+// Every guest tick after ResyncTick.
+void DeadTick(double now) noexcept {
+    DeadQuitNoteTick(now);
+    DeadRefusalTick(now);  // round 19 (B2, K10): before the early return
+    const bool watch = (g_dead.acted && !g_dead.finished && !g_dead.quit_done) || (g_rs.on && !g_rs.ended);
+    if (!watch && !g_held.on) return;  // nothing to watch
+    std::uint64_t gs = 0;
+    const bool gs_cut = DeadGsCut(&gs);
+    // the clear after the act (GuestPlayTick may end the run in this same tick)
+    if (g_dead.acted && !g_dead.finished && !g_dead.quit_done && !gs_cut) {
+        g_dead.finished = true;
+        // round 19 (B2, S6): her native line only while the host's cut still runs and not after the stall rescue
+        const scene::CutSync c0 = scene::GetCutSync();
+        const char* skip = g_cfg.stall ? R::CutDeadLineSkip(g_dead.trig, c0.partner_cut && c0.partner_cut_no == g_dead.cut_no) : nullptr;
+        if (skip) {
+            Log("[scene] cut follow: dead copy cleared: her game left the cutscene state %.1f s after the drop (host cut #%u); her line not posted (%s)",
+                (now - g_dead.act_ms) / 1000.0, g_dead.cut_no, skip);
+        } else {
+            char name[64] = {}, t[200];
+            link::PeerName(name, sizeof(name), nullptr, nullptr);
+            notice::rules::CutDeadText(name, false, t, sizeof(t));
+            const nativeui::PostVerdict v = nativeui::PostFrom("cut-dead", t);
+            Log("[scene] cut follow: dead copy cleared: her game left the cutscene state %.1f s after the drop (host cut #%u); her line %s",
+                (now - g_dead.act_ms) / 1000.0, g_dead.cut_no, nativeui::PostVerdictText(v));
+        }
+    }
+    HeldTick(now, gs_cut);  // round 19 (B2, S5)
+    if (!g_rs.on || g_rs.ended) return;
+    DeadSync();
+    const scene::CutSync cs = scene::GetCutSync();
+    const storyjump::FollowCopy fc = storyjump::FollowCopyView();
+    const bool fc_this = fc.any && fc.started_ms >= g_rs.her_start_ms - 1;
+    if (fc_this && !g_dead.have_snap) {
+        g_dead.have_snap = true;
+        g_dead.snap = fc.snap;
+    }
+    const bool root_now = !R::GuidZero(cs.guid) || cs.bound;
+    if (!R::GuidZero(cs.guid)) {
+        g_dead.root_ever = true;
+        if (!DeadRootSeen(cs.guid) && g_dead.n_roots < 8) std::memcpy(g_dead.roots[g_dead.n_roots++], cs.guid, 16);  // round 19 (B2, S4)
+    }
+    if (cs.bound) g_dead.bound_ever = true;
+    if (fc_this) {
+        g_dead.root_ever = g_dead.root_ever || fc.root_seen;
+        g_dead.bound_ever = g_dead.bound_ever || fc.bound;
+        if (fc.frame_max > g_dead.frame_max) g_dead.frame_max = fc.frame_max;
+    }
+    // round 19 (B2): the stall (critique K7) and S4's host-root path (no plan: his root of the same cut moved to one her copies
+    // never showed while she is stalled kCutDeadChainHoldMs; critique K13)
+    g_dead.rootless_since = R::CutStallSince(g_dead.rootless_since, R::CutStallCounts(gs_cut, root_now, gs), now);
+    const bool host_moved = cs.partner_cut && cs.partner_cut_no == g_rs.cut_no && !R::GuidZero(cs.partner_guid) && !DeadRootSeen(cs.partner_guid);
+    const bool played = g_dead.root_ever || g_dead.bound_ever || g_dead.frame_max > 0;
+    const bool moved_due = R::CutStallHostMovedDue(true, played, host_moved, g_dead.rootless_since, now);
+    if (moved_due && !g_dead.moved_told && !g_dead.acted && !g_dead.soft_spent) {
+        g_dead.moved_told = true;
+        const storycat::RootRow* r = storycat::Root(storycat::FindRoot(cs.partner_guid));
+        Log("[scene] cut follow: the host moved on to %s (his cut #%u) while her copy is stalled %.1f s with no sequence: the stall rescue",
+            r ? r->name : "a root not in the table", cs.partner_cut_no, (now - g_dead.rootless_since) / 1000.0);
+    }
+    R::CutDeadIn in = DeadInput(now, gs_cut, gs, cs, fc, moved_due);
+    const R::CutDeadStep st = DeadDecide(in, fc, now, false);
+    DeadApply(st, in, now, gs, fc);
+}
+
+// Round 19 (B2, S4): a host plan waits at one of the three wait points while her copy is stalled (3 s): the same act as DeadTick's
+// (its guards: no root, not excluded, something of hers to drop), then the plan's next try starts its network here. Game thread.
+bool StallRescue(double now, char point, bool plan_here) noexcept {
+    g_guest.wait_point = point;  // Hold remembers the plan for S5 when this wait expires
+    if (!g_rs.on || g_rs.ended || !DeadStallNow()) return false;
+    R::CutStallIn si;
+    si.run_open = true;
+    si.rootless_since = g_dead.rootless_since;
+    si.now = now;
+    si.plan_waits = true;
+    si.plan_here = plan_here;
+    const storyjump::FollowCopy fc = storyjump::FollowCopyView();
+    // run 20261220-123045: only a copy that played; a watch still running (her network may still hand over) waits 15 s
+    si.played = g_dead.root_ever || g_dead.bound_ever || g_dead.frame_max > 0 || (fc.any && (fc.root_seen || fc.bound || fc.frame_max > 0));
+    si.watch_running = fc.any && fc.running;
+    si.chain = g_guest.chain && g_guest.plan.cut_no == g_rs.cut_no;  // review fix (r19): a helper network may bridge her own chain
+    if (!R::CutStallNextDue(si)) return false;
+    std::uint64_t gs = 0;
+    const bool gs_cut = DeadGsCut(&gs);
+    const scene::CutSync cs = scene::GetCutSync();
+    R::CutDeadIn in = DeadInput(now, gs_cut, gs, cs, fc, true);
+    const R::CutDeadStep st = DeadDecide(in, fc, now, true);
+    if (st == R::CutDeadStep::act) {
+        const int row = storycat::FindDemoNet(g_guest.plan.net, g_guest.plan.play, g_cfg.rows);
+        Log("[scene] cut follow: the host's plan for %s (his cut #%u%s) meets her stalled copy of host cut #%u (wait point %c: %s; stalled %.1f s): the "
+            "stall rescue",
+            row >= 0 ? RowName(row) : "?", g_guest.plan.cut_no, g_guest.chain ? ", the next network of the cut she follows" : "", g_rs.cut_no, point,
+            point == 'a' ? "this game plays a cutscene of its own" : point == 'b' ? "a cutscene is playing" : "the last followed cutscene is still being watched",
+            (now - g_dead.rootless_since) / 1000.0);
+    }
+    DeadApply(st, in, now, gs, fc);
+    if (st != R::CutDeadStep::act) return false;
+    g_guest.rescued = true;
+    g_guest.next_try = now + 300;
+    return true;
 }
 
 // ---------------------------------------------------------------- round 18 (B2c): the black-screen lift (the guest)
@@ -1484,6 +1761,7 @@ R::CutNetHere HereOf(storyjump::CutHere h) noexcept {
 void GuestStartTick(double now) noexcept {
     if (now < g_guest.next_try) return;
     g_guest.next_try = now + R::kCutFollowRetryMs;
+    g_guest.wait_point = 0;  // round 19 (B2): set by StallRescue at one of its wait points only
     // issue #2 (step 1): the teleport's landing, 0.6 s after it (run 20261207-093814's snap left her at z 502.59 and said ok)
     if (g_guest.tp_check_ms > 0 && now >= g_guest.tp_check_ms) {
         g_guest.tp_check_ms = 0;
@@ -1600,7 +1878,9 @@ void GuestStartTick(double now) noexcept {
     // issue #2: cut_follow_stream_s while her own copy's lead-in runs or after a teleport (its scene streams in), or while the fact
     // mirror moves the row's facts, else 3 s
     // issue #2 r5 stage 5: forced: its network has kForceNetMs from the override (then everything back, held)
-    const double window_ms = g_guest.forced ? R::kForceNetMs : lead_in || g_guest.tp_tried || g_guest.mirror_wait ? g_cfg.stream_s * 1000.0 : R::kCutFollowStartMs;
+    double window_ms = g_guest.forced ? R::kForceNetMs : lead_in || g_guest.tp_tried || g_guest.mirror_wait ? g_cfg.stream_s * 1000.0 : R::kCutFollowStartMs;
+    // round 19 (B2, S4; critique K11): cut_follow_stream_s for a chain plan, or while her copy is stalled (or was rescued for this plan)
+    window_ms = R::CutStallWindowMs(g_cfg.stall, g_guest.chain, DeadStallNow() || g_guest.rescued, window_ms, g_cfg.stream_s);
     // issue #2 r5 stage 6: from her arrival in his area after an area wait (aw.from_ms), else from the plan's arrival
     const bool expired = R::CutFollowExpired(aw.from_ms, g_guest.forced && g_guest.force_ms > g_guest.tp_ms ? g_guest.force_ms : g_guest.tp_ms, now, window_ms);
     auto wait = [&](const char* why) {
@@ -1613,6 +1893,16 @@ void GuestStartTick(double now) noexcept {
     };
     if (v.step == R::CutFollowStep::wait) {
         g_guest.wait_why = v.why;
+        // round 19 (B2, S4, critique K12): wait point (a), CutFollowGate's "this game plays a cutscene of its own" (a plan of a new host
+        // cut meets her stall here and never reaches FollowCutscene); its network's presence read here (CutGo has not run yet)
+        if (in.local_cut && std::strcmp(v.why, "this game plays a cutscene of its own") == 0) {
+            bool here = false;
+            if (DeadStallNow() && now - g_dead.rootless_since >= R::kCutStallNextMs) {
+                char hm[220] = {};
+                here = storyjump::FollowCutsceneHere(g_guest.plan.net, g_guest.plan.play, hm, sizeof(hm)) == storyjump::CutHere::present;
+            }
+            if (StallRescue(now, 'a', here)) return;
+        }
         return wait(v.why);
     }
     if (lead_in) return wait("this game's own copy runs its lead-in (the pull fired for this cut): her mission's play fact set is made into this plan");
@@ -1675,6 +1965,7 @@ void GuestStartTick(double now) noexcept {
                 const storycat::DemoRow* dr = storycat::Demo(plan_row);
                 Log("[scene] cut follow: the host's plan for his cut #%u names %s, which this game already plays (its own copy): nothing to start (%s)",
                     g_guest.plan.cut_no, dr ? dr->name : "?", hmsg);
+                HeldForget(g_guest.plan);  // review fix (r19): never re-opened after her own copy played it
                 if (!ChainBackToEnd()) g_guest.on = false;
                 return;
             }
@@ -1764,8 +2055,9 @@ void GuestStartTick(double now) noexcept {
     }
     char how[96] = {}, msg[260] = {};
     cutdiff::BeforeStart(now, g_guest.plan.cut_no);  // round 39 G47: her game before the scene (once per cut)
+    storyjump::CutWaitWhy ww = storyjump::CutWaitWhy::none;
     const storyjump::CutStart r =
-        storyjump::FollowCutscene(now, g_guest.plan.net, g_guest.plan.play, how, sizeof(how), msg, sizeof(msg), relay ? &g_relay.set : nullptr);
+        storyjump::FollowCutscene(now, g_guest.plan.net, g_guest.plan.play, how, sizeof(how), msg, sizeof(msg), relay ? &g_relay.set : nullptr, &ww);
     char nt[40];
     Guid(g_guest.plan.net, nt, sizeof(nt));
     if (r == storyjump::CutStart::started) {
@@ -1773,6 +2065,7 @@ void GuestStartTick(double now) noexcept {
         sync::ForceCutscene(kForceCutMs, "the follow start of the host's cutscene");
         if (relay) EndHold();  // her set is made (FollowCutscene); out of the armed table
         g_followed.Add(plan_row, coop::LocalWorldSerial());  // 3d
+        HeldForget(g_guest.plan);  // review fix (r19): a held plan started by this path is never re-opened (S5)
         g_guest.started = true;
         g_guest.started_ms = now;
         g_guest.started_cut_no = g_guest.plan.cut_no;
@@ -1791,6 +2084,10 @@ void GuestStartTick(double now) noexcept {
         return;
     }
     if (r == storyjump::CutStart::refused) return Hold(msg);
+    // round 19 (B2, S4): wait points (b) WorldGate's "a cutscene is playing" (the tester's row 12 plan) and (c) "the last followed
+    // cutscene is still being watched"; its network waits in her registry (CutGo said present)
+    if (ww == storyjump::CutWaitWhy::cut_playing || ww == storyjump::CutWaitWhy::watch_busy)
+        if (StallRescue(now, ww == storyjump::CutWaitWhy::cut_playing ? 'b' : 'c', gi.here == R::CutNetHere::present)) return;
     wait(msg);
 }
 
@@ -2524,6 +2821,7 @@ void Install(const Config& cfg) noexcept {
     g_cfg.black = cfg.cut_black_lift;
     g_cfg.black_test = g_cfg.role == 2 && automation::Enabled() && cfg.cut_black_test;
     g_cfg.dev = cfg.dev_tools;
+    g_cfg.stall = cfg.cut_stall_rescue;
     if (!g_cfg.on) {
         if (g_cfg.role == 1 || g_cfg.role == 2)
             Log("[scene] cut follow off (%s)", !cfg.host_save ? "host_save=0" : !cfg.cutscene_sync ? "cutscene_sync=0" : "cut_follow=0");
@@ -2587,6 +2885,12 @@ void Install(const Config& cfg) noexcept {
             : "log only (cut_black_lift=0)");
         if (cfg.cut_black_test)
             Log("[scene] cut_black_test=1: %s", g_cfg.black_test ? "a black fade when her followed copy ends (a hidden-run test)" : "ignored (not a hidden run)");
+        // round 19 (B2): the chained-sequence rescue
+        Log("[scene] cut stall rescue %s", g_cfg.stall
+            ? "on (guest, cut_stall_rescue=1: her followed copy stalled with no sequence in its cutscene state 8 s after her game's refused order "
+              "completion, or when the host's next plan meets it, has the request it left dropped and the host's next network starts here; never back "
+              "to the title for it)"
+            : "log only (cut_stall_rescue=0)");
         // issue #2 r5 stage 5: route R2
         if (g_cfg.force)
             Log("[scene] cut force on (guest, cut_force=1: a planned row whose Scene's condition is false here and that the fact mirror does not move is "
@@ -3010,7 +3314,46 @@ bool CutReqCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         DeadAct(in.now, R::CutDeadTrigger::host_skip);
         return std::snprintf(msg, cap, "cut_req 1: the dead-copy escape acted (see the log)"), true;
     }
-    return std::snprintf(msg, cap, "cut_req: op 0 (the request maps to the log) or 1 (the dead-copy escape now)"), false;
+    if (op == 2 || op == 3) {
+        // round 19 (B2, S7): the stall stand-in (2 [1]: raise it, 1 also the test black; 3: drop it and lift the fade)
+        if (!automation::Enabled() && !g_cfg.dev) return std::snprintf(msg, cap, "cut_req %d: hidden runs or dev tools only", op), false;
+        game::Entity* me = nullptr;
+        std::uint64_t cur = 0, req = 0;
+        if (!game::TryGetLocalPlayer(&me) || !me) return std::snprintf(msg, cap, "cut_req %d: refused (not in a world)", op), false;
+        if (!game::ReadGameState(&cur, &req)) return std::snprintf(msg, cap, "cut_req %d: refused (the game state is unreadable)", op), false;
+        constexpr std::uint64_t kLoadGs = (1ull << 22) | (1ull << 26) | (1ull << 29);  // Loading, Setup, AreaChanging
+        if ((cur | req) & kLoadGs) return std::snprintf(msg, cap, "cut_req %d: refused (a load or an area change)", op), false;
+        const std::uint32_t id = storyjump::TestRequestId();
+        const int ref = storyjump::TestRequestRef();
+        if (ref == -2) return std::snprintf(msg, cap, "cut_req %d: refused (the request maps are unread or off)", op), false;
+        if (op == 2) {
+            if (ref >= 0) return std::snprintf(msg, cap, "cut_req 2: refused (the test request 0x%08X is raised already)", id), false;
+            char m[160] = {};
+            if (!storyjump::RaiseTestRequest(m, sizeof(m))) {
+                Log("[scene] cut requests: test request 0x%08X NOT raised: %s", id, m);
+                return std::snprintf(msg, cap, "cut_req 2: not raised (%s)", m), false;
+            }
+            const char* black = "";
+            if (static_cast<int>(v[1]) == 1) {
+                const scene::CutSync cs = scene::GetCutSync();
+                if (!R::GuidZero(cs.guid) || cs.bound) black = "; the test black refused: a sequence plays here (it would black out her cutscene)";
+                else black = movefade::TestBlack("cut_req 2 1") ? "; the test black made" : "; the test black NOT made";
+            }
+            Log("[scene] cut requests: test request 0x%08X raised (%s; gs cur 0x%llX req 0x%llX)%s", id, m, static_cast<unsigned long long>(cur),
+                static_cast<unsigned long long>(req), black);
+            return std::snprintf(msg, cap, "cut_req 2: test request 0x%08X raised%s", id, black), true;
+        }
+        if (ref < 0) return std::snprintf(msg, cap, "cut_req 3: refused (the test request 0x%08X is not raised)", id), false;
+        bool gone = false;
+        const int calls = storyjump::DropRequest(false, id, ref + 1, &gone);
+        const int fs = movefade::FadeState();
+        const bool lift = gone && (fs == 1 || fs == 2) && movefade::Lift("cut_req 3");
+        Log("[scene] cut requests: test request 0x%08X %s (%d call(s))%s", id, calls < 0 ? "NOT dropped (the drop is off or FAULTED)" : gone ? "dropped" : "still held",
+            calls, lift ? "; the fade lifted" : "");
+        return std::snprintf(msg, cap, "cut_req 3: test request 0x%08X %s", id, gone ? "dropped" : "not dropped"), gone;
+    }
+    return std::snprintf(msg, cap, "cut_req: op 0 (the request maps to the log), 1 (the dead-copy escape now), 2 [1] (the stall stand-in raised [with the test "
+                         "black]) or 3 (the stand-in dropped)"), false;
 }
 
 }  // namespace st::cutfollow

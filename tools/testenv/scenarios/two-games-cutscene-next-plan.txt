@@ -1,0 +1,131 @@
+# Round 19 (B2 run 2, cut_stall_rescue; docs/coop-session.md "The host's chained sequence (r19)"): the host's next network meets
+# her stalled copy and she watches it. Story point 13, both at the scene 290a9c00 that rows 19 cs02_s01900 and 59 cs02_s01910
+# share (as two-games-cutscene-follow-rows3). The host plays row 19 by its play fact; she follows it (linked, sqCs02S01900). Right
+# after her link, cut_req 2 raises the stall stand-in 0x5354DEAD (no black): when her copy ends, her game stays in a rootless
+# cutscene state after a PLAYED copy (the tester's stall after her refused completion). cut_resync_stuck_s=0 on the guest only
+# (the stuck-copy escape logs and never frees her first; no other override). Row 19 ends by itself; the host's next network
+# (row 59: his chain, or his next cut by its play fact) meets her stall at a wait point while it waits in her registry: the stall
+# rescue drops the stand-in (trigger: the host's next cutscene), her follow starts row 59 and links on row 48. Defaults, the
+# launcher's Local test ini. Sandboxed saves only, 0 game-server writes.
+# LAB LIMIT (runs 20261220-123045 / -124550 / -125059, docs/hidden-testing.md "r19: B2"): in this story point the scene's next
+# network is gone once its chain has played: row 19 chains straight into row 48 in BOTH games (her own copy of row 48, linked),
+# then neither row 19 nor row 59 is spawned again, so no host network comes after her stall and the rescue steps fail here. Kept
+# as the shape the next seed (two catalogued rows in one place that do not chain) should run; select: probe (review fix: never
+# picked automatically while it cannot pass here). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-next-plan -SeedSaves story-pack -GuestSeed profile-only -Id r19
+# covers: cut-follow cutscene story host-save
+# select: probe
+role host
+graphics low
+timeout 540
+launcherini local-test
+@guest ini cut_resync_stuck_s=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_stall_rescue=1
+@guest waitlog 5 \[config\] cut_stall_rescue=1
+waitlog 5 \[config\] cut_dead_escape=1 cut_dead_test=0
+@guest waitlog 5 \[config\] cut_dead_escape=1 cut_dead_test=0
+@guest waitlog 10 \[scene\] cut stall rescue on \(guest, cut_stall_rescue=1
+@guest waitlog 10 \[scene\] cut resync on \(guest, .*stuck-copy escape log only \(cut_resync_stuck_s=0\)
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*dead copy on
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*dead copy on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene 0;
+# ---- 1. both at the scene of rows 59 and 19
+log HOST: STORY_CUT 5 59 (TO THE SCENE)
+action story_cut 4 59
+waitlog 5 \[story\] cut row 59: cs02_s01910, 
+action story_cut 5 59
+waitlog 5 \[story\] cut go cs02_s01910 \(row 59\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+log GUEST: TELEPORT TO THE HOST
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+wait 10000
+action story_cut 4 59
+waitlog 5 \[story\] cut row 59: cs02_s01910, .*network 3cde4883-03e8-a04f-8e2c-005164576359: [1-9][0-9]* of the
+action story_cut 4 19
+?waitlog 5 \[story\] cut row 19: cs02_s01900, .*network c2b30b35-37c5-f249-a2cb-4224e9bb4fdc: [1-9][0-9]* of the
+@guest action story_cut 4 59
+@guest waitlog 5 \[story\] cut row 59: cs02_s01910, .*network 3cde4883-03e8-a04f-8e2c-005164576359: [1-9][0-9]* of the
+@guest action story_cut 4 19
+?@guest waitlog 5 \[story\] cut row 19: cs02_s01900, .*network c2b30b35-37c5-f249-a2cb-4224e9bb4fdc: [1-9][0-9]* of the
+screenshot 01-host-near
+@guest screenshot 01-guest-near
+# ---- 2. the host plays row 19 (root sqCs02S01900, 1173 frames); her follow links; RIGHT AFTER her link, the stall stand-in (no
+# black). Runs: 20261220-123045 raised it 4 s into her copy of row 59, whose network runs ~14 s with NO root by design: the host's
+# row 48 plan met that at wait point (c) and the rescue stopped her healthy network (since then S4 needs a copy that played, and
+# (c) waits 15 s). 20261220-124550 played row 59 first and raised it after her row 48 link: the stall held with no false rescue,
+# but row 19's network was no longer spawned on the host after that chain (`not spawned ... content 3 (none)`). So row 19 first.
+log HOST: STORY_CUT 1 19 1 (THE PLAY FACT, AS THE MISSION SETS IT)
+action story_cut 1 19 1
+waitlog 15 \[scene\] cut follow: host started network c2b30b35-37c5-f249-a2cb-4224e9bb4fdc \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 15 \[scene\] cut follow: this game starts the same network c2b30b35-37c5-f249-a2cb-4224e9bb4fdc \(play fact [0-9a-f-]+\): the play fact set; watching
+@guest waitlog 30 \[scene\] linked \(guid [0-9a-f-]+\); root sqCs02S01900
+log GUEST: CUT_REQ 2 (THE STALL STAND-IN, DURING HER LINKED COPY OF ROW 19)
+@guest action cut_req 2
+@guest waitlog 5 \[scene\] cut requests: test request 0x5354DEAD raised \(DSNotifyStartSequence with a stand-in
+?waitlog 10 \[scene\] linked \(guid [0-9a-f-]+\); root sqCs02S01900
+wait 3000
+screenshot 02-host-row19
+@guest screenshot 02-guest-row19
+# ---- 3. row 19 ends by itself (no skip, as the tester's host). The host's next network: his chain into row 59 (the next network
+# of his cut) or, when his cut ends with none, row 59 by its play fact (a new host cut). It meets her stall (a played copy) at a
+# wait point: the rescue drops the stand-in and her follow starts row 59 (its network rootless ~14 s, then row 48 linked)
+log HOST: ROW 19 ENDS; HIS NEXT NETWORK
+?waitlog 45 \[scene\] cut follow: host started network 3cde4883-03e8-a04f-8e2c-005164576359 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+?until 30 5000 \[scene\] cut follow: host started network 3cde4883-03e8-a04f-8e2c-005164576359 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent => action story_cut 1 59 1
+?@guest waitlog 15 \[scene\] cut follow: the host plays network 3cde4883-03e8-a04f-8e2c-005164576359
+@guest waitlog 25 \[scene\] cut follow: (the host's plan for .* meets her stalled copy of host cut #[0-9]+ \(wait point [abc]: |the host moved on to .* while her copy is stalled)
+@guest waitlog 3 \[scene\] cut follow: her copy of host cut #[0-9]+ \(row 19, network c2b30b35-37c5-f249-a2cb-4224e9bb4fdc\) died: .*trigger: the host's next cutscene\): ids .*0x5354DEAD \(ref [0-9]+, owner none\) dropped
+log GUEST: STALL RESCUE (THE HOST'S NEXT CUTSCENE)
+@guest waitlog 3 \[scene\] cut follow: dead copy cleared: her game left the cutscene state [0-9.]+ s after the drop \(host cut #[0-9]+\); her line not posted \(the stall rescue
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene [0-9]+.*; InGameCutscene
+?@guest waitlog 15 \[scene\] cut follow: this game starts the same network 3cde4883-03e8-a04f-8e2c-005164576359
+@guest waitlog 40 \[scene\] linked \(guid 7d83f914-3578-ed47-ac12-c898341c1b4b\); root sqCs67S00100
+wait 1000
+screenshot 03-host-next
+@guest screenshot 03-guest-next
+# ---- 4. the host skips row 48 (relayed) or it ends; the resync after her rescued copy
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+?action scene 2
+?waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+?action scene 4
+?waitlog 5 \[scene\] pause skip \(OnSkip\) called
+?waitnew 60 \[self\] cutscene over after
+?@guest waitlog 30 \[scene\] cut resync: asked \(host cut #[0-9]+\): reason 5
+?@guest waitlog 150 \[coop\] guest: story follow verified
+@guest waitplayer 60
+@both action story_follow 0
+action story_cut 3
+wait 3000
+@both action scene 1 0
+@guest nolog \[scene\] cut follow: held: not startable within
+@guest nolog \[scene\] cut follow: held: .*a cutscene is playing
+@guest nolog \[scene\] cut follow: held: .*this game plays a cutscene of its own
+@guest nolog back to the title \(the fallback\)
+@guest nolog \[scene\] cut follow: the stall rescue (finds nothing|'s drop did not clear)
+@guest nolog \[coop\] guest: story follow MISMATCH
+nolog \[story\] jump byte check FAILED
+@guest nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest nolog \[fade\].*FAULTED
+@guest quit
+wait 3000
+quit

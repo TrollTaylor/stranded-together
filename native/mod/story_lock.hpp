@@ -29,6 +29,9 @@ bool Active() noexcept;            // the detours are in (guest, host_save=1, st
 bool WouldRefuseSuccess(std::uint64_t id) noexcept;
 int Bits() noexcept;               // story_guest_lock's bits while Active (0 otherwise)
 unsigned RefusedCount() noexcept;  // order starts / completions refused so far (any thread)
+// Round 19 (B2, cut_stall_rescue; any thread): the order completions refused so far (n) and the newest one's MissionId (id).
+// cut_follow.cpp's DeadTick (the stall rescue) watches the count during her followed copy.
+void SuccessRefusals(std::uint32_t* n, std::uint64_t* id) noexcept;
 // GitHub issue #37 (order_cargo_once): her start of an order the host has in progress is refused (any thread).
 bool OnceOn() noexcept;
 unsigned OnceRefusedCount() noexcept;

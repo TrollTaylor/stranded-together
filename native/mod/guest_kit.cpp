@@ -89,6 +89,8 @@ cargorules::LoadWatch g_watch;
 bool g_pass_due = false;
 std::uint32_t g_pass_serial = 0;
 double g_pass_since = 0;
+double g_blk_at = -1;            // round 19 (B1): the newest tick the baggage-edit gate held the pass or the gives
+std::uint32_t g_blk_told = 0xFFFFFFFFu;  // the load whose wait was logged
 int g_pass_tries = 0;
 std::uint32_t g_pack_wait_told = 0;  // r15 (B4): the load whose pass waited for her pack's apply (logged once)
 double g_pass_retry_at = 0;
@@ -355,7 +357,7 @@ void Pass(double now, const char* why_now) {
             pieces[best].code = 0;  // taken
             if (cargostrip::KitDelete(idx, d.remove[i].code, &why)) {
                 ++j.deleted;
-                Log("[kit] guest:   #%u %s: DeleteBaggage requested", idx, K::NameOf(d.remove[i].code));
+                Log("[kit] guest:   #%u %s: DeleteBaggage requested%s", idx, K::NameOf(d.remove[i].code), cargostrip::DeferredSuffix(why));
             } else {
                 ++j.delete_failed;
                 Log("[kit] guest:   #%u %s: not removed (%s): kept", idx, K::NameOf(d.remove[i].code), why ? why : "?");
@@ -381,7 +383,7 @@ void Pass(double now, const char* why_now) {
             pieces[best].code = 0;  // taken
             if (cargostrip::KitDelete(idx, pd.remove[i].code, &why)) {
                 ++j.deleted, ++g_pack_removed;
-                Log("[kit] guest:   #%u 0x%08X (the host's pack piece): DeleteBaggage requested", idx, pd.remove[i].code);
+                Log("[kit] guest:   #%u 0x%08X (the host's pack piece): DeleteBaggage requested%s", idx, pd.remove[i].code, cargostrip::DeferredSuffix(why));
             } else {
                 ++j.delete_failed;
                 Log("[kit] guest:   #%u 0x%08X (the host's pack piece): not removed (%s): kept", idx, pd.remove[i].code, why ? why : "?");
@@ -536,6 +538,19 @@ void Tick(double now_ms) noexcept {
         g_verify = VerifyState{};
     }
     if (!ready) return;
+    // round 19 (B1): no kit pass (its DeleteBaggage) and no gives while a screen that lists cargo, a cutscene or a load is up;
+    // that time does not count toward kStripWaitMs (else the 20 s fallback would run the pass inside the terminal)
+    const char* blk_why = nullptr;
+    if ((g_pass_due || g_job.active) && cargostrip::BagEditBlocked(true, &blk_why)) {
+        if (g_pass_due && g_blk_at >= 0) g_pass_since += now_ms - g_blk_at;
+        g_blk_at = now_ms;
+        if (g_pass_due && g_blk_told != serial) {
+            g_blk_told = serial;
+            Log("[kit] guest: load #%u: the kit pass waits: %s", serial, blk_why ? blk_why : "?");
+        }
+        return;
+    }
+    g_blk_at = -1;
     if (g_pass_due) {
         if (serial != g_pass_serial) {
             g_pass_due = false;  // a newer load: its own pass comes

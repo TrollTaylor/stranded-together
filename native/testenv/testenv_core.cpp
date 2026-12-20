@@ -403,6 +403,10 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "cut_resync", "cut_resync_lock_s", "cut_resync_stuck_s", "cut_resync_all", "cut_skip_relay_test",  // GitHub issue #2 r5 stage 3
                                            "cut_dead_escape", "cut_dead_test",  // round 18 (B1): the dead-copy escape
                                            "cut_black_lift", "cut_black_test",  // round 18 (B2c): the black-screen lift
+                                           "bag_edit_gate",  // round 19 (B1): the baggage-edit gate
+                                           "cut_stall_rescue",  // round 19 (B2): the chained-sequence rescue
+                                           "sub_stall_show",  // round 19 (B3): the host's lines over her stalled cutscene state
+                                           "cut_follow",  // round 19 (B3): a scenario's guest held behind a host cut she does not follow (two-games-sub-relay-stall)
                                            "sub_lang", "sub_lang_test",  // round 18 (B3b): the relayed subtitles' language
                                            "cut_mirror", "cut_mirror_hz", "cut_mirror_flags", "cut_mirror_int", "cut_mirror_success",  // GitHub issue #2 r5 stage 4
                                            "cut_force",  // GitHub issue #2 r5 stage 5: route R2 (the Scene override)
@@ -470,6 +474,9 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "cut_resync", "cut_resync_lock_s", "cut_resync_stuck_s", "cut_resync_all", "cut_skip_relay_test",  // GitHub issue #2 r5 stage 3
                                            "cut_dead_escape", "cut_dead_test",  // round 18 (B1): the dead-copy escape
                                            "cut_black_lift", "cut_black_test",  // round 18 (B2c): the black-screen lift
+                                           "bag_edit_gate",  // round 19 (B1): the baggage-edit gate
+                                           "cut_stall_rescue",  // round 19 (B2): the chained-sequence rescue
+                                           "sub_stall_show",  // round 19 (B3): the host's lines over her stalled cutscene state
                                            "sub_lang", "sub_lang_test",  // round 18 (B3b): the relayed subtitles' language
                                            "cut_mirror", "cut_mirror_hz", "cut_mirror_flags", "cut_mirror_int", "cut_mirror_success",  // GitHub issue #2 r5 stage 4
                                            "cut_force",  // GitHub issue #2 r5 stage 5: route R2 (the Scene override)

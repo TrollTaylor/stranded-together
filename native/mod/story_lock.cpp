@@ -87,6 +87,9 @@ FnOrder o_start = nullptr, o_success = nullptr;
 std::atomic<bool> g_on{false};
 std::atomic<int> g_bits{0};
 std::atomic<unsigned> g_refused{0};
+// Round 19 (B2, cut_stall_rescue): every refused order completion (any thread; cut_follow's DeadTick reads them on the game thread)
+std::atomic<std::uint64_t> g_succ_refused_id{0};
+std::atomic<std::uint32_t> g_succ_refused_n{0};
 std::atomic<ULONGLONG> g_last_log{0};
 std::atomic<std::uint64_t> g_last_id{0};
 std::atomic<ULONGLONG> g_note_until{0};
@@ -197,6 +200,10 @@ bool Refuse(std::uintptr_t ms, std::uint64_t id, bool success) noexcept {
     if (!(success ? sr::LockRefusesSuccessIn(bits, kind, wide) : sr::LockRefusesStartIn(bits, kind, wide))) return false;
     const bool by_bits = success ? sr::LockRefusesSuccess(bits, kind) : sr::LockRefusesStart(bits, kind);
     g_refused.fetch_add(1);
+    if (success) {  // round 19 (B2): published before the log-rate check (every refusal counts)
+        g_succ_refused_id.store(id);
+        g_succ_refused_n.fetch_add(1);
+    }
     if (wide) g_wide_all.fetch_add(1);
     if (wide && !by_bits) g_wide_only.fetch_add(1);
     Note(sr::LockNoteOf(success));
@@ -863,6 +870,10 @@ bool WouldRefuseSuccess(std::uint64_t id) noexcept {
 }
 int Bits() noexcept { return g_on.load() ? g_bits.load() : 0; }
 unsigned RefusedCount() noexcept { return g_refused.load(); }
+void SuccessRefusals(std::uint32_t* n, std::uint64_t* id) noexcept {
+    if (n) *n = g_succ_refused_n.load();
+    if (id) *id = g_succ_refused_id.load();
+}
 bool OnceOn() noexcept { return g_on.load() && g_once.load(); }
 unsigned OnceRefusedCount() noexcept { return g_once_refused.load(); }
 

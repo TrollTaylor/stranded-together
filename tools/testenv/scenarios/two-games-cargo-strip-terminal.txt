@@ -1,0 +1,82 @@
+# Round 19 (B1, bag_edit_gate; docs/coop-session.md "The baggage-edit gate (r19)"): the guest's crash at ds.exe+0x319A0C0
+# (v1.0.14): a story-follow load put her back inside the host's terminal with her copy of his order cargo on her Sam, the
+# hand-over screen came up, and the after-load strip deleted that piece under it 0.9 s later (the hand-over menu keeps raw slot
+# pointers). Now the after-load pass, its retry, order_cargo_once and the kit pass wait while a screen that lists cargo slots
+# (TerminalOperation, the cargo menu, the map: HandcuffDevice, ...) is up, and run once it closed (plus 1.5 s settle and the
+# pass's own 4 s). Hidden, on the launcher's Local test files and the defaults:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cargo-strip-terminal -SeedSaves story-pack -GuestSeed profile-only -Id r19
+# Route: story point 13 (Order 5, id 60 "Rare Metal Delivery"; the host's Sam carries its 6 rare metals 0x516B8D6D). Her load
+# #1 strips her 6 copies in the open world (as before). The host fakes a story change and saves (story_follow 9 + story_save 1,
+# as two-games-guest-kit): her story-follow load gives her Sam his 6 copies again. Right as she is in the world she opens her
+# map (pad START: HandcuffDevice, the bit of the tester's crash state TerminalOperation|HandcuffDevice|Cutscene): her pass for
+# that load waits (no DeleteBaggage while the screen is up), so does her kit pass (its 20 s fallback does not run inside); 25 s
+# later she closes it: the pass runs, strips the 6, proves them gone, then her kit pass. (A deterministic stand-in for the
+# tester's terminal-entry autosave: the hand-over screen's pad route is not calibrated in hidden runs; the gate keys on the
+# game-state bits, not on which screen.)
+# Every save is the sandbox's (the real saves unchanged, no game-server write).
+# covers: order-cargo story-follow host-save guest-kit delivery
+role host
+graphics low
+timeout 420
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+waitlog 30 \[config\] bag_edit_gate=1
+@guest waitlog 30 \[config\] bag_edit_gate=1
+@guest waitlog 30 \[cargo\] guest: baggage-edit gate \(round 19, bag_edit_gate=1\): on
+waitlog 30 \[cargo\] host: baggage-edit gate \(round 19, bag_edit_gate=1\): on
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+log B1: HER LOAD #1 IN THE OPEN WORLD (as before)
+@guest log B1: HER LOAD #1 IN THE OPEN WORLD (as before)
+@guest waitlog 30 \[cargo\] guest: load #[0-9]+ \(her world ready\): her Sam carries [0-9]+ piece\(s\), 6 of them order cargo; strip_order_cargo=1 \(strip\)
+@guest waitlog 15 \[cargo\] guest: after the strip \(load #[0-9]+, \+[0-9.]+ s\): .*the order cargo gone 6/6.*\(ok\)
+@guest waitlog 40 \[kit\] guest: load #[0-9]+ \(her world ready, G50's strip settled\)
+@guest wait 3000
+log B1: THE HOST'S STORY SAVE, HER FOLLOW LOAD, HER MAP UP AT ONCE
+@guest log B1: THE HOST'S STORY SAVE, HER FOLLOW LOAD, HER MAP UP AT ONCE
+action story_follow 9
+waitlog 10 \[coop\] host: story changed \(episode -?[0-9]+, [0-9]+ completed, done crc 0x[0-9A-F]{8}, TEST: faked\)
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: story follow offer \(manualsave[0-9]+\): load #[0-9]+, world #1
+@guest waitnew 90 \[coop\] guest: story follow: in the host's world #1 again
+@guest pad START 150
+@guest waitlog 5 \[tags\] hidden: game state HandcuffDevice
+@guest waitlog 15 \[cargo\] guest: load #[0-9]+: the pass waits: a terminal or cargo menu is up in this game \(gs 0x
+@guest waitlog 20 \[kit\] guest: load #[0-9]+: the kit pass waits: a terminal or cargo menu is up in this game
+@guest wait 25000
+@guest screenshot 01-guest-map-up-pass-waits
+@guest nolog \[crash\] minidump written
+@guest action order_cargo 0
+@guest waitnew 10 \[cargo\] gate \(bag_edit_gate=1\): now a terminal or cargo menu is up in this game; [1-9][0-9]* wait\(s\) of the pass, 0 delete\(s\) refused
+@guest waitlog 5 \[cargo\] census: Sam carries [0-9]+ piece\(s\), 6 of them order cargo
+log B1: SHE CLOSES HER MAP: THE PASS RUNS, THEN HER KIT PASS
+@guest log B1: SHE CLOSES HER MAP: THE PASS RUNS, THEN HER KIT PASS
+@guest pad START 150
+@guest waitnew 10 \[sync\] our activity: playing again after
+@guest waitnew 20 \[cargo\] guest: load #[0-9]+: the pass runs: the screen closed ([2-9]|[1-9][0-9])\.[0-9] s ago
+@guest waitlog 3 \[cargo\] guest: load #[0-9]+ \(her world ready\): her Sam carries [0-9]+ piece\(s\), 6 of them order cargo; strip_order_cargo=1 \(strip\)
+@guest waitlog 5 \[cargo\] guest:   #[0-9]+: 0x516B8D6D attr 0 case [0-9]+ vol [0-9]+ order 60 state [0-9]+: order cargo -> stripped$
+@guest waitlog 15 \[cargo\] guest: after the strip \(load #[0-9]+, \+[0-9.]+ s\): .*the order cargo gone 6/6.*\(ok\)
+@guest waitnew 40 \[kit\] guest: load #[0-9]+ \(her world ready, G50's strip settled\)
+@guest wait 3000
+@guest action order_cargo 0
+@guest waitnew 10 \[cargo\] census: Sam carries [0-9]+ piece\(s\), 0 of them order cargo
+@guest screenshot 02-guest-after-map
+action order_cargo 0
+waitnew 10 \[cargo\] census: Sam carries [1-9][0-9]* piece\(s\), 6 of them order cargo
+@guest nolog \[crash\] minidump written
+@guest nolog \[cargo\] .*FAULT
+@guest nolog \[cargo\] .*FAILED
+@guest nolog \[cargo\] DeleteBaggage of #[0-9]+ refused
+@guest nolog \[cargo\] .*still on her Sam
+@guest nolog \[cargo\] .*a kept piece is GONE
+@guest nolog \[kit\] .*G50's strip NOT settled
+@guest nolog \[kit\] .*FAULTED
+nolog \[cargo\] .*FAULT
+nolog \[cargo\] DeleteBaggage of #[0-9]+ refused
+@guest quit
+wait 3000
+quit

@@ -1,0 +1,180 @@
+# Round 19 (B2 run 1, cut_stall_rescue; docs/coop-session.md "The host's chained sequence (r19)"): the reporter's knot-arrival
+# sequence with the guest following. B2: her refused completion is now REQUIRED, then (8 s later) the stall rescue's drop of the
+# leftover request 0x0015DF5D (trigger: her game's refused order completion), the lifted fade, "dead copy cleared" with her native
+# line not posted, Cutscene 0 and a picture (screenshot 06); the row 12 half is not run (the lab host's results screen stays
+# black and takes no pad: runs 20261220-103209, -121336, -125712; see step 6). The investigation's notes follow. Story point 11 + the host's lab orders (as two-games-cutscene-follow-cremation): the host completes Order 2
+# by request and starts Order 3 (id 30); her order mirror starts it in HER world (her bag stripped). Both get the cremation
+# chain's outcome as facts (story_fact #28 ldfp_00030_return, #30 ldfp_00030_sqCs01S00760_end: the facts row 11's Scene reads),
+# both go to Capital Knot City (places.txt ckc), and the host plays row 11 cs01_s00800 by its play fact (story_cut 1 11 1, as
+# the mission does): his CUTPLAN, her follow. The host's game then runs the chain alone, as in real play: s00800 -> the private
+# room flashback s00900 (a movie of the resident flashback network, fact 1406d528) -> the s00800_after network's sqCs01S00810
+# (fact 40896728 of the private room) -> RequestDSMissionSuccess (Order 3 done) -> his results -> the private room -> the
+# mission's play fact of row 12 cs02_s00100 (his second CUTPLAN in the same host cut). Her game runs the same chain from her copy
+# of row 11 until RequestDSMissionSuccess, which the guest lock refuses (story_guest_lock=3): the reporter's stall (a rootless
+# Cutscene request + a black fade), and his row 12 plan held "not startable within 3 s: a cutscene is playing". The run
+# records what her game shows at each step (her roots, cut_req 0, screenshots). The steps of the chain itself stay optional (a lab
+# difference is recorded, not failed); the refusal and the rescue are required. Defaults, the launcher's Local test
+# ini. A P-order-state fact write makes the game load for 0.3 s (run 20261220-102857): each write waits 4 s. Sandboxed saves only, 0 game-server writes. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-chain-knot -SeedSaves story-pack -GuestSeed profile-only -Id r19
+# covers: cut-follow cutscene story host-save story-follow orders
+role host
+graphics low
+timeout 1150
+launcherini local-test
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_dead_escape=1 cut_dead_test=0
+@guest waitlog 5 \[config\] cut_dead_escape=1 cut_dead_test=0
+waitlog 5 \[config\] cut_stall_rescue=1
+@guest waitlog 5 \[config\] cut_stall_rescue=1
+@guest waitlog 10 \[scene\] cut stall rescue on \(guest, cut_stall_rescue=1
+@guest waitlog 30 \[story\] order mirror on \(story_guest_order_mirror=[23]:
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*dead copy on
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*dead copy on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+waitlog 10 \[orders\] host: the guest takes ORD1
+wait 3000
+@both action scene 1 1
+@guest action story 0
+@guest waitnew 10 \[story\] .*Episode [0-9]+ .*in progress: .*Order 2 \(main, id 20\)
+# ---- 1. the host: Order 2 completed by request, then Order 3 started (sandbox, his redirected saves); her mirror
+action story_order 0 2
+until 90 5000 \[story\] order 2: id 20 .*attempt 0x2C=4 .*; start gate free => action story_order 0 2
+log HOST: ORDER 2 COMPLETE (lab), THEN ORDER 3 START
+action story_order 2 2
+waitlog 20 \[story\] order 2 completed by request after
+until 60 5000 \[story\] order 3: id 30 .*; start gate free => action story_order 0 3
+action story_order 1 3
+waitlog 10 \[story\] order 3 start requested
+waitlog 40 \[story\] order 3 started: attempt 4 after
+log HOST: ORDER 3 STARTED
+?@guest waitlog 30 \[story\] order mirror: the host's Order 3 \(id 30\) started here: attempt 4 after [0-9.]+ s
+?waitlog 60 \[coop\] host: story follow offer \(
+?@guest waitlog 120 \[coop\] guest: story follow verified
+@guest waitplayer 60
+wait 3000
+@guest until 90 5000 \[story\] .*in progress: .*Order 3 \(main, id 30\) => action story 0
+log GUEST: ORDER 3 IN PROGRESS IN HER WORLD
+# ---- 2. the cremation chain's outcome on both (row 11's Scene reads these two facts)
+log BOTH: STORY_FACT #28 ldfp_00030_return, #30 ldfp_00030_sqCs01S00760_end
+action story_fact 1 28 1
+waitlog 10 \[story\] story fact #28 ldfp_00030_return \(bool, .*\) set: [01] -> 1 \(read back 1\)
+wait 4000
+action story_fact 1 30 1
+waitlog 10 \[story\] story fact #30 ldfp_00030_sqCs01S00760_end \(bool, .*\) set: [01] -> 1 \(read back 1\)
+wait 4000
+@guest action story_fact 1 28 1
+?@guest waitlog 10 \[story\] story fact #28 ldfp_00030_return \(bool, .*\) set: [01] -> 1 \(read back 1\)
+@guest wait 4000
+@guest action story_fact 1 30 1
+?@guest waitlog 10 \[story\] story fact #30 ldfp_00030_sqCs01S00760_end \(bool, .*\) set: [01] -> 1 \(read back 1\)
+@guest wait 4000
+# ---- 3. both at Capital Knot City (row 11's spawned Scene copy, 1431.9 701.5 in the reporter's log)
+log HOST: DEV_GOTO CAPITAL KNOT CITY
+action dev_goto 1431.92 701.45 136.46
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+log GUEST: TELEPORT TO THE HOST
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+wait 10000
+action story_cut 4 11
+waitlog 5 \[story\] cut row 11: cs01_s00800, .*network 3ba6b967-3c04-6a4b-ac49-efa4f028359e: [1-9][0-9]* of the
+?@guest action story_cut 4 11
+?@guest waitnew 5 \[story\] cut row 11: cs01_s00800, .*network 3ba6b967-3c04-6a4b-ac49-efa4f028359e: [0-9]+ of the
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene
+screenshot 01-host-ckc
+@guest screenshot 01-guest-ckc
+# ---- 4. row 11 by its play fact: his CUTPLAN, her follow (linked)
+log HOST: STORY_CUT 1 11 1 (THE PLAY FACT OF CS01_S00800)
+action story_cut 1 11 1
+waitlog 5 \[story\] cut play cs01_s00800 \(row 11\): the play fact .* set: 0 -> 1
+waitlog 15 \[scene\] cut follow: host started network 3ba6b967-3c04-6a4b-ac49-efa4f028359e \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 20 \[scene\] cut follow: this game starts the same network 3ba6b967-3c04-6a4b-ac49-efa4f028359e
+?@guest waitlog 30 \[scene\] linked \(guid 025b179e
+wait 3000
+screenshot 02-host-s00800
+@guest screenshot 02-guest-s00800
+# ---- 5. the chain (no skip, as the reporter's host): s00800 (152 s) -> flashback s00900 (movie) -> s00810
+log BOTH: THE CHAIN PLAYS (NO SKIP)
+?waitlog 240 \[scene\] cut #[0-9]+ root [0-9a-f-]+: sq_cs01_s00900_SequenceNode_Sequence
+?@guest waitlog 60 \[scene\] cut #[0-9]+ root [0-9a-f-]+: sq_cs01_s00900_SequenceNode_Sequence
+?@guest waitlog 30 \[story\] cut probe \(row 11, end\):
+@guest action cut_req 0
+wait 20000
+screenshot 03-host-s00900
+@guest screenshot 03-guest-s00900
+?waitlog 150 \[scene\] cut #[0-9]+ root [0-9a-f-]+: sqCs01S00810
+?@guest waitlog 60 \[scene\] cut #[0-9]+ root [0-9a-f-]+: sqCs01S00810
+wait 15000
+screenshot 04-host-s00810
+@guest screenshot 04-guest-s00810
+# ---- 6. RequestDSMissionSuccess: his Order 3 done (results: A pressed until his row 12 plan); hers refused (the stall), then
+# (B2) the stall rescue 8 s later: the leftover request dropped, the fade lifted, she is out of the cutscene state (held behind his cut)
+log BOTH: ORDER 3 SUCCESS (HIS) / REFUSED (HERS)
+@guest waitlog 90 \[story\] guest lock: the game's completion of main Order 3 \(id 30\) refused
+@guest waitlog 3 \[scene\] cut follow: her game's completion of order id 30 was refused during her copy of host cut #[0-9]+ \(.*\): the stall rescue watches her game \(8 s\)
+@guest action cut_req 0
+@guest action story 0
+wait 3000
+# review fix (r19, B3): her stalled state's subtitle verdict, linked or not (the age is stamped whatever the presence says)
+@guest action sub_relay 0
+@guest waitnew 5 \[sub\] status: her cutscene now: kind 1(, linked)?, rootless [0-9.]+ s: 
+screenshot 05-host-results
+@guest screenshot 05-guest-after-refusal
+@guest waitlog 12 \[scene\] cut follow: her copy of host cut #[0-9]+ \(row 11, network 3ba6b967-3c04-6a4b-ac49-efa4f028359e\) died: .*trigger: her game's refused order completion\): ids .*0x0015DF5D \(ref [0-9]+, owner none\) dropped
+log GUEST: STALL RESCUE (HER REFUSED COMPLETION)
+@guest waitlog 3 \[fade\] lifted \(the dead copy\)
+@guest waitlog 3 \[scene\] cut follow: dead copy cleared: her game left the cutscene state [0-9.]+ s after the drop \(host cut #[0-9]+\); her line not posted \(the stall rescue
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene 0;
+wait 2500
+@guest screenshot 06-guest-after-rescue
+# The row 12 half (his results screen, then his row 12 CUTPLAN -> her start of network 21a263c4, linked) is not run here: the lab
+# host's results screen stays black and takes no pad (runs 20261220-103209, -121336 and -125712: 28 pad A presses over 120 s, no
+# row 12 plan), and every failed optional step fails the run (supervisor: r.failures). The steps were:
+#   ?until 120 4000 \[scene\] cut follow: host started network 21a263c4-d41a-0443-aa81-32c075060c45 .*CUTPLAN sent => pad A 150
+#   ?@guest waitlog 20 \[scene\] cut follow: (held: .*|this game starts the same network) 21a263c4-...; ?linked (sqCs02S00100)
+@guest action cut_req 0
+wait 5000
+screenshot 06-host-cs02
+@guest screenshot 06-guest-cs02
+# ---- 7. his cut (no skip: row 12 never plays in the lab, and on his results screen the pause does not open: run
+# 20261220-130833's ?scene 4 "the cutscene pause is not open"); her state after the rescue
+# run 20261220-121336: 47 more pad A presses on his stuck results screen built his urn:otgc_set_player_profile write at
+# 619 s (dropped by the hidden-run gate, but a built write fails the run): no pad here, a short wait only
+# (his cut never ends in the lab: his results screen; runs -121336 / -125712)
+?@guest waitlog 120 \[scene\] (host cutscene (over|ended by).*|cut follow: dead copy cleared|guest released during)
+@guest action cut_req 0
+wait 10000
+screenshot 07-host-end
+@guest screenshot 07-guest-end
+# (no story-follow load: the host's results screen never ends here)
+@guest waitplayer 60
+@guest action story 0
+@both action story_follow 0
+wait 3000
+@both action scene 1 0
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[scene\] cut follow: held: not startable within [0-9]+ s: a cutscene is playing
+@guest nolog \[scene\] cut follow: her copy of host cut #[0-9]+: the stuck-copy escape finds no sequence
+@guest nolog \[scene\] cut follow: no end within 10 min
+@guest nolog back to the title \(the fallback\)
+@guest nolog \[scene\] cut follow: the stall rescue (finds nothing|'s drop did not clear)
+nolog \[story\] jump byte check FAILED
+@guest nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest nolog \[fade\].*FAULTED
+@guest quit
+wait 3000
+quit
