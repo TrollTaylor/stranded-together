@@ -19,6 +19,8 @@ namespace st::setmatch {
 void Install(const Config& cfg) noexcept;
 // Any thread: this game compares (scene_sync's CAPS say kCap2Settings only then).
 bool Takes() noexcept;
+// Round 18 (B3b): this game takes SETS kSetsLanguage (sub_lang>=1 with the compare on): CAPS3 kCap3SetsLang.
+bool TakesLang() noexcept;
 // Game thread (scene_sync's SCN1 drain): a SETS from the partner (its link generation).
 void OnPartnerSets(const scenerules::SetsMsg& m, std::uint32_t gen, double now_ms) noexcept;
 // Game thread, every tick (player_sync.cpp): our difficulty read and sent, the compare, the info-log line, the follow.

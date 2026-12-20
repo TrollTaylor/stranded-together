@@ -1,0 +1,108 @@
+# Round 18 (B1, cut_dead_escape; docs/coop-session.md "The dead copy (r18)"), hidden run 1: the dead copy. The tester's guest
+# copy of the Order 3 cremation (row 10) died 0.3 s after its play fact (never bound, no root) and left her game's Cutscene request
+# raised for good. Here cut_dead_test=1 (hidden runs only) makes her copy of row 16 cs02_s00850 the same: its play fact is not set,
+# a test request (0x5354DEAD, DSNotifyStartSequence with a stand-in) raises gs 0x40, a black fade comes, and the watch ends 0.3 s
+# later. 2 s after it the dead-copy escape drops that request (DSNotifyEndSequence with the stand-in), lifts the black, her game
+# leaves its cutscene state, the follow ends, she stays held behind the host's cut and asks for the resync (reason 5); the host
+# skips; his save loads. Defaults, the launcher's Local test ini. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-dead-copy -SeedSaves story-pack -GuestSeed profile-only -Id r18
+# covers: cut-follow cutscene story host-save story-follow
+role host
+graphics low
+timeout 480
+launcherini local-test
+@guest ini cut_dead_test=1
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_dead_escape=1 cut_dead_test=0
+@guest waitlog 5 \[config\] cut_dead_escape=1 cut_dead_test=1
+@guest waitlog 10 \[scene\] cut dead-copy escape on \(guest, cut_dead_escape=1
+@guest waitlog 10 \[story\] cut_dead_test=1: (her followed copy|as 1|a test request)
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*dead copy on
+waitlog 30 \[coop\] host: story follow on: .*story_follow_quicksave=1
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*dead copy on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene [0-9]+
+# ---- 1. both near the scene (as two-games-cutscene-stuck)
+log HOST: STORY_CUT 5 16 (TO THE SCENE)
+action story_cut 5 16
+waitlog 5 \[story\] cut go cs02_s00850 \(row 16\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+log GUEST: TELEPORT TO THE HOST
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+wait 10000
+action story_cut 4 16
+waitlog 5 \[story\] cut row 16: cs02_s00850, .*network 2a5c9947-c960-9948-bbfa-4797e798a102: [1-9][0-9]* of the
+# ---- 2. the host plays it; her copy is the test's dead one (cut_dead_test=1)
+log HOST: STORY_CUT 1 16 1 (THE PLAY FACT, AS THE MISSION SETS IT)
+action story_cut 1 16 1
+waitlog 15 \[scene\] cut follow: host started network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: this game starts the same network 2a5c9947-c960-9948-bbfa-4797e798a102 \(cut_dead_test=1 \(the play fact not set\)\)
+@guest waitlog 5 \[story\] cut_dead_test=1: the test request 0x5354DEAD raised
+@guest waitlog 5 \[fade\] test black \(cut_dead_test\): FadeOutScreen\(Black, Immediately\): the state [12]
+@guest screenshot 01-guest-test-black
+@guest waitlog 5 \[story\] cut play \(cut follow\) \(row -1\): .*bound no; frames 0\.\.0; ended \(cut_dead_test
+# ---- 3. the dead-copy escape: 2 s quiet, the drop, the lift, the clear
+@guest waitlog 8 \[scene\] cut follow: her copy of host cut #[0-9]+ \(row 16, .*\) died: .*trigger: quiet 2 s.*ids 0x5354DEAD \(ref 0, owner none\) dropped \(1 call
+log GUEST: DEAD COPY DROPPED
+@guest waitlog 3 \[fade\] lifted \(the dead copy\)
+@guest waitlog 5 \[scene\] cut follow: dead copy cleared: her game left the cutscene state
+@guest waitlog 5 \[scene\] cut follow: the followed cutscene is over here \(host cut #[0-9]+
+@guest waitlog 5 \[scene\] cut resync: asked \(host cut #[0-9]+\): reason 5
+?@guest waitlog 5 \[self\] cutscene over after
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene 0;
+wait 3000
+@guest screenshot 02-guest-after-drop
+screenshot 02-host-playing
+?@guest waitlog 15 \[sub\] rx .* shown in her game's own subtitles
+# ---- 4. the host skips (relayed): nothing to skip here; she is released
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, .*\): ignored here \(no cutscene here
+@guest waitlog 30 \[scene\] (host cutscene (over|ended by).*guest released|guest released during)
+# ---- 5. the resync: the host's save replaces her world
+waitlog 20 \[scene\] cut resync: the guest asks for a resync \(your cut #[0-9]+
+waitlog 30 \[coop\] host: story follow: cut resync: armed
+waitlog 90 \[coop\] host: story follow offer \(autosave[0-9]+, cut resync\): load #[0-9]+
+@guest waitlog 120 \[coop\] guest: story follow verified
+log GUEST: RESYNC LOADED
+@guest waitlog 30 \[story\] cut resync: the resync window is over \(host cut #[0-9]+\): the host's save loaded here
+wait 5000
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+@guest action cut_req 0
+@both action story_follow 0
+action story_cut 3
+wait 3000
+@both action scene 1 0
+@guest nolog \[scene\] cut follow: still in a cutscene 5 s after the stuck-copy escape
+@guest nolog \[scene\] cut follow: no end within 10 min
+@guest nolog \[scene\] stuck-copy escape: skipping here
+@guest nolog QuitGame
+@guest nolog \[coop\] guest: story follow MISMATCH
+nolog \[story\] jump byte check FAILED
+@guest nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest nolog \[fade\].*FAULTED
+@guest quit
+wait 3000
+quit

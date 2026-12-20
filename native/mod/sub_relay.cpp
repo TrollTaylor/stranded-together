@@ -8,11 +8,12 @@
 #include <cstring>
 
 #include "MinHook.h"
+#include "automation.hpp"
+#include "config.hpp"
 #include "dev_tools.hpp"
 #include "game_actions.hpp"
 #include "link.hpp"
 #include "log.hpp"
-#include "order_rules.hpp"
 #include "partner_source.hpp"
 #include "partner_voice.hpp"
 #include "scene_sync.hpp"
@@ -229,6 +230,12 @@ std::uintptr_t g_screen_ui = 0;
 std::uint32_t g_tx = 0, g_tx_removes = 0, g_tx_skipped = 0, g_tx_rate = 0, g_tx_fail = 0, g_tx_nopeer = 0;
 std::uint32_t g_rx = 0, g_rx_removes = 0, g_rx_bad = 0, g_shown = 0, g_not_shown = 0, g_removed = 0, g_expired = 0, g_faults = 0, g_own = 0;
 std::uint32_t g_why[static_cast<int>(R::Why::pool_busy) + 1] = {};
+// the debug synthetic line (sub_relay 9, the host, hidden runs)
+std::uint32_t g_syn_no = 0;
+std::uint8_t g_syn_key[16] = {};
+std::uint32_t g_syn_line = 0;
+double g_syn_remove_at = 0;  // 0 none, -1 set on the next tick
+double g_syn_secs = 8;
 bool g_link_was_up = false;
 double g_next_counts_ms = 0;
 std::uint32_t g_counts_hash = 0;
@@ -240,7 +247,9 @@ double g_test_secs = 4;
 std::uintptr_t g_test_ui = 0;
 double g_last_now = 0;  // the tick's clock (player_sync's now)
 
-void Text(const std::uint8_t* b, std::size_t n, char* out, std::size_t cap) { orderrules::DecodeLocText(b, n, out, cap); }
+// Round 18: the text as UTF-8 (the r18 tester's Russian lines were mojibake through a byte-per-character decoder).
+void Text(const std::uint8_t* b, std::size_t n, char* out, std::size_t cap) { R::TextForLog(b, n, out, cap); }
+
 
 void GuidText(const std::uint8_t* g, char (&out)[37]) {
     std::snprintf(out, sizeof(out), "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x", g[3], g[2], g[1], g[0], g[5], g[4], g[7],
@@ -532,6 +541,18 @@ void Tick(double now_ms) noexcept {
                 }
         g_link_was_up = up;
     }
+    if (g_syn_remove_at < 0) g_syn_remove_at = now_ms + g_syn_secs * 1000.0;
+    if (g_syn_remove_at > 0 && now_ms >= g_syn_remove_at) {
+        g_syn_remove_at = 0;
+        R::RemoveMsg m;
+        m.seq = ++g_tx_seq;
+        m.line_no = g_syn_line;
+        std::memcpy(m.key, g_syn_key, 16);
+        std::uint8_t b[R::kRemoveSize];
+        const std::size_t n = R::EncodeRemove(m, b, sizeof(b));
+        const bool sent = n && scene::PeerTakesSub() && link::SendCombat(b, n);
+        Log("[sub] synthetic line %u: remove %s", g_syn_line, sent ? "sent" : "NOT sent");
+    }
     if (g_test_remove_at < 0) g_test_remove_at = now_ms + g_test_secs * 1000.0;
     if (g_test_remove_at > 0 && now_ms >= g_test_remove_at) {
         g_test_remove_at = 0;
@@ -593,7 +614,44 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             c > 0 ? "shown in this game's own subtitles" : c < 0 ? "the subtitle request FAULTED" : "NOT called", reinterpret_cast<void*>(ui), slot, secs);
         return std::snprintf(msg, cap, "sub_relay 1: test line #%u %s", g_test_no, c > 0 ? "shown" : "failed"), c > 0;
     }
-    std::snprintf(msg, cap, "ops: 0 status; 1 [s] a test line in this game's own subtitles (dev tools)");
+    if (op == 9) {
+        // Round 18 (B3b): one synthetic SUB1 to the guest, a short Kana + Han text as a Japanese host's cutscene line (hidden runs,
+        // the host): the screenshot of how her game draws it (critique C11; run 20261219-204028: glyphs in an English game).
+        if (!automation::Enabled()) return std::snprintf(msg, cap, "sub_relay 9: hidden runs only"), false;
+        if (g_role != 1 || !g_on) return std::snprintf(msg, cap, "sub_relay 9: the host with the relay on only (%s)", g_off), false;
+        if (!scene::PeerTakesSub()) return std::snprintf(msg, cap, "sub_relay 9: the guest does not take SUB1"), false;
+        R::ShowMsg m;
+        m.seq = ++g_tx_seq;
+        m.line_no = ++g_line_no;
+        m.kind = 1;  // a cutscene of the host's (the guest shows it unless her own game is in one)
+        m.mode = R::kModeAlways;
+        const float dur = 6.0f;
+        std::memcpy(&m.p5, &dur, 4);
+        ++g_syn_no;
+        std::memcpy(m.key, "STSUBSYN", 8);
+        m.key[15] = static_cast<std::uint8_t>(g_syn_no);
+        std::memcpy(m.text_guid, "STSUBKANA", 9);  // never a real text's GUID
+        m.text_guid[15] = static_cast<std::uint8_t>(g_syn_no);
+        char text[96];
+        // "サムです。テストの字幕" (Katakana / Hiragana: the Japanese font) + the number
+        const int len = std::snprintf(text, sizeof(text), "\xE3\x82\xB5\xE3\x83\xA0\xE3\x81\xA7\xE3\x81\x99\xE3\x80\x82\xE3\x83\x86"
+                                                          "\xE3\x82\xB9\xE3\x83\x88\xE3\x81\xAE\xE5\xAD\x97\xE5\xB9\x95 #%u", g_syn_no);
+        m.text_len = static_cast<std::uint16_t>(len > 0 && len < static_cast<int>(R::kMaxText) ? len : 0);
+        std::memcpy(m.text, text, m.text_len);
+        std::uint8_t b[R::kMaxSize];
+        const std::size_t n = R::EncodeShow(m, b, sizeof(b));
+        const bool sent = n && link::SendCombat(b, n);
+        char t[200];
+        Text(m.text, m.text_len, t, sizeof(t));
+        g_syn_line = m.line_no;
+        std::memcpy(g_syn_key, m.key, 16);
+        g_syn_secs = v[1] > 0 && v[1] < 60 ? v[1] : 8.0;
+        g_syn_remove_at = sent ? -1 : 0;
+        if (sent) ++g_tx;
+        Log("[sub] synthetic line %u (cutscene, Kana, %zu B): \"%s\" %s (removed after %.0f s)", m.line_no, n, t, sent ? "sent" : "NOT sent", g_syn_secs);
+        return std::snprintf(msg, cap, "sub_relay 9: synthetic line %u %s", m.line_no, sent ? "sent" : "not sent"), sent;
+    }
+    std::snprintf(msg, cap, "ops: 0 status; 1 [s] a test line in this game's own subtitles (dev tools); 9 [s] the host: a synthetic Kana line to the guest (hidden runs)");
     return false;
 }
 

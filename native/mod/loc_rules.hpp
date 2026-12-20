@@ -59,6 +59,8 @@ enum class Msg : std::uint8_t {
     room,
     act_pause_menu, act_system_pause, act_map, act_terminal, act_cargo, act_photo, act_busy,
     diff_mismatch, diff_very_easy, diff_easy, diff_normal, diff_hard, diff_very_hard,  // round 48 (M14 G126, settings_rules.hpp)
+    cut_dead_wait, cut_dead_quit,  // round 18 (B1): the dead-copy escape (cut_follow.cpp, notice_rules.hpp CutDeadText)
+    sub_lang_note,  // round 18 (B3b): the host's language differs (settings_match.cpp, settings_rules.hpp LangNoteText)
     count
 };
 inline constexpr int kMsgCount = static_cast<int>(Msg::count);
@@ -114,6 +116,11 @@ inline const Row& RowOf(Msg m) noexcept {
         {"Normal", "ノーマル"},
         {"Hard", "ハード"},
         {"Very Hard", "ベリーハード"},
+        {"Your copy of %s's cutscene could not play here: you wait until it ends", "%sのカットシーンはここで再生できませんでした。終わるまで待ちます"},
+        {"Your copy of %s's cutscene could not play here: you went back to the title and joined again",
+         "%sのカットシーンはここで再生できませんでした。タイトルに戻って再参加しました"},
+        {"%s's game is in %s: the subtitles of their cutscenes reach you in their language",
+         "%sのゲームは%sです。相手のカットシーンの字幕は相手の言語で表示されます"},
     };
     // clang-format on
     const int i = static_cast<int>(m);

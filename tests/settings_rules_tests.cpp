@@ -225,10 +225,65 @@ void TestTargets() {
     CHECK(::st::setrules::TestTarget(-3, true, vh, 1) == 1 && ::st::setrules::TestTarget(-3, true, vh, -1) == -1);
     CHECK(::st::setrules::TestTarget(-9, true, vh, 1) == -1);
 }
+// Round 18 (B3b, sub_lang): the written language in SETS (kSetsLanguage, byte 3), the compare, the guest's one note per session.
+void TestLanguage() {
+    static_assert(S::kSetsLanguage == 16 && S::kSetsFlagMask == 31 && S::kCap3SetsLang == 0x800000u && (S::kCap3Known & S::kCap3SetsLang) &&
+                      (S::kCap3SetsLang & S::kCap3FirstGuestOnly) && S::Caps3ForSecondGuest(S::kCap3SetsLang) == 0,
+                  "the language flag and its CAPS3 bit (first guest only)");
+    std::uint8_t b[S::kScnMax];
+    SetsMsg m = BuildSets(Rd(2), 3, st::loc::kRussian);
+    CHECK((m.flags & S::kSetsLanguage) && m.language == 10 && LanguageOf(m) == 10 && Known(m));
+    std::size_t n = S::EncodeSets(4, m, b, sizeof(b));
+    SetsMsg d;
+    CHECK(n == 16 && b[11] == 10 && S::DecodeSets(b, n, d) && d == m && LanguageOf(d) == 10 && d.difficulty == 2);
+    // without the language: byte 3 stays 0 (what an older decoder requires)
+    SetsMsg o = BuildSets(Rd(2), 3);
+    CHECK(!(o.flags & S::kSetsLanguage) && LanguageOf(o) == 0 && S::EncodeSets(4, o, b, sizeof(b)) == 16 && b[11] == 0);
+    CHECK(BuildSets(Rd(2), 3, 0) == o && BuildSets(Rd(2), 3, -1) == o && BuildSets(Rd(2), 3, 256) == o);
+    // the language rides even before the difficulty is read
+    Reading unread;
+    SetsMsg u = BuildSets(unread, 0, st::loc::kJapanese);
+    CHECK(!Known(u) && LanguageOf(u) == 16 && S::EncodeSets(1, u, b, sizeof(b)) == 16 && S::DecodeSets(b, 16, d) && LanguageOf(d) == 16);
+    // strict: the flag without a byte, a byte without the flag
+    SetsMsg bad = m;
+    bad.language = 0;
+    CHECK(S::EncodeSets(1, bad, b, sizeof(b)) == 0);
+    bad = o, bad.language = 5;
+    CHECK(S::EncodeSets(1, bad, b, sizeof(b)) == 0);
+    // a language change is sent at once (Differs) and the equality sees it
+    SetsMsg ja = BuildSets(Rd(2), 3, st::loc::kJapanese);
+    CHECK(!(ja == m) && Differs(m, ja) && SendDue(true, m, ja, 1000, 900) && !SendDue(true, m, m, 1000, 900));
+    // the compare: unknown on either side, the same text language, differs
+    CHECK(LangCompare(1, false, m) == LangMatch::unknown && LangCompare(0, true, m) == LangMatch::unknown && LangCompare(1, true, o) == LangMatch::unknown);
+    CHECK(LangCompare(st::loc::kEnglish, true, m) == LangMatch::differs && LangCompare(st::loc::kRussian, true, m) == LangMatch::same);
+    CHECK(SameTextLanguage(st::loc::kEnglish, st::loc::kEnglishUk) && SameTextLanguage(st::loc::kLatamSpanish, st::loc::kSpanish) &&
+          SameTextLanguage(st::loc::kPortuguese, st::loc::kLatamPortuguese) && !SameTextLanguage(st::loc::kEnglish, st::loc::kFrench) &&
+          !SameTextLanguage(st::loc::kChineseSimplified, st::loc::kChineseTraditional));
+    CHECK(LangCompare(st::loc::kEnglishUk, true, BuildSets(Rd(2), 0, st::loc::kEnglish)) == LangMatch::same);
+    // the note: the guest only, in the world, once; a refused post tried again every 3 s, 5 tries at most
+    LangNote note;
+    CHECK(LangNoteDue(note, true, LangMatch::differs, true, 0) && !LangNoteDue(note, false, LangMatch::differs, true, 0) &&
+          !LangNoteDue(note, true, LangMatch::same, true, 0) && !LangNoteDue(note, true, LangMatch::unknown, true, 0) &&
+          !LangNoteDue(note, true, LangMatch::differs, false, 0));
+    note.tries = 1, note.next_ms = kLangRetryMs;
+    CHECK(!LangNoteDue(note, true, LangMatch::differs, true, kLangRetryMs - 1) && LangNoteDue(note, true, LangMatch::differs, true, kLangRetryMs));
+    note.tries = kLangTries;
+    CHECK(!LangNoteDue(note, true, LangMatch::differs, true, 1e9));
+    note = LangNote{}, note.posted = true;
+    CHECK(!LangNoteDue(note, true, LangMatch::differs, true, 1e9));
+    char t[320];
+    LangNoteText("Hideo", st::loc::kRussian, st::loc::kEnglish, t, sizeof(t));
+    CHECK(std::strcmp(t, "Hideo's game is in Russian: the subtitles of their cutscenes reach you in their language") == 0);
+    LangNoteText(nullptr, st::loc::kJapanese, st::loc::kEnglish, t, sizeof(t));
+    CHECK(std::strncmp(t, "The host's game is in Japanese:", 31) == 0);
+    LangNoteText("H", st::loc::kRussian, st::loc::kJapanese, t, sizeof(t));
+    CHECK(std::strstr(t, "Russian") != nullptr && std::strncmp(t, "H", 1) == 0 && std::strstr(t, "their") == nullptr);
+}
 }  // namespace
 
 int main() {
     TestWire();
+    TestLanguage();
     TestBuild();
     TestPacing();
     TestCompare();

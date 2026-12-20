@@ -1,0 +1,150 @@
+# Round 18 (B2a, the optional follow-up probe; docs/coop-session.md "The cremation probe (r18)"): two-games-cutscene-follow-cremation
+# with her world KEEPING the President's body bag (@guest strip_order_cargo=0: her order mirror's copy and the load's copy are kept
+# and logged DUPLICATE). Run 20261219-195730 showed her copy of row 10 dying 1.3 s after its play fact (AutoDestroy, no root, its
+# request 0x28018AA5 left) while the host's copy, in the same lab state but with his bag in his world (Order 3 pieces 1 vs her 0),
+# left its wait node and hung busy. If her copy now hangs like his instead of dying, the body bag (H1) decides it: the next
+# round's 1:1 fix keeps or gives back the bag for a followed delivery cut. Her copy, hung or not, is ended by the dead-copy
+# escape: the host's skip (B1's host-skip trigger on a rootless copy) or the quiet 2 s. A probe (no behaviour of its own).
+# Result (runs 20261219-200324 / -200807): with the bag her copy still dies 1.3 s in (AutoDestroy, 0x28018AA5 left): H1 is out.
+# Defaults otherwise, the launcher's Local test ini. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-follow-cremation-bag -SeedSaves story-pack -GuestSeed profile-only -Id r18
+# covers: cut-follow cutscene story host-save story-follow orders
+role host
+graphics low
+timeout 900
+launcherini local-test
+@guest ini strip_order_cargo=0
+start story 11 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_dead_escape=1 cut_dead_test=0
+@guest waitlog 5 \[config\] cut_dead_escape=1 cut_dead_test=0
+@guest waitlog 30 \[story\] order mirror on \(story_guest_order_mirror=[23]: 
+waitlog 30 \[coop\] host: story follow on: .*story_follow_quicksave=1
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*dead copy on
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*dead copy on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+waitlog 10 \[orders\] host: the guest takes ORD1
+wait 3000
+@both action scene 1 1
+@guest action story 0
+@guest waitnew 10 \[story\] .*Episode [0-9]+ .*in progress: .*Order 2 \(main, id 20\)
+# ---- 1. the host: Order 2 completed by request, then Order 3 started (sandbox, his redirected saves); her mirror
+action story_order 0 2
+until 90 5000 \[story\] order 2: id 20 .*attempt 0x2C=4 .*; start gate free => action story_order 0 2
+log HOST: ORDER 2 COMPLETE (lab), THEN ORDER 3 START
+action story_order 2 2
+waitlog 20 \[story\] order 2 completed by request after
+until 60 5000 \[story\] order 3: id 30 .*; start gate free => action story_order 0 3
+action story_order 1 3
+waitlog 10 \[story\] order 3 start requested
+waitlog 40 \[story\] order 3 started: attempt 4 after
+log HOST: ORDER 3 STARTED
+?@guest waitlog 30 \[story\] order mirror: the host's Order 3 \(id 30\) started here: attempt 4 after [0-9.]+ s
+?@guest waitlog 20 \[story\] order mirror:   #[0-9]+: 0x[0-9A-F]{8} attr [0-9]+ case [0-9]+ order 30 state [0-9]+ holder [0-9]+: kept \(strip_order_cargo is not 1\)
+# his follow save (the game's own autosave at his next safe point) may come: she loads it (her bag stripped again)
+?waitlog 60 \[coop\] host: story follow offer \(
+?@guest waitlog 120 \[coop\] guest: story follow verified
+@guest waitplayer 60
+wait 3000
+@guest until 90 5000 \[story\] .*in progress: .*Order 3 \(main, id 30\) => action story 0
+log GUEST: ORDER 3 IN PROGRESS IN HER WORLD
+@guest action story_order 0 3
+@guest waitnew 10 \[story\] order 3: id 30 main .*attempt 0x2C=4
+screenshot 01-host-order3
+@guest screenshot 01-guest-order3
+# ---- 2. both at row 10's scene (the Incinerator West, area 100)
+log HOST: STORY_CUT 5 10 (TO THE INCINERATOR)
+action story_cut 5 10
+waitlog 5 \[story\] cut go cs01_s00700 \(row 10\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+log GUEST: TELEPORT TO THE HOST
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+wait 10000
+action story_cut 4 10
+waitlog 5 \[story\] cut row 10: cs01_s00700, .*network d80ceca7-e670-5940-aa43-1c8688278e57: [0-9]+ of the
+?@guest action story_cut 4 10
+?@guest waitnew 5 \[story\] cut row 10: cs01_s00700, .*network d80ceca7-e670-5940-aa43-1c8688278e57: [0-9]+ of the
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene [0-9]+
+screenshot 02-host-incinerator
+@guest screenshot 02-guest-incinerator
+# ---- 3. the play fact as the mission sets it; the probe on both
+log HOST: STORY_CUT 1 10 1 (THE PLAY FACT OF CS01_S00700)
+action story_cut 1 10 1
+waitlog 5 \[story\] cut probe \(row 10, start\): network 0x[0-9A-F]+
+waitlog 5 \[story\] cut probe \(row 10, start\): facts ldfn_00030_play_sqCs01S00700 
+waitlog 15 \[scene\] cut follow: host started network d80ceca7-e670-5940-aa43-1c8688278e57 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 20 \[scene\] cut follow: this game starts the same network d80ceca7-e670-5940-aa43-1c8688278e57
+@guest waitlog 5 \[story\] cut probe \(row 10, start\): network 0x[0-9A-F]+
+@guest waitlog 5 \[story\] cut probe \(row 10, start\): facts .*her followed copy
+wait 1500
+screenshot 03-host-cut
+@guest screenshot 03-guest-cut
+# ---- 4. hers with the bag: does it die 1.3 s after its play fact (as without it) or hang like his? 8 s later: the record
+wait 8000
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene [0-9]+
+?@guest waitlog 1 \[story\] cut probe \(row 10, end\): 
+# (her drop is not looked for here: the review fix's chain hold waits 15 s while the host's copy has no root, as in this lab;
+# the host's skip below or the 15 s hold acts: step 5 waits for it)
+log GUEST: HER COPY WITH THE BAG, 8 S IN (THE PROBE)
+screenshot 04-host-cut
+@guest screenshot 04-guest-8s
+# ---- 5. his: played (his skip ends it) or, in this lab state (run 20261219-194954: his network left its wait node and hung busy
+# with no sequence and gs 0x40: no bag delivery at the cremator here), story_cut 2 stops it and the dev copy drop (B2b) clears
+# the request it left
+log HOST: SCENE 2 + SCENE 4 (THE SKIP, IF HE PLAYS)
+?action scene 2
+?waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+?action scene 4
+?waitlog 5 \[scene\] pause skip \(OnSkip\) called
+# hers: ended by now (the quiet 2 s after a death, or the host's skip on her hung rootless copy)
+@guest waitlog 20 (\[scene\] linked \(guid|\[scene\] cut follow: her copy of host cut #[0-9]+ \(row 10, .*\) died: )
+?@guest waitlog 6 \[scene\] cut follow: dead copy cleared: her game left the cutscene state
+@guest action cut_req 0
+wait 5000
+log HOST: STORY_CUT 2 (HIS COPY STOPPED IF STILL WATCHED)
+action story_cut 2
+waitlog 10 \[story\] cut probe \(row 10, end\): 
+waitlog 12 \[story\] cut play cs01_s00700 \(row 10\): (the dev copy died|network started yes, ran yes.*bound yes)
+?waitlog 8 \[story\] cut play cs01_s00700 \(row 10\): dev copy cleared
+screenshot 05-host-after-stop
+# ---- 6. her release, the resync when her copy died, her Order 3 after it
+?@guest waitlog 90 \[scene\] (host cutscene (over|ended by).*guest released|guest released during)
+?@guest waitlog 10 \[scene\] cut resync: asked \(host cut #[0-9]+\): reason 5
+?@guest waitnew 180 \[coop\] guest: story follow verified
+@guest waitplayer 60
+wait 5000
+screenshot 06-host-end
+@guest screenshot 06-guest-end
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene 0;
+@guest action story 0
+@guest waitnew 10 \[story\] .*Episode [0-9]+
+@both action story_follow 0
+?action story_cut 3
+wait 3000
+@both action scene 1 0
+@guest nolog \[scene\] cut follow: no end within 10 min
+@guest nolog \[scene\] cut follow: still in a cutscene 5 s after the stuck-copy escape
+@guest nolog \[coop\] guest: story follow MISMATCH
+nolog \[story\] jump byte check FAILED
+@guest nolog \[story\] jump byte check FAILED
+nolog \[story\] cut play cs01_s00700 \(row 10\): the dev copy NOT cleared
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest nolog \[fade\].*FAULTED
+@guest quit
+wait 3000
+quit

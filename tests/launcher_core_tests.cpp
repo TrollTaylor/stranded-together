@@ -2684,6 +2684,48 @@ void HostSaveSession() {
     CHECK(ReadTextShared(cg.settings, text) && text == "changed in co-op");
     CHECK(ReadTextShared(JoinPath2(dir, L"settings.cfg"), text) && text == "\"rendering_width\" \"2560\"\r\n");
     {
+        // Round 18 (B3a): the profile copy follows the real files (DS DC takes its language from profile.dat).
+        const std::wstring record = JoinPath2(cg.root, kProfileSourceName);
+        CHECK(rep.profile == "kept" && IsFile(record) && rep.refreshed == 0);   // the first Join above wrote the record; nothing changed since
+        CHECK(ReadTextShared(record, text) && text.find("account 104729\n") != std::string::npos && text.find("profile\\profile.dat\t") != std::string::npos &&
+              text.find("bindings.cfg\t") != std::string::npos && text.find("steam_autocloud") == std::string::npos);
+        CHECK(ProfileSourceRecord(acct, 104729) == text && ProfileSourceRecord(JoinPath2(real, L"nothing"), 104729).empty());
+        // the real profile changed (a solo session, a language change without the mod): refreshed, co-op-only changes replaced
+        WriteFile(JoinPath2(gacct, L"profile\\coop-only.tmp"), "made in co-op");
+        WriteFile(JoinPath2(acct, L"profile\\profile.dat"), "own profile, Russian now");
+        const std::string real_changed = SaveTreeManifest(real);
+        CHECK(SeedSessionGuest(paths, real, 104729, rep, error) && SandboxSeeded(cg) && rep.profile == "refreshed" && rep.refreshed == 2 && rep.copied == 0);
+        CHECK(ReadTextShared(JoinPath2(gacct, L"profile\\profile.dat"), text) && text == "own profile, Russian now");
+        CHECK(ReadTextShared(JoinPath2(gacct, L"bindings.cfg"), text) && text == "own bindings");   // the co-op change replaced (the trade-off)
+        CHECK(!IsFile(JoinPath2(gacct, L"profile\\coop-only.tmp")) && IsFile(JoinPath2(gacct, L"profile\\game_settings.cfg")));
+        CHECK(!IsFile(JoinPath2(gacct, L"steam_autocloud.vdf")) && !IsDir(JoinPath2(cg.root, L"profile-refresh.tmp")) && !IsDir(JoinPath2(cg.root, L"profile-old.tmp")));
+        CHECK(SaveTreeManifest(real) == real_changed);   // only read
+        CHECK(SeedSessionGuest(paths, real, 104729, rep, error) && rep.profile == "kept");
+        // a copy from before r18 (no record): refreshed once, then kept
+        CHECK(DeleteFileChecked(record));
+        WriteFile(JoinPath2(gacct, L"profile\\profile.dat"), "old English copy");
+        CHECK(SeedSessionGuest(paths, real, 104729, rep, error) && rep.profile == "refreshed-no-record" && IsFile(record));
+        CHECK(ReadTextShared(JoinPath2(gacct, L"profile\\profile.dat"), text) && text == "own profile, Russian now");
+        CHECK(SeedSessionGuest(paths, real, 104729, rep, error) && rep.profile == "kept");
+        // an interrupted refresh's leftovers are cleared by the next one
+        WriteFile(JoinPath2(cg.root, L"profile-refresh.tmp\\profile\\half.dat"), "half");
+        WriteFile(JoinPath2(acct, L"profile\\profile.dat"), "own profile");
+        CHECK(SeedSessionGuest(paths, real, 104729, rep, error) && rep.profile == "refreshed" && !IsDir(JoinPath2(cg.root, L"profile-refresh.tmp")));
+        CHECK(ReadTextShared(JoinPath2(gacct, L"profile\\profile.dat"), text) && text == "own profile" && !IsFile(JoinPath2(gacct, L"profile\\half.dat")));
+        // a refresh that cannot be made (a link in the real profile): the old copy kept, never a refusal, tried again next time
+        const std::wstring link_target = NewTempDir(L"st-launcher-hs-link-");
+        const std::wstring real_link = JoinPath2(acct, L"profile\\linked");
+        CHECK(MakeJunction(real_link, link_target));
+        CHECK(SeedSessionGuest(paths, real, 104729, rep, error) && SandboxSeeded(cg) && rep.profile == "failed" && !rep.profile_error.empty());
+        CHECK(ReadTextShared(JoinPath2(gacct, L"profile\\profile.dat"), text) && text == "own profile" && !IsDir(JoinPath2(gacct, L"profile\\linked")));
+        CHECK(!IsFile(record) && !IsDir(JoinPath2(cg.root, L"profile-refresh.tmp")) && !IsDir(JoinPath2(cg.root, L"profile-old.tmp")));
+        CHECK(RemoveDirectoryW(real_link.c_str()) != 0 && RemoveTree(link_target));
+        CHECK(SeedSessionGuest(paths, real, 104729, rep, error) && rep.profile == "refreshed-no-record" && IsFile(record));
+        CHECK(SaveTreeManifest(real) == real_before);
+        // no real profile: an existing copy stays
+        CHECK(SeedSessionGuest(paths, JoinPath2(dir, L"no-real-saves"), 104729, rep, error) && rep.profile == "kept" && IsFile(JoinPath2(gacct, L"profile\\profile.dat")));
+    }
+    {
         // the local test's guest folder: never (start_local_test writes its own low-quality file)
         SessionGuestReport lrep;
         const SandboxPaths lgs = GetSandboxPaths(paths, kLocalGuestSandbox);

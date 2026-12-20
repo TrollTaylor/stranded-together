@@ -141,6 +141,45 @@ bool MakeHeldSet(const HeldSet& h, int* before, int* after, bool* global_too) no
 CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std::uint8_t (&play)[16], char* how, std::size_t how_cap, char* msg,
                         std::size_t cap, const HeldSet* held = nullptr) noexcept;
 bool FollowCutsceneRunning() noexcept;  // the FollowCutscene run is still watched
+// Round 18 (B1, cut_dead_escape; docs/coop-session.md "The dead copy (r18)"; game thread). The game's Cutscene / InGameCutscene
+// request maps ([DSMissionSystem] +8 +0x70 / +0xB0: open-addressing hash maps of u32 ids with a u16 refcount; story_jump.cpp
+// kReqDrop), read with mem::Read only. ok: a consistent read of at most 16 ids (more: `more`, not ok).
+struct ReqSet {
+    std::uint32_t id[16] = {};
+    std::uint16_t ref[16] = {};  // 0 = one holder
+    int n = 0, count = 0, cap = 0;
+    bool ok = false, more = false;
+};
+struct ReqSnap {
+    bool read = false;  // the byte checks passed and both maps were asked
+    ReqSet cut, ingame;
+};
+// Her followed copy (FollowCutscene's run): running, else the last one's record kept past its end (any false: none yet).
+struct FollowCopy {
+    bool any = false, running = false;
+    double started_ms = 0, end_ms = 0;
+    bool bound = false, root_seen = false, gs_seen = false, fact_moved = false, registered = false;
+    std::uint32_t frame_max = 0;
+    std::uint32_t inst_id = 0, ent_id = 0;  // her network's instance +0x20 and its entity's +0x20 (the owner candidates)
+    std::uintptr_t net = 0;                 // the instance it started on
+    int dead_test = 0;
+    char how[160] = {};                     // the end text (CutEnd)
+    ReqSnap snap;                           // the request maps just before her copy started
+};
+void SetCutDeadTest(int t) noexcept;      // cut_dead_test (cut_follow.cpp's Install; a hidden run's guest)
+bool DeadCallsOk() noexcept;              // the request maps' byte checks (kFDead) and the cut tools' (kFCut), no fault since
+ReqSnap ReadRequests() noexcept;
+// The registered network owning request `id` (1 its instance +0x20, 2 its entity's +0x20; 0 none; -1 the registry unreadable);
+// `excl` (her own followed copy's instance) is never an owner. guid: the owner's network GUID.
+int ReqOwner(std::uint32_t id, std::uintptr_t excl, std::uint8_t (&guid)[16]) noexcept;
+FollowCopy FollowCopyView() noexcept;
+// Ends her followed copy's watch now (CutEnd "ended (<why>)": its play fact back, the end line). stop: her network is Stopped first
+// when it is registered and busy (only for a copy that never played and that the mod's play-fact set moved out of its wait node).
+void FollowCopyAbandon(const char* why, bool stop) noexcept;
+// The game's own drop (DSNotifyEndSequence / DSNotifyEndInGameCutscene with a stand-in object whose +0x20 is `id`), repeated until
+// `id` is gone, at most `max` (and 8) calls, the map re-read after each. Never 0 / 0xDEADBEEF. Returns the calls made; -1 a call
+// faulted (the drop goes off for the run); -2 off (a byte check). gone: the id is no longer in the map.
+int DropRequest(bool ingame, std::uint32_t id, int max, bool* gone) noexcept;
 // Review fixes (cut_follow.cpp asks these before it teleports or starts anything; read only, game thread):
 // whether network `net` is in this game's registry and startable the way the plan says (present: idle and never started, or
 // in its wait loop with a play fact given; never: here but busy / played / its wait loop without a play fact; absent: not

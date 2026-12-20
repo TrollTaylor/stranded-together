@@ -761,6 +761,7 @@ void SendHello(double now) {
                                 (gstate::On() ? R::kCap3GuestState : 0) |                                                  // round 50 (r14)
                                 (gstate::PackOnHere() ? R::kCap3GuestPack : 0) |                                           // r15 (B4)
                                 (delivery::TakesGroup() ? R::kCap3DeliveryGroup : 0) |                                     // r15 (B3): DLV2
+                                (setmatch::TakesLang() ? R::kCap3SetsLang : 0) |                                           // round 18 (B3b): SETS language
                                 // round 50 (r14): the guest takes the delivery receipt (LIKE kLikeFlagDelivery); the host takes CRD1
                                 ((g_cfg.role == 2 ? likes::TakesDeliveryLikes() : delivery::TakesCredit()) ? R::kCap3DeliveryLikes : 0) |
                                 ff::Caps3();  // friendly fire: the Rule bit (both), the On bit (the host's friendly_fire=1)
@@ -2023,6 +2024,12 @@ void OnRemoteSkip(const R::SkipMsg& m, double now) {
     CutTag(m.guid, nm, sizeof(nm));
     const R::Decision d = R::RemoteSkipApplies(g_cfg.role == 2, g_cfg.host_save, g_lc.kind != 0, g_lc.guid, m);
     if (!d.act) {
+        // round 18 (B1): her rootless copy of that host cut (no root GUID, Sam not bound now, her game in a cutscene state): the
+        // dead-copy escape's host-skip trigger (cut_follow.cpp DeadTick) instead of "ignored here"
+        double ago = 0;
+        if (g_cfg.role == 2 && g_cfg.host_save && g_lc.kind != 0 && R::GuidZero(g_lc.guid) && cutfollow::DeadHostSkip(m.cut_no, now, &ago))
+            return Log("[scene] host skipped (cut #%u, guid %s%s): her rootless copy of that cut (no root GUID here, started %.1f s ago): the dead-copy escape",
+                       m.cut_no, gt, nm, ago);
         if (g_cfg.role == 2 && g_cfg.host_save && IntroKeep(m, now, d.why, gt, gl, nm)) return;
         return Log("[scene] host skipped (cut #%u, guid %s%s): ignored here (%s; ours kind %d guid %s)", m.cut_no, gt, nm, d.why, g_lc.kind, gl);
     }

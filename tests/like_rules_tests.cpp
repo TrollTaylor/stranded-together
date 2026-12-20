@@ -206,7 +206,7 @@ void TestRx() {
 void TestDeliveryReceipt() {
     static_assert(S::kLikeFlagDelivery == 4 && S::kLikeFlagMask == 7, "the delivery flag");
     static_assert(S::kCap3DeliveryLikes == 0x1000 && (S::kCap3Known & S::kCap3DeliveryLikes), "the caps3 bit (shared allocation)");
-    static_assert(S::kCap3CargoCarry == 0x8000 && S::kCap3Known == 0x15BFFF && (S::kCap3CargoCarry & S::kCap3DeliveryLikes) == 0,
+    static_assert(S::kCap3CargoCarry == 0x8000 && S::kCap3Known == 0x95BFFF && (S::kCap3CargoCarry & S::kCap3DeliveryLikes) == 0,
                   "r15 B1's CARRY bit does not collide (0x4000 stays reserved for orders2)");
     static_assert(S::kCap3GuestPack == 0x100000 && ((S::kCap3CargoCarry | S::kCap3DeliveryLikes | S::kCap3GuestState) & S::kCap3GuestPack) == 0,
                   "r15 B4's pack bit does not collide");

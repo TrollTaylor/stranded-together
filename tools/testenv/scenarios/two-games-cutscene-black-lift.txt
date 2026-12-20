@@ -1,0 +1,102 @@
+# Round 18 (B2c, cut_black_lift; docs/coop-session.md "The black screen of a sequence (r18)"), the tester's report 2: "one cutscene,
+# then a black screen (no video, no sound) with subtitles, until the host finished all the cutscenes". Her game was out of its
+# cutscene state then, so the black is a screen fade left down with no cutscene (her copy's fade-out whose chain's next network
+# never ran here). Here cut_black_test=1 (hidden runs only) makes that shape: story point 13, row 16 cs02_s00850 followed as in
+# two-games-cutscene-stuck (both link), the host skips (relayed: she skips too), and once her copy's watch ended and her game is
+# out of its cutscene with no fade, a black fade with no fade in of ours ("[fade] test black"). 5 s later the black-screen lift
+# says "black screen lifted: black 5.x s with no cutscene here (...)" and fades it in ("[fade] lifted"). Defaults (cut_black_lift=1
+# is what the run proves), the launcher's Local test ini. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-black-lift -SeedSaves story-pack -GuestSeed profile-only -Id r18
+# covers: cut-follow cutscene story host-save
+role host
+graphics low
+timeout 420
+launcherini local-test
+@guest ini cut_black_test=1
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_black_lift=1 cut_black_test=0
+@guest waitlog 5 \[config\] cut_black_lift=1 cut_black_test=1
+@guest waitlog 10 \[scene\] cut black-screen lift on \(guest, cut_black_lift=1
+@guest waitlog 10 \[scene\] cut_black_test=1: a black fade when her followed copy ends
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+# ---- 1. both near the scene
+log HOST: STORY_CUT 5 16 (TO THE SCENE)
+action story_cut 5 16
+waitlog 5 \[story\] cut go cs02_s00850 \(row 16\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+log GUEST: TELEPORT TO THE HOST
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+wait 10000
+action story_cut 4 16
+waitlog 5 \[story\] cut row 16: cs02_s00850, .*network 2a5c9947-c960-9948-bbfa-4797e798a102: [1-9][0-9]* of the
+# ---- 2. the host plays it; she follows (both link); the probe lines on both
+log HOST: STORY_CUT 1 16 1 (THE PLAY FACT, AS THE MISSION SETS IT)
+action story_cut 1 16 1
+waitlog 5 \[story\] cut probe \(row 16, start\): network 0x[0-9A-F]+
+waitlog 5 \[story\] cut probe \(row 16, start\): facts ldfn_00060_Cs02S00850_play [01]
+waitlog 15 \[scene\] cut follow: host started network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: this game starts the same network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\): the play fact set; watching
+@guest waitlog 5 \[story\] cut probe \(row 16, start\): network 0x[0-9A-F]+
+@guest waitlog 5 \[story\] cut probe \(row 16, start\): facts .*her followed copy
+waitlog 30 \[scene\] linked \(guid
+@guest waitlog 30 \[scene\] linked \(guid
+wait 6000
+screenshot 01-host-playing
+@guest screenshot 01-guest-playing
+# ---- 3. the host skips (relayed): both end
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+waitlog 5 \[scene\] host skip \(cut #[0-9]+, guid [0-9a-f-]+.*\): SKIP sent
+@guest waitlog 10 \[scene\] host skipped \(cut #[0-9]+, guid [0-9a-f-]+.*\): skipping here too
+@guest waitlog 30 \[story\] cut play \(cut follow\) \(row -1\): network started yes
+@guest waitlog 5 \[story\] cut probe \(row 16, end\): 
+waitlog 30 \[story\] cut probe \(row 16, end\): 
+# ---- 4. her copy is over: the test black (a chain's fade-out whose next network never runs), then the lift 5 s later
+@guest waitlog 15 \[fade\] test black \(cut_black_test: her followed copy ended\): FadeOutScreen\(Black, Immediately\): the state [12]
+log GUEST: TEST BLACK
+wait 2500
+@guest screenshot 02-guest-black
+@guest waitlog 8 \[scene\] black screen lifted: black [5-7]\.[0-9] s with no cutscene here \(.*her last copy ended
+log GUEST: BLACK LIFTED
+@guest waitlog 3 \[fade\] lifted \(a black screen with no cutscene here\): state [12] 
+wait 3000
+@guest screenshot 03-guest-lifted
+screenshot 03-host-after
+?@guest waitlog 30 \[scene\] cut follow: the followed cutscene is over here \(host cut #[0-9]+
+@both action story_follow 0
+action story_cut 3
+wait 3000
+@both action scene 1 0
+@guest nolog \[scene\] black screen seen
+@guest nolog \[fade\] not lifted \(a black screen
+@guest nolog \[scene\] cut_black_test: her game was not out of its cutscene
+@guest nolog \[scene\] cut follow: her copy of host cut #[0-9]+ .*died
+@guest nolog QuitGame
+nolog \[story\] cut play .*the dev copy died
+nolog \[story\] jump byte check FAILED
+@guest nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest nolog \[fade\].*FAULTED
+@guest quit
+wait 3000
+quit

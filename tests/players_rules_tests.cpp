@@ -143,11 +143,35 @@ void TestMaskCaps3() {
     CHECK(R::DecodeCaps(caps, sizeof(caps), c2) && c2 == 0xFFFFFFFFu);
     CHECK(!MaskCaps3ForLaterGuest(b, sizeof(b) - 1) && !MaskCaps3ForLaterGuest(nullptr, 16));
 }
+// Round 18 (review fix): the SETS a later guest's slot gets has no language (flag and byte 3), the rest kept as it was
+void TestMaskSets() {
+    static_assert(kSetsLanguageFlag == R::kSetsLanguage, "players_rules.hpp keeps scene_rules.hpp's SETS language flag");
+    R::SetsMsg m;
+    m.flags = R::kSetsDifficulty | R::kSetsFollow | R::kSetsLanguage;
+    m.difficulty = m.effective = 3;
+    m.language = 9;
+    m.changes = 0x01020304u;
+    std::uint8_t b[R::kScnSetsSize] = {};
+    CHECK(R::EncodeSets(7, m, b, sizeof(b)) == R::kScnSetsSize);
+    CHECK(MaskSetsForLaterGuest(b, sizeof(b)));
+    R::SetsMsg d;
+    CHECK(R::DecodeSets(b, sizeof(b), d));
+    CHECK(d.flags == (R::kSetsDifficulty | R::kSetsFollow) && d.language == 0 && d.difficulty == 3 && d.effective == 3 && d.changes == 0x01020304u);
+    CHECK(MaskSetsForLaterGuest(b, sizeof(b)) && R::DecodeSets(b, sizeof(b), d) && d.language == 0);  // twice: the same
+    R::SetsMsg plain;  // no language: untouched
+    plain.flags = R::kSetsDifficulty;
+    plain.difficulty = plain.effective = 1;
+    CHECK(R::EncodeSets(8, plain, b, sizeof(b)) == R::kScnSetsSize && MaskSetsForLaterGuest(b, sizeof(b)) && R::DecodeSets(b, sizeof(b), d) && d == plain);
+    std::uint8_t c3[R::kScnCaps3Size] = {};
+    CHECK(R::EncodeCaps3(1, R::kCap3Known, c3, sizeof(c3)) == R::kScnCaps3Size && !MaskSetsForLaterGuest(c3, sizeof(c3)));  // not a SETS
+    CHECK(!MaskSetsForLaterGuest(b, sizeof(b) - 1) && !MaskSetsForLaterGuest(nullptr, 16));
+}
 }  // namespace
 
 int main() {
     TestSceneType();
     TestMaskCaps3();
+    TestMaskSets();
     TestToEveryGuest();
     TestKept();
     TestShow();

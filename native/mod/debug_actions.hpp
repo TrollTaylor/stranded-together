@@ -353,6 +353,9 @@ enum class Action : std::uint8_t {
     // Round 17 (R3, perf_cost.hpp; docs/debug-actions.md "Perf"): v[0] = op: 0 the current cost window now ('[perf] now (<s> s):
     // ...' and the actor index's '[actidx] now:' line); 1 the machine benches again ('[perf] machine (the perf action): ...')
     perf,
+    // Round 18 (B1, cut_follow.hpp CutReqCommand; docs/debug-actions.md "Cut requests"): v[0] = op: 0 the game's Cutscene /
+    // InGameCutscene request maps to the log (read only); 1 (hidden runs or dev tools) the dead-copy escape's act now
+    cut_req,
     count
 
 };

@@ -569,6 +569,24 @@ Config LoadConfig(const std::wstring& dir) {
             c.cut_skip_relay_test = ParseBool(v);
             continue;
         }
+        if (k == "cut_dead_escape") {  // round 18 (B1): the guest's dead-copy escape (0 log only)
+            c.cut_dead_escape = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_dead_test") {  // round 18 (B1), test only (hidden runs, the guest): 0..3
+            const int t = std::atoi(v.c_str());
+            c.cut_dead_test = t < 0 || t > 3 ? 0 : t;
+            if (t != c.cut_dead_test) Log("[config] cut_dead_test=%s is not 0..3: 0", v.c_str());
+            continue;
+        }
+        if (k == "cut_black_lift") {  // round 18 (B2c): the guest's black-screen lift (0 log only)
+            c.cut_black_lift = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_black_test") {  // round 18 (B2c), test only (hidden runs, the guest): a black fade when her followed copy ends
+            c.cut_black_test = ParseBool(v);
+            continue;
+        }
         if (k == "newgame_together") {  // GitHub issue #3: newgame_together.cpp
             c.newgame_together = ParseBool(v);
             continue;
@@ -921,6 +939,16 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "sub_relay") {  // round 39 G48: sub_relay.cpp (the host's subtitle lines in the guest's own subtitles)
             c.sub_relay = ParseBool(v);
+            continue;
+        }
+        if (k == "sub_lang") {  // round 18 (B3b): the language in SETS and the guest's note (0 off)
+            c.sub_lang = ParseBool(v);
+            continue;
+        }
+        if (k == "sub_lang_test") {  // round 18 (B3b), test only (hidden runs): the written language this game reports
+            const int t = std::atoi(v.c_str());
+            c.sub_lang_test = t < 0 || t > 25 ? 0 : t;
+            if (t != c.sub_lang_test) Log("[config] sub_lang_test=%s is not 0..25: 0", v.c_str());
             continue;
         }
         if (k == "native_notices") {  // round 40: native_ui.cpp (the mod's notices in the game's info log)
@@ -1622,6 +1650,8 @@ Config LoadConfig(const std::wstring& dir) {
         c.newgame_together_wait_s, c.newgame_together_adopt ? 1 : 0, c.newgame_together_auto ? 1 : 0);
     Log("[config] guest_skip_logos=%d guest_title_early=%d", c.guest_skip_logos ? 1 : 0, c.guest_title_early ? 1 : 0);  // GitHub issue #35
     Log("[config] cut_diff=%d cut_diff_lock_s=%d", c.cut_diff ? 1 : 0, c.cut_diff_lock_s);
+    Log("[config] cut_dead_escape=%d cut_dead_test=%d", c.cut_dead_escape ? 1 : 0, c.cut_dead_test);  // round 18 (B1): its own line
+    Log("[config] cut_black_lift=%d cut_black_test=%d", c.cut_black_lift ? 1 : 0, c.cut_black_test ? 1 : 0);  // round 18 (B2c): its own line
     Log("[config] section_intro_link=%d", c.section_intro_link ? 1 : 0);
     Log("[config] section_rescue=%d", c.section_rescue ? 1 : 0);
     Log("[config] down_rejoin=%d", c.down_rejoin ? 1 : 0);
@@ -1679,6 +1709,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] resource_ledger=%d", c.resource_ledger);
     Log("[config] bb_state=%d", c.bb_state);
     Log("[config] sub_relay=%d", c.sub_relay ? 1 : 0);
+    Log("[config] sub_lang=%d sub_lang_test=%d", c.sub_lang ? 1 : 0, c.sub_lang_test);  // round 18 (B3b): its own line
     Log("[config] mission_watch=%d mission_hold=%d", c.mission_watch ? 1 : 0, c.mission_hold ? 1 : 0);
     Log("[config] timer_hold=%d timer_sync=%d", c.timer_hold ? 1 : 0, c.timer_sync ? 1 : 0);
     Log("[config] native_notices=%d overlay_banners=%d overlay_layers=%d startup_hint=%d notice_language=%s", c.native_notices ? 1 : 0, c.overlay_banners ? 1 : 0, c.overlay_layers ? 1 : 0,

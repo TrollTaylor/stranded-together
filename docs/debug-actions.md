@@ -388,6 +388,25 @@ timed`).
 
 Scenarios: `perf-host-alone`, `perf-two-games` (hidden-testing.md "r17: B2").
 
+### Cut requests (`cut_req`, Tools tab; round 18)
+
+The game's cutscene request maps (cut_follow.hpp `CutReqCommand`; coop-session.md "The dead copy (r18)"). Any game; op 0 reads
+only.
+
+| Op | What it does |
+|---|---|
+| `0` | `[scene] cut requests: Cutscene n (0x<id> ref r owner <network guid / none>, ...); InGameCutscene m (...); gs cur 0x.. req 0x..`: the mission system's Cutscene (`+0x70`) and InGameCutscene (`+0xB0`) request maps, each id's refcount and the network or entity that owns it (none: nothing alive raised it). `unread (a byte check)` when story_jump's dead copy feature is off. |
+| `1` | Hidden runs or dev tools, the guest: the dead-copy escape's act now on her current followed copy (its leaked ids dropped, the fade lifted, the follow ended, the resync asked). Refused when `scenerules::CutDead` would not act (a root or binding here, a terminal / menu state, no copy of hers). |
+
+Scenarios: `two-games-cutscene-dead-copy`, `two-games-cutscene-dead-skip`, `two-games-cutscene-dead-quit` (hidden-testing.md
+"r18: B1 the dead copy").
+
+Round 18 B2: every `story_cut` play (and every followed copy) also logs the read-only `[story] cut probe (row r, start|end): ...`
+lines (coop-session.md "The cremation probe (r18)"), and with `cut_dead_escape=1` a `story_cut` copy that ended unbound with no
+root and left a new request id has that id dropped and a black fade lifted 2 s later (`[story] cut play NAME (row R): the dev
+copy died ...`, then `dev copy cleared ...` or `the dev copy NOT cleared ...`; no quit for a dev tool). Scenarios:
+`two-games-cutscene-follow-cremation`, `two-games-cutscene-follow-cremation-bag` (hidden-testing.md "r18: B2").
+
 ### Voice ping (`voice_ping`, Partner tab)
 
 `DSEchoComponent::Play` `0x142BBF3A0(comp, idx, tableSel=0, delay=0.05)` on the partner
@@ -3068,10 +3087,12 @@ subtitles (no custom box).
 |---|---|---|
 | `sub_relay` | `0` | Status: `[sub] status: role host\|guest\|solo, on\|off \| observed n requests, n removals, n ring drops \| host: sent n lines, n removals; not sent: ... \| guest: received n lines, n removals (link n in, n dropped, n bad); shown n, removed n (+n after 15 s), not shown n (field n, her cutscene n, duplicate n, loading n, no path n, pool n, other n), faults n; her own requests n; n line(s) up`. The answer: `sub relay on: sent n, received n, shown n, not shown n`. Read only, always allowed. |
 | `sub_relay` | `1 [s]` | Dev tools or a hidden run: a test line "Stranded Together: subtitle test #n" in this game's own subtitles through the same path as a relayed line (a mod text resource, mode 1, the game's request through the trampoline), removed after s seconds (default 4) through the game's removal: `[sub] test line #1 "Stranded Together: subtitle test #1" -> shown in this game's own subtitles (owner 0x..., text slot 0; removed after 8 s)`, then `[sub] test line #1 removed`. |
+| `sub_relay` | `9 [s]` | Round 18 (B3b), hidden runs only, the host with the relay on and a guest taking SUB1: one synthetic SUB1 to the guest as a cutscene line of his (kind 1, mode 1), a short Kana + Han text ("Sam desu. Tesuto no jimaku #n" in Katakana, Hiragana and two Han characters) (GUID "STSUBKANA...", key "STSUBSYN..."), its removal sent after s seconds (default 8): `[sub] synthetic line N (cutscene, Kana, 112 B): "..." sent (removed after 8 s)`, then `[sub] synthetic line N: remove sent`. The guest logs the usual `[sub] rx ...` line. Used by two-games-sub-relay-language to screenshot how her game draws the script (run 20261219-204028: glyphs in an English game). |
 
 Byte checks: see coop-session.md "The host's subtitles on the guest" (9 checks; a mismatch: `[sub] native subtitle path NOT
 usable: ...`, the relay is off and the action answers `sub relay <the reason>`). Scenarios: `two-games-sub-relay`, `sub-relay-probe`
-(solo: the cutscene's lines through the request).
+(solo: the cutscene's lines through the request), `two-games-sub-relay-language` (round 18: the languages in SETS, `sub_relay 9`). Since
+round 18 the relayed text is logged as UTF-8 (a Russian or Japanese line reads as itself).
 
 ### Timers (`timers`; round 39 G46; session.ini `timer_hold=1`, `timer_sync=1`; [coop-session.md](coop-session.md) "Order timers")
 
@@ -3280,7 +3301,7 @@ log on a mismatch.
 
 | Action | Numbers | What it does |
 |---|---|---|
-| `settings_match` | `0` | `[settings] <role> status: settings_match 1\|0, reads ok\|OFF, on 1\|0, partner takes SETS yes\|no; ours <difficulty> (changes n), the partner's <difficulty>; compare the same\|MISMATCH\|unknown (n mismatch(es)); sent n (n not sent), rx n; info-log lines n queued, n not; follow on\|off (n write(s), n failed)`. Read only. |
+| `settings_match` | `0` | `[settings] <role> status: settings_match 1\|0, reads ok\|OFF, on 1\|0, partner takes SETS yes\|no; ours <difficulty> (changes n), the partner's <difficulty>; compare the same\|MISMATCH\|unknown (n mismatch(es)); sent n (n not sent), rx n; info-log lines n queued, n not; follow on\|off (n write(s), n failed); language (sub_lang 1\|0) ours <ELanguage>, the partner's <ELanguage>, partner takes it yes\|no, note posted\|tried\|none` (round 18: the written languages in SETS; 0 = not known / not sent). Read only. |
 | `settings_match` | `1 <d>` | Test: our profile difficulty byte (EDSPlayerProfileValueType 6, the byte the options menu stores) set to `d`: 0 Very Easy, 1 Easy, 2 Normal, 3 Hard, 4 Very Hard; `-1` one that differs from the partner's (Normal, or Hard when the partner plays Normal); `-2` the partner's; `-3` back to the value before the first test (`[settings] <role>: test: our difficulty a -> b (settings_match 1 d)`). Our next SETS carries it, flagged test. Memory only (the profile is not marked for saving). |
 | `settings_match` | `2 <0\|1>` | Test: difficulty_follow off / on for this process (only a sandboxed guest follows; `difficulty follow ON\|off for this process (settings_match 2)`; off puts her own value back: `difficulty follow stopped (settings_match 2 0): her own <d> back`). |
 

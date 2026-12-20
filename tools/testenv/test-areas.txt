@@ -134,7 +134,7 @@ area section-intro         : round 34: the guest's section intro link (IntroTrac
 area dev-tools             : dev tools: spawn, goto, weather, refill, god mode
 area quickstart            : the hidden runs' quickstart (start line)
 area native-ui             : round 40: the mod's notices in the game's own info log (native_ui: the byte checks, the info-log post 0x1430929F0, the ring count, the limiter; gates native-infolog-solo)
-area subtitles             : round 39 G48: the host's subtitle lines in the guest's own native subtitles (sub_relay: the observer on partner_voice's subtitle hook, the removal hook, SUB1, the fake text resources, the guest's decision; gates two-games-sub-relay, sub-relay-probe)
+area subtitles             : round 39 G48: the host's subtitle lines in the guest's own native subtitles (sub_relay: the observer on partner_voice's subtitle hook, the removal hook, SUB1, the fake text resources, the guest's decision; round 18 (B3b): sub_lang, the language in SETS (later guests' SETS without it); gates two-games-sub-relay, sub-relay-probe, two-games-sub-relay-language)
 area new-game-together     : GitHub issue #3: the guest co-starts the host's New Game (STX1 NGT, the guest's own "start a new game?" dialog, the in-world prompts' birthday hold, the first-save join; gates two-games-newgame-together)
 area friendly-fire         : the host's friendly-fire rule (friendly_fire: the launcher's host-only friendly_fire=1, CAPS3 kCap3FriendlyFireRule / kCap3FriendlyFireOn, the guest follows the host; the partner's replayed bullets kept on our Sam by the rule; FHIT SCN1 type 22 from enemy_combat's OnHit catch on the partner body, ff_melee and its query lane on ephit's sphere / capsule detours; gates two-games-ff-shots, two-games-ff-off, two-games-ff-melee; two-games-ff-probe is select: probe)
 
@@ -518,6 +518,9 @@ native/mod/link.*           ~SUB1|PopSub|SubCounts|kSubMax|g_sub_|RxSub         
 native/mod/scene_sync.*     ~kCapSub|PeerTakesSub|g_sub_peer|subrelay|\.sub\b                    subtitles
 native/mod/scene_rules.hpp  ~kCapSub                                                            subtitles
 native/mod/config.*         ~sub_relay                                                          subtitles
+native/mod/config.*         ~sub_lang                                                           subtitles settings
+native/mod/scene_sync.*     ~kCap3SetsLang|TakesLang                                            subtitles settings
+native/mod/scene_rules.hpp  ~kSetsLanguage|kCap3SetsLang                                        subtitles settings
 native/mod/player_sync.*    ~subrelay::                                                         subtitles
 native/mod/dllmain.cpp      ~subrelay::|sub_relay                                               subtitles
 native/mod/debug_actions.*  ~sub_relay|DoSubRelay|subrelay::|Sub\srelay                         subtitles

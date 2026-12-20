@@ -56,6 +56,8 @@ constexpr Site kSites[] = {
 
 int g_role = 0;  // 0 solo / echo, 1 host, 2 guest
 bool g_key = true, g_follow_key = false, g_sandboxed_guest = false;
+bool g_sub_lang = true;  // round 18 (B3b): sub_lang (the language rides SETS, the guest's note)
+int g_lang_test = 0;   // ... sub_lang_test in a hidden run (the language this game reports)
 bool g_read_ok = false;
 char g_read_off[160] = "";
 std::atomic<bool> g_on{false};
@@ -134,7 +136,20 @@ bool WriteByte(std::uintptr_t at, std::uint8_t v) {
     return mem::Rd(at, back) && back == v;
 }
 
-S::SetsMsg Ours() { return R::BuildSets(g_rd, g_changes); }
+// Round 18 (B3b): this game's written language (sub_lang_test in a hidden run, else the game's; 0 unknown).
+int OurLanguage() {
+    if (g_lang_test > 0) return g_lang_test;
+    const int l = nativeui::GameLanguage();
+    return l > 0 ? l : 0;
+}
+// ... sent only to a partner whose CAPS3 say kCap3SetsLang (an older DecodeSets refuses the flag and byte 3).
+bool LangPeer() { return g_sub_lang && scene::PeerCaps3(S::kCap3SetsLang); }
+S::SetsMsg Ours() { return R::BuildSets(g_rd, g_changes, LangPeer() ? OurLanguage() : 0); }
+// the language compare and the guest's note
+R::LangMatch g_lang_match = R::LangMatch::unknown;
+int g_lang_ours_logged = -1, g_lang_theirs_logged = -1;
+R::LangNote g_lang_note;
+bool g_lang_peer_told = false;
 
 void ReadTick(double now) {
     if (now < g_next_read_ms) return;
@@ -205,7 +220,9 @@ void SendTick(double now) {
     if (significant) {
         char t[96];
         R::SetsText(m, t, sizeof(t));
-        Log("[settings] %s: SETS sent #%u: %s", RoleName(), g_sent, t);
+        const int lang = R::LanguageOf(m);
+        Log("[settings] %s: SETS sent #%u: %s%s%s%s", RoleName(), g_sent, t, lang ? "; language " : "", lang ? loc::LangName(lang) : "",
+            lang && g_lang_test > 0 ? " (sub_lang_test)" : "");
     }
     g_last_sent = m;
     g_sent_before = true;
@@ -289,6 +306,41 @@ void CompareTick(bool local_ok, double now) {
         q ? "queued for the info log" : nativeui::Enabled() ? "NOT queued (the queue is full)" : "log only (the native notices are off)", text);
 }
 
+// Round 18 (B3b): the two written languages. The guest: "[sub] host's language ..." when it differs (one native line per session);
+// the host: the mirror line in his log only.
+void LangTick(bool world, double now) {
+    if (!g_sub_lang) return;
+    if (scene::PeerCapsKnown() && !scene::PeerCaps3(S::kCap3SetsLang) && !g_lang_peer_told) {
+        g_lang_peer_told = true;
+        Log("[sub] the partner does not take the language in SETS (no kCap3SetsLang: an older build or sub_lang=0 there): no language compare");
+    }
+    const int ours = OurLanguage();
+    const R::LangMatch m = R::LangCompare(ours, g_have_rx, g_rx);
+    const int theirs = g_have_rx ? R::LanguageOf(g_rx) : 0;
+    if (m != R::LangMatch::unknown && (m != g_lang_match || ours != g_lang_ours_logged || theirs != g_lang_theirs_logged)) {
+        g_lang_ours_logged = ours, g_lang_theirs_logged = theirs;
+        if (g_role == 2)
+            Log("[sub] host's language %s (%d), ours %s (%d)%s", loc::LangName(theirs), theirs, loc::LangName(ours), ours,
+                m == R::LangMatch::differs ? ": his relayed subtitles show in his language" : ": the same text language");
+        else
+            Log("[sub] the guest's language %s (%d), ours %s (%d)%s", loc::LangName(theirs), theirs, loc::LangName(ours), ours,
+                m == R::LangMatch::differs ? ": our relayed subtitles reach her in our language (her game shows our text bytes)" : ": the same text language");
+    }
+    g_lang_match = m;
+    // the guest's one line per session, in a played world with her game out of its cutscene (its HUD drops native lines then)
+    const bool in_world = world && scene::GetCutSync().kind == 0;
+    if (!R::LangNoteDue(g_lang_note, g_role == 2, m, in_world, now)) return;
+    char name[64];
+    PartnerName(name);
+    char text[320];
+    R::LangNoteText(name, theirs, loc::CurrentLang(), text, sizeof(text));
+    const nativeui::PostVerdict v = nativeui::PostFrom("sub-lang", text);
+    ++g_lang_note.tries;
+    g_lang_note.next_ms = now + R::kLangRetryMs;
+    if (v == nativeui::PostVerdict::queued || v == nativeui::PostVerdict::off) g_lang_note.posted = true;
+    Log("[nativeui] the host's language line (try %u) %s: %s", g_lang_note.tries, nativeui::PostVerdictText(v), text);
+}
+
 void LinkTick() {
     // the partner's SETS belong to its link session; gone with the link or the partner (lesson: a feeder's 'up' is cleared when it stops)
     if (g_have_rx && (static_cast<std::int32_t>(g_rx_gen - Gen()) < 0 || !scene::PeerCapsKnown())) {
@@ -306,6 +358,10 @@ void Install(const Config& cfg) noexcept {
     g_key = cfg.settings_match;
     g_follow_key = cfg.difficulty_follow;
     g_sandboxed_guest = g_role == 2 && cfg.host_save;
+    g_sub_lang = cfg.sub_lang;
+    g_lang_test = automation::Enabled() ? cfg.sub_lang_test : 0;
+    if (cfg.sub_lang_test && !g_lang_test) Log("[settings] sub_lang_test=%d ignored (not a hidden run)", cfg.sub_lang_test);
+    else if (g_lang_test) Log("[settings] sub_lang_test=%d: this game reports %s in SETS (a hidden-run test)", g_lang_test, loc::LangName(g_lang_test));
     const char* why = nullptr;
     g_read_ok = CheckSites(&why);
     if (!g_read_ok) std::snprintf(g_read_off, sizeof(g_read_off), "byte check FAILED: %s", why ? why : "?");
@@ -320,6 +376,7 @@ void Install(const Config& cfg) noexcept {
 }
 
 bool Takes() noexcept { return g_on.load(); }
+bool TakesLang() noexcept { return g_on.load() && g_sub_lang; }
 
 int ProfileDifficulty() noexcept {
     if (!g_read_ok) return -1;
@@ -351,6 +408,7 @@ void Tick(game::Entity* local, bool local_ok, double now_ms) noexcept {
     SendTick(now_ms);
     if (g_sandboxed_guest && g_have_rd) FollowTick(now_ms);
     CompareTick(local_ok && local, now_ms);
+    LangTick(local_ok && local, now_ms);
 }
 
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
@@ -386,10 +444,12 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     if (g_have_rd) R::SetsText(Ours(), ours, sizeof(ours));
     if (g_have_rx) R::SetsText(g_rx, theirs, sizeof(theirs));
     Log("[settings] %s status: settings_match %d, reads %s, on %d, partner takes SETS %s; ours %s (changes %u), the partner's %s; compare %s "
-        "(%u mismatch(es)); sent %u (%u not sent), rx %u; info-log lines %u queued, %u not; follow %s (%u write(s), %u failed)",
+        "(%u mismatch(es)); sent %u (%u not sent), rx %u; info-log lines %u queued, %u not; follow %s (%u write(s), %u failed); language (sub_lang %d) "
+        "ours %d, the partner's %d, partner takes it %s, note %s",
         RoleName(), g_key ? 1 : 0, g_read_ok ? "ok" : "OFF", g_on.load() ? 1 : 0, scene::PeerTakesSettings() ? "yes" : "no", ours, g_changes,
         theirs, R::MatchName(g_match), g_mismatches, g_sent, g_unsent, g_rx_n, g_lines_queued, g_lines_unqueued,
-        g_follow_key ? (g_sandboxed_guest ? "on" : "on (ignored: not a sandboxed guest)") : "off", g_follow_writes, g_follow_fails);
+        g_follow_key ? (g_sandboxed_guest ? "on" : "on (ignored: not a sandboxed guest)") : "off", g_follow_writes, g_follow_fails, g_sub_lang ? 1 : 0, OurLanguage(),
+        g_have_rx ? R::LanguageOf(g_rx) : 0, LangPeer() ? "yes" : "no", g_lang_note.posted ? "posted" : g_lang_note.tries ? "tried" : "none");
     return std::snprintf(msg, cap, "settings_match: ours %s, the partner's %s: %s", ours, theirs, R::MatchName(g_match)), true;
 }
 

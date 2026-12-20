@@ -95,6 +95,12 @@ inline void CutEndText(const char* name, char* out, std::size_t cap) noexcept {
     if (!out || !cap) return;
     std::snprintf(out, cap, loc::Text(loc::Msg::cut_end), Name(name, loc::Text(loc::Msg::Your_partner)));
 }
+// Round 18 (B1, the dead-copy escape): the guest's copy of the host's cutscene could not play: "... you wait until it ends" (the
+// request dropped, held behind his cut) or, after the fallback (back to the title), "... you went back to the title and joined again".
+inline void CutDeadText(const char* name, bool quit, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return;
+    std::snprintf(out, cap, loc::Text(quit ? loc::Msg::cut_dead_quit : loc::Msg::cut_dead_wait), Name(name, loc::Text(loc::Msg::the_host)));
+}
 
 // The guest's session notices (coop_session.cpp BuildView), each without its live part.
 enum class GuestEv : std::uint8_t {

@@ -1143,6 +1143,15 @@ void SandboxRules() {
     Check(te::LauncherIniOverrideAllowed("enemy_menu_keep") && te::ScenarioIniKeyAllowed("enemy_menu_keep") && !te::ScenarioIniKeyAllowed("enemy_menu") &&
               !te::LauncherIniOverrideAllowed("enemy_menu_kee"),
           "r17 (B3): enemy_menu_keep (exactly) may be set on the launcher's files and in a scenario ini");
+    for (const char* k : {"cut_dead_escape", "cut_dead_test"})
+        Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r18 (B1): the dead-copy escape keys may be set on the launcher's files and in a scenario ini");
+    Check(!te::ScenarioIniKeyAllowed("cut_dead") && !te::LauncherIniOverrideAllowed("cut_dead_tes"), "r18 (B1): only the exact dead-copy escape keys");
+    for (const char* k : {"cut_black_lift", "cut_black_test"})
+        Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r18 (B2c): the black-screen lift keys may be set on the launcher's files and in a scenario ini");
+    Check(!te::ScenarioIniKeyAllowed("cut_black") && !te::LauncherIniOverrideAllowed("cut_black_tes"), "r18 (B2c): only the exact black-screen lift keys");
+    for (const char* k : {"sub_lang", "sub_lang_test"})
+        Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r18 (B3b): the subtitle language keys may be set on the launcher's files and in a scenario ini");
+    Check(!te::ScenarioIniKeyAllowed("sub_lan") && !te::LauncherIniOverrideAllowed("sub_lang_tes"), "r18 (B3b): only the exact subtitle language keys");
     for (const char* k : {"perf_log", "perf_alone", "actor_index"})
         Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r17 (B2): the cost line / alone gates / actor index keys may be set on the launcher's files and in a scenario ini");
     Check(!te::ScenarioIniKeyAllowed("perf") && !te::LauncherIniOverrideAllowed("actor_inde") && !te::ScenarioIniKeyAllowed("perf_alon"),

@@ -90,4 +90,14 @@ bool RowFollowBusy(int row, double now_ms) noexcept;
 // send it; the host must answer it refused (visit_rules.hpp Rule::cutask).
 bool VisitProbeAsk(char* msg, std::size_t cap) noexcept;
 
+// Round 18 (B1, cut_dead_escape; docs/coop-session.md "The dead copy (r18)"; game thread). scene_sync's OnRemoteSkip, when the
+// host's SKIP finds "no root GUID here": her followed copy of host cut `cut_no` (its chain included) has no root and no Sam binding
+// NOW, her game is in a cutscene state and it started at least 1 s ago: the dead-copy escape's host-skip trigger is set (true;
+// ago_s: since her start). false: not such a copy (the "ignored here" line stays).
+bool DeadHostSkip(std::uint32_t cut_no, double now_ms, double* ago_s) noexcept;
+// The debug action cut_req (docs/debug-actions.md "Cut requests"): 0 the game's Cutscene / InGameCutscene request maps to the log
+// (any build, read only); 1 (hidden runs or dev tools) the dead-copy escape's act now on her current followed copy (refused when
+// scenerules::CutDead would not act).
+bool CutReqCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept;
+
 }  // namespace st::cutfollow

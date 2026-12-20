@@ -163,6 +163,11 @@ void StableTexts() {
     CHECK(Eq(out, "Your partner is in a cutscene"));
     CutEndText("Alice", out, sizeof(out));
     CHECK(Eq(out, "Alice's cutscene is over: you go on"));
+    // round 18 (B1): the dead-copy escape's lines
+    CutDeadText("Alice", false, out, sizeof(out));
+    CHECK(Eq(out, "Your copy of Alice's cutscene could not play here: you wait until it ends"));
+    CutDeadText("", true, out, sizeof(out));
+    CHECK(Eq(out, "Your copy of the host's cutscene could not play here: you went back to the title and joined again"));
 }
 
 void SceneStableTexts() {

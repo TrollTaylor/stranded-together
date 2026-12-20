@@ -3028,6 +3028,11 @@ bool SendCombat(const void* bytes, std::size_t size) noexcept {
                 std::memcpy(later, bytes, size);
                 if (players::MaskCaps3ForLaterGuest(later, size)) to_later = later;
             }
+            // round 18 (review fix): a later guest's SETS has no language (players_rules.hpp MaskSetsForLaterGuest)
+            if (type == players::kScnSets && size <= sizeof(later)) {
+                std::memcpy(later, bytes, size);
+                if (players::MaskSetsForLaterGuest(later, size)) to_later = later;
+            }
             const int kept = players::KeptIndex(type);
             if (kept >= 0 && size <= sizeof(g_kept_scene[kept].bytes)) {  // kept only for a later guest (StarKeptSceneLocked)
                 std::memcpy(g_kept_scene[kept].bytes, to_later, size);

@@ -135,7 +135,11 @@ bool LayerUp() noexcept {
     }
     return false;
 }
+// The game's fade-state get reads the object's +0x12 / +0x1C and takes its +0x28 lock: the object is read with mem::Read first
+// (review fix: BlackTick asks 4 times a second in every state; a stale slot never reaches the game's get): -1 when unreadable.
 int CallState(std::uintptr_t obj) noexcept {
+    std::uint8_t probe[0x30];
+    if (!obj || !mem::Read(obj, probe, sizeof(probe))) return -1;
     __try {
         return reinterpret_cast<std::uint8_t (*)(std::uintptr_t)>(A(kFadeState))(obj);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -228,6 +232,42 @@ void Tick(double now_ms) noexcept {
     } else {
         Log("[move] fade: cover #%u (%s): not faded in by us (the state %d %s: the game took the fade over)", g_c.n, g_c.why, st, StateName(st));
     }
+}
+
+int FadeState() noexcept {
+    if (!CheckOnce()) return -1;
+    const std::uintptr_t obj = FadeObj();
+    return obj ? CallState(obj) : -1;
+}
+
+bool CoverRunning() noexcept { return g_c.on; }
+
+bool Lift(const char* why) noexcept {
+    const char* w = why ? why : "?";
+    if (!CheckOnce()) return Log("[fade] not lifted (%s): a byte check failed", w), false;
+    if (g_c.on) return Log("[fade] not lifted (%s): a cover of ours runs (it fades in itself)", w), false;
+    const std::uintptr_t obj = FadeObj();
+    const int st = obj ? CallState(obj) : -1;
+    if (st != 1 && st != 2) return Log("[fade] not lifted (%s): the state %d %s", w, st, StateName(st)), false;
+    if (!LayerUp()) return Log("[fade] not lifted (%s): the UI layer the fade draws on is not up (state %d %s)", w, st, StateName(st)), false;
+    const bool ok = CallFade(kFadeIn, kBlack, kTimeMiddle);
+    const int after = CallState(obj);
+    Log("[fade] lifted (%s): state %d %s -> %s (now %d %s)", w, st, StateName(st), ok ? "fading in" : "FadeInScreen FAULTED", after, StateName(after));
+    return ok;
+}
+
+bool TestBlack(const char* why) noexcept {
+    const char* w = why ? why : "?";
+    if (!automation::Enabled()) return Log("[fade] test black (%s): refused (not a hidden run)", w), false;
+    if (!CheckOnce()) return Log("[fade] test black (%s): a byte check failed", w), false;
+    const std::uintptr_t obj = FadeObj();
+    if (!obj || !LayerUp()) return Log("[fade] test black (%s): the fade object or its UI layer is not up", w), false;
+    const int st = CallState(obj);
+    if (st != 0) return Log("[fade] test black (%s): the game's own fade runs (state %d %s)", w, st, StateName(st)), false;
+    const bool ok = CallFade(kFadeOut, kBlack, kTimeImmediately);
+    const int after = CallState(obj);
+    Log("[fade] test black (%s): FadeOutScreen(Black, Immediately)%s: the state %d %s; no fade in of ours", w, ok ? "" : " FAULTED", after, StateName(after));
+    return ok;
 }
 
 bool DevCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept {

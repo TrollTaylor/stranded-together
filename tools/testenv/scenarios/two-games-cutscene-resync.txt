@@ -31,8 +31,8 @@ waitlog 30 \[coop\] host: story follow on: .*story_follow_quicksave=1
 waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\)
 waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
 @guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
-waitlog 30 \[scene\] partner caps3 \(caps3 0x[2367]\)
-@guest waitlog 30 \[scene\] partner caps3 \(caps3 0x[2367]\)
+waitlog 30 \[scene\] partner caps3 \(caps3 0x[0-9A-F]*[2367ABEF]\)
+@guest waitlog 30 \[scene\] partner caps3 \(caps3 0x[0-9A-F]*[2367ABEF]\)
 @guest waitplayer 60
 wait 3000
 @both action scene 1 1

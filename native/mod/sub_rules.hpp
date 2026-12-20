@@ -10,10 +10,16 @@
 //   remove: u8 key[16]                                                                                              (28 bytes)
 // The guest's decision (Decide), the duplicate book (her own game asked for the same text lately), the pool slot pick and the
 // fallback removal are here too; nothing here touches the game.
+// Round 18 (B3b): the log's text as UTF-8 (TextForLog). The design's font check (skip a host line whose script her game's language
+// has no font for) was dropped: run 20261219-204028-two-games-sub-relay-language showed a Kana + Han line drawn as glyphs in an
+// English guest game's own subtitles (critique C11: a wrongly hidden line is worse than one drawn with boxes, and none are boxes).
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+
+#include "loc_rules.hpp"
 
 namespace st::subrules {
 
@@ -229,6 +235,60 @@ inline Why Decide(const ShowIn& in) noexcept {
     if (!in.ui) return Why::no_ui;
     if (!in.slot) return Why::pool_busy;
     return Why::shown;
+}
+
+// Round 18 (B3b): the code points of the game's text bytes (UTF-8; the older 0x01 lo hi form for one beyond a byte; a byte that
+// is neither counts as itself). Calls f(cp) for each; stops at a 0 byte.
+template <class F>
+inline void ForEachCodePoint(const std::uint8_t* b, std::size_t n, F&& f) noexcept {
+    std::size_t i = 0;
+    while (b && i < n && b[i]) {
+        std::uint32_t cp = 0;
+        std::size_t len = 0;
+        if (b[i] == 1 && i + 2 < n) {
+            cp = static_cast<std::uint32_t>(b[i + 1] | (b[i + 2] << 8));
+            len = 3;
+        } else if (!loc::NextUtf8(b + i, n - i, &cp, &len)) {
+            cp = b[i];
+            len = 1;
+        }
+        f(cp);
+        i += len;
+    }
+}
+// Round 18: the text bytes for the log as UTF-8 (orders' DecodeLocText reads a byte as a character, which turned the r18 tester's
+// Russian lines into mojibake): code points as UTF-8, a newline as " / ", other controls as a space, '|' and CR dropped.
+inline std::size_t TextForLog(const std::uint8_t* b, std::size_t n, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return 0;
+    std::size_t o = 0;
+    bool full = false;
+    ForEachCodePoint(b, n, [&](std::uint32_t c) {
+        if (full) return;
+        char u[4];
+        std::size_t k = 0;
+        if (c == '\n') {
+            if (o + 4 > cap) { full = true; return; }
+            std::memcpy(out + o, " / ", 3);
+            o += 3;
+            return;
+        }
+        if (c == '\r' || c == '|') return;
+        if (c < 0x20) c = ' ';
+        if (c >= 0xD800 && c <= 0xDFFF) c = '?';
+        if (c > 0x10FFFF) c = '?';
+        if (c < 0x80) u[k++] = static_cast<char>(c);
+        else if (c < 0x800) u[k++] = static_cast<char>(0xC0 | (c >> 6)), u[k++] = static_cast<char>(0x80 | (c & 0x3F));
+        else if (c < 0x10000)
+            u[k++] = static_cast<char>(0xE0 | (c >> 12)), u[k++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F)), u[k++] = static_cast<char>(0x80 | (c & 0x3F));
+        else
+            u[k++] = static_cast<char>(0xF0 | (c >> 18)), u[k++] = static_cast<char>(0x80 | ((c >> 12) & 0x3F)),
+            u[k++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F)), u[k++] = static_cast<char>(0x80 | (c & 0x3F));
+        if (o + k + 1 > cap) { full = true; return; }
+        std::memcpy(out + o, u, k);
+        o += k;
+    });
+    out[o] = 0;
+    return o;
 }
 
 // The host's side: which requests go out. Only one his game showed (the partner voice's filter did not drop it), with a text,

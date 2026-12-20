@@ -481,6 +481,63 @@ struct Config {
     int cut_resync_stuck_s = 15;
     bool cut_resync_all = false;
     bool cut_skip_relay_test = false;
+    // Round 18 (B1, the tester's "host skipped, my debug menu still shows the cutscene state"; docs/coop-session.md "The dead copy
+    // (r18)"; scenerules::CutDead). In all three v1.0.13 guest sessions of the report the guest's followed copy of the Order 3
+    // cremation (row 10 cs01_s00700, network d80ceca7) died 0.3 s after its play fact (never bound, no root GUID, its network
+    // AutoDestroyed on another branch) and left her game's Cutscene request raised (gs 0x40) for good: every exit of the follow keys
+    // off a root GUID or off that bit (the host's skip: "no root GUID here"; the stuck-copy escape: "unskippable"; the resync load:
+    // StoryCapHardBlock), so she stood in a "cutscene" with no picture until the host quit to the title.
+    //   cut_dead_escape=1: when her copy's watch ended with nothing bound and gs still raised 2 s later (or, for a copy still
+    //     registered or one that played, the host's skip of that cut, the stuck-copy deadline, the 10 min cap), the guest drops
+    //     the request her copy left (the ids new in the game's Cutscene / InGameCutscene request maps since her copy started, not
+    //     0xDEADBEEF, owned by no other live network) through the game's own DSNotifyEndSequence / its InGameCutscene twin with a
+    //     stand-in object, lifts a black fade, contains the copy and asks for the resync (reason 5); she stays held behind the
+    //     host's running cut. Still raised 3 s after the drop (or nothing to drop): back to the title (QuitGame) and the host's
+    //     late-join offer. Never while a sequence plays here, in a terminal, a private room, a movie, a load or an area change.
+    //   cut_dead_escape=0: the same detection, logged only.
+    //   B2a (the real dead copy, run 20261219-195730-two-games-cutscene-follow-cremation: story pack point 11, the host's lab
+    //     Order 3): her copy of row 10 died 1.3 s after its play fact (AutoDestroy, no root) and left id 0x28018AA5 in the
+    //     Cutscene map (+0x70; InGameCutscene 0): dropped, cleared 0.0 s after (outcome a). Its owner walk found no owner (the
+    //     request id is not the network's / an entity's +0x20), so the "owned by another live network" rule never keeps a real
+    //     id: the safety is the root / binding / frame checks and the trigger split (outcome c). The host's dev copy
+    //     (story_cut) leaves the same id: the dead-copy drop covers a dev story_cut copy too (drop and fade lift only).
+    //   Review fixes (r18): the dead-copy state is keyed on the run (g_rs.gen), not the cut number (a new run of the same cut
+    //     number, a new link session's cut #1: clean), and a new copy of the same run clears the last copy's act and triggers (no
+    //     stale act quits a healthy copy, no stale trigger drops its request); the quiet trigger waits 15 s instead of 2 s while a
+    //     plan of the same host cut waits to start here or the host is in it with no root yet (kCutDeadChainHoldMs). Runs (the
+    //     launcher's Local test ini): 20261219-212546 dead-copy, 212920 dead-skip, 213134 dead-quit, 215111 follow-cremation-bag,
+    //     215427 stuck, 215707 follow-cremation (the 15 s hold seen: the lab host's copy has no root) (docs/hidden-testing.md
+    //     "r18: the review fixes").
+    // cut_dead_test (hidden runs only; the guest): 1 her copy's play fact is not set: a test request (id 0x5354DEAD) and a black
+    // fade instead (the fade is the test's own: the real dead copy has none), the watch ends 0.3 s later; 2 the same, the drop not made (the fallback); 3 the test
+    // request with the network left in its wait loop (only the host's skip ends it). The launcher writes neither. Default 1 since
+    // the hidden runs 20261219-190829-two-games-cutscene-dead-copy, 20261219-191106-two-games-cutscene-dead-skip and
+    // 20261219-191325-two-games-cutscene-dead-quit passed on the launcher's Local test ini (docs/hidden-testing.md "r18: B1").
+    bool cut_dead_escape = true;
+    int cut_dead_test = 0;
+    // Round 18 (B2c, the tester's report 2: "I watched the first cutscene, then a black screen (no video, no sound) with subtitles
+    // in another language, and only after my host finished all the cutscenes I loaded back to the world"; docs/coop-session.md "The
+    // black screen of a sequence (r18)"; scenerules::BlackLift). Her game was NOT in a cutscene state during it (the subtitle relay
+    // showed the host's lines, which it refuses while her own kind != 0), so the black is a screen fade left down with no
+    // cutscene: her copy's fade-out whose chain's next network never ran here, or her held set waiting for the host's next CUTPLAN
+    // (cut_relay_wait_s). Nothing in the mod lifted a fade it did not start. The session's log was rotated out of the bundle, so
+    // the cause is a theory; the detection line is the evidence a next bundle carries.
+    //   cut_black_lift=1: the guest, 4 Hz: the game's fade black (or fading out) for 5 s while her kind is 0, no terminal / private
+    //     room / movie / load / area change, no move cover of ours, and the host in a cut, she held, her followed copy ended within
+    //     30 s or a cut relay hold of hers active: "[scene] black screen seen|lifted: ..." once per black spell; lifted
+    //     (FadeInScreen(Black, Middle), at most once per 30 s) only when her followed copy ended within 30 s or a cut relay hold
+    //     of hers is active (critique C10: never a game fade nobody has seen yet while the host is merely in a cut).
+    //   cut_black_lift=0: the same detection, logged only ("not lifted (cut_black_lift=0)").
+    //   Review fixes (r18): a plan of the host's that came within 15 s and has not started here keeps the black (kBlackPlanWaitMs:
+    //     its copy owns the fade); nothing without a local player, in an excluded state, or between the dead-copy fallback's
+    //     QuitGame and her next world; the fade object is read (mem::Read) before the game's fade-state get. Runs:
+    //     20261219-213323-two-games-cutscene-black-lift (lifted 5.2 s) and 213134 dead-quit (no line during its QuitGame).
+    // cut_black_test (hidden runs only; the guest): 1 when her followed copy ends and her game is out of its cutscene with no fade,
+    // movefade::TestBlack (a black fade with no fade in of ours: a chain's fade-out whose next network never runs). The launcher
+    // writes neither. Default 1 since the hidden run 20261219-194502-two-games-cutscene-black-lift passed on the launcher's Local
+    // test ini (docs/hidden-testing.md "r18: B2").
+    bool cut_black_lift = true;
+    bool cut_black_test = false;
     // GitHub issue #2 r5 stage 4 (docs/coop-session.md "The fact mirror"; host_save=1, cutscene_sync=1): the host reads the
     // allow-listed facts (tools/testenv/mirror-facts.txt) in his world (read only) and sends them (FACTS) at cut_mirror_hz, on a
     // change, every 2 s, on her FACTREQ and right before each CUTPLAN; the guest sets those that differ in her world (a throwaway
@@ -1260,6 +1317,26 @@ struct Config {
     // is held behind him, and never while her own game is in a cutscene or just showed the same text. Shown whatever her
     // subtitles option says (she cannot hear his audio). No custom box. 0: none (her log still says nothing arrived).
     bool sub_relay = true;
+    // Round 18 (B3b, the r18 tester: their host played in Russian, they in English; message 2: "a black screen with subs on a
+    // different language"; docs/coop-session.md "The host's subtitles on the guest"): the relayed lines are the host's own text
+    // bytes (SUB1), so they reach her in HIS language; her game cannot look its own string up (a host cutscene's text resources
+    // are not loaded in her game). Nothing in the cutscene follow compares text: language never broke the sync.
+    //   sub_lang=1: each game's written language (native_ui's read of the text-language manager +0xB0) rides SETS (kSetsLanguage)
+    //     to a partner whose CAPS3 say kCap3SetsLang (0x800000; an older DecodeSets refuses it: never sent to a v1.0.13 game, and a
+    //     second guest gets none: the bit is first-guest-only); the guest logs "[sub] host's language X (n), ours Y (m): his
+    //     relayed subtitles show in his language" and posts ONE native line per session (PostFrom "sub-lang"; the host logs the
+    //     mirror line only). English / English (UK), Spanish / Latin America and Portuguese / Brazil count as the same.
+    //   sub_lang=0: no language in SETS, no kCap3SetsLang, no note.
+    //   The design's font check / skip (a host line whose script her language has no font for: logged at 1, skipped at 2) was
+    //   REMOVED (critique C11): the run's synthetic Kana + Han line (sub_relay 9) drew as glyphs in an English guest game's own
+    //   subtitles (screenshot 02-guest-kana-subtitle of 20261219-204028-two-games-sub-relay-language), so nothing would be gained
+    //   and a working line would have been hidden. Hangul and Arabic were not tried.
+    // sub_lang_test (hidden runs only): 0 or an ELanguage: this game reports that written language in SETS. The launcher writes
+    // neither. Default 1 since the hidden runs 20261219-204028-two-games-sub-relay-language (with the font check, since removed)
+    // and 20261219-205013-two-games-sub-relay-language (the final code) passed on the launcher's Local test ini (docs/hidden-testing.md
+    // "r18: B3").
+    bool sub_lang = true;
+    int sub_lang_test = 0;
     // Round 39 (M5 G45, docs/coop-session.md "Mission steps and the guest's hold"; a host or guest of a host_save=1 session with
     // cutscene_sync=1, set on both games): mission_watch=1 (default): each mission graph step (the game's handler run
     // 0x1433A5B50: one mission reacting to one message, e.g. an arrival or a cutscene's end) is logged with the mission, the

@@ -133,11 +133,19 @@ autocloud=kept|none verified=1` (time stamps only: no account, path or file name
   `NonSlotManifest(SaveTreeManifest(real))` before and after the game: `launcher.log` `host_save=checked nonslot_changed=N`.
 * **Guest** (`RealModel::join`, `PrepareCoopGuest`; round 33: every Join, the Debug option does not apply):
   `core::SeedSessionGuest` prepares `stranded_together\sandbox\coop-guest\saves` (slots and `incoming\` wiped each
-  session, another account's folder deleted, the guest's own `profile\` and settings copied when missing,
+  session, another account's folder deleted, the guest's own `profile\` and settings copied on first use and again
+  whenever her real ones changed (round 18 B3a, `coop-guest\profile-source.txt`: DS DC takes its language from
+  `profile.dat`, so a copy made once kept her co-op game in the language of her first Join),
   `<game>\settings.cfg` copied to `coop-guest\settings.cfg` once when missing (read only; the game folder is never
   written), the redirect probe last), then `host_save=1`, `sandbox_saves=coop-guest`, `sandbox_foreign_saves=1`,
   `appdir_settings=1` (the graphics from that copy); the real tree hashed before and compared after the game.
-  `launcher.log` adds `settings_cfg=copied|kept` to the guest's seed line.
+  `launcher.log` adds `settings_cfg=copied|kept` and (round 18) `profile=copied|refreshed|refreshed-no-record|kept|failed|none`
+  to the guest's seed line. Trade-off: a setting changed only inside co-op (her text size, a difficulty taken from an NGT
+  invite) is replaced by her real profile's after a solo session (settings_match then shows a difficulty difference with
+  its usual info line). A refresh that cannot be made never refuses the Join: a failure before the swap keeps the old
+  copy; a failed put-back leaves it in `profile-old.tmp` (never deleted then; the next Join copies her real files again); a
+  loose file failing after the swap logs `failed ... partly refreshed` (the new `profile\`, the old loose files; the record is
+  deleted, so the next Join tries again).
   Refused before anything is deleted when the folder, a folder above it or anything below `saves\` is a link (a
   junction from `DeathStrandingDC\<account>` to the real account folder would otherwise wipe the real slots; unit test
   with real junctions).
@@ -919,14 +927,32 @@ after `pvoice::Install`, ticked from player_sync after `orders::Tick`), the pure
   sends it nothing.
 * **Config**: `sub_relay` (default 1; a host or guest with cutscene_sync=1; a solo game with dev tools has only the test
   line). Debug action `sub_relay` (docs/debug-actions.md "Sub relay"; the test line is dev tools / hidden runs only).
+* **The host in another language (round 18 B3b, `sub_lang`, default 1)**: the r18 tester's host played in Russian, they in
+  English, and saw his lines in Russian. The relayed text is his game's own bytes; her game cannot look its own string up by
+  the text GUID (a host cutscene's text resources are not loaded in her game), so his lines reach her in his language and
+  keep doing so. What changed: SETS (settings_match.cpp) carries each game's written language (`kSetsLanguage`, byte 3)
+  to a partner whose CAPS3 say `kCap3SetsLang` 0x800000 (an older decoder refuses it, so a v1.0.13 partner is never sent
+  it; a second guest gets none: the bit is first-guest-only, and link.cpp's star strips the language from the SETS frame a
+  later guest's slot gets, `players::MaskSetsForLaterGuest`, the review fix). The guest logs `[sub] host's language Russian (10), ours
+  English (1): his relayed subtitles show in his language` and posts ONE native line per session in a played world out of
+  her cutscene (`<host>'s game is in Russian: the subtitles of their cutscenes reach you in their language`, PostFrom
+  "sub-lang", retried every 3 s up to 5 times when the shared limit or a full queue refuses it); the host logs the mirror
+  line only. English / English (UK), Spanish / Latin America, Portuguese / Brazil count as the same. The log now writes the
+  relayed text as UTF-8 (`subrules::TextForLog`; before, a byte-per-character decoder made the tester's Russian lines
+  mojibake). The design's font check (skip a line whose script her language has no font for) was built, tried and REMOVED
+  (critique C11): a synthetic Kana + Han line (`sub_relay 9`) drew as glyphs in an English guest game's own subtitles
+  (run `20261219-204028-two-games-sub-relay-language`, screenshot `02-guest-kana-subtitle`). Proof:
+  `20261219-205013-two-games-sub-relay-language` PASS (docs/hidden-testing.md "r18: B3"). Not tried: Hangul and Arabic
+  lines on a Latin-script game; her native line was seen posted to the game's ring (suppression 0) but not caught on a
+  screenshot.
 * **Proof**: `two-games-sub-relay` (docs/hidden-testing.md "Round 39 G48"), run **`20261204-113438-two-games-sub-relay`
   PASS**: the guest's test line in her native subtitles (`00-guest-test-line`), then the host's cutscene cs02_s00850
   (story point 13; the guest's cut_follow=0, so her game does not follow it: held): all 4 of his lines shown in her native
   subtitles, in his order and each removed by his removal (`01-guest-line-1`: "Something wrong, Sam?" at the bottom of her
   screen while her Sam stands in the distribution center). Host saves unchanged, 0 game-server writes, Steam stats guard on.
 * **Not proven / not done**: a radio call (the context is sent and decided, never run); telops and the movie player's
-  captions (not seen going through `0x14361A6C0`: not covered); a host in another language than hers (she shows HIS bytes;
-  her game's own string for the text GUID is not looked up); the speaker's name is not drawn (the speaker passed is null: her
+  captions (not seen going through `0x14361A6C0`: not covered); a host in another language than hers still shows HIS bytes
+  (her game's own string for the text GUID is not looked up; round 18: she is told once, see above); the speaker's name is not drawn (the speaker passed is null: her
   game draws the text only; the name is in the log); a followed cutscene shows her own lines (by design, not relayed).
 
 ### Section follow (round 32 E, round 33 S2)
@@ -1550,6 +1576,141 @@ CAPS3 codecs (`tests/scene_rules_tests.cpp` `TestResyncWire`, `TestResyncDecide`
   `story follow verified`); `20261208-015950-two-games-cutscene-stuck` (`cut_skip_relay_test=1`: his skip not sent, her copy
   skipped 15.1 s after his ended (`his cut 8.9 s, her start 0.1 s after his, not linked`), reason 5, the load, verified);
   regression with the new default: `20261208-020442-two-games-cutscene-follow-mission` (`cut resync: none for host cut #1`).
+
+#### The dead copy (r18: keys `cut_dead_escape`, `cut_dead_test`)
+
+A tester's guest (Order 3's cremation, row 10 cs01_s00700) stood in the world while her game stayed in its cutscene state, and
+the host watched and skipped: her followed copy's network got its play fact, never bound Sam and never reached a frame, and its
+watch ended 0.3 s later (`gs 0x40 seen; bound no; frames 0..0; ended (the network finished and left the registry: AutoDestroy)
+after 0.3 s`). Her game's Cutscene request (the mission system's request map at `[0x147C0AFF8] +8 +0x70`, kind 0x40; the
+InGameCutscene map is `+0xB0`, kind 0x80000) kept the id that network raised, so her game state stayed 0x40, the host's SKIP
+found "no root GUID here", and the stuck-copy escape found nothing to skip. No black fade was part of it: the real dead copy
+reproduced in runs `20261219-195730` and `20261219-200807` (below) left gs 0x40 and the Cutscene-map id with no `[fade]` line
+(the black fade of `cut_dead_test` 1 / 2 is the test's own addition). Nothing ever dropped that request, and the reason-5 resync
+her copy asked for never landed while she was stuck: in all three dead copies of the bundle she stayed in the state until a
+QuitGame (607.8 s until the link-lost QuitGame in one session, 115 s until the host's QuitGame in the Order 3 session, still
+stuck 437 s later when the third log ends).
+
+The escape (the guest, game thread; pure part `scenerules::CutDead`, `tests/scene_rules_tests.cpp` `TestCutDead`):
+
+* **When** (`CutDead`): a followed copy of a host cut, her game in a cutscene state (gs 0x40 or bit 19; never a terminal /
+  menu / private-room state: `kCutDeadExcludedGs`), no root GUID and Sam not bound now, and one trigger: **quiet 2 s** (a copy
+  that never played, no root ever, no binding ever, frame 0, its watch over 2 s ago: `kCutDeadQuietMs`), **the host's skip**
+  (`scene_sync` OnRemoteSkip: "no root GUID here" for a rootless copy that started at least 1 s ago: `cutfollow::DeadHostSkip`
+  logs `[scene] host skipped (cut #N, guid ...): her rootless copy of that cut (no root GUID here, started x s ago): the
+  dead-copy escape`), **the stuck-copy escape** (cut_resync_stuck_s's deadline on a rootless copy: no local skip there, it has
+  nothing to skip) or **the 10 min cap** (her follow's no-end cap). And her request maps must hold an id of hers: a Cutscene /
+  InGameCutscene id raised since her copy's snapshot that no live network or entity owns (`leaked`). A map that could not be
+  read, or more than four new ids, counts as leaked (the drop is then skipped and the fallback below does the work).
+* **Act** (`DeadAct`): contained (`her copy died (no sequence)`, the resync window's reason 5), a running watch abandoned
+  (`storyjump::FollowCopyAbandon`; its network stopped only when a fact moved it and it never played), each leaked id dropped
+  through the game's own end thunks (DSNotifyEndSequence 0x1433CA170 / DSNotifyEndInGameCutscene 0x1433CA140 with a stand-in
+  object carrying the id; refcount + 1 calls, at most 8; re-read each call; an id a network or entity owns is kept), the fade
+  lifted when black or fading out (`movefade::Lift`), then `[scene] cut follow: her copy of host cut #N (row r, ...) died: ...
+  (trigger: X): ids 0x... (ref r, owner none) dropped (k call(s)); n kept`. The follow ends at once (`the followed cutscene is
+  over here`) and her resync goes as for the stuck escape (reason 5): the host's next save replaces her world.
+* **Cleared**: her game out of its cutscene state within 3 s (`kCutDeadClearMs`): `[scene] cut follow: dead copy cleared: her
+  game left the cutscene state x s after the drop (host cut #N)` and her native line "Your copy of <host>'s cutscene could not
+  play here: you wait until it ends" (native_ui, rate-limited). She stays held behind the host's cutscene until it ends.
+* **The fallback**: still in the state 3 s after the act (the drop did not clear it, or the leak was in no map): `[scene] cut
+  follow: dead copy NOT cleared ...: back to the title (the fallback)` and `coop::GuestQuitToTitle` (QuitGame: the world
+  teardown clears every request); the host's late-join offer brings his newest save, and in the world again her native line
+  "... you went back to the title and joined again".
+* **Never**: a copy with a root or a binding now; a terminal / menu / private-room state; a host; anything in the host's world;
+  a write to either save; ids 0 / 0xDEADBEEF (the thunks' null-object id).
+* **cut_dead_escape=1** (default; 0 logs only: `[scene] cut follow: ... and her game keeps a cutscene request (trigger: X): logged only (cut_dead_escape=0)`). The byte checks are story_jump's
+  `dead copy` feature (`kFDead`: the drop / find / add prologues, the kind compare, the InGame end thunk; one failure turns the
+  escape off for the session, logged in the story jump tools line).
+* **cut_dead_test** (hidden runs only, the guest; 0..3): 1 her next followed copy raises a test request (0x5354DEAD, through
+  DSNotifyStartSequence with a stand-in) instead of its play fact, a black fade (the test's own addition: the real dead copy has
+  none), and its watch ends 0.3 s later; 2 the same with the drop not made (the fallback); 3 the request without the black and
+  with the watch left running (the host's skip trigger).
+* **Review fixes (r18)**: the dead-copy state is keyed on the run itself (`g_rs.gen`), not on the host's cut number: a new run
+  (a chain plan of the same cut after her follow ended, a new link session's cut #1, whose cut numbers restart) starts clean,
+  and a new copy of the same run (a chain's next network) clears the last copy's act and triggers (`[scene] cut follow: a new
+  copy of host cut #N started here: the dead-copy state of the last one is cleared ...`), so a stale act never sends a healthy
+  copy to the title and a stale host skip / deadline / cap never drops its request. The quiet trigger waits 15 s
+  (`kCutDeadChainHoldMs`) instead of 2 s while a chain may still go on: the host's next plan of the same cut waits to start
+  here, or he is in that cut with no root yet (a helper network may hold the request for its successor); its act names the
+  trigger `quiet 15 s (a plan of that cut pending, or the host's root not seen)`. The tester's row 10 is not held: the host's
+  root reached her 0.5 s before her copy died. In the lab cremation runs it is (the host's own copy hangs with no root there),
+  so her drop comes 15 s after her copy died instead of 2 s.
+* The debug action `cut_req` (debug-actions.md "Cut requests") logs both request maps with each id's owner, and in hidden runs
+  / dev tools makes the escape act now.
+* Runs (story pack point 13, launcher ini local-test, `-GuestSeed profile-only`, row 16 cs02_s00850): see
+  docs/hidden-testing.md "r18: B1 the dead copy".
+* **B2, the real dead copy** (run `20261219-195730-two-games-cutscene-follow-cremation`, story pack point 11 with the host's lab
+  Order 3; "The cremation probe (r18)" below): her copy of row 10 left its wait node 0.26 s after the play fact and
+  AutoDestroyed 1.3 s in, unbound, leaving id 0x28018AA5 (ref 1) in the Cutscene map (InGameCutscene 0); the quiet 2 s trigger
+  dropped it (2 calls) and her game left the cutscene state 0.0 s after; `cut_req 0` then read Cutscene 0. The owner walk found
+  no owner for that real id (`owner none`: the request id is not a network's or an entity's +0x20), so the "owned by another
+  live network" keep never applies in real play: the safety is the root / binding / frame checks and the trigger split.
+* **B2, a dev copy** (`story_cut`, any role, `cut_dead_escape=1`): a non-follow copy whose watch ended unbound with no root,
+  frame 0 and a new id left in a request map 2 s later has that id dropped and a black fade lifted, nothing else (no follow,
+  no resync, no quit for a dev tool): `[story] cut play <name> (row r): the dev copy died (trigger: quiet 2 s; ...): ids 0x...
+  (ref r, owner none) dropped (k call(s)); n dropped, m kept`, then `dev copy cleared: the game left the cutscene state x s
+  after the drop` or `the dev copy NOT cleared ...` (60 s without a verdict: given up). Seen on the host in the cremation runs
+  (his story_cut 2 stopped his hung copy; its id 0x28018AA5 dropped, cleared 0.3 s after).
+
+#### The cremation probe (r18 B2a; no key: logs only)
+
+To tell why her copy of row 10 dies, every story_jump copy (her followed copy, a host's or a dev `story_cut` copy) logs two
+read-only lines at its start and two at its end: `[story] cut probe (row r, start|end): network 0x.. (busy|idle|gone) node ...;
+requests Cutscene n (ids, refs) / InGameCutscene m; new since the start: 0x.. (owner ...)` and `...: facts
+ldfn_00030_play_sqCs01S00700 v, fact_is_cur_model_type_equal_to_requested v, ldf_common_term_MenuCameraHold v,
+ldfn_00030_play_sqCs01S00750 v, ...; order id 30 (Order 3): attempt A state S; its pieces here N (on Sam K); gs; bound; fade`.
+The facts are found by GUID in the copy's own network, then the allow-listed networks (MenuCameraHold: every network); the end
+probe re-reads the start's fact pointers only while the copy's network is still registered (an AutoDestroyed network's facts
+may be freed: `gone (network left)`), and at the end makes no game call (facts, the order) while there is no local player or a
+load / setup / area change runs (`not read (...)`: the review fix). Reads only (`mem::Rd`), the game thread, no write anywhere.
+
+The three theories from the design and what the runs say (scenarios `two-games-cutscene-follow-cremation` and
+`two-games-cutscene-follow-cremation-bag`, story pack point 11, the host's `story_order 2 2` / `1 3` into Order 3, both players
+teleported to the cremator; docs/hidden-testing.md "r18: B2"):
+
+* **H1, no body bag / no order step here**: out. Without the bag in her world (strip_order_cargo=1: her Order 3 pieces 0) and
+  with it (`@guest ini strip_order_cargo=0`: her world's copy of the bag kept, pieces 1, on Sam 0) her copy died the same way
+  (wait node left 0.26 s after the fact, AutoDestroy 1.3 s in, id 0x28018AA5 left, the escape cleared it).
+* **H3, the model request** (Sam's suit swap for the cut): unlikely. `fact_is_cur_model_type_equal_to_requested` read 1 on both
+  sides at the start, and her clothes change (variant 2 -> 3) finished 1.1 s in as his did.
+* **H2, the terminal camera** (`MenuCameraHold`): not decided. 0 on both sides; in the lab neither player stood at the cremator's
+  terminal, so the tester's state (the host's delivery at the terminal starting the cut) is not reproduced.
+* In the same lab state the host's own copy did not play either: his network also left its wait node at once, then hung busy
+  with no sequence and gs 0x40 (his skip with guid 0 did nothing; story_cut 2 ended it and the dev-copy drop cleared the id).
+  So the lab is not the tester's state for him either; what differs is only that her network AutoDestroys and his waits.
+  Why row 10's network takes its ending branch in her world is still not known; the dead-copy escape is what she gets.
+
+#### The black screen of a sequence (r18 B2c: keys `cut_black_lift`, `cut_black_test`)
+
+The tester's second report: after the first knot city arrival she saw the first cutscene of a sequence, then a black screen
+with no picture or sound but the host's subtitles in another language, until the host finished all of them and her world came
+back. The subtitle relay refuses the host's lines while her own game is in a cutscene, so her game was out of its cutscene:
+the black was a screen fade left down with no cutscene (her copy's fade-out whose chain's next network never ran here, or her
+held set waiting for the host's next CUTPLAN). Nothing in the mod lifted a fade it had not started. The session's log was
+rotated out of the bundle, so this is a theory; the detection line is what a next bundle would carry.
+
+* **When** (pure `scenerules::BlackLift`, `tests/scene_rules_tests.cpp` `TestBlackLift`; the guest, cut_follow's `BlackTick`
+  at 4 Hz): the game's fade black or fading out (`movefade::FadeState` 1 or 2) for 5 s (`kBlackLiftMs`) while her cutscene kind
+  is 0, no terminal / private room / movie / load / area change (`kCutDeadExcludedGs`), no move cover of ours
+  (`movefade::CoverRunning`), and one context: the host in a cut, she held, her followed copy ended within 30 s
+  (`kBlackRecentMs`), or a cut relay hold of hers active.
+* **Act**: lifted (`movefade::Lift`: FadeInScreen(Black, Middle)) only when her followed copy ended within 30 s or a cut relay
+  hold of hers is active (critique C10: never a game fade nobody has seen yet while the host is merely in a cut), at most once
+  per 30 s (`kBlackLiftGapMs`): `[scene] black screen lifted: black x s with no cutscene here (host ..., held n, her last copy
+  ended x s ago, cut relay holds ...; fade s)` then `[fade] lifted (a black screen with no cutscene here): state 2 black ->
+  fading in`. Otherwise once per black spell `[scene] black screen seen: ...: not lifted (cut_black_lift=0 | no copy or held
+  set of hers | lifted under 30 s ago)`.
+* **cut_black_lift=1** (default since run `20261219-194502-two-games-cutscene-black-lift` on the launcher's Local test ini; 0
+  logs only).
+* **Review fixes (r18)**: a plan of the host's that came within 15 s (`kBlackPlanWaitMs`) and has not started here keeps the
+  black (no line, no lift: the copy about to start owns the fade; a chain's next network between two copies); once it starts
+  or is older, the lift goes as above. Nothing at all (no game call) without a local player, in an excluded state (a load, a
+  setup, an area change, ...), or between the dead-copy fallback's QuitGame and her next world. The fade state is read only
+  after the fade object itself reads (`mem::Read` of its first 0x30 bytes; `movefade::CallState` returns -1 otherwise).
+  What this does NOT do: make her watch the host's next cutscene; it only stops a fade left down from hiding the world.
+* **cut_black_test** (hidden runs only, the guest): when her followed copy ends and her game is out of its cutscene with no fade
+  within 8 s, `movefade::TestBlack("cut_black_test: her followed copy ended")` (a black fade with no fade in of ours).
+* Never: a host; her own cutscene or a movie; a terminal or private room; a fade of our move cover; a write to either save.
 
 #### The fact mirror (GitHub issue #2 r5, stage 4: keys `cut_mirror`, `cut_mirror_hz`, `cut_mirror_flags`, `cut_mirror_int`, `cut_mirror_success`)
 

@@ -6429,6 +6429,122 @@ stood in), WorldReady on a native death retry, a second guest receiving the mask
 delivery of a held copy (B3's run `20261214-153928-two-games-delivery-lost` covers it: his held piece deleted). two-games-cargo-give was not rerun (its owner reruns it). All passing runs:
 saves unchanged, 0 game-server writes; they are in tools/testenv/protected-runs.txt.
 
+## r18: the review fixes (devdash `r18`, the fixer; no new key)
+
+The round's review findings fixed in code: the dead-copy state keyed on the run (`g_rs.gen`) and its copy (`g_rs.copies`)
+instead of the host's cut number (`DeadSync` / `DeadOfRun`, cut_follow.cpp; a new run also for a new link session); the quiet
+trigger's chain hold (`kCutDeadChainHoldMs` 15 s while a plan of the same cut waits to start here or the host has no root yet;
+trigger `quiet 15 s (...)`; unit-tested in `TestCutDead`); the black lift's plan wait (`kBlackPlanWaitMs`, `TestBlackLift`) and
+its guards (no local player, an excluded state, the fallback's QuitGame pending: nothing; `movefade::CallState` reads the fade
+object first); the cremation probe's end (no kept-fact call once the network left, no game call without a player or in a
+load); `CallNotifyStartObj`'s mission-system check; a later guest's SETS without its language (`players::MaskSetsForLaterGuest`,
+unit-tested in players_rules_tests, no three-player run); the launcher's profile refresh never deleting the only old copy
+(code-read; no unit test can make a move fail). Same seeds and ini as B1 / B2 (story pack, `launcherini local-test`,
+`-GuestSeed profile-only`). The DLL: runs 212546 to 213508 on the fixes before the last two log-text changes (the stand-in's
+end text, from 212920 on, and the `quiet 15 s` trigger name); 214734 on, the final DLL. All passing runs: 0 game-server
+writes, saves unchanged, restored ok.
+
+| run | scenario | result |
+|---|---|---|
+| `20261219-212546-two-games-cutscene-dead-copy` | two-games-cutscene-dead-copy | PASS (90 steps). `died: ... (trigger: quiet 2 s): ids 0x5354DEAD ... dropped`, `dead copy cleared ... 0.1 s after the drop`, reason 5, `story follow verified`. No chain hold (his root was seen), no "new copy" line. |
+| `20261219-212920-two-games-cutscene-dead-skip` | two-games-cutscene-dead-skip | PASS (88 steps). The host's skip on her rootless running copy 9.7 s in: dropped, cleared 0.0 s after. |
+| `20261219-213134-two-games-cutscene-dead-quit` | two-games-cutscene-dead-quit | PASS (75 steps). The stand-in's new end text; `dead copy NOT cleared 3.0 s after the drop`, QuitGame, the title 0.5 s later, `in the world again 10.5 s after`; no `black screen` line during the quit (the lift's QuitGame guard). |
+| `20261219-213323-two-games-cutscene-black-lift` | two-games-cutscene-black-lift | PASS (84 steps). `black screen lifted: black 5.2 s ...`; her end probe `ldfn_00060_Cs02S00850_play gone (network left)` (the start's fact not re-used once the network left). |
+| `20261219-213508-two-games-cutscene-follow-cremation` | two-games-cutscene-follow-cremation | PASS (124 steps). Her real dead copy of row 10 ended at 81.6 s and was dropped at 96.6 s: the chain hold (the host's own copy has no root in this lab), then `dropped (2 call(s))`, cleared 0.0 s after (the trigger still named `quiet 2 s` in this DLL). |
+| `20261219-214734-two-games-cutscene-follow-cremation-bag` | two-games-cutscene-follow-cremation-bag | FAIL by one optional step (`died:` within 8 s of her copy): the chain hold moved her drop to the host's skip 12.7 s after her copy ended (`trigger: the host's skip`, dropped, cleared). The step was removed (step 5 waits for the drop). Not relied on. |
+| `20261219-215111-two-games-cutscene-follow-cremation-bag` | two-games-cutscene-follow-cremation-bag (the step removed) | PASS (123 steps, final DLL). The host's skip dropped her real dead copy 11.3 s after it ended, cleared 0.0 s after; his dev copy dropped and cleared 0.3 s after. |
+| `20261219-215427-two-games-cutscene-stuck` | two-games-cutscene-stuck (regression) | PASS (93 steps, final DLL): `still runs 15.0 s after his ended ... skipped here (stuck-copy escape)`, reason 5; no dead-copy line. |
+| `20261219-215707-two-games-cutscene-follow-cremation` | two-games-cutscene-follow-cremation | PASS (124 steps, final DLL). Her copy ended at 90.0 s, dropped at 105.0 s `(trigger: quiet 15 s (a plan of that cut pending, or the host's root not seen))`, cleared 0.0 s after. |
+
+Not rerun (their code is unchanged since their PASS): two-games-sub-relay-language (settings_match and sub_relay untouched; the
+SETS mask only acts on a later guest's slot). Not run: a chained cut whose first network dies and whose second plays (the
+per-copy reset: code-read and unit-tested rule only); a plan that arrives while her screen is black (the plan wait: unit-tested
+only); a three-player session (the SETS mask); a failed profile swap (the launcher).
+
+## r18: B3 the guest's language and the host's subtitles in his language (devdash `r18`, builder B3; `sub_lang`, `sub_lang_test`)
+
+The same tester: their host played in Russian, they in English; their co-op game stayed English whatever they set. B3a (the
+launcher refreshes `coop-guest`'s profile copy when her real one changed, `profile-source.txt`) is unit-tested only
+(st_launcher_core_tests: first copy, kept, the real profile changed -> refreshed, no record -> refreshed once, an interrupted
+refresh's leftovers, a link in the real profile -> failed with the old copy kept and no refusal, no real profile -> kept): the
+testenv seeds the guest scratch itself, so no hidden run goes through SeedSessionGuest. B3b: the written language in SETS
+(`kSetsLanguage`, CAPS3 `kCap3SetsLang` 0x800000), the guest's log line and one native line, the host's mirror line, the
+relay's UTF-8 log text; the scenario two-games-sub-relay-language (story pack point 13, the launcher's Local test ini, the
+host's `sub_lang_test=16` = a Japanese game, `-GuestSeed profile-only`; `sub_relay 9` on the host relays one synthetic Kana +
+Han cutscene line). Covers `subtitles settings native-ui host-save`.
+
+| run | scenario | result |
+|---|---|---|
+| `20261219-203854-two-games-sub-relay-language` | two-games-sub-relay-language (first version: `ini sub_lang_test=16` without `@host`) | FAIL by the scenario (step 23: the test key went to both games, so both reported Japanese: `[sub] host's language Japanese (16), ours Japanese (16): the same text language`). The SETS language and CAPS3 bit worked (`partner caps3 (caps3 0x95BF1F)`). Not relied on. |
+| `20261219-204028-two-games-sub-relay-language` | two-games-sub-relay-language (with the design's font check, `sub_lang=1` logging it) | PASS (48 steps). Guest: `[sub] host's language Japanese (16), ours English (1): his relayed subtitles show in his language`, `[nativeui] the host's language line (try 1) queued: <host>'s game is in Japanese: ...` (posted to the ring, suppression 0); the synthetic line `would not be shown: the host's text needs the Japanese font her game (English) has not loaded (sub_lang=2 skips it); shown` and `shown in her game's own subtitles`. **Screenshot `02-guest-kana-subtitle`: "サムです。テストの字幕 #1" drawn as glyphs in her English game** (critique C11): the font check / skip was then removed. |
+| `20261219-205013-two-games-sub-relay-language` | two-games-sub-relay-language (final code: no font check) | PASS (47 steps, 158 s). The same SETS / note / mirror lines; the Kana + Han line shown and removed by the host's removal; `[sub] status: ... shown 1, removed 1 (+0 after 15 s), not shown 0`; settings status `language (sub_lang 1) ours 1, the partner's 16, partner takes it yes, note posted` (host: ours 16, the partner's 1); no "would not be shown", no FAULT. 0 game-server writes, saves unchanged. Basis of `sub_lang=1`. |
+
+Not run: a real Join through the launcher's refresh (B3a; check `profile=refreshed-no-record` in the next guest bundle), a real
+host in another language (the test key stands in), Hangul / Arabic lines on a Latin-script game, the native line on a
+screenshot (it was posted; the screenshot came 8 s later), a v1.0.13 partner (no kCap3SetsLang: unit-tested by the codec's
+strictness only), a second guest.
+
+## r18: B2 the cremation probe, the dev-copy drop and the black-screen lift (devdash `r18`, builder B2; `cut_black_lift`, `cut_black_test`)
+
+The same tester as B1. B2a: the real Order 3 cremation (row 10 cs01_s00700, network d80ceca7) with read-only probes at each
+copy's start and end (docs/coop-session.md "The cremation probe (r18)"). B2b: the dead-copy drop for a dev `story_cut` copy
+(story_jump's `DevDeadTick`, rides `cut_dead_escape`). B2c: the black-screen lift (`scenerules::BlackLift`, unit-tested;
+cut_follow's `BlackTick`; coop-session.md "The black screen of a sequence (r18)"). Three new scenarios, all on the launcher's
+Local test ini with `-GuestSeed profile-only`: two-games-cutscene-black-lift (story pack point 13, row 16, the guest's
+`cut_black_test=1`), two-games-cutscene-follow-cremation (story pack point 11, the host's `story_order 2 2` / `1 3` into
+Order 3, both teleported to the cremator, `story_cut 1 10 1` on the host so the cut follow sends it; after his skip,
+`story_cut 2`), two-games-cutscene-follow-cremation-bag (the same with the guest's `strip_order_cargo=0`: her world keeps the
+body bag). Covers `cut-follow cutscene story host-save` (+ `story-follow orders` for the cremation pair).
+
+| run | scenario | result |
+|---|---|---|
+| `20261219-194502-two-games-cutscene-black-lift` | two-games-cutscene-black-lift (`cut_black_test=1`: a black fade when her followed copy ends) | PASS (84 steps, 266 s). Her copy of row 16 played (probes at start and end); `cut_black_test` black at 60.8 s (state 1), `[scene] black screen lifted: black 5.3 s with no cutscene here (... her last copy ended 5.9 s ago ...; fade 2)` and `[fade] lifted (a black screen with no cutscene here): state 2 black -> fading in`; screenshots 02 black, 03 her world. No `black screen seen`, no dev-copy line, no FAULT. Basis of `cut_black_lift=1`. |
+| `20261219-194954-two-games-cutscene-follow-cremation` | two-games-cutscene-follow-cremation (first version: waits 90 s for the host's end probe) | FAIL by the scenario (step 110: the host's copy of row 10 never ended: his network left its wait node 0.02 s after the fact and hung busy with no root, gs 0x40; his skip with guid 0 did nothing). **The tester's bug reproduced on the guest**: her copy left its wait node 0.26 s after the play fact, AutoDestroyed 1.4 s in, unbound; end probe `Cutscene 1 (0x28018AA5 ref 1) ... new since the start: 0x28018AA5 (owner none)`; B1's escape (quiet 2 s): `ids 0x28018AA5 (ref 1, owner none) dropped (2 call(s))`, `dead copy cleared ... 0.0 s after the drop`, `cut_req 0`: Cutscene 0; resync reason 5; released after his 60 s hold. C13: outcome (a) (a real leak in the Cutscene map, dropped and cleared) and (c) (the owner walk does not match the real id). Probe facts at the start, both sides: play fact 1, model type equal 1, MenuCameraHold 0, s00750 0; Order 3 attempt 4 state 2; her pieces 0 (stripped), his 1 (on Sam 0). |
+| `20261219-195730-two-games-cutscene-follow-cremation` | two-games-cutscene-follow-cremation (his `story_cut 2` after the skip; the dev-copy drop expected on him) | PASS (124 steps, 156 s). Hers as in the run above (`died ... (trigger: quiet 2 s): ids 0x28018AA5 (ref 1, owner none) dropped (2 call(s)); 0 kept`, cleared 0.0 s after, `cut_req 0` Cutscene 0, resync verified with his autosave). His: `stopped by request (network Stop) after 13.8 s`, end probe `Cutscene 1 (0x28018AA5 ref 0) ... (owner none)`, 2.1 s later `the dev copy died (trigger: quiet 2 s; watch ended 2.1 s ago, bound no, no root, gs 0x40): ids 0x28018AA5 (ref 0, owner none) dropped (1 call(s)); 1 dropped, 0 kept`, `dev copy cleared: the game left the cutscene state 0.3 s after the drop`. 0 game-server writes, saves unchanged. |
+| `20261219-200054-two-games-cutscene-follow-cremation-bag` | two-games-cutscene-follow-cremation-bag (first try) | FAIL at step 34 (harness, before any B2 code ran): the host's game took a title Continue (`title Continue (type 0xF, index -1) -> manualsave15`, Order 1) at 9.4 s before the quickstart's story 11 load was called; not seen in the two reruns; not investigated (start / quickstart, not cutscene code). |
+| `20261219-200324-two-games-cutscene-follow-cremation-bag` | two-games-cutscene-follow-cremation-bag | FAIL by one optional step that still expected the bag's DeleteBaggage line (fixed to `kept (strip_order_cargo is not 1)`); every required step passed. Her world kept the bag (`order 30 state 1 holder 0: kept`, `DUPLICATE: 1 piece(s)`; probe `its pieces here 1 (on Sam 0)`), and her copy died the same way: left its wait node 0.26 s in, AutoDestroy 1.3 s in, 0x28018AA5 left, dropped, cleared 0.0 s after. Her clothes change for the cut (variant 2 -> 3) finished 1.1 s in, as his. His dev copy dropped and cleared as in 195730. |
+| `20261219-200807-two-games-cutscene-follow-cremation-bag` | two-games-cutscene-follow-cremation-bag (the optional step fixed) | PASS (124 steps, 159 s). The same verdict: with the bag her copy dies at 1.3 s (AutoDestroy, 0x28018AA5 ref 1, owner none), the quiet 2 s drop clears it 0.0 s after; his dev copy dropped (ref 0) and cleared 0.3 s after. H1 (no bag) is out. |
+
+Not run: the tester's real state (the host delivering the bag at the cremator's terminal: in the lab neither player is at the
+terminal and the host's own copy hangs too, so H2, the terminal camera, is not decided); report 2's sequence (the session's
+log was rotated out of the bundle; the lift was proven on a test fade, not on a chain's real fade-out); the lift's "seen, not
+lifted" paths (`cut_black_lift=0`, a black with the host merely in a cut, the 30 s gap) are unit-tested only; the review fix's
+plan wait (a plan of the host's waiting to start keeps the black: unit-tested only, no run had a real chained sequence); the
+host's following cuts after the escape (s00750 private room, s00760 mission: see B1); the dev-copy `NOT cleared` and 60 s
+give-up paths; `cut_req 1` on the real id.
+
+## r18: B1 the dead copy (devdash `r18`, builder B1; `cut_dead_escape`, `cut_dead_test`; the launcher's Local test files)
+
+A tester's guest stood in her game's cutscene state with a black screen while the host watched and skipped (Order 3's
+cremation): her followed copy died 0.3 s after its play fact and left her game's Cutscene request raised
+(docs/coop-session.md "The dead copy (r18)"). Code: `scenerules::CutDead` (unit-tested), cut_follow's `DeadTick` / `DeadAct`
+(the leaked ids dropped through DSNotifyEndSequence / DSNotifyEndInGameCutscene with a stand-in, the fade lifted, the resync),
+the host-skip trigger in scene_sync's OnRemoteSkip, the QuitGame fallback, the `cut_req` debug action and the test key
+`cut_dead_test` (hidden runs only). Three new scenarios (story pack point 13, `launcherini local-test`, `-GuestSeed
+profile-only`, row 16 cs02_s00850; covers `cut-follow cutscene story host-save story-follow`); the only ini line is the
+guest's `cut_dead_test`.
+
+| run | scenario | result |
+|---|---|---|
+| `20261219-190829-two-games-cutscene-dead-copy` | two-games-cutscene-dead-copy (`cut_dead_test=1`: her copy's test request 0x5354DEAD, a black fade, its watch ended 0.5 s later: `bound no; frames 0..0`) | PASS (90 steps, 121 s). 2.0 s after the watch: `died: ... (trigger: quiet 2 s): ids 0x5354DEAD (ref 0, owner none) dropped (1 call(s)); 0 kept`, `[fade] lifted (the dead copy): state 2 black -> fading in`, `dead copy cleared: her game left the cutscene state 0.0 s after the drop`, the follow over, `cut resync: asked (host cut #1): reason 5`; `cut_req 0`: Cutscene 0, InGameCutscene 0; she stayed held until his cut ended (`host cutscene over (14.5 s): guest released`); his skip `ignored here (no cutscene here ...)`; the host armed and offered `(autosave0, cut resync)`, `story follow verified`, the window over (world #1 -> #2). No QuitGame, no FAULT, no byte check failure. Screenshots: 01 black (mean 7.8), 02 her world (56.1). |
+| `20261219-191106-two-games-cutscene-dead-skip` | two-games-cutscene-dead-skip (`cut_dead_test=3`: the test request with her network left in its wait loop, the watch running) | PASS (88 steps, 125 s). No escape for 9.9 s (a running watch never takes the quiet trigger); the host's skip: `host skipped (cut #1, ...): her rootless copy of that cut (no root GUID here, started 9.9 s ago): the dead-copy escape`, the watch abandoned (`ended (the dead-copy escape) after 9.9 s`, no network Stop), `died: its watch still runs (9.9 s; network registered) ... (trigger: the host's skip): ids 0x5354DEAD ... dropped (1 call(s))`, cleared 0.0 s after, reason 5, his autosave loaded and verified. |
+| `20261219-191325-two-games-cutscene-dead-quit` | two-games-cutscene-dead-quit (`cut_dead_test=2`: as dead-copy, the drop not made) | PASS (75 steps, 100 s). `died: ... cut_dead_test=2: the drop is not made`, the fade lifted, `dead copy NOT cleared 3.0 s after the drop (gs 0x40): back to the title (the fallback)`, QuitGame, `back at the title 0.5 s after QuitGame`, the host's late-join offer (#2), `in the world after 6.9 s`, `dead copy: in the world again 10.6 s after the fallback's QuitGame; her line queued`; `cut_req 0` there: Cutscene 0 (the teardown cleared the test request). |
+| `20261219-191522-two-games-cutscene-stuck` | two-games-cutscene-stuck (regression, unchanged scenario) | FAIL by the scenario only: `partner caps3 \(caps3 0x[2367]\)` no longer matches today's caps3 (0x15BF1F: later rounds added bits). The regex is widened to `0x[0-9A-F]*[2367ABEF]` in two-games-cutscene-stuck and two-games-cutscene-resync (bit 1 or 2 in the low digit, as meant). |
+| `20261219-191720-two-games-cutscene-stuck` | two-games-cutscene-stuck (regression, the widened regex) | PASS (93 steps, 132 s): the stuck-copy escape as before (`still runs 15.2 s after his ended ... skipped here`, reason 5, the load); no dead-copy line (her copy had its root). |
+
+The real dead copy was then read by B2's runs `20261219-195730-two-games-cutscene-follow-cremation` and
+`20261219-200807-two-games-cutscene-follow-cremation-bag` (below / above, "r18: B2"): row 10's network leaves id 0x28018AA5 in
+the Cutscene map (+0x70; InGameCutscene 0), owner none; the quiet 2 s drop cleared it and her game left the cutscene state
+0.0 s after. These B1 runs' black fade is the test key's own (the real dead copy logs no `[fade]` line).
+
+Not run: the tester's real terminal state (the host delivering at the cremator; see B2); the host's following cuts after the
+escape (in the tester's Order 3 log he went on to cs01_s00750, the private room, kind 3, at 71.6 s and sqCs01S00760, mission,
+at 73.7 s: whether she then follows or pulls his next CUTPLAN, dies again or stays correctly held is not run; the next probe,
+with a seed saved at Order 3's pickup); a chained cut whose first network dies and whose second plays (the review fix keys the
+dead-copy state on the run and its copy: unit-tested rule, code-read only); the stuck-copy and 10 min cap triggers on a rootless
+copy (unit-tested only); `cut_req 1`; the `leaked` read's limits (more than four new ids, an unreadable map) and an id another
+network owns (kept); `cut_dead_escape=0`; the native lines on screen (queued in the log only).
+
 ## r17: the host's stutter (R3) perf probes (devdash `r17`, investigation; temporary per-module tick timers, never committed)
 
 A tester's game stuttered only when hosting (regular frame-time spikes over a 60 fps cap; smooth as guest). Two probe runs on

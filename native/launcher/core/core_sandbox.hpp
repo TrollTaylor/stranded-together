@@ -18,7 +18,8 @@
 //   sandbox\coop-guest\            the guest's private session folder (SeedSessionGuest; round 33: every Join, the
 //                                  guest never has a save): a dummy save folder. Its own profile\ and settings files
 //                                  and settings.cfg (the graphics, from <game>\settings.cfg, appdir_settings=1) are
-//                                  copied on first use (kept between sessions); the copies of the host's save the mod
+//                                  copied on first use (kept between sessions; round 18: profile\ is copied again when
+//                                  your real one changed, profile-source.txt); the copies of the host's save the mod
 //                                  writes there (manualsave5/6, incoming\) and every other save slot are wiped
 //                                  at every session start
 //   backups\<yyyyMMdd-HHmmss>\     a read-only copy of the host's own account folder before each co-op session
@@ -83,9 +84,13 @@ bool IsSaveSlotName(const std::wstring& name);
 //  - every slot folder (autosave*, manualsave*, quicksave*) of every account folder and incoming\ are deleted (the
 //    session's copies of the host's save are a disposable cache: D1-9, wiped at the next session start); another
 //    account's folder is deleted whole (its profile.dat would stall the game's boot);
-//  - first use only (what is missing): the guest's OWN profile\ and the settings files next to it
-//    (game_settings.cfg, bindings.cfg...) from <real_root>\DeathStrandingDC\<account>\, read only;
-//    steam_autocloud.vdf and slots are never copied. What the game changes there stays in coop-guest (D1-6);
+//  - the guest's OWN profile\ (profile.dat: the text and voice language, game_settings.cfg, bindings.cfg) and any loose
+//    settings file next to it, from <real_root>\DeathStrandingDC\<account>\, read only; steam_autocloud.vdf and slots are
+//    never copied. Round 18 (B3a): copied on first use AND again whenever the real files changed since the last copy
+//    (<folder>\profile-source.txt records their sizes and SHA-256; no record yet = one refresh). A refresh is staged in
+//    <folder>\profile-refresh.tmp and swapped in; a failure is logged, never a refusal (before the swap: the old copy kept; a
+//    failed put-back: left in profile-old.tmp; a loose file after the swap: partly refreshed; the next Join tries again). What the game
+//    changes in co-op stays in coop-guest (D1-6) until the real files change (a solo session rewrites profile.dat);
 //  - the redirect probe (written last: a folder that could not be prepared is never taken for seeded).
 // Never writes below real_root. account = the guest's Steam account id (0 = refused). Refused, before anything is
 // deleted, when the co-op folder, a folder above it or ANY entry below its saves\ is a link (junction, symbolic link):
@@ -96,7 +101,20 @@ struct SessionGuestReport {
     int removed_accounts = 0;   // other account folders deleted
     int copied = 0;             // profile\ and settings files copied (first use)
     bool settings_cfg_copied = false;   // coop-guest only: <game>\settings.cfg copied to <folder>\settings.cfg (it was missing)
+    // Round 18 (B3a): what happened to the profile copy (launcher.log's Join line "profile=..."): "copied" (first use),
+    // "refreshed" (the real files changed since the last copy), "refreshed-no-record" (a copy from before r18: refreshed
+    // once), "kept" (unchanged), "failed" (the refresh could not be made or only partly: profile_error says which and why),
+    // "none" (no real profile to copy).
+    std::string profile = "none";
+    int refreshed = 0;          // entries (profile\ and loose files) replaced by the refresh
+    std::string profile_error;
 };
+// Round 18 (B3a): the record of the real profile files a sandbox copy was made from (sandbox\<name>\profile-source.txt).
+inline constexpr wchar_t kProfileSourceName[] = L"profile-source.txt";
+// The record text for the real account folder `src` (profile\ recursively, the loose files but steam_autocloud.vdf; links
+// skipped): "stranded-together profile-source v1\naccount <n>\n" then "<rel>\t<size>\t<sha256>" lines. "" when `src` has no
+// profile\ folder.
+std::string ProfileSourceRecord(const std::wstring& src, std::uint32_t account);
 // `name`: the folder below stranded_together\sandbox (IsHostSaveGuestSandbox: coop-guest for Join, local-guest for the
 // local two-player test's guest game).
 bool SeedSessionGuest(const InstancePaths& paths, const std::wstring& real_root, std::uint32_t account, SessionGuestReport& report,

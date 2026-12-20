@@ -15,6 +15,10 @@
 //   new pair that has lasted 3 s, at most one line per 20 s; none again while the same pair lasts).
 // * difficulty_follow (session.ini, default 0: the user's choice is open): a sandboxed guest (host_save=1) sets her profile's
 //   difficulty to the host's (and back to his when she changes it): her sandbox profile only. Never the host, never a real save.
+// * Round 18 (B3b, sub_lang; docs/coop-session.md "The host's subtitles on the guest"): SETS also carries the sender's written
+//   language (kSetsLanguage) to a partner whose CAPS3 say kCap3SetsLang. The guest compares it with hers (LangCompare): the
+//   host's relayed subtitles are his game's own text bytes, so they reach her in his language; one native line per session says
+//   so (LangNoteText), the host logs the mirror line only.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -65,11 +69,13 @@ struct Reading {
     bool test = false;          // set by our test op (settings_match 1)
     bool follow = false;        // this game follows the host's (difficulty_follow on a sandboxed guest)
 };
-// The SETS a reading makes (the effective value is what the game plays by).
-inline SetsMsg BuildSets(const Reading& r, std::uint32_t changes) noexcept {
+// The SETS a reading makes (the effective value is what the game plays by). Round 18: `language` (1..255; 0 none: not known,
+// sub_lang=0 or the partner's CAPS3 lack kCap3SetsLang) rides with kSetsLanguage.
+inline SetsMsg BuildSets(const Reading& r, std::uint32_t changes, int language = 0) noexcept {
     SetsMsg m;
     m.changes = changes;
     if (r.follow) m.flags |= scenerules::kSetsFollow;
+    if (language > 0 && language < 256) m.flags |= scenerules::kSetsLanguage, m.language = static_cast<std::uint8_t>(language);
     if (!r.ok) return m;
     m.flags |= scenerules::kSetsDifficulty;
     m.difficulty = GameReads(r.raw);
@@ -99,7 +105,7 @@ inline constexpr double kSendEveryMs = 10000.0;
 inline constexpr double kReadEveryMs = 500.0;
 // A change worth sending at once (the changes counter alone is not: it rides with the next one).
 inline bool Differs(const SetsMsg& a, const SetsMsg& b) noexcept {
-    return a.difficulty != b.difficulty || a.effective != b.effective || a.flags != b.flags;
+    return a.difficulty != b.difficulty || a.effective != b.effective || a.flags != b.flags || a.language != b.language;
 }
 inline bool SendDue(bool sent_before, const SetsMsg& last, const SetsMsg& now_msg, double now, double last_send_ms) noexcept {
     if (!sent_before) return true;
@@ -157,6 +163,42 @@ inline void NoticeText(const SetsMsg& ours, const SetsMsg& theirs, const char* p
     const char* who = partner && partner[0] ? partner : loc::Text(partner_is_host ? loc::Msg::the_host : loc::Msg::your_partner, lang);
     std::snprintf(out, cap, loc::Text(loc::Msg::diff_mismatch, lang), DifficultyLocName(ours.effective, lang), who,
                   DifficultyLocName(theirs.effective, lang));
+}
+
+// ---------------------------------------------------------------- round 18 (B3b): the written languages
+// The partner's language in its SETS (0: none sent: an older build, sub_lang=0 there, or not read yet).
+inline int LanguageOf(const SetsMsg& m) noexcept { return (m.flags & scenerules::kSetsLanguage) ? m.language : 0; }
+// Two languages whose text reads the same to a player: the same value, or English / English (UK), Spanish / Spanish (Latin
+// America), Portuguese / Portuguese (Brazil).
+inline bool SameTextLanguage(int a, int b) noexcept {
+    if (a == b) return true;
+    const auto pair = [&](int x, int y) { return (a == x && b == y) || (a == y && b == x); };
+    return pair(loc::kEnglish, loc::kEnglishUk) || pair(loc::kSpanish, loc::kLatamSpanish) || pair(loc::kPortuguese, loc::kLatamPortuguese);
+}
+enum class LangMatch : std::uint8_t { unknown = 0, same, differs };
+inline LangMatch LangCompare(int ours, bool have_partner, const SetsMsg& partner) noexcept {
+    const int theirs = have_partner ? LanguageOf(partner) : 0;
+    if (ours <= 0 || theirs <= 0) return LangMatch::unknown;
+    return SameTextLanguage(ours, theirs) ? LangMatch::same : LangMatch::differs;
+}
+// The guest's one native line per session: posted once when the languages differ in a played world (her game out of its
+// cutscene: the HUD drops native lines then); a line the shared rate limit or a full queue refused is tried again every
+// kLangRetryMs, at most kLangTries times. The host never posts it (his log has the mirror line).
+inline constexpr double kLangRetryMs = 3000.0;
+inline constexpr unsigned kLangTries = 5;
+struct LangNote {
+    bool posted = false;     // queued (or log only: the native notices are off), never again this session
+    unsigned tries = 0;
+    double next_ms = 0;
+};
+inline bool LangNoteDue(const LangNote& n, bool guest, LangMatch m, bool world, double now) noexcept {
+    return guest && m == LangMatch::differs && world && !n.posted && n.tries < kLangTries && now >= n.next_ms;
+}
+// "<host>'s game is in Russian: the subtitles of their cutscenes reach you in their language" (UTF-8; the language's English name).
+inline void LangNoteText(const char* host, int host_lang, int lang, char* out, std::size_t cap) noexcept {
+    if (!out || !cap) return;
+    const char* who = host && host[0] ? host : loc::Text(loc::Msg::The_host, lang);
+    std::snprintf(out, cap, loc::Text(loc::Msg::sub_lang_note, lang), who, loc::LangName(host_lang));
 }
 
 // ---------------------------------------------------------------- difficulty_follow (opt-in; a sandboxed guest only)

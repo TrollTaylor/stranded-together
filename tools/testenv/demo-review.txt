@@ -27,7 +27,7 @@ bb436dd1-0127-3642-b398-c17b5d820a1c	cs01_s00100	ok	legacy row 6: followed since
 40cec88e-c1b9-1645-b2bc-cd55d7b8d01c	cs01_s00300	ok	legacy row 7: followed since round 33
 43d0cdb1-990f-a245-b44a-626c6698f7a9	cs01_s00400	ok	legacy row 8: followed since round 33
 1826b79b-5862-0e4b-acd5-eebaabe5b8cb	cs01_s00500	ok	legacy row 9: followed since round 33
-10955c67-b02b-cf4e-aaa0-a0b4df128100	cs01_s00700	ok	legacy row 10: followed since round 33
+10955c67-b02b-cf4e-aaa0-a0b4df128100	cs01_s00700	ok	legacy row 10: followed since round 33; r18: the guest's copy dies in the lab (AutoDestroy 1.3 s in, with or without the bag; id 0x28018AA5 left), the dead-copy escape clears it
 568e9c7c-3b1e-1541-83fb-3a380c9a64b7	cs01_s00800	ok	legacy row 11: followed since round 33
 338a7bda-5186-9040-b6a5-53059c198401	cs02_s00100	ok	legacy row 12: followed since round 33
 8bf5946c-6dfb-3943-82ca-a25a22687493	cs02_s00200	ok	legacy row 13: followed since round 33

@@ -238,6 +238,47 @@ std::wstring FirstLinkBelow(const std::wstring& dir, const std::wstring& rel, in
 
 }  // namespace
 
+namespace {
+// ManifestOf, but a link is a line of its own ("<rel>\tlink\t-": a new link changes the record, and the refresh then refuses it).
+void ProfileManifestOf(const std::wstring& root, const std::wstring& rel, std::vector<std::string>& lines, int depth) {
+    for (const DirEntry& e : ListDirectory(JoinPath2(root, rel))) {
+        const std::wstring child = rel + L"\\" + e.name;
+        if (e.reparse || (e.directory && depth <= 0)) {
+            lines.push_back(Utf8(child) + "\tlink\t-");
+        } else if (e.directory) {
+            lines.push_back(Utf8(child) + "\\\t-\t-");
+            ProfileManifestOf(root, child, lines, depth - 1);
+        } else {
+            std::string hex;
+            std::uint64_t size = 0;
+            if (!Sha256FileHex(JoinPath2(root, child), hex, &size)) hex = "unreadable";
+            lines.push_back(Utf8(child) + "\t" + std::to_string(size) + "\t" + hex);
+        }
+    }
+}
+}  // namespace
+
+std::string ProfileSourceRecord(const std::wstring& src, std::uint32_t account) {
+    if (src.empty() || !IsDir(JoinPath2(src, L"profile")) || IsReparsePoint(JoinPath2(src, L"profile"))) return {};
+    std::vector<std::string> lines;
+    for (const DirEntry& e : ListDirectory(src)) {
+        if (e.reparse) continue;
+        if (e.directory) {
+            if (!IEquals(e.name, L"profile")) continue;
+            lines.push_back("profile\\\t-\t-");
+            ProfileManifestOf(src, e.name, lines, 8);
+        } else if (!IEquals(e.name, L"steam_autocloud.vdf")) {
+            std::string hex;
+            std::uint64_t size = 0;
+            if (!Sha256FileHex(JoinPath2(src, e.name), hex, &size)) hex = "unreadable";
+            lines.push_back(Utf8(e.name) + "\t" + std::to_string(size) + "\t" + hex);
+        }
+    }
+    std::string out = "stranded-together profile-source v1\naccount " + std::to_string(account) + "\n";
+    for (const std::string& l : lines) out += l + "\n";
+    return out;
+}
+
 bool SandboxIsSessionGuest(const SandboxPaths& sandbox) {
     std::string text;
     return ReadTextShared(sandbox.marker, text, 1u << 16) && text.find("\"seed\":\"session-guest\"") != std::string::npos;
@@ -317,9 +358,20 @@ bool SeedSessionGuest(const InstancePaths& paths, const std::wstring& real_root,
         }
         ++report.wiped_slots;
     }
-    // Your own profile and settings, only what is missing (the co-op folder keeps its own after the first session).
+    // Your own profile and settings. Round 18 (B3a): the copy follows your real files. DS DC takes its text and voice language
+    // from profile\profile.dat (Steam's language is only a new profile's default), so a copy made once and never again kept the
+    // guest's co-op game in the language of her first Join (the r18 tester). profile-source.txt records the real files the copy
+    // was made from: no copy -> copied; a copy and no record (every guest before r18) -> refreshed once; the real files changed
+    // (a solo session, a language change in the game without the mod) -> refreshed; the same -> kept (co-op-only changes stay,
+    // D1-6). Only her real folder is read; only this folder is written.
     const std::wstring src = real_root.empty() ? std::wstring() : JoinPath2(JoinPath2(real_root, L"DeathStrandingDC"), me);
-    if (!src.empty() && IsDir(src)) {
+    const std::wstring record_path = JoinPath2(sb.root, kProfileSourceName);
+    const std::string record = src.empty() ? std::string() : ProfileSourceRecord(src, account);
+    const bool have_copy = IsDir(JoinPath2(dst, L"profile"));
+    if (record.empty()) {
+        report.profile = have_copy ? "kept" : "none";   // no real profile (yet): the copy, if any, stays
+    } else if (!have_copy) {
+        // First use: as before, a copy that cannot be made refuses the session (the game would make a default profile).
         for (const DirEntry& e : ListDirectory(src)) {
             if (e.reparse) continue;
             const std::wstring from = JoinPath2(src, e.name), to = JoinPath2(dst, e.name);
@@ -327,10 +379,75 @@ bool SeedSessionGuest(const InstancePaths& paths, const std::wstring& real_root,
                 if (!IEquals(e.name, L"profile") || IsDir(to)) continue;   // slots and anything else: never
                 if (!CopyTree(from, to, error)) return false;
             } else {
-                if (IEquals(e.name, L"steam_autocloud.vdf") || IsFile(to)) continue;   // Steam's own file
-                if (!CopyFileChecked(from, to, false, error)) return false;
+                if (IEquals(e.name, L"steam_autocloud.vdf")) continue;   // Steam's own file
+                if (!CopyFileChecked(from, to, true, error)) return false;
             }
             ++report.copied;
+        }
+        report.profile = "copied";
+        std::string werr;
+        WriteAtomic(record_path, record, true, werr);
+    } else {
+        std::string stored;
+        const bool have_record = ReadTextShared(record_path, stored, 1u << 20);
+        if (have_record && stored == record) {
+            report.profile = "kept";
+        } else {
+            // Staged next to saves\ (never seen by the game), then swapped in. A failure before the swap keeps the old copy; a swap
+            // whose put-back also fails leaves the old profile\ in profile-old.tmp (never deleted then: the next Join finds no copy
+            // and copies her real files again); a loose file failing after the swap leaves the new profile\ with the old loose files
+            // ("failed ... partly refreshed": tried again at the next Join, the record is deleted).
+            const std::wstring stage = JoinPath2(sb.root, L"profile-refresh.tmp"), old = JoinPath2(sb.root, L"profile-old.tmp");
+            RemoveTree(stage);   // an interrupted refresh's leftovers (a link there: only the link goes)
+            RemoveTree(old);
+            std::string rerr;
+            int n = 0;
+            bool swapped = false, old_kept = false;
+            bool ok = CreateDirectories(stage) && !IsReparsePoint(stage);
+            if (!ok) rerr = "the staging folder could not be made";
+            for (const DirEntry& e : ok ? ListDirectory(src) : std::vector<DirEntry>()) {
+                if (e.reparse) continue;
+                const std::wstring from = JoinPath2(src, e.name), to = JoinPath2(stage, e.name);
+                if (e.directory) {
+                    if (!IEquals(e.name, L"profile")) continue;
+                    ok = CopyTree(from, to, rerr);
+                } else {
+                    if (IEquals(e.name, L"steam_autocloud.vdf")) continue;
+                    ok = CopyFileChecked(from, to, false, rerr);
+                }
+                if (!ok) break;
+                ++n;
+            }
+            if (ok) {
+                // the swap: the old profile\ aside, the new one in (put back when that fails), then the loose files
+                const std::wstring cur = JoinPath2(dst, L"profile");
+                ok = CreateDirectories(old) && MovePath(cur, JoinPath2(old, L"profile"), rerr);
+                if (ok && !MovePath(JoinPath2(stage, L"profile"), cur, rerr)) {
+                    std::string back;
+                    if (!MovePath(JoinPath2(old, L"profile"), cur, back)) {
+                        old_kept = true;   // the only copy of the old profile\ is there: never deleted (review fix)
+                        rerr += "; the old copy could not be put back (left in profile-old.tmp: " + back + ")";
+                    }
+                    ok = false;
+                }
+                swapped = ok;
+                if (ok)
+                    for (const DirEntry& e : ListDirectory(stage))
+                        if (!e.directory && !e.reparse && !CopyFileChecked(JoinPath2(stage, e.name), JoinPath2(dst, e.name), true, rerr)) ok = false;
+                if (swapped && !ok) rerr = "partly refreshed (the new profile\\ is in, a loose file is not): " + rerr;
+            }
+            RemoveTree(stage);
+            if (!old_kept) RemoveTree(old);
+            if (ok) {
+                report.profile = have_record ? "refreshed" : "refreshed-no-record";
+                report.refreshed = n;
+                std::string werr;
+                WriteAtomic(record_path, record, true, werr);
+            } else {
+                report.profile = "failed";
+                report.profile_error = rerr.empty() ? "unknown" : rerr;
+                DeleteFileChecked(record_path);   // tried again at the next Join
+            }
         }
     }
     // Round 33: the Join guest reads <game>\settings.cfg (the graphics settings) from this folder (appdir_settings=1): your

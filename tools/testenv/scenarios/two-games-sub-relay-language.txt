@@ -1,0 +1,64 @@
+# Round 18 (B3b, sub_lang; docs/coop-session.md "The host's subtitles on the guest"), the r18 tester's message 2: their host
+# played in Russian, they in English, and the host's relayed cutscene lines reached them in his language. The relay carries the
+# host's own text bytes (his language): nothing can look her own string up. sub_lang=1 (the default this run proves) sends each
+# game's written language in SETS (kSetsLanguage) to a partner whose CAPS3 say kCap3SetsLang; the guest logs the difference and
+# posts ONE native line (screenshot 01-guest-language-line right after it). The host's sub_lang_test=16 (hidden runs only) makes
+# him a Japanese game; 'sub_relay 9' (the host, hidden runs) relays one synthetic Kana + Han cutscene line, and the screenshot
+# 02-guest-kana-subtitle shows how her English game draws it (critique C11: the first run, 20261219-204028, showed glyphs, so the
+# design's font check / skip was removed; this run checks no such line is logged any more). Defaults, the launcher's Local test
+# ini. Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-sub-relay-language -SeedSaves story-pack -GuestSeed profile-only -Id r18
+# covers: subtitles settings native-ui host-save
+role host
+graphics low
+timeout 300
+launcherini local-test
+@host ini sub_lang_test=16
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] sub_lang=1 sub_lang_test=16
+@guest waitlog 5 \[config\] sub_lang=1 sub_lang_test=0
+waitlog 5 \[sub\] native subtitle path: 9 byte checks ok
+@guest waitlog 5 \[sub\] native subtitle path: 9 byte checks ok
+waitlog 5 \[sub\] subtitle relay on \(host\)
+@guest waitlog 5 \[sub\] subtitle relay on \(guest\)
+waitlog 60 \[scene\] partner caps3 \(caps3 0x[0-9A-F]*[89A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]\)
+@guest waitlog 60 \[scene\] partner caps3 \(caps3 0x[0-9A-F]*[89A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F][0-9A-F]\)
+# ---- 1. the languages in SETS: the guest's log line and her one native line; the host's mirror line
+@guest waitlog 60 \[nativeui\] the host's language line \(try [0-9]+\) (queued|not posted|not queued|log only).*is in Japanese: the subtitles of their cutscenes reach you in their language
+@guest screenshot 01-guest-language-line
+@guest waitplayer 60
+waitlog 5 \[settings\] sub_lang_test=16: this game reports Japanese in SETS
+waitlog 60 \[settings\] host: SETS sent #[0-9]+: .*; language Japanese \(sub_lang_test\)
+@guest waitlog 60 \[nativeui\] the game's written language: English \(1\)
+@guest waitlog 60 \[sub\] host's language Japanese \(16\), ours English \(1\): his relayed subtitles show in his language
+waitlog 30 \[sub\] the guest's language English \(1\), ours Japanese \(16\): our relayed subtitles reach her in our language
+# ---- 2. a Kana + Han line of the host's: her English game shows it (glyphs, C11)
+log HOST: SUB_RELAY 9 8 (ONE SYNTHETIC KANA LINE)
+action sub_relay 9 8
+waitlog 5 \[sub\] synthetic line [0-9]+ \(cutscene, Kana, [0-9]+ B\): .* sent \(removed after 8 s\)
+@guest waitlog 10 \[sub\] rx [0-9]+: line [0-9]+ \(host: cutscene; seq [0-9]+\) .*-> shown in her game's own subtitles
+wait 1000
+@guest screenshot 02-guest-kana-subtitle
+screenshot 02-host
+waitlog 15 \[sub\] synthetic line [0-9]+: remove sent
+@guest waitlog 10 \[sub\] line [0-9]+ removed \(the host's removal\)
+@guest action sub_relay 0
+@guest waitlog 5 \[sub\] status: .*shown 1, removed 1 \(\+0 after 15 s\), not shown 0
+@both action settings_match 0
+waitlog 5 \[settings\] host status: .*language \(sub_lang 1\) ours 16, the partner's 1, partner takes it yes
+@guest waitlog 5 \[settings\] guest status: .*language \(sub_lang 1\) ours 1, the partner's 16, partner takes it yes, note posted
+wait 1000
+@guest nolog \[sub\].*FAULTED
+nolog \[sub\].*FAULTED
+@guest nolog \[sub\] rx: a bad SUB1
+@guest nolog \[sub\] line [0-9]+ would not be shown
+nolog \[sub\] the partner does not take the language
+@guest nolog \[sub\] the partner does not take the language
+nolog \[nativeui\] the host's language line
+@guest quit
+wait 3000
+quit

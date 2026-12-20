@@ -493,14 +493,19 @@ enum ScnCap3 : std::uint32_t {
     kCap3DeliveryGroup = 0x40000, // r15 (B3): delivery_group=1 here (delivery.cpp): DLV2 / its answer (BAG1 21 / 22): her whole entry as one delivery
     kCap3OrderRelay = 0x80000,    // r15 (B3): allocated to guest_order_relay (OREQ / OANS, BAG1 23 / 24; not built in r15: never set)
     kCap3GuestPack = 0x100000,    // r15 (B4): guest_state_backpack=1 here (guest_state.cpp): GST1 state text carries her pack's customization (bpack / bopt)
+    // 0x200000 and 0x400000 are reserved (the saved vehicle / carrier work).
+    kCap3SetsLang = 0x800000,     // round 18 (B3b): sub_lang>=1 here (settings_match.cpp): this game takes SETS kSetsLanguage (an older decoder refuses it)
 };
 inline constexpr std::uint32_t kCap3Known = kCap3FactMirror | kCap3Resync | kCap3Force | kCap3MovieFollow | kCap3FriendlyFireRule | kCap3FriendlyFireOn |
                                             kCap3CarrierRide | kCap3VisitLike | kCap3EnemyVitals | kCap3BtHealth |
                                             kCap3CarrierGuard | kCap3LostTake | kCap3DeliveryLikes | kCap3GuestState | kCap3CargoCarry |
-                                            kCap3CargoDrop | kCap3GuestPack | kCap3DeliveryGroup;  // kCap3HoldKeep / kCap3OrderRelay: allocated, not built (never set)
+                                            kCap3CargoDrop | kCap3GuestPack | kCap3DeliveryGroup |
+                                            kCap3SetsLang;  // kCap3HoldKeep / kCap3OrderRelay: allocated, not built (never set)
 // r15 (design 2.1, critique 17): every CAPS3 bit from 0x8000 up belongs to the cargo modules, which talk to the first guest's link
 // slot only (world cargo's BAG1 is host <-> first guest). The host's CAPS3 that goes to a second guest's slot (link.cpp's star:
 // CAPS3 goes to every guest, and is kept for a late one) has those bits masked, so a second guest keeps v1.0.10 behaviour.
+// Round 18: kCap3SetsLang (0x800000) is masked too, and the host's SETS frame itself loses its language on a later guest's slot
+// (players_rules.hpp MaskSetsForLaterGuest, link.cpp's star: the review fix): a second guest gets no language in SETS (no note).
 inline constexpr std::uint32_t kCap3FirstGuestOnly = 0xFFFF8000u;
 inline constexpr std::uint32_t Caps3ForSecondGuest(std::uint32_t caps3) noexcept { return caps3 & ~kCap3FirstGuestOnly; }
 inline std::size_t EncodeCaps3(std::uint16_t seq, std::uint32_t caps3, std::uint8_t* out, std::size_t cap) {
@@ -785,22 +790,30 @@ inline bool DecodeLook(const std::uint8_t* d, std::size_t size, LookMsg& m) {
 // change shared rules. u8 flags (kSets*), u8 difficulty (the profile's GameDifficulty, EDSDifficulty 0 Very Easy .. 4 Very Hard),
 // u8 effective (what the game plays by: the difficulty getter 0x142E1EF10, a forced value when kSetsForced), u8 0, u32 changes
 // (the sender's own difficulty changes seen this process). 16 B. Without kSetsDifficulty both values are 0.
+// Round 18 (B3b, sub_lang): kSetsLanguage = byte 3 carries the sender's written language (loc_rules' ELanguage, 1..255; the text
+// language manager's +0xB0 as native_ui reads it). Sent only to a partner whose CAPS3 say kCap3SetsLang (an older DecodeSets
+// refuses a non-zero byte 3 and the flag); without the flag byte 3 stays 0.
 inline constexpr std::uint8_t kSetsDifficultyMax = 4;
 enum SetsFlag : std::uint8_t {
     kSetsDifficulty = 1,  // difficulty / effective read
     kSetsForced = 2,      // the game forces another difficulty than the profile's (effective is that one)
     kSetsTest = 4,        // the difficulty was set by the sender's test op (settings_match 1)
     kSetsFollow = 8,      // the sender (a sandboxed guest with difficulty_follow=1) follows the host's difficulty
+    kSetsLanguage = 16,   // round 18 (B3b): `language` is the sender's written language (byte 3)
 };
-inline constexpr std::uint8_t kSetsFlagMask = 15;
+inline constexpr std::uint8_t kSetsFlagMask = 31;
 struct SetsMsg {
     std::uint8_t flags = 0;
     std::uint8_t difficulty = 0, effective = 0;
+    std::uint8_t language = 0;  // round 18 (B3b): with kSetsLanguage only (0 otherwise)
     std::uint32_t changes = 0;
-    bool operator==(const SetsMsg& o) const { return flags == o.flags && difficulty == o.difficulty && effective == o.effective && changes == o.changes; }
+    bool operator==(const SetsMsg& o) const {
+        return flags == o.flags && difficulty == o.difficulty && effective == o.effective && language == o.language && changes == o.changes;
+    }
 };
 inline bool SetsValid(const SetsMsg& m) {
     if (m.flags & ~kSetsFlagMask) return false;
+    if (((m.flags & kSetsLanguage) != 0) != (m.language != 0)) return false;  // round 18: the language byte only with its flag
     if (!(m.flags & kSetsDifficulty)) return m.difficulty == 0 && m.effective == 0 && !(m.flags & (kSetsForced | kSetsTest));
     return m.difficulty <= kSetsDifficultyMax && m.effective <= kSetsDifficultyMax && ((m.flags & kSetsForced) != 0 || m.effective == m.difficulty);
 }
@@ -810,7 +823,7 @@ inline std::size_t EncodeSets(std::uint16_t seq, const SetsMsg& m, std::uint8_t*
     detail::P8(out, at, m.flags);
     detail::P8(out, at, m.difficulty);
     detail::P8(out, at, m.effective);
-    detail::P8(out, at, 0);
+    detail::P8(out, at, m.language);  // 0 without kSetsLanguage (SetsValid)
     detail::P32(out, at, m.changes);
     return at;
 }
@@ -822,7 +835,7 @@ inline bool DecodeSets(const std::uint8_t* d, std::size_t size, SetsMsg& m) {
     r.flags = detail::G8(d, at);
     r.difficulty = detail::G8(d, at);
     r.effective = detail::G8(d, at);
-    if (detail::G8(d, at) != 0) return false;
+    r.language = detail::G8(d, at);  // non-zero only with kSetsLanguage (SetsValid)
     r.changes = detail::G32(d, at);
     if (!SetsValid(r)) return false;
     m = r;
@@ -3987,6 +4000,133 @@ inline CutOrphanStep CutOrphan(const CutOrphanIn& in) {
     if (in.now - in.her_start_ms >= kCutOrphanCapMs) return CutOrphanStep::close;
     if (in.her_running) return CutOrphanStep::wait;
     return in.idle_since_ms > 0 && in.now - in.idle_since_ms >= kCutOrphanIdleMs ? CutOrphanStep::close : CutOrphanStep::wait;
+}
+
+// Round 18 (B1, cut_dead_escape; docs/coop-session.md "The dead copy (r18)"): her followed copy of a host cut died with no
+// sequence (its network left without ever binding Sam, no root GUID) and her game kept a Cutscene request (gs 0x40 for good: every
+// exit of the follow keys off a root GUID or off that bit; the tester's Order 3 cremation, row 10 cs01_s00700, in all three v1.0.13
+// sessions). This decides when cut_follow's DeadTick drops the leaked request (DSNotifyEndSequence with a stand-in) or, when that
+// does not clear it, sends her back to the title. Never while a sequence plays here now (`root_now`), never on an id that was in
+// the set before her copy started or that another live network owns (`leaked`, cut_follow.cpp), never in a terminal, a private
+// room, a movie, a load, an area change, the Seam, Game Over or a faint (`excluded`). A copy that played (a root, Sam bound, a frame:
+// a chain's later network that died) is acted on only on the strong triggers (the host's skip of that cut, the stuck-copy escape's
+// deadline, the 10 min cap), never on the 2 s quiet: a legit chained network may hold the request with no root for 4-6 s while
+// its scene streams (the host's root of row 10's network came 4.3-5.9 s after his CUT began).
+inline constexpr double kCutDeadQuietMs = 2000;   // gs still raised this long after her copy's watch ended
+inline constexpr double kCutDeadClearMs = 3000;   // after the drop: still raised this long -> the fallback (back to the title)
+// Review fix: the quiet trigger waits this long instead while a chain may still go on (`chain_wait`: a plan of the same host cut
+// waits to start here, or the host is in that cut with no root yet): a helper network may hold the request for its successor
+inline constexpr double kCutDeadChainHoldMs = 15000;
+// TerminalOperation 0/1, PrivateRoom 3 / DirectIntoRoom 30 / StayRoom 39, KnotSpace 9, GameOver 13, Faint 14, Annihilation 17, Movie 18,
+// Loading 22, Setup 26, AreaChanging 29
+inline constexpr std::uint64_t kCutDeadExcludedGs = (1ull << 0) | (1ull << 1) | (1ull << 3) | (1ull << 9) | (1ull << 13) | (1ull << 14) | (1ull << 17) |
+                                                    (1ull << 18) | (1ull << 22) | (1ull << 26) | (1ull << 29) | (1ull << 30) | (1ull << 39);
+inline constexpr std::uint64_t kCutDeadGs = 0x40ull | (1ull << 19);  // Cutscene, InGameCutscene
+inline bool CutDeadExcluded(std::uint64_t gs) { return (gs & kCutDeadExcludedGs) != 0; }
+inline bool CutDeadGsCut(std::uint64_t gs) { return (gs & kCutDeadGs) != 0; }
+enum class CutDeadStep : std::uint8_t { none, wait, log_only, act, quit, done };
+enum class CutDeadTrigger : std::uint8_t { none, quiet, host_skip, stuck, cap, quiet_chain };
+struct CutDeadIn {
+    bool on = false;            // cut_dead_escape=1 (0: log only)
+    bool copy = false;          // a run of her followed copies of host cut N is open (its chain included)
+    bool root_ever = false, bound_ever = false;
+    std::uint32_t frame_max = 0;
+    bool root_now = false;      // a root GUID here, or Sam bound, THIS tick
+    bool gs_cut = false;        // gs cur | req has 0x40 or 0x80000
+    bool leaked = false;        // the set holds an id new since her snapshot, not 0xDEADBEEF, owned by no live network but hers
+                                // (true when the set is unreadable: the fallback)
+    bool excluded = false;      // CutDeadExcluded(gs)
+    bool watch_ended = false;   // her copy's watch is over (storyjump's run ended)
+    double end_ms = 0;
+    bool chain_wait = false;    // review fix: a plan of the same host cut waits to start here, or the host is in it with no root yet
+    bool host_skip = false;     // the host's skip of the same cut number came
+    bool stuck_due = false;     // the stuck-copy escape's deadline passed
+    bool cap_due = false;       // the 10 min watch cap
+    bool acted = false;
+    double act_ms = 0;
+    bool quit_done = false;
+    bool told = false;          // the log-only line is out
+    double now = 0;
+};
+inline bool CutDeadPlayed(const CutDeadIn& in) { return in.root_ever || in.bound_ever || in.frame_max > 0; }
+inline CutDeadTrigger CutDeadTriggerOf(const CutDeadIn& in) {
+    if (in.host_skip) return CutDeadTrigger::host_skip;
+    if (in.stuck_due) return CutDeadTrigger::stuck;
+    if (in.cap_due) return CutDeadTrigger::cap;
+    if (!CutDeadPlayed(in) && in.watch_ended && in.now - in.end_ms >= (in.chain_wait ? kCutDeadChainHoldMs : kCutDeadQuietMs))
+        return in.chain_wait ? CutDeadTrigger::quiet_chain : CutDeadTrigger::quiet;
+    return CutDeadTrigger::none;
+}
+inline const char* CutDeadTriggerName(CutDeadTrigger t) {
+    switch (t) {
+        case CutDeadTrigger::quiet: return "quiet 2 s";
+        case CutDeadTrigger::host_skip: return "the host's skip";
+        case CutDeadTrigger::stuck: return "the stuck-copy escape";
+        case CutDeadTrigger::cap: return "the 10 min cap";
+        case CutDeadTrigger::quiet_chain: return "quiet 15 s (a plan of that cut pending, or the host's root not seen)";
+        case CutDeadTrigger::none: break;
+    }
+    return "none";
+}
+inline CutDeadStep CutDead(const CutDeadIn& in) {
+    if (!in.copy) return CutDeadStep::none;
+    if (in.acted && !in.gs_cut) return CutDeadStep::done;
+    if (!in.gs_cut) return CutDeadStep::none;
+    if (in.root_now) return CutDeadStep::none;  // a sequence plays here now: never touched
+    if (in.excluded) return CutDeadStep::wait;
+    if (in.acted) return in.now - in.act_ms >= kCutDeadClearMs && !in.quit_done ? CutDeadStep::quit : CutDeadStep::wait;
+    if (CutDeadTriggerOf(in) == CutDeadTrigger::none) return CutDeadStep::wait;
+    if (!in.leaked) return CutDeadStep::wait;  // nothing of hers to drop (a played copy's own LocalSkip stays the stuck-copy escape's)
+    if (!in.on) return in.told ? CutDeadStep::wait : CutDeadStep::log_only;
+    return CutDeadStep::act;
+}
+
+// Round 18 (B2c, cut_black_lift; docs/coop-session.md "The black screen of a sequence (r18)"): the tester's report 2, "one cutscene,
+// then a black screen (no video, no sound) with subtitles, until the host finished all the cutscenes". Her game was NOT in a
+// cutscene state then (the subtitle relay showed the host's lines, which it refuses while her own kind != 0), so the black is a
+// screen fade left down with no cutscene: her previous copy's fade-out whose chain's next network never ran here, or a held set
+// waiting for the host's next CUTPLAN. Nothing in the mod lifted a fade it did not start. cut_follow's BlackTick asks this rule
+// at 4 Hz on the guest. Detected (one log line per black spell, the evidence a next bundle carries): the host in a cut, she held,
+// her followed copy ended within kBlackRecentMs, or a cut relay hold of hers, AND her kind 0, no excluded state (a terminal, the
+// private room, a movie, a load, an area change ...: CutDeadExcluded), no cover of ours, and the game's fade black (2) or fading
+// out (1) for kBlackLiftMs. Lifted (FadeInScreen, at most once per kBlackLiftGapMs) only in the two shapes the design names (critique
+// C10): her followed copy ended within kBlackRecentMs, or a cut relay hold of hers is active; otherwise logged only.
+inline constexpr double kBlackLiftMs = 5000;       // black (or fading out) this long with no cutscene here
+inline constexpr double kBlackRecentMs = 30000;    // "her followed copy ended within the last 30 s"
+inline constexpr double kBlackLiftGapMs = 30000;   // at most one lift per 30 s
+// Review fix: a plan of the host's that arrived within this long and has not started here yet (the next network of a chain, her
+// start waiting for a root, a teleport, streaming) keeps the black: the game's fade belongs to the copy about to start
+inline constexpr double kBlackPlanWaitMs = 15000;
+enum class BlackLiftStep : std::uint8_t { none, wait, seen, lift };
+struct BlackLiftIn {
+    bool on = false;            // cut_black_lift=1 (0: logged only)
+    bool host_cut = false;      // the host's CUT is fresh with kind != 0
+    bool held = false;          // she is held behind the host's cutscene
+    bool copy_recent = false;   // her followed copy ended within kBlackRecentMs
+    bool relay_hold = false;    // a cut relay hold of hers is active (her mission's set waits for the host's CUTPLAN)
+    bool plan_wait = false;     // review fix: a plan of the host's came within kBlackPlanWaitMs and its copy has not started here
+    int kind = 0;               // her game's cutscene kind (0 none)
+    bool excluded = false;      // CutDeadExcluded(gs)
+    int fade = -1;              // the game's fade state (0 none, 1 fading out, 2 black, 3 fading in; -1 unreadable)
+    bool cover = false;         // a move cover of ours runs (it fades in itself)
+    double black_since = 0;     // when this black spell began (0: none)
+    double last_lift = -1e18;   // the last lift
+    bool told = false;          // this spell's line is out
+    double now = 0;
+};
+// The spell's conditions hold now (the caller starts / keeps black_since while they do, and resets it when they do not).
+inline bool BlackDetect(const BlackLiftIn& in) {
+    if (!(in.host_cut || in.held || in.copy_recent || in.relay_hold)) return false;
+    return in.kind == 0 && !in.excluded && !in.cover && (in.fade == 1 || in.fade == 2);
+}
+inline bool BlackActs(const BlackLiftIn& in) { return in.copy_recent || in.relay_hold; }
+inline BlackLiftStep BlackLift(const BlackLiftIn& in) {
+    if (!BlackDetect(in) || in.black_since <= 0) return BlackLiftStep::none;
+    if (in.now - in.black_since < kBlackLiftMs) return BlackLiftStep::wait;
+    if (in.told) return BlackLiftStep::wait;  // one line (and at most one lift) per spell
+    if (in.on && BlackActs(in) && in.plan_wait) return BlackLiftStep::wait;  // review fix: the plan's copy owns the fade for now
+    if (!in.on || !BlackActs(in) || in.now - in.last_lift < kBlackLiftGapMs) return BlackLiftStep::seen;
+    return BlackLiftStep::lift;
 }
 // Review fix (r5 finding 1): the containment's fallback end (cut_diff.cpp ResyncTick): a containment not ended by its copy's end
 // ends when her world was replaced (coop::LocalWorldSerial moved: the host's save loaded) or after kContainCapMs (the 10 min

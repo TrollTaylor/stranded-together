@@ -173,6 +173,28 @@ void TestDecide() {
     for (int w = 0; w <= static_cast<int>(Why::pool_busy); ++w) CHECK(std::strcmp(WhyText(static_cast<Why>(w)), "?") != 0);
 }
 
+// Round 18 (B3b): the log's text as UTF-8 (the r18 tester's Russian lines were mojibake through a byte-per-character decoder).
+void TestLogText() {
+    const auto b = [](const char* s) { return reinterpret_cast<const std::uint8_t*>(s); };
+    const char* cyr = "\xD0\x9C\xD1\x8B \xD0\xBF\xD0\xBE\xD1\x81";        // Cyrillic
+    const char* kana = "\xE3\x82\xB5\xE3\x83\xA0\xE3\x81\xA7\xE3\x81\x99";  // Kana
+    const std::size_t nc = std::strlen(cyr), nk = std::strlen(kana);
+    const std::uint8_t old_form[] = {'A', 1, 0x42, 0x30};  // the 0x01 lo hi form: U+3042
+    char out[64];
+    CHECK(TextForLog(b(cyr), nc, out, sizeof(out)) == nc && std::strcmp(out, cyr) == 0);
+    CHECK(TextForLog(b("a\nb|c\r"), 6, out, sizeof(out)) == 6 && std::strcmp(out, "a / bc") == 0);
+    CHECK(TextForLog(old_form, sizeof(old_form), out, sizeof(out)) == 4 && std::strcmp(out, "A\xE3\x81\x82") == 0);
+    CHECK(TextForLog(b(kana), nk, out, 8) == 6 && std::strncmp(out, kana, 6) == 0 && out[6] == 0);  // never cuts a character
+    const std::uint8_t latin1[] = {'c', 0xE9};  // a byte that is not UTF-8: as itself (U+00E9)
+    CHECK(TextForLog(latin1, 2, out, sizeof(out)) == 3 && std::strcmp(out, "c\xC3\xA9") == 0);
+    const std::uint8_t ctl[] = {'x', 7, 0, 'y'};  // a control as a space; stops at a 0 byte
+    CHECK(TextForLog(ctl, 4, out, sizeof(out)) == 2 && std::strcmp(out, "x ") == 0);
+    CHECK(TextForLog(nullptr, 3, out, sizeof(out)) == 0 && out[0] == 0 && TextForLog(b("a"), 1, nullptr, 4) == 0);
+    unsigned n = 0;
+    ForEachCodePoint(b(kana), nk, [&](std::uint32_t cp) { n += cp >= 0x3040 && cp <= 0x30FF ? 1u : 0u; });
+    CHECK(n == 4);
+}
+
 void TestHostSide() {
     CHECK(HostRelays(false, 5, kModeDefault));
     CHECK(HostRelays(false, 5, kModeAlways));
@@ -269,6 +291,7 @@ int main() {
     TestRemove();
     TestCutText();
     TestDecide();
+    TestLogText();
     TestHostSide();
     TestSeen();
     TestSlots();

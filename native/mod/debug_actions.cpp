@@ -32,6 +32,7 @@
 #include "ride_together.hpp"
 #include "movie_follow.hpp"
 #include "friendly_fire.hpp"
+#include "cut_follow.hpp"
 #include "move_fade.hpp"
 #include "save_guard.hpp"
 #include "story_jump.hpp"
@@ -316,6 +317,7 @@ bool DoPerf(const Request& r, char* msg, std::size_t cap) { return perfcost::Com
 bool DoEnemyTarget(const Request& r, char* msg, std::size_t cap) { return ecombat::TargetProbe(r.v, msg, cap); }
 bool DoFriendlyFire(const Request& r, char* msg, std::size_t cap) { return ff::Command(r.v, msg, cap); }
 bool DoMoveFade(const Request& r, char* msg, std::size_t cap) { return movefade::DevCommand(r.v, msg, cap); }
+bool DoCutReq(const Request& r, char* msg, std::size_t cap) { return cutfollow::CutReqCommand(r.v, msg, cap); }  // round 18 (B1)
 bool DoVisitSelftest(const Request& r, char* msg, std::size_t cap) { return visit::Command(static_cast<int>(r.v[0]), msg, cap); }  // friendly visits
 bool DoEnemyOwn(const Request& r, char* msg, std::size_t cap) { return esync::Own(r.v, msg, cap); }
 bool DoEnemyCamp(const Request& r, char* msg, std::size_t cap) { return esync::Camp(r.v, msg, cap); }
@@ -662,7 +664,8 @@ constexpr Row kRows[] = {
       "Round 39 G48, the host's subtitle lines in the guest's own subtitles (sub_relay.cpp, '[sub] ...' lines): 0 the status line (lines "
       "sent / received / shown / not shown and why, the removals, the native path's checks). Dev tools or a hidden run: 1 [s] a test line "
       "'Stranded Together: subtitle test #n' in this game's own subtitles through the same native path as a relayed line (a text resource of "
-      "the mod's, the game's own subtitle request), removed after s seconds (default 4).",
+      "the mod's, the game's own subtitle request), removed after s seconds (default 4). Round 18 (B3b), hidden runs, the host: 9 [s] one "
+      "synthetic Kana line to the guest as a cutscene line of his (how her game draws it, sub_lang), its removal sent after s seconds (default 8).",
       false},
      &DoSubRelay},
     {{Action::timers, Tab::tools, "Timers",
@@ -966,6 +969,13 @@ constexpr Row kRows[] = {
       "CPU, a 2,000-call mem::Rd bench and a 2,000-call QPC bench'). The same lines come every 60 s in the world with perf_log=1.",
       true},
      &DoPerf},
+    {{Action::cut_req, Tab::tools, "Cut req",
+      "Round 18 (B1, the dead-copy escape; cut_follow.hpp): 0 the game's Cutscene and InGameCutscene request maps to the log ('[scene] cut requests: "
+      "Cutscene n (0x<id> ref r owner <network guid|none>, ...); InGameCutscene m (...); gs cur 0x.. req 0x..'; read only, any session). 1 (hidden "
+      "runs or dev tools, the guest): the dead-copy escape's act now on her current followed copy (the request her copy left dropped, the fade "
+      "lifted, the resync asked); refused when the rule would not act (a sequence here, a terminal, nothing of hers).",
+      false},
+     &DoCutReq},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 static_assert(kRowCount == static_cast<std::size_t>(Action::count), "every Action needs exactly one registry row");

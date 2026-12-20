@@ -3365,7 +3365,7 @@ void TestResyncWire() {
     std::uint32_t c2 = 0;
     CHECK(!DecodeCaps(b, n, c2));  // a CAPS3 is no CAPS
     CHECK(EncodeCaps3(1, 0, b, kScnCaps3Size - 1) == 0);
-    static_assert(kCap3Known == 0x15BFFF && kCap3DeliveryGroup == 0x40000 && kCap3OrderRelay == 0x80000 && (kCap3Known & kCap3OrderRelay) == 0 &&
+    static_assert(kCap3Known == 0x95BFFF && kCap3SetsLang == 0x800000 && (kCap3Known & 0x600000u) == 0 && kCap3DeliveryGroup == 0x40000 && kCap3OrderRelay == 0x80000 && (kCap3Known & kCap3OrderRelay) == 0 &&
                       Caps3ForSecondGuest(kCap3DeliveryGroup) == 0 && Caps3ForSecondGuest(kCap3OrderRelay) == 0 && kCap3FactMirror == 1 && kCap3Resync == 2 && kCap3Force == 4 && kCap3MovieFollow == 8 &&
                       kCap3FriendlyFireRule == 0x10 && kCap3FriendlyFireOn == 0x20 && kCap3CarrierRide == 0x40 && kCap3VisitLike == 0x80 &&
                       kCap3EnemyVitals == 0x100 && kCap3BtHealth == 0x200 && kCap3CarrierGuard == 0x800 &&
@@ -3384,6 +3384,8 @@ void TestResyncWire() {
     static_assert((kCap3FirstGuestOnly & kCap3CargoCarry) && !(kCap3FirstGuestOnly & 0x4000u), "the cargo bits are the first guest's");
     // r15 (B4): the pack bit is masked for a second guest too (her pack line is the first guest's only, like every r15 bit)
     static_assert(Caps3ForSecondGuest(kCap3GuestPack) == 0 && (kCap3Known & kCap3GuestPack) && (kCap3GuestPack & 0x7FFFu) == 0, "the pack bit");
+    // round 18 (B3b): the SETS language bit, first guest only (a second guest gets no language note)
+    static_assert(Caps3ForSecondGuest(kCap3SetsLang) == 0 && (kCap3Known & kCap3SetsLang) && (kCap3SetsLang & kCap3FirstGuestOnly), "the language bit");
     // RESYNC
     ResyncMsg m;
     m.cut_no = 0x01020304u;
@@ -3585,6 +3587,210 @@ void TestCutOrphan() {
     CHECK(!ContainStale(true, false, 1, 1, 1000, 1000 + kContainCapMs - 1));
     CHECK(ContainStale(true, false, 1, 2, 1000, 1001));                 // her world was replaced
     CHECK(ContainStale(true, false, 1, 1, 1000, 1000 + kContainCapMs)); // its cap
+}
+
+// Round 18 (B1, cut_dead_escape): the dead copy (her followed copy died with no sequence and her game kept a Cutscene request)
+void TestCutDead() {
+    CutDeadIn in;
+    in.on = true;
+    CHECK(CutDead(in) == CutDeadStep::none);  // no copy
+    // the report-3 timeline: her copy started 55.0 s, its watch ended 55.28 s (bound no, frames 0, no root), gs 0x40 for good
+    in.copy = true;
+    in.gs_cut = true;
+    in.leaked = true;
+    in.watch_ended = true;
+    in.end_ms = 55280;
+    in.now = 56000;
+    CHECK(CutDead(in) == CutDeadStep::wait);  // 0.7 s quiet: not yet
+    CHECK(CutDeadTriggerOf(in) == CutDeadTrigger::none);
+    in.now = 57300;
+    CHECK(CutDeadTriggerOf(in) == CutDeadTrigger::quiet);
+    CHECK(CutDead(in) == CutDeadStep::act);   // 2.0 s quiet: the drop
+    // after the act: cleared -> done; still raised 3 s after it -> the fallback, once
+    in.acted = true;
+    in.act_ms = 57300;
+    in.now = 58000;
+    CHECK(CutDead(in) == CutDeadStep::wait);
+    in.leaked = false;                        // the ids are gone but gs stays: the fallback still comes
+    in.now = 57300 + kCutDeadClearMs;
+    CHECK(CutDead(in) == CutDeadStep::quit);
+    in.quit_done = true;
+    CHECK(CutDead(in) == CutDeadStep::wait);  // never twice
+    in.gs_cut = false;
+    CHECK(CutDead(in) == CutDeadStep::done);
+    // a copy that bound and ended cleanly: gs clear -> none
+    CutDeadIn ok;
+    ok.on = true;
+    ok.copy = true;
+    ok.bound_ever = true;
+    ok.root_ever = true;
+    ok.frame_max = 1771;
+    ok.watch_ended = true;
+    ok.end_ms = 1000;
+    ok.now = 9000;
+    ok.leaked = true;
+    CHECK(CutDead(ok) == CutDeadStep::none);
+    // a played copy (a chain) with a leaked id: never the 2 s quiet; acted on the host's skip / the stuck deadline / the cap
+    ok.gs_cut = true;
+    CHECK(CutDeadPlayed(ok));
+    CHECK(CutDead(ok) == CutDeadStep::wait);
+    ok.host_skip = true;
+    CHECK(CutDeadTriggerOf(ok) == CutDeadTrigger::host_skip);
+    CHECK(CutDead(ok) == CutDeadStep::act);
+    ok.host_skip = false;
+    ok.stuck_due = true;
+    CHECK(CutDeadTriggerOf(ok) == CutDeadTrigger::stuck);
+    CHECK(CutDead(ok) == CutDeadStep::act);
+    ok.stuck_due = false;
+    ok.cap_due = true;
+    CHECK(CutDeadTriggerOf(ok) == CutDeadTrigger::cap);
+    CHECK(CutDead(ok) == CutDeadStep::act);
+    // ... but with a root (or Sam bound) THIS tick: never touched, whatever the owner walk says
+    ok.root_now = true;
+    CHECK(CutDead(ok) == CutDeadStep::none);
+    ok.root_now = false;
+    // a played copy whose set holds only ids a live network owns: nothing of hers (the stuck-copy escape's own LocalSkip)
+    ok.leaked = false;
+    CHECK(CutDead(ok) == CutDeadStep::wait);
+    // a never-played copy whose network is still registered (no watch end): waits for the host's skip / stuck / cap
+    CutDeadIn reg;
+    reg.on = true;
+    reg.copy = true;
+    reg.gs_cut = true;
+    reg.leaked = true;
+    reg.now = 600000;
+    CHECK(CutDead(reg) == CutDeadStep::wait);
+    reg.host_skip = true;
+    CHECK(CutDead(reg) == CutDeadStep::act);
+    reg.host_skip = false;
+    reg.stuck_due = true;
+    CHECK(CutDead(reg) == CutDeadStep::act);
+    reg.stuck_due = false;
+    reg.cap_due = true;
+    CHECK(CutDead(reg) == CutDeadStep::act);
+    // a terminal (or any excluded state): wait
+    reg.excluded = true;
+    CHECK(CutDead(reg) == CutDeadStep::wait);
+    CHECK(CutDeadExcluded(1ull << 0) && CutDeadExcluded(1ull << 1) && CutDeadExcluded(1ull << 3) && CutDeadExcluded(1ull << 30) && CutDeadExcluded(1ull << 39));
+    CHECK(CutDeadExcluded(1ull << 18) && CutDeadExcluded(1ull << 22) && CutDeadExcluded(1ull << 26) && CutDeadExcluded(1ull << 29));
+    CHECK(CutDeadExcluded(1ull << 9) && CutDeadExcluded(1ull << 13) && CutDeadExcluded(1ull << 14) && CutDeadExcluded(1ull << 17));
+    CHECK(!CutDeadExcluded(0x40) && !CutDeadExcluded(1ull << 19) && !CutDeadExcluded(1ull << 35));
+    CHECK(CutDeadGsCut(0x40) && CutDeadGsCut(1ull << 19) && !CutDeadGsCut(1ull << 18) && !CutDeadGsCut(0));
+    reg.excluded = false;
+    // cut_dead_escape=0: the log-only line once
+    reg.on = false;
+    CHECK(CutDead(reg) == CutDeadStep::log_only);
+    reg.told = true;
+    CHECK(CutDead(reg) == CutDeadStep::wait);
+    CHECK(std::strcmp(CutDeadTriggerName(CutDeadTrigger::quiet), "quiet 2 s") == 0);
+    CHECK(std::strcmp(CutDeadTriggerName(CutDeadTrigger::host_skip), "the host's skip") == 0);
+    // review fix: while a chain may go on (a plan of the same host cut waits to start here, or the host is in it with no root yet)
+    // the quiet trigger waits kCutDeadChainHoldMs instead of 2 s; the strong triggers are not held
+    CutDeadIn ch;
+    ch.on = true;
+    ch.copy = true;
+    ch.gs_cut = true;
+    ch.leaked = true;
+    ch.watch_ended = true;
+    ch.end_ms = 10000;
+    ch.chain_wait = true;
+    ch.now = 10000 + kCutDeadQuietMs;
+    CHECK(CutDeadTriggerOf(ch) == CutDeadTrigger::none && CutDead(ch) == CutDeadStep::wait);
+    ch.now = 10000 + kCutDeadChainHoldMs - 1;
+    CHECK(CutDead(ch) == CutDeadStep::wait);
+    ch.now = 10000 + kCutDeadChainHoldMs;
+    CHECK(CutDeadTriggerOf(ch) == CutDeadTrigger::quiet_chain && CutDead(ch) == CutDeadStep::act);  // a plan that never starts: the drop still comes
+    CHECK(std::strncmp(CutDeadTriggerName(CutDeadTrigger::quiet_chain), "quiet 15 s", 10) == 0);
+    ch.now = 10000 + kCutDeadQuietMs;
+    ch.host_skip = true;
+    CHECK(CutDead(ch) == CutDeadStep::act);
+    ch.host_skip = false;
+    ch.chain_wait = false;
+    CHECK(CutDead(ch) == CutDeadStep::act);  // nothing pending: the 2 s quiet as before
+    static_assert(kCutDeadChainHoldMs > kCutDeadQuietMs, "the chain hold is longer than the quiet");
+}
+
+// Round 18 (B2c, cut_black_lift): a black screen with no cutscene here (report 2): detected, logged once per spell, lifted only
+// when her followed copy ended within 30 s or a cut relay hold of hers is active (critique C10)
+void TestBlackLift() {
+    BlackLiftIn in;
+    in.on = true;
+    in.fade = 2;
+    in.now = 100000;
+    in.black_since = 99000;
+    CHECK(!BlackDetect(in));                       // nothing of the host's or hers: a game fade of her own
+    CHECK(BlackLift(in) == BlackLiftStep::none);
+    // her followed copy ended 3 s ago and the screen went black 1 s ago: wait for 5 s of black
+    in.copy_recent = true;
+    CHECK(BlackDetect(in));
+    CHECK(BlackLift(in) == BlackLiftStep::wait);
+    in.now = 104000;                               // 5.0 s black
+    CHECK(BlackLift(in) == BlackLiftStep::lift);
+    in.fade = 1;                                   // fading out for 5 s counts too
+    CHECK(BlackLift(in) == BlackLiftStep::lift);
+    in.fade = 3;                                   // fading in: nothing to lift
+    CHECK(!BlackDetect(in) && BlackLift(in) == BlackLiftStep::none);
+    in.fade = 0;
+    CHECK(BlackLift(in) == BlackLiftStep::none);
+    in.fade = -1;
+    CHECK(BlackLift(in) == BlackLiftStep::none);
+    in.fade = 2;
+    // never in her own cutscene, an excluded state or while a cover of ours runs; no spell start: none
+    in.kind = 1;
+    CHECK(BlackLift(in) == BlackLiftStep::none);
+    in.kind = 0;
+    in.excluded = true;
+    CHECK(BlackLift(in) == BlackLiftStep::none);
+    in.excluded = false;
+    in.cover = true;
+    CHECK(BlackLift(in) == BlackLiftStep::none);
+    in.cover = false;
+    in.black_since = 0;
+    CHECK(BlackLift(in) == BlackLiftStep::none);
+    in.black_since = 99000;
+    // once per spell; at most one lift per 30 s
+    in.told = true;
+    CHECK(BlackLift(in) == BlackLiftStep::wait);
+    in.told = false;
+    in.last_lift = 90000;
+    CHECK(BlackLift(in) == BlackLiftStep::seen);   // 14 s after the last lift: logged only
+    in.last_lift = 74000;
+    CHECK(BlackLift(in) == BlackLiftStep::lift);   // 30 s after it
+    // a cut relay hold of hers acts too; the host in a cut / she held with nothing of hers pending: logged only
+    in.copy_recent = false;
+    in.relay_hold = true;
+    CHECK(BlackLift(in) == BlackLiftStep::lift);
+    in.relay_hold = false;
+    in.host_cut = true;
+    CHECK(BlackDetect(in) && !BlackActs(in));
+    CHECK(BlackLift(in) == BlackLiftStep::seen);
+    in.host_cut = false;
+    in.held = true;
+    CHECK(BlackLift(in) == BlackLiftStep::seen);
+    // cut_black_lift=0: logged only, even in the acting shapes
+    in.on = false;
+    in.copy_recent = true;
+    CHECK(BlackLift(in) == BlackLiftStep::seen);
+    static_assert(kBlackLiftMs == 5000 && kBlackRecentMs == 30000 && kBlackLiftGapMs == 30000, "the black-screen lift windows");
+    // review fix: a plan of the host's waiting to start here keeps the black (its copy owns the fade): wait (no line, the spell not
+    // told), then lifted once that plan started or is older than kBlackPlanWaitMs (the caller clears plan_wait)
+    BlackLiftIn pw;
+    pw.on = true;
+    pw.fade = 2;
+    pw.copy_recent = true;
+    pw.black_since = 1000;
+    pw.now = 1000 + kBlackLiftMs;
+    pw.plan_wait = true;
+    CHECK(BlackDetect(pw) && BlackActs(pw) && BlackLift(pw) == BlackLiftStep::wait);
+    pw.copy_recent = false;
+    pw.relay_hold = true;
+    CHECK(BlackLift(pw) == BlackLiftStep::wait);
+    pw.plan_wait = false;
+    CHECK(BlackLift(pw) == BlackLiftStep::lift);
+    pw.plan_wait = true;
+    pw.on = false;                                 // cut_black_lift=0: logged only (nothing would be lifted anyway)
+    CHECK(BlackLift(pw) == BlackLiftStep::seen);
+    static_assert(kBlackPlanWaitMs == 15000, "the plan wait of the black-screen lift");
 }
 
 // GitHub issue #2 r5 stage 5: route R2 in the follow (cut_force): the route's gate, CutGo::force ordering (teleport -> landed ->
@@ -3928,6 +4134,8 @@ int main() {
     TestResyncDecide();
     TestCutStuck();
     TestCutOrphan();
+    TestCutDead();
+    TestBlackLift();
     TestForceFollow();
     TestAreaArrival();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);

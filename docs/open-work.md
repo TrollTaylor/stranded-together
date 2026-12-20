@@ -1,6 +1,66 @@
-# Open work after v1.0.13
+# Open work after v1.0.14
 
-What v1.0.13 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+What v1.0.14 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(round 18 / r18, B1: a tester's guest saw a black screen and stayed in her game's cutscene state while the host watched and
+skipped (Order 3's cremation, row 10 cs01_s00700; "host in cutscene, waiting 60s", the debug menu still "cutscene" after the
+host was back in the world); docs/coop-session.md "The dead copy (r18)", docs/hidden-testing.md "r18: B1 the dead copy". Fixed:
+`cut_dead_escape=1` (default since runs 20261219-190829-two-games-cutscene-dead-copy, 20261219-191106-two-games-cutscene-dead-skip
+and 20261219-191325-two-games-cutscene-dead-quit on the launcher ini): her followed copy that died with no sequence (no root, no
+binding, frame 0) while her game kept a cutscene request has that request dropped through the game's own end call 2 s after its
+watch (or at the host's skip, the stuck-copy deadline or the 10 min cap), the black lifted, the follow ended and the resync asked;
+still in the state 3 s later, she goes back to the title and the host's late-join offer brings her back. Open from B1: why her
+copy of row 10 dies at all is not known (the bundle shows the network AutoDestroyed on another branch 0.3 s after its play fact;
+her game's language differing from the host's was the tester's guess and is not addressed by B1, but they saw it with both
+games in English too); B1's own runs used a stand-in request (0x5354DEAD) with a test black fade, and B2's runs then read the
+real one (id 0x28018AA5 in the Cutscene map, owner none, no black fade); the stuck-copy and 10 min cap triggers on a rootless
+copy, `cut_req 1`, an id owned by another live network, more than four new ids and `cut_dead_escape=0` are unit-tested or
+code-read only; her native lines were queued, not seen on screen; with the escape she still misses the host's cutscene (she
+waits behind it and gets his next save), which is the containment, not 1:1 playback; the host's following cuts after the escape
+(in the tester's log cs01_s00750, the private room, then sqCs01S00760) are not run.)
+(round 18 / r18, the review fixes: the dead-copy state is keyed on the run and its copy, not on the host's cut number (a stale
+act from an earlier copy or link session could have sent a healthy copy to the title); the quiet trigger waits 15 s while a
+plan of the same cut waits to start or the host has no root yet; the black-screen lift waits for a plan that has not started
+(15 s), never runs without a local player / in a load / after the fallback's QuitGame, and reads the fade object before the
+game's fade get; the cremation probe's end makes no game call on an AutoDestroyed network's facts or during a load; a later
+guest's SETS has no language; the guest profile refresh never deletes the only old copy. Open from them: no run has a chained
+cut whose first network dies and whose second plays (the per-copy reset is unit-tested and code-read only), and no run had a
+helper network that holds the request for its successor (the 15 s chain hold is a guard, not an observed case). The black lift
+can still fire on a game-owned story fade of more than 5 s within 30 s after a followed copy when no plan is pending (no such
+fade seen; kept: log-and-lift once per 30 s).)
+(round 18 / r18, B2: the same tester; docs/coop-session.md "The cremation probe (r18)", "The black screen of a sequence
+(r18)", docs/hidden-testing.md "r18: B2". Fixed: `cut_black_lift=1` (default since run
+20261219-194502-two-games-cutscene-black-lift on the launcher ini): a guest screen left black for 5 s with no cutscene in her
+game right after her followed copy ended (or under a cut relay hold of hers) is faded back in (report 2: "a black screen with
+subtitles until the host finished all the cutscenes"); the dead-copy drop also clears a dev `story_cut` copy's leaked request.
+Proven in run 20261219-195730-two-games-cutscene-follow-cremation: her real copy of row 10 dies in the lab too (AutoDestroy
+1.3 s in, id 0x28018AA5 left in the Cutscene map) and B1's escape clears it. Open from B2: why her row 10 network takes its
+ending branch is not known: with and without the body bag in her world (H1) it dies the same way; the model request (H3) reads
+equal on both sides; the terminal camera (H2, MenuCameraHold) is 0 on both but neither player stood at the cremator's terminal,
+and in that lab state the host's own copy hangs too (no sequence, gs 0x40), so the tester's state (the host's real delivery at
+the cremator) is not reproduced: a seed saved at Order 3's pickup (an ep1-order03 story point, the bag carried to the
+cremator) is the next probe, then a 1:1 fix (her copy started from the host's terminal step, or a stand-in for what her
+network checks). The owner walk of the dead-copy rule found no owner for the real id (the request id is not a network's or an
+entity's +0x20): its "owned by another live network" keep is a no-op in real play and the root / binding / frame checks carry
+the safety. Report 2's black is a theory (the session's log was rotated out of the bundle): which fade it was, and whether the
+lift's 5 s (and its two contexts) cover the tester's sequence, is not seen in their logs; the lift was proven on a test fade
+(`cut_black_test`), not a chain's real fade-out; the language difference is not addressed and not shown to matter.)
+(round 18 / r18, B3: the same tester's language; docs/coop-session.md "The host's subtitles on the guest" and the guest's seed
+(launcher), docs/hidden-testing.md "r18: B3". Fixed: (a) the launcher refreshes the co-op guest's copy of her profile when
+her real one changed (`coop-guest\profile-source.txt`; DS DC takes its text and voice language from `profile.dat`, so the copy
+made at her first Join kept her co-op game in that day's language: the tester's "my game is still in English"); a copy from
+before r18 is refreshed once at the first Join after the update; unit-tested only (st_launcher_core_tests), no hidden run (the
+testenv seeds the guest scratch itself). (b) `sub_lang=1` (default since runs 20261219-204028 and
+20261219-205013-two-games-sub-relay-language on the launcher ini): each game's written language rides SETS (`kCap3SetsLang`
+0x800000) and the guest gets one native line saying the host's subtitles reach her in his language; the relay's log text is
+UTF-8. Open from B3: the host's relayed lines still show in HIS language (her game cannot look its own string up: the host
+cutscene's text resources are not loaded in her game); OPTIONS stays hidden on the guest's title (a run must prove the title
+load copes with the Options page open); the design's font check was removed because Kana + Han drew as glyphs in an English
+game (Hangul and Arabic not tried); a co-op-only setting (text size, an NGT difficulty) is replaced by her real profile's after
+a solo session; the refresh was not seen in a real Join (check `profile=refreshed-no-record` in the next guest bundle's
+launcher.log, then `[nativeui] the game's written language` in her log); her native line was posted to the game's ring but not
+caught on a screenshot; a second guest gets no language note (her CAPS3 view lacks the bit and the host's SETS on her slot has
+its language stripped: unit-tested, no three-player run). Language did not cause the stuck cutscene state or the black
+screen (B1 / B2).)
 (round 17 / r17, B1: R1 "player that interacts with postbox turns the other player into a hologram", permanent until
 reconnecting; docs/real-partner-body.md section 56, docs/hidden-testing.md "r17: B1". Fixed: a partner body realized while this
 game's Sam sleeps in a terminal UI is torn down and loaded again, never refused for the session (no key); with body_recover=1 a

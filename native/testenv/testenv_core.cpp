@@ -401,6 +401,9 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "cut_pull_kind1", "cut_pull_root_ms",  // GitHub issue #2 stage 3: the kind 1 pull by runtime root
                                            "cut_active_gate", "cut_follow_back",  // GitHub issue #2 r5 stage 2: the activation gate, the put-back
                                            "cut_resync", "cut_resync_lock_s", "cut_resync_stuck_s", "cut_resync_all", "cut_skip_relay_test",  // GitHub issue #2 r5 stage 3
+                                           "cut_dead_escape", "cut_dead_test",  // round 18 (B1): the dead-copy escape
+                                           "cut_black_lift", "cut_black_test",  // round 18 (B2c): the black-screen lift
+                                           "sub_lang", "sub_lang_test",  // round 18 (B3b): the relayed subtitles' language
                                            "cut_mirror", "cut_mirror_hz", "cut_mirror_flags", "cut_mirror_int", "cut_mirror_success",  // GitHub issue #2 r5 stage 4
                                            "cut_force",  // GitHub issue #2 r5 stage 5: route R2 (the Scene override)
                                            "cut_follow_area_s",  // GitHub issue #2 r5 stage 6: the area-arrival window
@@ -465,6 +468,9 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "cut_pull_kind1", "cut_pull_root_ms",  // GitHub issue #2 stage 3: the kind 1 pull by runtime root
                                            "cut_active_gate", "cut_follow_back",  // GitHub issue #2 r5 stage 2: the activation gate, the put-back
                                            "cut_resync", "cut_resync_lock_s", "cut_resync_stuck_s", "cut_resync_all", "cut_skip_relay_test",  // GitHub issue #2 r5 stage 3
+                                           "cut_dead_escape", "cut_dead_test",  // round 18 (B1): the dead-copy escape
+                                           "cut_black_lift", "cut_black_test",  // round 18 (B2c): the black-screen lift
+                                           "sub_lang", "sub_lang_test",  // round 18 (B3b): the relayed subtitles' language
                                            "cut_mirror", "cut_mirror_hz", "cut_mirror_flags", "cut_mirror_int", "cut_mirror_success",  // GitHub issue #2 r5 stage 4
                                            "cut_force",  // GitHub issue #2 r5 stage 5: route R2 (the Scene override)
                                            "cut_follow_area_s",  // GitHub issue #2 r5 stage 6: the area-arrival window

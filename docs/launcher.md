@@ -76,14 +76,20 @@ On start the launcher checks, in this order:
     `stranded_together\sandbox\coop-guest`, a dummy save folder
     (`core::SeedSessionGuest`): every slot folder and `incoming\` there is deleted at each session start (the last
     session's copy of the host's save is a disposable cache), another account's folder is deleted, the guest's OWN
-    `profile\` and settings files are copied from its real account folder only when missing (read only; never
-    `steam_autocloud.vdf`, never a slot, never another account's `profile.dat`), so settings and bindings changed
-    during co-op stay in `coop-guest` and never reach the real tree; the game folder's `settings.cfg` (the graphics) is
+    `profile\` and settings files are copied from its real account folder (read only; never `steam_autocloud.vdf`,
+    never a slot, never another account's `profile.dat`) on first use, and again whenever the real files changed since
+    the last copy (round 18: `coop-guest\profile-source.txt` records their sizes and SHA-256; a copy from before r18
+    has no record and is refreshed once; a refresh is staged in `coop-guest\profile-refresh.tmp` and swapped in, and a
+    failure never refuses the Join: before the swap it keeps the old copy, a failed put-back leaves it in
+    `profile-old.tmp`, a loose file failing after the swap logs `partly refreshed`; the next Join tries again). DS DC takes its text and voice language from `profile.dat`
+    (Steam's language is only a new profile's default), so before r18 a guest's co-op game kept the language of her
+    first Join for good. Settings and bindings changed only during co-op stay in `coop-guest` until the real files change
+    (any solo session rewrites `profile.dat`) and never reach the real tree; the game folder's `settings.cfg` (the graphics) is
     copied to `coop-guest\settings.cfg` once when missing (read only, the game folder is never written; round 33), so the
     guest keeps its graphics; then the redirect probe. session.ini gets `sandbox_saves=coop-guest`,
     `sandbox_foreign_saves=1` and `appdir_settings=1` (the game reads `<game>\settings.cfg` from that copy) with
     `host_save=1` (`MakeSessionIniText` refuses a host-save guest without the first two; `launcher.log`
-    `host_save=guest ... settings_cfg=copied|kept`). The guest's game does not save: the mod refuses its own manual and
+    `host_save=guest ... settings_cfg=copied|kept profile=copied|refreshed|refreshed-no-record|kept|failed|none`). The guest's game does not save: the mod refuses its own manual and
     auto saves by the game's own no-save rule (`guest_save_refuse`, docs/coop-session.md "The guest never has a save"). Join refuses, before anything is deleted, when `coop-guest`, a folder
     above it or anything below its `saves\` is a link (junction, symbolic link): the wipe never reaches through a link
     into the real saves. The real save tree is hashed before and compared after the game,

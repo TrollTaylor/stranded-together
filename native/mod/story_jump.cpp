@@ -14,6 +14,7 @@
 #include <mutex>
 
 #include "automation.hpp"
+#include "cargo_strip.hpp"
 #include "coop_session.hpp"
 #include "cut_follow.hpp"
 #include "cut_mirror.hpp"
@@ -22,6 +23,7 @@
 #include "game_actions.hpp"
 #include "game_api.hpp"
 #include "log.hpp"
+#include "move_fade.hpp"
 #include "partner_source.hpp"
 #include "room_outfit_rules.hpp"
 #include "save_guard.hpp"
@@ -101,6 +103,18 @@ constexpr std::uintptr_t kNetStop = 0x1424E8570;         // (inst)
 constexpr std::uintptr_t kNetGate = 0x142E1FC20;         // u8 (): a gated network may start now
 constexpr std::uintptr_t kNotifyStartSeq = 0x1433CA200;  // DSNotifyStartSequence(obj, flags): the gs 0x40 request (obj null: id 0xDEADBEEF)
 constexpr std::uintptr_t kNotifyEndSeq = 0x1433CA170;    // DSNotifyEndSequence(obj): drops it
+// Round 18 (B1, the dead-copy escape; docs/coop-session.md "The dead copy (r18)"; Ghidra, read only). The request maps at
+// [DSMissionSystem 0x147C0AFF8] +8 +0x70 (Cutscene, the set's kind +0x18 = 0x40) and +0xB0 (InGameCutscene, 0x80000) are open-
+// addressing (Robin Hood) hash maps: +0 the 16-byte entry array, +8 i32 the live count, +0xC i32 the capacity (a power of two),
+// +0x10 an SRW lock, +0x18 u64 the kind, +0x38 a dirty byte. Entry: +0 u32 crc32(id) | 0x80000000 (0 = an empty slot), +4 u32 the
+// id (the key: the request object's +0x20), +8 u16 the refcount (0 = one holder), +0xC u32 the add's flags. The drop 0x1433B68F0
+// (map, id): found -> refcount 0 (or id 0x613CF446): the entry removed, else refcount - 1; an id not in the map: nothing. The
+// thunks DSNotifyEndSequence 0x1433CA170 (+0x70) / DSNotifyEndInGameCutscene 0x1433CA140 (+0xB0) read the global and its +8
+// unchecked (only the object pointer is): both are read non-zero first. The starts 0x1433CA200 / 0x1433CA1B0 jump to the add
+// 0x14339B810 (map, id, flags), whose kind compare at 0x14339B8DF names the Cutscene set.
+constexpr std::uintptr_t kReqDrop = 0x1433B68F0, kReqFind = 0x1422E80F0, kReqAdd = 0x14339B810, kNotifyEndInGame = 0x1433CA140;
+constexpr std::uintptr_t kReqCut = 0x70, kReqInGame = 0xB0;
+constexpr std::uint32_t kReqNullId = 0xDEADBEEFu, kDeadTestId = 0x5354DEADu;
 constexpr std::uintptr_t kNetRes = 0x50, kNetEnt = 0xC8, kNetBusyA = 0x68, kNetBusyB = 0xD8, kNetBusyC = 0xE0, kNetStartReq = 0x1A7, kNetStarted = 0x1F1;
 constexpr std::uintptr_t kNetResGuid = 0x8, kNetResAuto = 0x60, kNetResGated = 0x65;
 // The play fact. Most demo networks AutoStart into a looping Wait_Sequence whose InterruptHandler (or InterruptNode) leads to
@@ -177,6 +191,7 @@ enum Feature : unsigned {
     kFCond = 1u << 14,      // issue #2 r5 stage 1: the Scene condition walk (cut_mirror.hpp) and the widened scene fields (read only)
     kFIntFact = 1u << 15,   // issue #2 r5 stage 1: the IntegerFact get / set (story_fact; its own bit: a miss leaves the bool play fact on)
     kFForce = 1u << 16,     // issue #2 r5 stage 1: story_cut 7, the Scene condition-cache override (route R2's core)
+    kFDead = 1u << 17,      // round 18 (B1): the request maps' reads and the dead-copy drop (with kFCut)
 };
 constexpr unsigned kFWrites =
     kFSave | kFArea | kFOrder | kFOrderLab | kFOrderFail | kFEpisode | kFCut | kFMovie | kFAccept | kFCutFact | kFScene | kFIntFact | kFForce;
@@ -267,6 +282,17 @@ constexpr Site kSites[] = {
     {kNotifyEndSeq, "48 8B 05 ?? ?? ?? ?? 48 85 C9 74 10 8B 51 20 48 8B 48 08 48 83 C1 70 E9 ?? ?? ?? ?? 48 8B 48 08 BA EF BE AD DE 48 83 C1 70",
      "DSNotifyEndSequence 0x1433CA170", kFCut},
     {kCanStartCut, "48 83 EC 28 48 8B 05 ?? ?? ?? ?? 48 B9 40 22 06 08 00 04 00 00 48 85 48 08 75 43", "CanStartCutscene 0x1433CB250", kFCut},
+    // round 18 (B1): the request maps (the drop, its find, the add's kind compare) and the InGameCutscene end thunk (kFDead)
+    {kReqDrop, "85 D2 0F 84 1C 01 00 00 55 53 56 48 8B EC 48 83 EC 40 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 45 F8 48 8B D9 48 89 7C 24 70 48 8D 79 10 "
+     "89 55 F0 48 8B CF 8B F2 FF 15 ?? ?? ?? ?? 84 C0 75 09", "the request drop 0x1433B68F0 (id 0 nothing; its +0x10 lock)", kFDead},
+    {kReqDrop + 0x6F, "4C 63 F0 48 8B 03 4D 03 F6 42 83 3C F0 00 74 7A 81 FE F4 AC 93 79", "the drop's 16-byte entries (+0: 0 = empty) 0x1433B695F", kFDead},
+    {kReqDrop + 0xB7, "48 8B 03 4A 8D 0C F0 42 0F B7 44 F0 08 66 85 C0 75 1D", "the drop's refcount (u16 +8) 0x1433B69A7", kFDead},
+    {kReqFind, "48 89 5C 24 08 48 89 7C 24 10 4C 8B 01 4D 85 C0 0F 84 AE 00 00 00 44 8B 51 0C 33 DB 8B 3A 41 FF CA F2 0F 38 F1 DF 81 CB 00 00 00 80",
+     "the request find 0x1422E80F0 (the capacity +0xC, crc32 | 0x80000000)", kFDead},
+    {kReqAdd, "85 D2 0F 84 94 02 00 00 55 53 57 41 56 48 8B EC 48 83 EC 48", "the request add 0x14339B810", kFDead},
+    {kReqAdd + 0xCF, "48 8B 47 18 48 83 F8 40 75 2D", "the request add's kind compare (+0x18 == 0x40, the Cutscene set) 0x14339B8DF", kFDead},
+    {kNotifyEndInGame, "48 8B 05 ?? ?? ?? ?? 48 85 C9 74 05 8B 51 20 EB 05 BA EF BE AD DE 48 8B 48 08 48 81 C1 B0 00 00 00 E9",
+     "DSNotifyEndInGameCutscene 0x1433CA140 (+0xB0)", kFDead},
     {kBoolSet, "40 53 55 56 41 56 48 83 EC 58 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 40 48 8D 59 18 44 88 4C 24 38", "FactDatabase bool set 0x141AFD260",
      kFCutFact | kFScene},
     {kBoolSet + 0x5F, "48 8D 88 90 00 00 00 0F B6 46 30", "the bool set's table (+0x90) and DefaultValue (+0x30)", kFCutFact | kFScene},
@@ -314,6 +340,13 @@ constexpr Rip kRips[] = {
     {0x14345B3D4, 3, 7, kSceneArrayGlobal, "the scene lookup names the scene array global", kFCensus | kFCut},
     {0x1433CB254, 3, 7, kGsGlobal, "CanStartCutscene names the DSGameState global", kFCut},
     {0x1424E5B47, 3, 7, kNetRegGlobal, "the network start path names the network registry", kFCut},
+    // round 18 (B1)
+    {kNotifyEndSeq, 3, 7, kMissionSystem, "DSNotifyEndSequence reads the DSMissionSystem global", kFDead},
+    {kNotifyEndSeq + 0x17, 1, 5, kReqDrop, "DSNotifyEndSequence jumps to the request drop", kFDead},
+    {kNotifyEndInGame, 3, 7, kMissionSystem, "DSNotifyEndInGameCutscene reads the DSMissionSystem global", kFDead},
+    {kNotifyEndInGame + 0x21, 1, 5, kReqDrop, "DSNotifyEndInGameCutscene jumps to the request drop", kFDead},
+    {kNotifyStartSeq, 3, 7, kMissionSystem, "DSNotifyStartSequence reads the DSMissionSystem global", kFDead},
+    {kNotifyStartSeq + 0x28, 1, 5, kReqAdd, "DSNotifyStartSequence jumps to the request add", kFDead},
     {0x141B0A700, 3, 7, kGlobalCtx, "GetGlobalFactContext names the Global context GUID", kFCutFact},
     {0x1426168DB, 1, 5, kGlobalCtxGetter, "the game's Global bool set calls GetGlobalFactContext", kFCutFact},
     {0x1426168E0, 3, 7, kFactDbGlobal, "the game's Global bool set names the FactDatabase global", kFCutFact},
@@ -423,7 +456,24 @@ struct CutRun {
     bool bound = false, gs_seen = false;
     std::uint32_t frame_min = 0xFFFFFFFFu, frame_max = 0;
     double next_poll = 0;  // the scene array read: 4 Hz
+    // round 18 (B1, the dead-copy escape): a follow copy's record. The request maps just before her copy started (snap), a root
+    // GUID seen here since, her network's instance +0x20 and its entity's +0x20 (the candidates for a leaked request's owner),
+    // the hidden-run test (cut_dead_test) and when it raised its request
+    bool root_seen = false;
+    std::uint32_t inst_id = 0, ent_id = 0;
+    std::uintptr_t net0 = 0;  // the instance it started on (net goes 0 when it left the registry)
+    int dead_test = 0;
+    double dead_test_at = 0;
+    ReqSnap snap;
+    // round 18 (B2a): the cut probe's row (the plan's demo row: g_cut.row stays -1 on the follow's fact path, critique C4) and
+    // whether its start line was logged (its end line then comes in CutEnd)
+    int probe_row = -1;
+    bool probed = false;
+    std::uintptr_t probe_fact[4] = {};  // the facts found at the start (re-used at the end only while the network is registered; re-validated)
 } g_cut;
+// round 18 (B1): the last follow copy's record, kept past its end (CutEnd) for cut_follow's dead-copy escape
+FollowCopy g_last_copy;
+int g_dead_test = 0;  // cut_dead_test (the guest, a hidden run; cut_follow.cpp's Install)
 struct SamPose {
     bool held = false;
     int area = -1;  // the area it was taken in (story_cut 3 refuses another one)
@@ -504,7 +554,7 @@ double Secs(double t0) { return (g_now - t0) / 1000.0; }
 
 void CheckOnce() {
     g_checked = true;
-    unsigned features = kFGate | kFWrites | kFCensus | kFSceneFields | kFCond;
+    unsigned features = kFGate | kFWrites | kFCensus | kFSceneFields | kFCond | kFDead;
     int ok = 0, total = 0;
     auto fail = [&](unsigned f, const char* what) {
         Log("[story] jump byte check FAILED: %s", what);
@@ -561,11 +611,12 @@ void CheckOnce() {
     }
     if (!(features & kFWrites & ~kFSave)) features &= ~kFGate;
     g_features = features;
-    Log("[story] story jump tools: %d/%d byte checks ok; save %s, area %s, order %s (lab %s, fail %s), episode %s, census %s, cut %s (play fact %s), movie %s, scene %s, scene fields %s, conditions %s, int fact %s, force %s%s%s",
+    Log("[story] story jump tools: %d/%d byte checks ok; save %s, area %s, order %s (lab %s, fail %s), episode %s, census %s, cut %s (play fact %s), movie %s, scene %s, scene fields %s, conditions %s, int fact %s, force %s, dead copy %s%s%s",
         ok, total, (features & kFSave) ? "on" : "OFF", (features & kFArea) ? "on" : "OFF", (features & kFOrder) ? "on" : "OFF", (features & kFOrderLab) ? "on" : "OFF",
         (features & kFOrderFail) ? "on" : "OFF", (features & kFEpisode) ? "on" : "OFF", (features & kFCensus) ? "on" : "OFF", (features & kFCut) ? "on" : "OFF",
         (features & kFCutFact) ? "on" : "OFF", (features & kFMovie) ? "on" : "OFF", (features & kFScene) ? "on" : "OFF", (features & kFSceneFields) ? "on" : "OFF",
-        (features & kFCond) ? "on" : "OFF", (features & kFIntFact) ? "on" : "OFF", (features & kFForce) ? "on" : "OFF", g_off[0] ? "; " : "", g_off);
+        (features & kFCond) ? "on" : "OFF", (features & kFIntFact) ? "on" : "OFF", (features & kFForce) ? "on" : "OFF",
+        (features & kFDead) ? "on" : "OFF", g_off[0] ? "; " : "", g_off);
 }
 void Check() { std::call_once(g_check_once, CheckOnce); }
 bool Has(unsigned f, char* msg, std::size_t cap) {
@@ -770,6 +821,18 @@ bool CallForced(std::uintptr_t scene, std::uint8_t v) noexcept {
 bool CallNotifyStart() noexcept {
     __try {
         reinterpret_cast<void (*)(void*, std::uint32_t)>(A(kNotifyStartSeq))(nullptr, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// Round 18 (B1): DSNotifyStartSequence with a stand-in object (only its +0x20 id is read): cut_dead_test's request. The thunk
+// reads [0x147C0AFF8] and its +8 unchecked (critique C3, the review fix): both non-zero first, as DropRequest checks (false: not called).
+bool CallNotifyStartObj(void* obj) noexcept {
+    const std::uintptr_t ms = mem::Q(A(kMissionSystem));
+    if (!ms || !mem::Q(ms + 8)) return false;
+    __try {
+        reinterpret_cast<void (*)(void*, std::uint32_t)>(A(kNotifyStartSeq))(obj, 0);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -2019,6 +2082,83 @@ std::uint64_t NetCur(std::uintptr_t inst) {
     if (b > 0x10000) mem::Rd(b, db);
     return a ^ (b * 3) ^ (da * 5) ^ (db * 7);
 }
+// ---------------------------------------------------------------- round 18 (B1): the request maps (read only) and the drop
+// One map (kReqCut / kReqInGame) of [DSMissionSystem] +8: the layout of the add / drop / find (kSites). The whole entry array in one
+// mem::Read (capacity x 16 B, at most 64 KiB); no lock (the game thread; a torn read only says not ok). ok: the layout is consistent
+// (a power-of-two capacity, the occupied slots = the live count) and at most 16 ids (the first 16 kept, `more` set otherwise).
+std::uint8_t g_req_buf[4096 * 16];
+std::uintptr_t ReqMap(std::uintptr_t off) {
+    const std::uintptr_t ms = mem::Q(A(kMissionSystem));
+    const std::uintptr_t sys = ms ? mem::Q(ms + 8) : 0;
+    return sys ? sys + off : 0;
+}
+bool ReadReqSet(std::uintptr_t off, ReqSet* s) {
+    *s = ReqSet{};
+    const std::uintptr_t map = ReqMap(off);
+    if (!map) return false;
+    std::uintptr_t arr = 0;
+    std::int32_t count = 0;
+    std::uint32_t cap = 0;
+    if (!mem::Rd(map, arr) || !mem::Rd(map + 8, count) || !mem::Rd(map + 0xC, cap)) return false;
+    s->count = count;
+    s->cap = static_cast<int>(cap);
+    if (cap == 0) return s->ok = count == 0, s->ok;  // never used: empty
+    if (cap > 4096 || (cap & (cap - 1)) != 0 || count < 0 || static_cast<std::uint32_t>(count) > cap || !arr) return false;
+    if (!mem::Read(arr, g_req_buf, 16ull * cap)) return false;
+    int occupied = 0;
+    for (std::uint32_t i = 0; i < cap; ++i) {
+        std::uint32_t h = 0, id = 0;
+        std::uint16_t ref = 0;
+        std::memcpy(&h, g_req_buf + 16ull * i, 4);
+        if (!h) continue;
+        std::memcpy(&id, g_req_buf + 16ull * i + 4, 4);
+        std::memcpy(&ref, g_req_buf + 16ull * i + 8, 2);
+        ++occupied;
+        if (s->n < 16) {
+            s->id[s->n] = id;
+            s->ref[s->n] = ref;
+            ++s->n;
+        } else {
+            s->more = true;
+        }
+    }
+    s->ok = occupied == count && !s->more;
+    return s->ok;
+}
+ReqSnap ReadRequestsNow() {
+    ReqSnap r;
+    if ((g_features & kFDead) != kFDead) return r;
+    r.read = true;
+    ReadReqSet(kReqCut, &r.cut);
+    ReadReqSet(kReqInGame, &r.ingame);
+    return r;
+}
+// The registered network that owns request `id` (its instance +0x20 = 1, its entity's +0x20 = 2; 0 none, -1 the registry
+// unreadable); the instance `excl` (her own followed copy) is never an owner. guid: the owner's resource GUID.
+int ReqOwnerOf(std::uint32_t id, std::uintptr_t excl, std::uint8_t (&guid)[16]) {
+    std::memset(guid, 0, 16);
+    const int nn = ReadNets(g_nets, 1024);
+    if (nn < 0) return -1;
+    for (int i = 0; i < nn; ++i) {
+        const NetInfo& x = g_nets[i];
+        if (!x.inst || x.inst == excl) continue;
+        std::uint32_t a = 0, b = 0;
+        const bool ra = mem::Rd(x.inst + 0x20, a), rb = x.ent && mem::Rd(x.ent + 0x20, b);
+        if ((ra && a == id) || (rb && b == id)) {
+            std::memcpy(guid, x.guid, 16);
+            return ra && a == id ? 1 : 2;
+        }
+    }
+    return 0;
+}
+// Her network's two owner candidates (instance +0x20, entity +0x20), kept while it is registered.
+void NoteCopyIds(std::uintptr_t inst) {
+    std::uint32_t a = 0, b = 0;
+    std::uintptr_t ent = 0;
+    if (inst && mem::Rd(inst + 0x20, a) && a) g_cut.inst_id = a;
+    if (inst && mem::Rd(inst + kNetEnt, ent) && ent && mem::Rd(ent + 0x20, b) && b) g_cut.ent_id = b;
+}
+
 // Puts our play fact back to its value before (once). true: nothing of ours is set any more.
 bool FactRestore(const char* when) {
     if (!g_cut.fact_set) return true;
@@ -2453,6 +2593,8 @@ void ForceRelease(const char* when) {
         g_force.follow ? (own_ok ? "; its forced state back: ok" : "; its forced state back: FAULTED") : "", when);
     g_force = ForceRun{};
 }
+void CutProbe(const char* when);  // round 18 (B2a), below
+void DevDeadNote();               // round 18 (B2b), below
 void CutEnd(const char* how) {
     if (!g_force.follow) ForceRelease(how);  // issue #2 r5 stage 5: a follow's override ends by cut_follow.cpp (critic C11)
     FactRestore("the end");
@@ -2466,6 +2608,8 @@ void CutEnd(const char* how) {
     const bool dropped = g_cut.notified;
     if (g_cut.notified) CallPtr1(A(kNotifyEndSeq), 0);
     g_cut.notified = false;
+    if (g_cut.probed) CutProbe("end");  // round 18 (B2a): after our own notice is dropped (what is left is the network's)
+    if (!g_cut.follow) DevDeadNote();   // round 18 (B2b): a dev story_cut copy's dead-copy check
     double now_pos[3] = {}, was[3] = {};
     ReadPos(Player(), now_pos);
     std::memcpy(was, g_cut_pose.tf, sizeof(was));
@@ -2478,6 +2622,23 @@ void CutEnd(const char* how) {
         g_cut.gs_seen ? "seen" : "never", g_cut.bound ? "yes" : "no",
         g_cut.frame_min == 0xFFFFFFFFu ? 0 : g_cut.frame_min, g_cut.frame_max, how, Secs(g_cut.t0), dropped ? " (our sequence notice dropped)" : "", moved,
         g_cut_restore ? " (story_cut 3 restores him)" : "");
+    if (g_cut.follow) {  // round 18 (B1): kept for cut_follow's dead-copy escape
+        g_last_copy = FollowCopy{};
+        g_last_copy.any = true;
+        g_last_copy.started_ms = g_cut.t0;
+        g_last_copy.end_ms = g_now;
+        g_last_copy.bound = g_cut.bound;
+        g_last_copy.root_seen = g_cut.root_seen;
+        g_last_copy.gs_seen = g_cut.gs_seen;
+        g_last_copy.fact_moved = g_cut.fact_moved;
+        g_last_copy.frame_max = g_cut.frame_max;
+        g_last_copy.inst_id = g_cut.inst_id;
+        g_last_copy.ent_id = g_cut.ent_id;
+        g_last_copy.net = g_cut.net0;
+        g_last_copy.dead_test = g_cut.dead_test;
+        g_last_copy.snap = g_cut.snap;
+        std::snprintf(g_last_copy.how, sizeof(g_last_copy.how), "%s", how ? how : "?");
+    }
     g_cut.on = false;
 }
 bool CutCmd(int op, int row, char* msg, std::size_t cap);
@@ -2509,6 +2670,297 @@ int FactValue(std::uintptr_t fact, const std::uint8_t (&g)[16], int kind, std::i
     *v = b;
     return 1;
 }
+// ---------------------------------------------------------------- round 18 (B2a): the cut probe (read only, logging only)
+// docs/coop-session.md "The cremation probe (r18)". At the start of every play-fact / idle copy (the guest's followed copy, the
+// host's story_cut 1) and at its end (CutEnd): the network's current node and its type, the Cutscene / InGameCutscene request maps
+// (the ids new since the copy started and their owner), the facts the row 10 network (sqn_sqcs01s00700, d80ceca7) reads, the row's
+// order state and pieces, gs and the fade. It tells H1 (no bag / order step) from H2 (the terminal camera) from H3 (the model
+// request) for the tester's cremation. Facts by GUID (tools/re/.cache/storyscan.json.gz, Windows GUID byte order); a fact found in
+// no registered network's BooleanFact nodes and not in the mirror's allow-list logs "absent". fact_model_type / fact_no_bbpod_bag
+// are graph-node constants of ds_player_facts, which the scan does not hold: "absent (no GUID in the scan)".
+struct ProbeFact {
+    const char* name;
+    std::uint8_t guid[16];
+    bool walk_all;  // looked for in every registered network too (the terminal's camera fact lives in the terminal's networks)
+};
+const ProbeFact kProbeFacts[] = {
+    {"fact_is_cur_model_type_equal_to_requested", {0x6c, 0xe4, 0x6a, 0x75, 0x35, 0x1c, 0x49, 0xe1, 0xaa, 0xc4, 0x05, 0xf7, 0xac, 0x75, 0xb3, 0x9b}, false},
+    {"ldf_common_term_MenuCameraHold", {0x02, 0x62, 0x90, 0x8a, 0xde, 0xfd, 0x49, 0x2e, 0x90, 0x86, 0x6a, 0x00, 0x21, 0x42, 0xff, 0x05}, true},
+    {"ldfn_00030_play_sqCs01S00750", {0x8c, 0xd4, 0xac, 0xfe, 0xd5, 0xbf, 0x48, 0x4e, 0xb6, 0x46, 0x24, 0x7e, 0xf7, 0xf4, 0xca, 0x2d}, false},
+};
+NetInfo g_probe_nets[1024];
+// A BooleanFact with GUID g in this world: the copy's own network first, then the mirror's allow-list, then (walk_all: nn > 0)
+// every registered network.
+std::uintptr_t ProbeFactOf(std::uintptr_t own, const std::uint8_t (&g)[16], int nn) {
+    if (own && NetRegistered(own))
+        if (const std::uintptr_t f = PlayFactOf(own, g)) return f;
+    if (const std::uintptr_t f = cm::ListedFact(cat::FindMFact(g))) return f;
+    for (int i = 0; i < nn; ++i)
+        if (g_probe_nets[i].inst && g_probe_nets[i].inst != own)
+            if (const std::uintptr_t f = PlayFactOf(g_probe_nets[i].inst, g)) return f;
+    return 0;
+}
+void ProbeAppend(char* out, std::size_t cap, std::size_t* len, const char* fmt, ...) {
+    if (*len >= cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    const int w = std::vsnprintf(out + *len, cap - *len, fmt, ap);
+    va_end(ap);
+    if (w > 0) *len = *len + static_cast<std::size_t>(w) < cap ? *len + static_cast<std::size_t>(w) : cap - 1;
+}
+bool ProbeInSet(const ReqSet& st, std::uint32_t id) {
+    for (int i = 0; i < st.n; ++i)
+        if (st.id[i] == id) return true;
+    return false;
+}
+void CutProbe(const char* when) {
+    const bool start = std::strcmp(when, "start") == 0;
+    if (start) g_cut.probed = true;
+    const cat::DemoRow* d = cat::Demo(g_cut.probe_row);
+    const std::uintptr_t own = g_cut.net ? g_cut.net : g_cut.net0;
+    const bool live = own && NetRegistered(own);
+    // the network and its current node (+0x70 / +0x78: the node it waits in, or the one it left from)
+    char head[300];
+    std::size_t hl = 0;
+    head[0] = 0;
+    if (!live) {
+        ProbeAppend(head, sizeof(head), &hl, "network %s", own ? "gone (left the registry)" : "none");
+    } else {
+        std::uint64_t a = 0, b = 0;
+        mem::Rd(own + kNetCur, a);
+        mem::Rd(own + kNetCur + 8, b);
+        const char* ra = a > 0x10000 ? mem::RttiName(mem::RttiOf(a)) : nullptr;
+        const char* rb = b > 0x10000 ? mem::RttiName(mem::RttiOf(b)) : nullptr;
+        NetInfo x;
+        const bool rd = ReadNet(own, &x);
+        ProbeAppend(head, sizeof(head), &hl, "network 0x%llX (%s) node 0x%llX %s / 0x%llX %s", static_cast<unsigned long long>(own),
+                    !rd ? "unreadable" : x.Idle() ? "idle" : "busy", static_cast<unsigned long long>(a), ra ? ra : "-", static_cast<unsigned long long>(b),
+                    rb ? rb : "-");
+    }
+    // the request maps; the ids new since the copy started and their owner
+    char req[700];
+    std::size_t rl = 0;
+    req[0] = 0;
+    const ReqSnap now = ReadRequestsNow();
+    if (!now.read) {
+        ProbeAppend(req, sizeof(req), &rl, "requests unread (a byte check)");
+    } else {
+        const ReqSet* sets[2] = {&now.cut, &now.ingame};
+        const ReqSet* was[2] = {&g_cut.snap.cut, &g_cut.snap.ingame};
+        const char* names[2] = {"Cutscene", "InGameCutscene"};
+        int fresh = 0;
+        for (int k = 0; k < 2; ++k) {
+            const ReqSet& st = *sets[k];
+            ProbeAppend(req, sizeof(req), &rl, "%s%s %d%s", k ? " / " : "requests ", names[k], st.count, st.ok ? "" : st.more ? " (more than 16)" : " (torn)");
+            for (int i = 0; i < st.n; ++i) ProbeAppend(req, sizeof(req), &rl, "%s0x%08X ref %u", i ? ", " : " (", st.id[i], static_cast<unsigned>(st.ref[i]));
+            if (st.n) ProbeAppend(req, sizeof(req), &rl, ")");
+        }
+        for (int k = 0; k < 2; ++k) {
+            const ReqSet& st = *sets[k];
+            for (int i = 0; i < st.n; ++i) {
+                const std::uint32_t id = st.id[i];
+                if (!id || id == kReqNullId || !g_cut.snap.read || ProbeInSet(*was[k], id)) continue;
+                std::uint8_t g[16];
+                const int owner = id == g_cut.inst_id ? 1 : id == g_cut.ent_id ? 2 : ReqOwnerOf(id, 0, g) > 0 ? 3 : 0;
+                char gt[40] = "";
+                if (owner == 3) scenerules::GuidText(g, gt, sizeof(gt));
+                ProbeAppend(req, sizeof(req), &rl, "%s0x%08X%s (owner %s%s)", fresh++ ? ", " : "; new since the start: ", id, k ? " InGameCutscene" : "",
+                            owner == 1 ? "inst" : owner == 2 ? "entity" : owner == 3 ? "network " : "none", gt);
+            }
+        }
+        if (!g_cut.snap.read) ProbeAppend(req, sizeof(req), &rl, "; no snapshot at the start");
+        else if (!fresh) ProbeAppend(req, sizeof(req), &rl, "; nothing new since the start");
+    }
+    // the facts (read only: the game's own get, each fact re-validated right before it). Review fix: at the end, no game call while
+    // there is no local player or a load / setup / area change runs (the end may come in a world change), and the start's fact
+    // pointer is re-used only while its network is still registered (an AutoDestroyed network's facts may be freed)
+    const std::uint64_t gs_now = Gs();
+    const bool world_ok = start || (Player() != 0 && (gs_now & ((1ull << 22) | (1ull << 26) | (1ull << 29))) == 0);
+    char facts[600];
+    std::size_t fl = 0;
+    facts[0] = 0;
+    int nn = -2;  // read once, only for a walk_all fact
+    auto put_fact = [&](int slot, const char* name, const std::uint8_t (&g)[16], bool walk_all) {
+        if (!world_ok) return;
+        if (walk_all && nn == -2) nn = ReadNets(g_probe_nets, 1024);
+        std::uintptr_t f = ProbeFactOf(own, g, walk_all && nn > 0 ? nn : 0);
+        const bool had = !f && !start && g_cut.probe_fact[slot];
+        const bool kept = had && live;
+        if (had && !live) {
+            ProbeAppend(facts, sizeof(facts), &fl, "%s%s gone (network left)", fl ? ", " : "", name);
+            return;
+        }
+        if (kept) f = g_cut.probe_fact[slot];  // the start's (FactValue re-validates its vtable and GUID first)
+        if (start) g_cut.probe_fact[slot] = f;
+        std::int32_t v = 0;
+        const int r = f ? FactValue(f, g, cm::kFactBool, &v) : 0;
+        if (!f) ProbeAppend(facts, sizeof(facts), &fl, "%s%s absent", fl ? ", " : "", name);
+        else if (r == 1) ProbeAppend(facts, sizeof(facts), &fl, "%s%s %d%s", fl ? ", " : "", name, v, kept ? " (the start's fact)" : "");
+        else ProbeAppend(facts, sizeof(facts), &fl, "%s%s %s", fl ? ", " : "", name, r == 0 ? (kept ? "gone" : "stale") : r == -1 ? "FAULTED" : "unread");
+    };
+    if (!world_ok) ProbeAppend(facts, sizeof(facts), &fl, "not read (no local player, or a load / setup / area change)");
+    if (d) put_fact(0, d->play_name, d->play, false);
+    for (int i = 0; i < 3; ++i) put_fact(i + 1, kProbeFacts[i].name, kProbeFacts[i].guid, kProbeFacts[i].walk_all);
+    if (world_ok) ProbeAppend(facts, sizeof(facts), &fl, ", fact_model_type absent (no GUID in the scan), fact_no_bbpod_bag absent (no GUID in the scan)");
+    // the row's order (its mission id) and its pieces in this world
+    char ord[200] = "no order (not a catalogued row)";
+    if (d && d->mission > 0 && !world_ok) Put(ord, sizeof(ord), "order id %d not read (no local player, or a load / setup / area change)", d->mission);
+    else if (d && d->mission > 0) {
+        OrderRes o;
+        char why[120] = {};
+        const bool found = FindById(static_cast<std::uint64_t>(d->mission), &o, why, sizeof(why));
+        cargostrip::OrderPiece pc[16];
+        const int n = cargostrip::OrderPieces(static_cast<std::uint32_t>(d->mission), pc, 16);
+        int held = 0;
+        for (int i = 0; i < n && i < 16; ++i) held += pc[i].holder == 1 ? 1 : 0;
+        char pcs[80];
+        if (n < 0) Put(pcs, sizeof(pcs), "its pieces not read");
+        else Put(pcs, sizeof(pcs), "its pieces here %d (on Sam %d)", n, held);
+        if (found) Put(ord, sizeof(ord), "order id %d (Order %d): attempt %u state %u; %s", d->mission, o.order, o.attempt, o.ostate, pcs);
+        else Put(ord, sizeof(ord), "order id %d: %s; %s", d->mission, why[0] ? why : "not found", pcs);
+    }
+    bool bound = false;
+    game::LocalBoundToSequence(&bound);
+    Log("[story] cut probe (row %d, %s): %s; %s", g_cut.probe_row, when, head, req);
+    Log("[story] cut probe (row %d, %s): facts %s; %s; gs 0x%llX; bound %s; fade %d; %s", g_cut.probe_row, when, facts, ord, static_cast<unsigned long long>(Gs()),
+        bound ? "yes" : "no", movefade::FadeState(), g_cut.follow ? "her followed copy" : "a story_cut copy");
+}
+
+// ---------------------------------------------------------------- round 18 (B2b): the dead-copy drop for a dev story_cut copy
+// docs/coop-session.md "The dead copy (r18)". The same CutDead signature on a story_cut copy (either role; a dev tool): its watch
+// ended with nothing bound, no root, no frame, and gs still raised 2 s later: the ids new since its start (not 0xDEADBEEF, owned by
+// no other live network) are dropped through the game's own end call and a black fade lifted. No follow, no resync, no quit: a
+// dev tool's run must only not leave its game stuck. Rides cut_dead_escape (0: logged only).
+struct DevDead {
+    bool pending = false;
+    double end_ms = 0, next_ms = 0, act_ms = 0;
+    int row = -1;
+    bool root = false, bound = false;
+    std::uint32_t frame_max = 0;
+    ReqSnap snap;
+    std::uint32_t inst_id = 0, ent_id = 0;
+    std::uintptr_t net = 0;
+    bool acted = false, told = false;
+} g_dev_dead;
+bool g_dev_dead_on = true;  // cut_dead_escape (Install)
+void DevDeadNote() {
+    g_dev_dead = DevDead{};
+    if (!g_cut.snap.read || !(g_features & kFDead)) return;  // no snapshot: nothing can be told new
+    g_dev_dead.pending = true;
+    g_dev_dead.end_ms = g_now;
+    g_dev_dead.row = g_cut.row;
+    g_dev_dead.root = g_cut.root_seen;
+    g_dev_dead.bound = g_cut.bound;
+    g_dev_dead.frame_max = g_cut.frame_max;
+    g_dev_dead.snap = g_cut.snap;
+    g_dev_dead.inst_id = g_cut.inst_id;
+    g_dev_dead.ent_id = g_cut.ent_id;
+    g_dev_dead.net = g_cut.net0;
+}
+void DevDeadTick() {
+    if (!g_dev_dead.pending || g_now < g_dev_dead.next_ms) return;
+    g_dev_dead.next_ms = g_now + 250;
+    if (!(g_features & kFDead)) {
+        g_dev_dead.pending = false;
+        return;
+    }
+    const std::uint64_t gs = Gs();
+    bool bound = false;
+    game::LocalBoundToSequence(&bound);
+    const scene::LocalCutView lc = scene::GetLocalCut();
+    scenerules::CutDeadIn in;
+    in.on = g_dev_dead_on;
+    in.copy = true;
+    in.root_ever = g_dev_dead.root;
+    in.bound_ever = g_dev_dead.bound;
+    in.frame_max = g_dev_dead.frame_max;
+    in.root_now = !scenerules::GuidZero(lc.guid) || bound;
+    in.gs_cut = scenerules::CutDeadGsCut(gs);
+    in.leaked = true;
+    in.excluded = scenerules::CutDeadExcluded(gs);
+    in.watch_ended = true;
+    in.end_ms = g_dev_dead.end_ms;
+    in.acted = g_dev_dead.acted;
+    in.act_ms = g_dev_dead.act_ms;
+    in.told = g_dev_dead.told;
+    in.now = g_now;
+    const cat::DemoRow* d = cat::Demo(g_dev_dead.row);
+    const char* nm = d ? d->name : "?";
+    const scenerules::CutDeadStep st = scenerules::CutDead(in);
+    using S = scenerules::CutDeadStep;
+    if (st == S::done) {
+        g_dev_dead.pending = false;
+        Log("[story] cut play %s (row %d): dev copy cleared: the game left the cutscene state %.1f s after the drop", nm, g_dev_dead.row, (g_now - g_dev_dead.act_ms) / 1000.0);
+        return;
+    }
+    if (st == S::quit) {
+        g_dev_dead.pending = false;
+        Log("[story] cut play %s (row %d): the dev copy NOT cleared %.1f s after the drop (gs 0x%llX): no quit for a dev tool (a load or the title clears it)", nm,
+            g_dev_dead.row, (g_now - g_dev_dead.act_ms) / 1000.0, static_cast<unsigned long long>(gs));
+        return;
+    }
+    if (st == S::none) {  // out of the cutscene state, or a sequence plays: nothing died
+        g_dev_dead.pending = false;
+        return;
+    }
+    if (st == S::wait) {
+        if (!g_dev_dead.acted && g_now - g_dev_dead.end_ms > 60000) {
+            g_dev_dead.pending = false;
+            Log("[story] cut play %s (row %d): still in a cutscene state 60 s after the watch ended (gs 0x%llX; %s): the dev-copy check gives up", nm, g_dev_dead.row,
+                static_cast<unsigned long long>(gs), in.excluded ? "an excluded state" : scenerules::CutDeadPlayed(in) ? "the copy played: never on the quiet" : "waiting");
+        }
+        return;
+    }
+    // log_only / act: the candidates (new since the start, never 0 / 0xDEADBEEF, owned by no other live network)
+    const ReqSnap now = ReadRequestsNow();
+    char ids[520];
+    std::size_t len = 0;
+    ids[0] = 0;
+    int n = 0, dropped = 0, kept = 0;
+    const bool readable = now.read && now.cut.ok && now.ingame.ok && g_dev_dead.snap.cut.ok && g_dev_dead.snap.ingame.ok;
+    if (!readable) ProbeAppend(ids, sizeof(ids), &len, "the request maps are unreadable (or the snapshot): nothing dropped");
+    for (int k = 0; readable && k < 2; ++k) {
+        const ReqSet& cur = k ? now.ingame : now.cut;
+        const ReqSet& old = k ? g_dev_dead.snap.ingame : g_dev_dead.snap.cut;
+        for (int i = 0; i < cur.n; ++i) {
+            const std::uint32_t id = cur.id[i];
+            if (!id || id == kReqNullId || ProbeInSet(old, id)) continue;
+            if (n++ >= 4) continue;
+            std::uint8_t g[16];
+            const int owner = ReqOwnerOf(id, g_dev_dead.net, g);
+            ProbeAppend(ids, sizeof(ids), &len, "%s0x%08X (ref %u, owner %s%s)", n > 1 ? ", " : "ids ", id, static_cast<unsigned>(cur.ref[i]),
+                        id == g_dev_dead.inst_id ? "inst" : id == g_dev_dead.ent_id ? "entity" : "none", k ? ", InGameCutscene" : "");
+            if (owner > 0) {
+                char gt[40];
+                scenerules::GuidText(g, gt, sizeof(gt));
+                ProbeAppend(ids, sizeof(ids), &len, " owned by network %s: kept", gt);
+                ++kept;
+                continue;
+            }
+            if (st == S::log_only) continue;
+            bool gone = false;
+            const int calls = DropRequest(k == 1, id, static_cast<int>(cur.ref[i]) + 1, &gone);
+            if (calls < 0) ProbeAppend(ids, sizeof(ids), &len, " NOT dropped (%s)", calls == -1 ? "the drop FAULTED: off for this run" : "the drop is off");
+            else if (gone) ProbeAppend(ids, sizeof(ids), &len, " dropped (%d call(s))", calls), ++dropped;
+            else ProbeAppend(ids, sizeof(ids), &len, " still held after %d call(s)", calls);
+        }
+    }
+    if (readable && n == 0) ProbeAppend(ids, sizeof(ids), &len, "no new id in the request maps: nothing dropped");
+    else if (readable && n > 4) ProbeAppend(ids, sizeof(ids), &len, " (%d new ids: only the first 4 looked at)", n);
+    if (st == S::log_only) {
+        g_dev_dead.told = true;
+        Log("[story] cut play %s (row %d): the dev copy died (watch ended, bound no, no root, gs 0x%llX 2 s later): %s: logged only (cut_dead_escape=0)", nm,
+            g_dev_dead.row, static_cast<unsigned long long>(gs), ids);
+        return;
+    }
+    g_dev_dead.acted = true;
+    g_dev_dead.act_ms = g_now;
+    Log("[story] cut play %s (row %d): the dev copy died (trigger: %s; watch ended %.1f s ago, bound no, no root, gs 0x%llX): %s; %d dropped, %d kept", nm, g_dev_dead.row,
+        scenerules::CutDeadTriggerName(scenerules::CutDeadTriggerOf(in)), (g_now - g_dev_dead.end_ms) / 1000.0, static_cast<unsigned long long>(gs), ids, dropped, kept);
+    const int fs = movefade::FadeState();
+    if (fs == 1 || fs == 2) movefade::Lift("the dev copy died");
+}
+
 // The fact's name: the allow-list's (#index), a demo row's play / AlreadyPlaying fact, else its GUID. *listed: its index or -1.
 void FactName(const std::uint8_t (&g)[16], char* out, std::size_t cap, int* listed) {
     const int idx = cat::FindMFact(g);
@@ -3117,8 +3569,10 @@ bool CutCmd(int op, int row, char* msg, std::size_t cap) {
             g_cut.on = true;
             g_cut.row = row;
             g_cut.scene = sc;
-            g_cut.net = g_nets[waiting].inst;
+            g_cut.net = g_cut.net0 = g_nets[waiting].inst;
             g_cut.t0 = g_cut.phase_t0 = g_now;
+            g_cut.probe_row = row;
+            g_cut.snap = ReadRequestsNow();  // round 18 (B2a / B2b): the request maps before the copy
             char t[200], why[160] = {};
             NetText(g_nets[waiting], t, sizeof(t));
             Log("[story] cut play %s (row %d): network %s (1 of %d matching) runs its wait loop; its play fact next", d->name, row, t, k);
@@ -3129,6 +3583,7 @@ bool CutCmd(int op, int row, char* msg, std::size_t cap) {
             }
             g_cut.phase = CutRun::playing;
             g_cut.net_started = true;
+            CutProbe("start");  // round 18 (B2a)
             Say(g_cut_line, sizeof(g_cut_line), "cut play %s (row %d): its play fact set; watching", d->name, row);
             return Put(msg, cap, "%s", g_cut_line), true;
         }
@@ -3153,6 +3608,7 @@ bool CutCmd(int op, int row, char* msg, std::size_t cap) {
             return Put(msg, cap, "%s", g_cut_line), true;
         }
         // The mission's own order: the gs 0x40 request first (the network does not raise it), then the network's start.
+        const ReqSnap snap0 = ReadRequestsNow();  // round 18 (B2a / B2b): the request maps before the copy
         if (!CallNotifyStart()) {
             g_features &= ~kFCut;
             return Say(g_cut_line, sizeof(g_cut_line), "cut play: DSNotifyStartSequence FAULTED; cutscene play off for this run"), Put(msg, cap, "%s", g_cut_line), false;
@@ -3166,12 +3622,15 @@ bool CutCmd(int op, int row, char* msg, std::size_t cap) {
         g_cut.on = true;
         g_cut.row = row;
         g_cut.scene = sc;
-        g_cut.net = net.inst;
+        g_cut.net = g_cut.net0 = net.inst;
         g_cut.notified = true;
         g_cut.t0 = g_now;
+        g_cut.snap = snap0;
+        g_cut.probe_row = row;
         char t[200];
         NetText(net, t, sizeof(t));
         Log("[story] cut play %s (row %d): network %s (1 of %d matching) asked to start", d->name, row, t, k);
+        CutProbe("start");  // round 18 (B2a)
         Say(g_cut_line, sizeof(g_cut_line), "cut play %s (row %d): network asked to start; watching", d->name, row);
         return Put(msg, cap, "%s", g_cut_line), true;
     }
@@ -3298,6 +3757,7 @@ void CutTick() {
         }
         if (w.Idle() && !w.started) {
             // not AutoStart: start it the mission's way (the gs 0x40 request first)
+            g_cut.snap = ReadRequestsNow();  // round 18 (B2a / B2b)
             if (!CallNotifyStart() || !CallPtr1(A(kNetStart), g_cut.net)) {
                 g_features &= ~kFCut;
                 CutEnd("the start FAULTED (cutscene play off for this run)");
@@ -3306,7 +3766,10 @@ void CutTick() {
             g_cut.notified = true;
             g_cut.phase = CutRun::playing;
             g_cut.t0 = g_now;
+            g_cut.net0 = g_cut.net;
+            g_cut.probe_row = g_cut.row;
             Log("[story] cut play row %d: network asked to start", g_cut.row);
+            CutProbe("start");  // round 18 (B2a)
             return;
         }
         if (!g_cut.wait_logged) {
@@ -3317,6 +3780,7 @@ void CutTick() {
         }
         if (w.started && !w.Idle()) {
             char why[160] = {};
+            g_cut.snap = ReadRequestsNow();  // round 18 (B2a / B2b)
             if (!FactStart(cat::Demo(g_cut.row), g_cut.net, why, sizeof(why))) {
                 Log("[story] cut play row %d: no play: %s", g_cut.row, why);
                 CutEnd("the network waits for its play fact (not set: no play)");
@@ -3325,6 +3789,9 @@ void CutTick() {
             g_cut.phase = CutRun::playing;
             g_cut.net_started = true;
             g_cut.t0 = g_now;
+            g_cut.net0 = g_cut.net;
+            g_cut.probe_row = g_cut.row;
+            CutProbe("start");  // round 18 (B2a)
             return;
         }
         if (Secs(g_cut.phase_t0) > 15) CutEnd("the network neither started nor waits (no play)");
@@ -3343,6 +3810,15 @@ void CutTick() {
         g_cut.gs_seen = true;
         g_cut.gs_at = g_now;
         Log("[story] cut play row %d: gs 0x40 after %.1f s; bound %s", g_cut.row, Secs(g_cut.t0), bound ? "yes" : "no");
+    }
+    if (!scenerules::GuidZero(lc.guid)) g_cut.root_seen = true;  // round 18 (B1; B2b: every run, a dev copy too)
+    if (g_cut.net) NoteCopyIds(g_cut.net);
+    if (g_cut.follow) {  // round 18 (B1): the dead-copy record
+        if ((g_cut.dead_test == 1 || g_cut.dead_test == 2) && Secs(g_cut.dead_test_at) >= 0.3) {
+            g_cut.net = 0;
+            CutEnd("ended (cut_dead_test: the network treated as gone, a stand-in for the AutoDestroy end)");
+            return;
+        }
     }
     if (!NetRegistered(g_cut.net)) {
         g_cut.net = 0;
@@ -3661,6 +4137,7 @@ void FillView() {
 
 void Install(const Config& cfg) noexcept {
     g_lab_cfg = cfg.story_lab;
+    g_dev_dead_on = cfg.cut_dead_escape;  // round 18 (B2b): the dev story_cut copy's drop rides cut_dead_escape
     g_movie_cfg = cfg.story_movie;
     // Review fix: story_lock.cpp hooks the order start 0x1433B80A0 and success 0x1433B82D0 next (story_guest_lock=1 on a
     // host_save=1 guest; dllmain installs it right after this). Their prologues are checked here first, before its JMPs are
@@ -3672,7 +4149,7 @@ void Tick(double now_ms, const devrules::Session& session) noexcept {
     g_now = now_ms;
     g_tick_ms = now_ms;
     g_session = session;
-    const bool busy = g_save.on || g_area.on || g_order.kind != OrderRun::none || g_cut.on || g_movie.phase != MovieRun::idle || g_scene_watch.on || g_fact_watch.on;
+    const bool busy = g_save.on || g_area.on || g_order.kind != OrderRun::none || g_cut.on || g_movie.phase != MovieRun::idle || g_scene_watch.on || g_fact_watch.on || g_dev_dead.pending;
     if (!busy && !debug::MenuOpen() && now_ms < g_next_view) return;  // idle and the page closed: nothing to do (no reads)
     Check();
     // a load that is not ours (story_load, a death, a retry): the Return's origin and the cut pose belong to the old world
@@ -3693,6 +4170,7 @@ void Tick(double now_ms, const devrules::Session& session) noexcept {
     AreaTick();
     OrderTick();
     CutTick();
+    DevDeadTick();  // round 18 (B2b): a dev story_cut copy that died
     FactWatchTick();
     MovieTick();
     SceneWatchTick();
@@ -4224,6 +4702,9 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
         g_cut.row = row;
         g_cut.t0 = g_cut.phase_t0 = g_now;
         g_cut.cur0 = NetCur(live);
+        g_cut.net0 = live;
+        g_cut.snap = ReadRequestsNow();  // round 18 (B1): the request maps before her copy
+        NoteCopyIds(live);
         int before = -1, after = -1;
         bool global_too = false;
         if (!MakeHeldSet(*held, &before, &after, &global_too)) {
@@ -4244,6 +4725,8 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
         g_cut.phase = CutRun::playing;
         g_cut.net_started = true;
         Put(how, how_cap, "her held play fact set released at the host's plan");
+        g_cut.probe_row = row;
+        CutProbe("start");  // round 18 (B2a)
         return Put(msg, cap, "her mission's set made; watching"), CutStart::started;
     }
     if (waiting >= 0 && fact) {
@@ -4252,8 +4735,32 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
         g_cut = CutRun{};
         g_cut.on = true;
         g_cut.follow = true;
-        g_cut.net = g_nets[waiting].inst;
+        g_cut.net = g_cut.net0 = g_nets[waiting].inst;
         g_cut.t0 = g_cut.phase_t0 = g_now;
+        g_cut.snap = ReadRequestsNow();  // round 18 (B1): the request maps before her copy
+        NoteCopyIds(g_cut.net);
+        if (g_dead_test > 0 && automation::Enabled() && (g_features & kFDead)) {
+            // round 18 (B1), cut_dead_test (a hidden run, the guest): the play fact is NOT set; a test request (a stand-in whose +0x20
+            // is kDeadTestId) raises gs 0x40 as her dead copy's network did; 1 / 2: a black fade too and the watch ends 0.3 s later
+            // (CutTick); 3: the network stays in its wait loop and the watch runs on (only the host's skip ends it)
+            alignas(8) std::uint8_t standin[0x28] = {};
+            std::memcpy(standin + 0x20, &kDeadTestId, 4);
+            if (!CallNotifyStartObj(standin)) {
+                g_cut = CutRun{};
+                g_features &= ~kFCut;
+                Log("[story] cut_dead_test=%d: the test request FAULTED (cutscene play off for this run)", g_dead_test);
+                return Put(msg, cap, "cut_dead_test: DSNotifyStartSequence FAULTED"), CutStart::refused;
+            }
+            g_cut.dead_test = g_dead_test;
+            g_cut.dead_test_at = g_now;
+            g_cut.phase = CutRun::playing;
+            g_cut.net_started = true;
+            Log("[story] cut_dead_test=%d: the test request 0x%08X raised (DSNotifyStartSequence with a stand-in); the play fact %s NOT set; %s", g_dead_test,
+                kDeadTestId, pt, g_dead_test == 3 ? "the network stays in its wait loop and the watch runs on" : "the watch treats the network as gone 0.3 s from now");
+            if (g_dead_test != 3) movefade::TestBlack("cut_dead_test");
+            Put(how, how_cap, "cut_dead_test=%d (the play fact not set)", g_dead_test);
+            return Put(msg, cap, "the test request raised; watching"), CutStart::started;
+        }
         char why[160] = {};
         if (!FactSet(play, pt, "cut follow", g_cut.net, why, sizeof(why))) {
             g_cut = CutRun{};
@@ -4262,6 +4769,8 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
         g_cut.phase = CutRun::playing;
         g_cut.net_started = true;
         Put(how, how_cap, "play fact %s", pt);
+        g_cut.probe_row = row;
+        CutProbe("start");  // round 18 (B2a)
         return Put(msg, cap, "the play fact set; watching"), CutStart::started;
     }
     // GitHub issue #2 r5 stage 2 (cut_active_gate; run 20261208-011106): an AutoStart network the follow's teleport has just
@@ -4293,6 +4802,7 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
             }
             if (!g) return Put(msg, cap, "the game's sequence gate is shut (a movie, a load or a menu)"), CutStart::wait;
         }
+        const ReqSnap snap = ReadRequestsNow();  // round 18 (B1): the request maps before her copy
         if (!CallNotifyStart()) {
             g_features &= ~kFCut;
             return Put(msg, cap, "DSNotifyStartSequence FAULTED; cutscene play off for this run"), CutStart::refused;
@@ -4305,11 +4815,15 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
         g_cut = CutRun{};
         g_cut.on = true;
         g_cut.follow = true;
-        g_cut.net = x.inst;
+        g_cut.net = g_cut.net0 = x.inst;
+        g_cut.snap = snap;
+        NoteCopyIds(x.inst);
         g_cut.notified = true;
         g_cut.phase = CutRun::playing;
         g_cut.t0 = g_now;
         Put(how, how_cap, "%s", fact ? "idle start; the host's play fact not needed here" : "idle start");
+        g_cut.probe_row = row;
+        CutProbe("start");  // round 18 (B2a)
         char t[200];
         NetText(x, t, sizeof(t));
         return Put(msg, cap, "asked to start (%s); watching", t), CutStart::started;
@@ -4320,6 +4834,81 @@ CutStart FollowCutscene(double now_ms, const std::uint8_t (&net)[16], const std:
     return Put(msg, cap, "network %s already runs here (busy, or it has already played): %s", gt, t), CutStart::refused;
 }
 bool FollowCutsceneRunning() noexcept { return g_cut.on && g_cut.follow; }
+
+// ---------------------------------------------------------------- round 18 (B1): the dead-copy escape's game side
+void SetCutDeadTest(int t) noexcept { g_dead_test = t >= 0 && t <= 3 ? t : 0; }
+bool DeadCallsOk() noexcept {
+    Check();
+    return (g_features & (kFDead | kFCut)) == (kFDead | kFCut);
+}
+ReqSnap ReadRequests() noexcept {
+    Check();
+    return ReadRequestsNow();
+}
+int ReqOwner(std::uint32_t id, std::uintptr_t excl, std::uint8_t (&guid)[16]) noexcept { return ReqOwnerOf(id, excl, guid); }
+FollowCopy FollowCopyView() noexcept {
+    if (!(g_cut.on && g_cut.follow)) return g_last_copy;
+    FollowCopy v;
+    v.any = true;
+    v.running = true;
+    v.started_ms = g_cut.t0;
+    v.bound = g_cut.bound;
+    v.root_seen = g_cut.root_seen;
+    v.gs_seen = g_cut.gs_seen;
+    v.fact_moved = g_cut.fact_moved;
+    v.frame_max = g_cut.frame_max;
+    v.inst_id = g_cut.inst_id;
+    v.ent_id = g_cut.ent_id;
+    v.net = g_cut.net0;
+    v.registered = g_cut.net && NetRegistered(g_cut.net);
+    v.dead_test = g_cut.dead_test;
+    v.snap = g_cut.snap;
+    return v;
+}
+void FollowCopyAbandon(const char* why, bool stop) noexcept {
+    if (!(g_cut.on && g_cut.follow)) return;
+    char how[160];
+    std::snprintf(how, sizeof(how), "ended (%s)", why ? why : "abandoned");
+    if (stop && g_cut.net && NetRegistered(g_cut.net)) {
+        NetInfo x;
+        if (ReadNet(g_cut.net, &x) && !x.Idle()) {
+            const bool ok = CallPtr1(A(kNetStop), g_cut.net);
+            Log("[story] cut follow: her rootless copy's network stopped (%s): %s", why ? why : "?", ok ? "ok" : "FAULTED");
+            std::snprintf(how, sizeof(how), "ended (%s; her network stopped)", why ? why : "abandoned");
+        }
+    }
+    CutEnd(how);
+}
+int DropRequest(bool ingame, std::uint32_t id, int max, bool* gone) noexcept {
+    *gone = false;
+    if (!DeadCallsOk()) return -2;
+    if (!id || id == kReqNullId) return 0;  // never the null-object id (every CallNotifyStart(nullptr), the game's own null calls)
+    const std::uintptr_t off = ingame ? kReqInGame : kReqCut;
+    const std::uintptr_t fn = A(ingame ? kNotifyEndInGame : kNotifyEndSeq);
+    int calls = 0;
+    for (;;) {
+        ReqSet st;
+        if (!ReadReqSet(off, &st)) return calls;  // unreadable or torn: stop
+        bool in = false;
+        for (int i = 0; i < st.n; ++i) in = in || st.id[i] == id;
+        if (!in) {
+            *gone = true;
+            return calls;
+        }
+        if (calls >= max || calls >= 8) return calls;
+        // the thunk reads [0x147C0AFF8] and its +8 unchecked (critique C3): both non-zero first
+        const std::uintptr_t ms = mem::Q(A(kMissionSystem));
+        if (!ms || !mem::Q(ms + 8)) return calls;
+        alignas(8) std::uint8_t standin[0x28] = {};
+        std::memcpy(standin + 0x20, &id, 4);
+        if (!CallPtr1(fn, reinterpret_cast<std::uintptr_t>(standin))) {
+            g_features &= ~kFDead;
+            Log("[story] the request drop FAULTED (id 0x%08X): the dead-copy drop is off for this run", id);
+            return -1;
+        }
+        ++calls;
+    }
+}
 
 // ---------------------------------------------------------------- issue #2 r5 stage 5: route R2 in the guest's follow
 bool ForceFollowCallsOk() noexcept {

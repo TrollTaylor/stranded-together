@@ -1,0 +1,89 @@
+# Round 18 (B1, cut_dead_escape; docs/coop-session.md "The dead copy (r18)"), hidden run 3: the fallback. cut_dead_test=2 (hidden
+# runs only): her copy dies as in run 1 (the test request, the black, the watch ends 0.3 s later), but the dead-copy escape's drop
+# is not made: her game stays in its cutscene state 3 s after the act, so she goes back to the title (QuitGame: the world teardown
+# clears the state) and the host's late-join offer brings his newest save; once she is in the world again her native line comes.
+# The host skips his cut meanwhile (his offer is not held by it). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-cutscene-dead-quit -SeedSaves story-pack -GuestSeed profile-only -Id r18
+# covers: cut-follow cutscene story host-save story-follow
+role host
+graphics low
+timeout 600
+launcherini local-test
+@guest ini cut_dead_test=2
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] cut_dead_escape=1 cut_dead_test=0
+@guest waitlog 5 \[config\] cut_dead_escape=1 cut_dead_test=2
+@guest waitlog 10 \[scene\] cut dead-copy escape on \(guest, cut_dead_escape=1
+@guest waitlog 10 \[story\] cut_dead_test=2: (her followed copy|as 1|a test request)
+@guest waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*dead copy on
+waitlog 30 \[coop\] host: story follow on: .*story_follow_quicksave=1
+waitlog 30 \[story\] story jump tools: [0-9]+/[0-9]+ byte checks ok; .*cut on \(play fact on\).*dead copy on
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene [0-9]+
+# ---- 1. both near the scene (as two-games-cutscene-stuck)
+log HOST: STORY_CUT 5 16 (TO THE SCENE)
+action story_cut 5 16
+waitlog 5 \[story\] cut go cs02_s00850 \(row 16\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+log GUEST: TELEPORT TO THE HOST
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+wait 10000
+action story_cut 4 16
+waitlog 5 \[story\] cut row 16: cs02_s00850, .*network 2a5c9947-c960-9948-bbfa-4797e798a102: [1-9][0-9]* of the
+# ---- 2. the host plays it; her copy is the test's dead one (cut_dead_test=2)
+log HOST: STORY_CUT 1 16 1 (THE PLAY FACT, AS THE MISSION SETS IT)
+action story_cut 1 16 1
+waitlog 15 \[scene\] cut follow: host started network 2a5c9947-c960-9948-bbfa-4797e798a102 \(play fact [0-9a-f-]+\) cut #[0-9]+: CUTPLAN sent
+@guest waitlog 10 \[scene\] cut follow: this game starts the same network 2a5c9947-c960-9948-bbfa-4797e798a102 \(cut_dead_test=2 \(the play fact not set\)\)
+@guest waitlog 5 \[story\] cut_dead_test=2: the test request 0x5354DEAD raised
+@guest waitlog 5 \[fade\] test black \(cut_dead_test\)
+@guest waitlog 5 \[story\] cut play \(cut follow\) \(row -1\): .*bound no; frames 0\.\.0; ended \(cut_dead_test
+@guest waitlog 8 \[scene\] cut follow: her copy of host cut #[0-9]+ \(row 16, .*\) died: .*trigger: quiet 2 s.*0x5354DEAD \(ref 0, owner none\) cut_dead_test=2: the drop is not made
+@guest waitlog 6 \[scene\] cut follow: dead copy NOT cleared [0-9.]+ s after the drop .*: back to the title \(the fallback\)
+@guest waitlog 3 \[coop\] guest: her copy of the host's cutscene died and her game stayed in its cutscene state: QuitGame
+log GUEST: THE FALLBACK (QUITGAME)
+# the host skips his cut meanwhile
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+@guest waitlog 60 \[coop\] guest: back at the title [0-9.]+ s after QuitGame \(her copy of the host's cutscene died
+@guest screenshot 02-guest-title
+waitlog 90 \[coop\] host: the partner (is waiting while you are in the world|is in an older world): offering the newest save \(late join
+@guest waitlog 180 \[coop\] guest: in the world after .* save #[2-9]
+log GUEST: BACK IN THE WORLD
+@guest waitlog 60 \[scene\] cut follow: dead copy: in the world again [0-9.]+ s after the fallback's QuitGame
+@guest waitplayer 60
+wait 5000
+@guest action cut_req 0
+@guest waitnew 5 \[scene\] cut requests: Cutscene 0;
+screenshot 03-host-after
+@guest screenshot 03-guest-after
+@both action scene 1 0
+@guest nolog \[coop\] guest: QuitGame FAULTED
+@guest nolog QuitGame did not reach the title
+@guest nolog \[scene\] cut follow: dead copy cleared
+@guest nolog \[scene\] cut resync: asked
+nolog \[story\] jump byte check FAILED
+@guest nolog \[story\] jump byte check FAILED
+nolog \[story\].*FAULT
+@guest nolog \[story\].*FAULT
+nolog \[scene\].*FAULTED
+@guest nolog \[scene\].*FAULTED
+@guest nolog \[fade\].*FAULTED
+@guest quit
+wait 3000
+quit

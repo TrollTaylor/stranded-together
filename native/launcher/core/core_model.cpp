@@ -1007,7 +1007,7 @@ public:
         LauncherLog(*env_, paths_, "local_test=start host_pid=" + std::to_string(pid) + (local_host_pad_ ? " host_pad=1" : "") +
                                        " fps=" + std::to_string(LocalTestGameFps(local_fps_)) + " guest_character=" + guest.my_character + " partner_body=" + host.partner_body +
                                        " host_save=" + (host.host_save ? "1" : "0") + (second_guest ? " second_guest=1 max_players=3" : "") +
-                                       (host.host_save ? " guest_wiped_slots=" + std::to_string(guest_report.wiped_slots) : std::string()));
+                                       (host.host_save ? " guest_wiped_slots=" + std::to_string(guest_report.wiped_slots) + " guest_profile=" + guest_report.profile : std::string()));
         return true;
     }
 
@@ -1819,7 +1819,9 @@ private:
         LauncherLog(*env_, paths_, "host_save=guest sandbox=" + std::string(kCoopGuestSandbox) + " wiped_slots=" + std::to_string(report.wiped_slots) +
                                        " wiped_incoming=" + (report.wiped_incoming ? "1" : "0") + " removed_accounts=" +
                                        std::to_string(report.removed_accounts) + " copied=" + std::to_string(report.copied) +
-                                       " settings_cfg=" + (report.settings_cfg_copied ? "copied" : "kept"));
+                                       " settings_cfg=" + (report.settings_cfg_copied ? "copied" : "kept") + " profile=" + report.profile +
+                                       (report.refreshed ? " refreshed=" + std::to_string(report.refreshed) : std::string()) +
+                                       (report.profile_error.empty() ? std::string() : " profile_error=\"" + report.profile_error + "\""));
         return true;
     }
 

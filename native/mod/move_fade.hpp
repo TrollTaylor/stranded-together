@@ -19,6 +19,16 @@ void Install(const Config& cfg) noexcept;
 void Cover(const char* why) noexcept;
 // Game thread, every tick: the fade in once the hold is over (only while the fade is still ours: black or fading out).
 void Tick(double now_ms) noexcept;
+// Round 18 (B1, the dead-copy escape; game thread): the game's fade lifted when it is out (black) or fading out and no cover of
+// ours runs: FadeInScreen(Black, Middle). Not gated by move_fade (it is a repair, not a move's cover); the byte checks are. Logged
+// "[fade] lifted (<why>): state S -> fading in". true: the fade in was called.
+bool Lift(const char* why) noexcept;
+// Round 18 (B1, hidden runs only: cut_dead_test): FadeOutScreen(Black, Immediately) with no fade in of ours ("[fade] test black").
+bool TestBlack(const char* why) noexcept;
+// The game's fade state now (0 none, 1 fading out, 2 black, 3 fading in; -1 not up / unreadable / a byte check failed).
+int FadeState() noexcept;
+// Round 18 (B2c, the black-screen lift): a move cover of ours runs (its own fade in comes; nothing else may lift it).
+bool CoverRunning() noexcept;
 // Debug action "Move fade" (game thread): v0 0 the status (the key, the byte checks, the fade state) to the log; 1 a test cover
 // now (hidden runs or dev tools; whatever move_fade says), its states logged until it is faded in again.
 bool DevCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept;

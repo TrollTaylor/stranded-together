@@ -66,6 +66,18 @@ inline bool MaskCaps3ForLaterGuest(std::uint8_t* d, std::size_t n) {
     for (int i = 0; i < 4; ++i) d[8 + i] = static_cast<std::uint8_t>(c >> (8 * i));
     return true;
 }
+// Round 18 (review fix): the host's SETS that goes to a later guest's slot (link.cpp's star: SETS goes to every guest, and is kept
+// for a late one) loses its language (scene_rules.hpp kSetsLanguage = flag 16, byte 3): the host adds it when the FIRST guest's
+// CAPS3 say kCap3SetsLang, and a later guest's view of his CAPS3 has that bit masked (above), so she gets no language note and an
+// older decoder never sees the flag. SETS is "SCN1", u8 1, u8 14, u16 seq, u8 flags at 8, u8 difficulty, u8 effective, u8 language
+// at 11, u32 changes (16 B). True when `d` was a SETS frame (masked in place).
+inline constexpr std::uint8_t kSetsLanguageFlag = 16;
+inline bool MaskSetsForLaterGuest(std::uint8_t* d, std::size_t n) {
+    if (SceneType(d, n) != kScnSets || n != 16) return false;
+    d[8] = static_cast<std::uint8_t>(d[8] & ~kSetsLanguageFlag);
+    d[11] = 0;
+    return true;
+}
 
 // ---------------------------------------------------------------- the second partner's body (extra_partner.cpp)
 // Each screen of a three-player session shows the other two players: the first partner as before (player_sync), the second one
