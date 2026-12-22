@@ -325,6 +325,13 @@ BodySlot& g_me = g_slots[1];  // self view
 BodySlot& g_p2 = g_slots[2];  // the second partner (stage 1)
 Counters& g_ct = g_slots[0].ct;  // also counts Sam's captures and every detour call
 
+// BIG HEADS (v1.5.0, fun_modes.cpp; SetHeadScale, SetOwnHeadScale): the head joint's scale, percent; 100: nothing is written. The
+// wire carries no scale, and our own Sam's capture is taken before his head is written, so a partner never gets a big head twice.
+constexpr unsigned kHeadPctMin = 40, kHeadPctMax = 300;  // JointFrame takes axes from 0.2 to 5 for the props on the head
+std::atomic<unsigned> g_head_pct[sizeof(g_slots) / sizeof(g_slots[0])] = {100, 100, 100};
+std::atomic<unsigned> g_own_head_pct{100};
+std::atomic<std::uint32_t> g_head_writes{0}, g_own_head_writes{0};
+
 // Self view, detour side.
 // How the self body follows Sam: 1 = Sam's own model update copies his world transform onto
 // the body (the frame's transform, no tick jitter), 2 = the body's own model update copies it,
@@ -1243,6 +1250,18 @@ void CaptureSam(std::uintptr_t sm) {
                     if (g_lift_pub.Write(lp)) g_lift_pct_pub = pub_pct;
                 }
             }
+        }
+    } else if (g_own_head_pct.load(std::memory_order_relaxed) != 100 && !g_fit_faulted.load(std::memory_order_relaxed)) {
+        // BIG HEADS on the drawn Sam (no self body over him): the fit's own write and bookkeeping, with nothing but the head changed.
+        // The next update reads the scale as held and takes his clean one for the capture; off again, the branch below restores it.
+        Joint cur[kJ];
+        std::memcpy(cur, c.j, sizeof(cur));
+        const float k = static_cast<float>(g_own_head_pct.load(std::memory_order_relaxed)) / 100.0f;
+        for (int a = 0; a < 3; ++a) cur[kSamHeadJ].s[a] *= k;
+        if (FitWrite(sm, pose, local, cur, true)) {
+            std::memcpy(g_fit_written, cur, sizeof(g_fit_written));
+            g_fit_active = true;
+            g_own_head_writes.fetch_add(1, std::memory_order_relaxed);
         }
     } else if (!g_fit_active && g_fit_ref_ok && g_fit_last_shape_ok && g_fit_shown.load(std::memory_order_relaxed)) {
         LeakCheck(g_fit_last_shape, c, 0);   // the self body shown, the fit off (`self_view 5 0`): the comparison
@@ -2490,6 +2509,13 @@ void ApplyBody(BodySlot& b, std::uintptr_t sm, bool live) {
         for (unsigned j = 0; j < kJ; ++j)
             if (b.map[j] == kSamFootR || b.map[j] == kSamFootL) cur[j].s[0] = cur[j].s[1] = cur[j].s[2] = k;
         (live ? g_feet_writes : g_pfeet_writes).fetch_add(1, std::memory_order_relaxed);
+    }
+    // BIG HEADS: this body's head, in the played world only (the menu's figure keeps his own)
+    if (const unsigned pct = from_menu ? 100u : g_head_pct[&b - g_slots].load(std::memory_order_relaxed); pct != 100) {
+        const float k = static_cast<float>(pct) / 100.0f;
+        for (unsigned j = 0; j < kJ; ++j)
+            if (b.map[j] == kSamHeadJ) cur[j].s[0] *= k, cur[j].s[1] *= k, cur[j].s[2] *= k;
+        g_head_writes.fetch_add(1, std::memory_order_relaxed);
     }
     SIZE_T wrote = 0;
     if (!WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(local), cur, sizeof(cur), &wrote) || wrote != sizeof(cur)) {
@@ -7726,6 +7752,24 @@ void ConfigureSelfFeet(bool on) noexcept {
     Log("[self] feet %s (session.ini self_feet_hide)", on ? "hidden under Sam's equipped boots" : "kept (her own boots under his)");
 }
 void SetSamBootsShown(bool shown) noexcept { g_feet_boots.store(shown, std::memory_order_relaxed); }
+namespace {
+unsigned HeadPct(float s) noexcept {
+    if (!(s > 0.0f) || !std::isfinite(s)) return 100;
+    const float pct = s * 100.0f + 0.5f;
+    return pct <= static_cast<float>(kHeadPctMin) ? kHeadPctMin : pct >= static_cast<float>(kHeadPctMax) ? kHeadPctMax : static_cast<unsigned>(pct);
+}
+}  // namespace
+void SetHeadScale(unsigned slot, float s) noexcept {
+    if (slot < sizeof(g_slots) / sizeof(g_slots[0])) g_head_pct[slot].store(HeadPct(s), std::memory_order_relaxed);
+}
+void SetOwnHeadScale(float s) noexcept {
+    g_own_head_pct.store(HeadPct(s), std::memory_order_relaxed);
+    SetHeadScale(1, s);
+}
+void HeadCounters(std::uint32_t* body_writes, std::uint32_t* own_writes) noexcept {
+    if (body_writes) *body_writes = g_head_writes.load(std::memory_order_relaxed);
+    if (own_writes) *own_writes = g_own_head_writes.load(std::memory_order_relaxed);
+}
 void SetPartnerFeetHidden(bool on, int pct) noexcept {
     g_pfeet_pct.store(pct < 1 ? 1 : pct > 100 ? 100 : pct, std::memory_order_relaxed);
     g_pfeet_on.store(on, std::memory_order_release);

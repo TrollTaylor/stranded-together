@@ -219,6 +219,12 @@ void SetSamBootsShown(bool shown) noexcept;
 // The partner body's feet (boots_sync): scaled to pct percent while `on` (the boots prop on it is live, shown and posed).
 void SetPartnerFeetHidden(bool on, int pct) noexcept;
 void FeetCounters(std::uint32_t* self_writes, std::uint32_t* partner_writes) noexcept;
+// BIG HEADS (v1.5.0, fun_modes.cpp): the head joint's scale on a body of this module (`slot` 0 the partner, 2 the second partner) and
+// on our own player (his Sam, or the self body over him). 1: his own, and nothing is written. 0.4 to 3. The wire and the capture
+// never carry it. Any thread. HeadCounters: the poses written with a changed head so far.
+void SetHeadScale(unsigned slot, float s) noexcept;
+void SetOwnHeadScale(float s) noexcept;
+void HeadCounters(std::uint32_t* body_writes, std::uint32_t* own_writes) noexcept;
 // The enemy probe (enemy_sync.cpp; docs/enemy-sync.md P1-0): one watched SkinnedModel `sm` (an enemy's; its skeleton must be the
 // 77-joint layout BE39C83F): mode 1 counts its animate calls, mode 3 also writes our Sam's live local pose onto it after each of
 // its own animates and measures the largest joint rotation difference to Sam's model pose; 0 (or sm 0) off. Needs the pose

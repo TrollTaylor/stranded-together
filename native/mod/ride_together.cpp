@@ -604,6 +604,16 @@ HealthBlock g_sb[8];
 std::atomic<unsigned> g_sb_n{0};
 unsigned g_sb_logged = 0;  // game thread
 std::uintptr_t g_sec_sam = 0;  // game thread: the Sam the guard was set for (0 off)
+// v1.5.0, the Fun modes (FallGuard, tether.cpp / fun_modes.cpp): our Sam's health object while the rope holds him or a partner's
+// BONK throws him, and until when. No write lowers his health in that window: a Sam who hangs never lands, and the game takes the
+// first touch after it for a deadly fall.
+std::atomic<std::uintptr_t> g_fall_hobj{0};
+std::atomic<std::uint64_t> g_fall_until{0};  // GetTickCount64
+std::atomic<std::uint32_t> g_fall_blocked{0};
+HealthBlock g_fb[8];
+std::atomic<unsigned> g_fb_n{0};
+unsigned g_fb_logged = 0;        // game thread
+std::uintptr_t g_fall_sam = 0;   // game thread: the Sam the window is for (0 closed)
 void H_SetHealth(std::uintptr_t obj, float value, int mode, int flag) {
     if (obj && obj == g_shield_hobj.load(std::memory_order_acquire)) {
         const float cur = *reinterpret_cast<const volatile float*>(obj + 0xC0);
@@ -631,6 +641,15 @@ void H_SetHealth(std::uintptr_t obj, float value, int mode, int flag) {
             return;
         }
     }
+    if (obj && obj == g_fall_hobj.load(std::memory_order_acquire) && GetTickCount64() < g_fall_until.load(std::memory_order_relaxed)) {
+        const float cur = *reinterpret_cast<const volatile float*>(obj + 0xC0);
+        if (!(value >= cur)) {  // also a NaN or an infinite "kill"
+            g_fall_blocked.fetch_add(1, std::memory_order_relaxed);
+            const unsigned i = g_fb_n.fetch_add(1, std::memory_order_relaxed);
+            if (i < 8) g_fb[i].from = cur, g_fb[i].to = value, g_fb[i].caller = reinterpret_cast<std::uint64_t>(_ReturnAddress());
+            return;
+        }
+    }
     // Round 35 S0: the guest in a section (SectionGuard): a write that would kill her is dropped (the same "no decrease" return;
     // a hit that leaves her above rescue::rules::kDeathFloor and every heal pass)
     if (obj && obj == g_sec_hobj.load(std::memory_order_acquire)) {
@@ -653,6 +672,7 @@ void AllowOwnHitImpl(float amount) noexcept {
     g_own_hit_until.store(GetTickCount64() + 500, std::memory_order_release);
 }
 void InstallHealthGuard() {
+    if (g_health_hooked.load()) return;  // the ride's shield or the Fun modes, whichever came first
     for (const Site& s : kHealthSites)
         if (!mem::CodeMatches(A(s.va), s.sig)) {
             Log("[ride] byte check FAILED: %s at 0x%llX: the health guard is OFF (a carried Sam can be hurt or killed by a drop)", s.name,
@@ -707,6 +727,39 @@ int SectionGuardImpl(std::uintptr_t sam) noexcept {
         if (all >= s_told + 8) s_told = all, Log("[rescue] death guard: %u lethal writes dropped so far", all);
     }
     return g_sec_sam ? 1 : 0;
+}
+// v1.5.0 (tether.cpp, fun_modes.cpp; game thread): see ride_together.hpp.
+int FallGuardImpl(std::uintptr_t sam, double ms) noexcept {
+    if (!g_health_hooked.load()) return -1;
+    const std::uint64_t now = GetTickCount64();
+    if (g_fall_sam && (!sam || sam != g_fall_sam)) {
+        g_fall_hobj.store(0, std::memory_order_release);
+        g_fall_sam = 0;
+    }
+    if (sam && ms > 0) {
+        if (sam != g_fall_sam) {
+            const std::uintptr_t pc = mem::Q(sam + 0x54C0);
+            const std::uintptr_t hobj = pc ? mem::Q(pc + 0x2E0) : 0;
+            float hv = 0;
+            if (!hobj || !mem::Rd(hobj + 0xC0, hv) || !std::isfinite(hv)) return -2;
+            if (g_fb_logged >= (std::min)(8u, g_fb_n.load())) g_fb_n.store(0), g_fb_logged = 0;  // a new window logs its own first 8
+            g_fall_until.store(0, std::memory_order_relaxed);
+            g_fall_hobj.store(hobj, std::memory_order_release);
+            g_fall_sam = sam;
+        }
+        const std::uint64_t until = now + static_cast<std::uint64_t>((std::min)(ms, 10000.0));
+        if (until > g_fall_until.load(std::memory_order_relaxed)) g_fall_until.store(until, std::memory_order_relaxed);
+    }
+    const unsigned n = (std::min)(8u, g_fb_n.load());
+    for (unsigned i = g_fb_logged; i < n; ++i)
+        Log("[ride] fall guard: our Sam's health kept at %.1f (the game set %.1f, called from ds.exe+0x%llX)", g_fb[i].from, g_fb[i].to,
+            static_cast<unsigned long long>(g_fb[i].caller - mem::Base()));
+    g_fb_logged = n;
+    if (g_fall_sam && now >= g_fall_until.load(std::memory_order_relaxed)) {
+        g_fall_hobj.store(0, std::memory_order_release);
+        g_fall_sam = 0;
+    }
+    return g_fall_sam ? 1 : 0;
 }
 void HealthGuardTick() {
     const unsigned n = (std::min)(8u, g_hb_n.load());
@@ -3014,6 +3067,12 @@ bool PackHidden() noexcept { return g_pack.held; }
 bool ShieldCovers(std::uintptr_t entity) noexcept { return ShieldActiveFor(entity); }
 void AllowOwnHit(float amount) noexcept { AllowOwnHitImpl(amount); }
 int SectionGuard(std::uintptr_t sam) noexcept { return SectionGuardImpl(sam); }
+bool InstallFallGuard() noexcept {
+    InstallHealthGuard();
+    return g_health_hooked.load();
+}
+int FallGuard(std::uintptr_t sam, double ms) noexcept { return FallGuardImpl(sam, ms); }
+unsigned FallGuardBlocked() noexcept { return g_fall_blocked.load(std::memory_order_relaxed); }
 bool JustRode(std::uintptr_t vehicle_entity) noexcept {
     return vehicle_entity && vehicle_entity == g_last_ride_entity && g_now - g_last_ride_end_ms < kAfterRideNoHitMs;
 }
