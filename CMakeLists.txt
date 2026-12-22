@@ -298,7 +298,7 @@ target_link_options(st_mod PRIVATE /MAP)
 add_executable(st_overlay_tests tests/overlay_tests.cpp tests/overlay_sync_stubs.cpp
                native/mod/debug_actions.cpp native/mod/log.cpp
                native/mod/overlay/overlay_keys.cpp native/mod/overlay/overlay_positions.cpp native/mod/overlay/mouse_lock.cpp)
-target_include_directories(st_overlay_tests PRIVATE native/mod native/mod/overlay third_party/imgui)
+target_include_directories(st_overlay_tests PRIVATE native/mod native/mod/overlay native/include third_party/imgui)
 target_compile_definitions(st_overlay_tests PRIVATE "IMGUI_USER_CONFIG=\"overlay_imconfig.h\"" UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(st_overlay_tests PRIVATE ${ST_WARNINGS})
 add_test(NAME st_overlay_tests COMMAND st_overlay_tests)
@@ -309,7 +309,7 @@ add_test(NAME st_overlay_tests COMMAND st_overlay_tests)
 # build directory. Needs a GPU or WARP (--warp); see docs/debug-menu.md.
 add_executable(st_overlay_harness tests/overlay_harness.cpp tests/overlay_sync_stubs.cpp
                native/mod/debug_actions.cpp native/mod/log.cpp ${ST_OVERLAY_SOURCES})
-target_include_directories(st_overlay_harness PRIVATE native/mod native/mod/overlay)
+target_include_directories(st_overlay_harness PRIVATE native/mod native/mod/overlay native/include)
 target_compile_definitions(st_overlay_harness PRIVATE "ST_BUILD_ID=\"${ST_BUILD_ID}\"" UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(st_overlay_harness PRIVATE ${ST_WARNINGS})
 target_link_libraries(st_overlay_harness PRIVATE st_minhook st_mod_imgui d3d12 user32 windowscodecs ole32 bcrypt)

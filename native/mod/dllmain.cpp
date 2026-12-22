@@ -398,7 +398,15 @@ DWORD WINAPI Bootstrap(LPVOID) {
     // Split screen (split_rules.hpp; the launcher's Split screen writes the keys): the window's place, the controller, the volume.
     // The keyboard player's game takes keyboard and mouse only, the other one a controller only, as in the Local test.
     if (cfg.split.player) {
-        st::overlay::splitwin::Configure(cfg.split);
+        st::overlay::splitwin::Parts parts;
+        parts.assign = &st::splitpads::Assign;
+        parts.volume = &st::splitaudio::SetVolume;
+        parts.report = [](st::split::SplitReport* r) {
+            st::splitpads::FillReport(r);
+            st::splitaudio::FillReport(r);
+        };
+        parts.app_active = &st::splitpads::AppActive;
+        st::overlay::splitwin::Configure(cfg.split, parts);
         st::splitpads::Install(cfg.split);
         st::splitaudio::Install(cfg.split);
         st::overlay::input::SetLocalMode(cfg.split.input == st::split::Input::pad ? st::overlay::input::LocalMode::guest : st::overlay::input::LocalMode::host);
@@ -419,7 +427,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     // The host-held save session's screens (the guest's waiting screen, the notices) need the overlay with its input
     // hooks: on for that session even with debug_menu=0.
     const bool coop_screens = st::coop::Active();
-    const bool menu = cfg.debug_menu || local != st::sandbox::LocalInput::off || !cfg.local_window.empty() || coop_screens;
+    const bool menu = cfg.debug_menu || local != st::sandbox::LocalInput::off || !cfg.local_window.empty() || coop_screens || cfg.split.player;  // the window work
     if (coop_screens && !cfg.debug_menu) st::Log("[mod] host_save: the overlay is on for the co-op screens (debug_menu=0 asked for none)");
     const bool tags = cfg.name_tags && (cfg.role == st::Role::host || cfg.role == st::Role::guest || cfg.role == st::Role::echo);
     // host_save=0 for a host / guest: the amber "Co-op features OFF" notice needs the overlay (no menu without debug_menu);

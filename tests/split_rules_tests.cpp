@@ -1,9 +1,13 @@
 // Split screen's pure rules (native/mod/split_rules.hpp): every session.ini value's parser and the whole set checked together, the
-// picture sizes ds.exe takes at start-up, and the launcher's control block (stcoop/split_control.hpp). No game.
+// picture sizes ds.exe takes at start-up, the launcher's control block (stcoop/split_control.hpp), what the mod takes out of a pad's
+// state (split_pad_rules.hpp) and the volume (split_gain.hpp). No game.
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 
+#include "split_gain.hpp"
+#include "split_pad_rules.hpp"
 #include "split_rules.hpp"
 
 using namespace st::split;
@@ -252,6 +256,91 @@ void TestKeyboardWindow() {
     CHECK(NeverActivate(Input::pad, true));
     CHECK(!NeverActivate(Input::pad, false) && !NeverActivate(Input::kbm, false) && !NeverActivate(Input::kbm, true));
 }
+void TestPadState() {
+    using namespace st::splitpads;
+    std::uint8_t s[kPadStateSize] = {};
+    CHECK(PadRead(s) == 0 && PadButtonsOf(s) == 0);
+    // one button at a time: every XInput bit comes from one place
+    std::uint16_t all = 0;
+    for (const PadButton& b : kPadButtons) {
+        std::memset(s, 0, sizeof(s));
+        s[b.at] = 0xFF;
+        CHECK(PadButtonsOf(s) == b.bit && (all & b.bit) == 0);
+        all = static_cast<std::uint16_t>(all | b.bit);
+    }
+    CHECK(all == 0xF3FF);  // all of XInput's buttons
+    s[kPsLT] = 200;        // the triggers are travel, not buttons
+    std::memset(s, 0, sizeof(s));
+    s[kPsLT] = s[kPsRT] = 200;
+    CHECK(PadButtonsOf(s) == 0);
+
+    const auto fill = [&]() {
+        const float sticks[4] = {0.5f, -0.25f, 0.75f, 1.0f};
+        std::memset(s, 0, sizeof(s));
+        std::memcpy(s, sticks, sizeof(sticks));
+        for (std::size_t i = 0x10; i < kPsButtonsEnd; ++i) s[i] = 0xFF;
+        const float gyro = 3.0f;
+        std::memcpy(s + 0x30, &gyro, 4);
+        const std::int32_t fingers = 2, read = 1;
+        std::memcpy(s + kPsTouches, &fingers, 4);
+        std::memcpy(s + kPsRead, &read, 4);
+        s[0xA8] = 9;
+    };
+    const auto stick = [&](int i) {
+        float v;
+        std::memcpy(&v, s + i * 4, 4);
+        return v;
+    };
+    fill();
+    std::uint8_t before[kPadStateSize];
+    std::memcpy(before, s, sizeof(s));
+    ApplyVerdict(s, {});
+    CHECK(std::memcmp(before, s, sizeof(s)) == 0);  // nothing in the way: untouched
+    ApplyVerdict(s, {PadKeep::nothing, 0});         // the menu: a pad that lies on the table
+    CHECK(PadButtonsOf(s) == 0 && stick(0) == 0 && stick(1) == 0 && stick(2) == 0 && stick(3) == 0 && !s[kPsLT] && !s[kPsRT] && !s[kPsBack2] && !s[kPsTouches] && !s[0x32]);
+    CHECK(PadRead(s) == 1 && s[0xA8] == 9);  // still connected
+    fill();
+    ApplyVerdict(s, {PadKeep::nothing, kBtnA});  // the waiting screen: A only
+    CHECK(PadButtonsOf(s) == kBtnA && s[kPsA] == 0xFF && stick(2) == 0);
+    fill();
+    s[kPsA] = 0;
+    ApplyVerdict(s, {PadKeep::nothing, kBtnA});  // a kept button that is not down stays up
+    CHECK(PadButtonsOf(s) == 0);
+    fill();
+    ApplyVerdict(s, {PadKeep::look, 0});  // a passenger: he looks round
+    CHECK(PadButtonsOf(s) == 0 && stick(0) == 0 && stick(1) == 0 && stick(2) == 0.75f && stick(3) == 1.0f && !s[kPsLT] && !s[kPsRT] && !s[kPsBack2]);
+    fill();
+    ApplyVerdict(s, {PadKeep::look, kBtnStart});  // the tap of Start that opens the menu
+    CHECK(PadButtonsOf(s) == kBtnStart && stick(2) == 0.75f);
+}
+
+void TestGain() {
+    using namespace st::splitaudio;
+    CHECK(FormatOf(3, 0, 32, 2, 8).sample == Sample::f32 && FormatOf(1, 0, 16, 2, 4).sample == Sample::s16 && FormatOf(1, 0, 24, 6, 18).sample == Sample::s24);
+    CHECK(FormatOf(0xFFFE, 3, 32, 8, 32).sample == Sample::f32 && FormatOf(0xFFFE, 1, 32, 2, 8).sample == Sample::s32 && FormatOf(0xFFFE, 1, 16, 2, 4).channels == 2);
+    for (const Format& f : {FormatOf(3, 0, 64, 2, 16), FormatOf(1, 0, 8, 2, 2), FormatOf(0x92, 0, 16, 2, 4), FormatOf(0xFFFE, 0x92, 16, 2, 4), FormatOf(1, 0, 16, 0, 0),
+                            FormatOf(1, 0, 16, 2, 5), FormatOf(1, 0, 16, 33, 66)})
+        CHECK(f == Format{});  // AC-3 and the like, odd sizes: never touched
+    const Format f8 = FormatOf(0xFFFE, 3, 32, 8, 32);
+    CHECK(UnpackFormat(PackFormat(f8)) == f8 && UnpackFormat(0) == Format{});
+    CHECK(GainOf(100, false) == 1.0f && GainOf(0, false) == 0.0f && GainOf(60, true) == 0.0f && std::fabs(GainOf(60, false) - 0.6f) < 1e-6f && GainOf(300, false) == 1.0f);
+
+    float f32[8] = {1, -1, 1, -1, 1, -1, 1, -1};
+    CHECK(Scale(reinterpret_cast<std::uint8_t*>(f32), 4, FormatOf(3, 0, 32, 2, 8), 1.0f, 1.0f) && f32[0] == 1.0f);
+    CHECK(Scale(reinterpret_cast<std::uint8_t*>(f32), 4, FormatOf(3, 0, 32, 2, 8), 0.5f, 0.5f) && f32[0] == 0.5f && f32[7] == -0.5f);
+    float ramp[4] = {1, 1, 1, 1};
+    CHECK(Scale(reinterpret_cast<std::uint8_t*>(ramp), 4, FormatOf(3, 0, 32, 1, 4), 1.0f, 0.0f));
+    CHECK(ramp[0] == 0.75f && ramp[1] == 0.5f && ramp[2] == 0.25f && ramp[3] == 0.0f);  // ends where the next buffer begins
+    std::int16_t s16[2] = {-32768, 32767};
+    CHECK(Scale(reinterpret_cast<std::uint8_t*>(s16), 1, FormatOf(1, 0, 16, 2, 4), 0.5f, 0.5f) && s16[0] == -16384 && s16[1] == 16383);
+    std::uint8_t s24[6] = {0x00, 0x00, 0x80, 0xFE, 0xFF, 0x7F};  // the lowest value, and 8388606
+    CHECK(Scale(s24, 1, FormatOf(1, 0, 24, 2, 6), 0.5f, 0.5f));
+    CHECK(s24[0] == 0 && s24[1] == 0 && s24[2] == 0xC0 && s24[3] == 0xFF && s24[4] == 0xFF && s24[5] == 0x3F);
+    std::int32_t s32[1] = {-2147483647 - 1};
+    CHECK(Scale(reinterpret_cast<std::uint8_t*>(s32), 1, FormatOf(1, 0, 32, 1, 4), 0.25f, 0.25f) && s32[0] == -536870912);
+    CHECK(!Scale(reinterpret_cast<std::uint8_t*>(s32), 1, Format{}, 0.5f, 0.5f) && s32[0] == -536870912);
+    CHECK(!Scale(nullptr, 1, FormatOf(1, 0, 32, 1, 4), 0.5f, 0.5f));
+}
 }  // namespace
 
 int main() {
@@ -263,6 +352,8 @@ int main() {
     TestSettingsWindow();
     TestControl();
     TestKeyboardWindow();
+    TestPadState();
+    TestGain();
     std::printf("split_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

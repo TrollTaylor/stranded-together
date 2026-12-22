@@ -16,6 +16,7 @@
 #include "imgui.h"
 #include "log.hpp"
 #include "overlay_input.hpp"
+#include "split_window.hpp"
 #include "overlay_keys.hpp"
 #include "overlay_menu.hpp"
 #include "overlay_renderer.hpp"
@@ -680,6 +681,7 @@ void FrameMain(IDXGISwapChain* chain) noexcept {
             ApplyOpen(false, why);
         }
         input::MouseLockFrame();
+        splitwin::Tick(chain);
     }
 
     const bool hint = !g_open && HintActive(now);
@@ -1034,11 +1036,14 @@ void ReleaseRendererForNewChain() noexcept {
 
 // Automation: a hidden run must never take the user's display (exclusive fullscreen).
 void LogFullscreenRefused(const char* where) noexcept {
-    if (!g_logged_fullscreen.exchange(true)) Log("[overlay] automation: exclusive fullscreen refused (%s): the game stays windowed", where);
+    if (!g_logged_fullscreen.exchange(true)) Log("[overlay] %s: exclusive fullscreen refused (%s): the game stays windowed", input::Automation() ? "automation" : "split screen", where);
 }
 
+// A hidden run's game must never take the user's monitor, and a split screen game must never take the other player's half.
+bool WindowedOnly() noexcept { return input::Automation() || splitwin::Active(); }
+
 HRESULT STDMETHODCALLTYPE HookSetFullscreenState(IDXGISwapChain* chain, BOOL fullscreen, IDXGIOutput* target) {
-    if (fullscreen && input::Automation()) {
+    if (fullscreen && WindowedOnly()) {
         LogFullscreenRefused("SetFullscreenState");
         return DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;  // documented answer for "not now"; games stay windowed
     }
@@ -1047,7 +1052,7 @@ HRESULT STDMETHODCALLTYPE HookSetFullscreenState(IDXGISwapChain* chain, BOOL ful
 
 HRESULT STDMETHODCALLTYPE HookCreateSwapChain(IDXGIFactory* f, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** out) {
     DXGI_SWAP_CHAIN_DESC windowed{};
-    if (desc && !desc->Windowed && input::Automation()) {
+    if (desc && !desc->Windowed && WindowedOnly()) {
         windowed = *desc;
         windowed.Windowed = TRUE;
         desc = &windowed;
@@ -1067,7 +1072,7 @@ HRESULT STDMETHODCALLTYPE HookCreateSwapChainForHwnd(IDXGIFactory2* f, IUnknown*
                                                      const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs, IDXGIOutput* output,
                                                      IDXGISwapChain1** out) {
     DXGI_SWAP_CHAIN_FULLSCREEN_DESC windowed{};
-    if (fs && !fs->Windowed && input::Automation()) {
+    if (fs && !fs->Windowed && WindowedOnly()) {
         windowed = *fs;
         windowed.Windowed = TRUE;
         fs = &windowed;
@@ -1250,10 +1255,15 @@ bool Install(const Options& options) noexcept {
         if (!create_hooks) Log("[overlay] swapchain creation hooks unavailable (%s): the queue is found via ExecuteCommandLists; no name tags", why);
         why[0] = 0;
     }
-    if (ok && options.automation && vt.set_fullscreen &&
+    if (ok && (options.automation || splitwin::Active()) && vt.set_fullscreen &&
         !Hook(vt.set_fullscreen, reinterpret_cast<void*>(&HookSetFullscreenState), reinterpret_cast<void**>(&g_orig_set_fullscreen),
-              "SetFullscreenState", why, sizeof(why)))
-        ok = false;  // a hidden run must be able to refuse exclusive fullscreen
+              "SetFullscreenState", why, sizeof(why))) {
+        if (options.automation) ok = false;  // a hidden run must be able to refuse exclusive fullscreen
+        else {
+            Log("[overlay] split screen: Alt+Enter can still make this game fullscreen (%s)", why);
+            why[0] = 0;
+        }
+    }
     if (!ok) {
         RemoveHooks();
         Log("[overlay] not installed: %s", why);

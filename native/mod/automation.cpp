@@ -31,6 +31,8 @@
 #include "overlay/overlay_input.hpp"
 #include "overlay/overlay_renderer.hpp"
 #include "sandbox.hpp"
+#include "split_audio.hpp"
+#include "split_pads.hpp"
 
 namespace st::automation {
 namespace {
@@ -1044,7 +1046,7 @@ bool Known() noexcept {
     if (known < 0) {
         const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
         std::uint64_t head = 0;
-        known = Peek(base + kDevRead, &head) && head == 0x8348'5641'5756'5340ull ? 1 : 0;
+        known = splitpads::ReaderHooked() || (Peek(base + kDevRead, &head) && head == 0x8348'5641'5756'5340ull) ? 1 : 0;  // hooked: checked before
     }
     return known == 1;
 }
@@ -1496,7 +1498,7 @@ void WriteStatus(double started) {
                   static_cast<void*>(overlay::input::Window()), is.xinput_hook ? 1 : 0, is.xinput14_hook ? 1 : 0,
                   pad.connected ? 1 : 0, pad.buttons, is.virtual_pad_reads, is.isolated_pad_reads, is.foreground_answers,
                   is.activate_app_true, is.activate_app_rewritten, is.activate_app_posted, is.xinput_set_hook ? 1 : 0,
-                  is.vibration_kept, g_silenced.load(), g_rd_active.load() ? 1 : 0, g_rd_calls.load(), g_rd_failures.load(),
+                  is.vibration_kept, g_silenced.load() + splitaudio::Silenced(), g_rd_active.load() ? 1 : 0, g_rd_calls.load(), g_rd_failures.load(),
                   static_cast<unsigned long long>(LogNewestSeq()), SnapshotText().c_str());
     WriteAtomic(g_out + L"\\status.txt", buf);
 }
@@ -1911,7 +1913,11 @@ void Start(const std::wstring& mod_dir, const char* build) noexcept {
         CreateDirectoryW(root.c_str(), nullptr);
         CreateDirectoryW(g_in.c_str(), nullptr);
         CreateDirectoryW(g_out.c_str(), nullptr);
-        if (g_mute.load()) InstallMute();
+        if (g_mute.load()) {
+            // Split screen's volume has its hook on the same function already, and makes a hidden run's buffers silent itself.
+            if (splitaudio::WaitSilent(5000)) Log("[auto] audio muted for this run (split screen's volume hook -> SILENT)");
+            else InstallMute();
+        }
         char ready[256];
         std::snprintf(ready, sizeof(ready), "ready\npid=%lu\nbuild=%s\noverlay=%d\n", GetCurrentProcessId(), g_build.c_str(),
                       overlay::Installed() ? 1 : 0);

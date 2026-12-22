@@ -361,6 +361,9 @@ enum class Action : std::uint8_t {
     fun,
     // REALLY STRANDED TOGETHER (tether.hpp; docs/debug-actions.md "Tether"): v[0] = op: 0 the status; the others: hidden runs or dev tools
     tether,
+    // Split screen (split_pads.hpp Command; docs/debug-actions.md "Split"): v[0] = op: 0 the status, 1 <kind> <index> this game's
+    // controller, 2 <percent> <mute> its volume, as if the launcher had asked
+    split,
     count
 
 };
