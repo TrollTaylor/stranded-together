@@ -1,0 +1,52 @@
+# The Fun modes' shared part (docs/coop-session.md "Fun modes"; fun.hpp, fun_rules.hpp): the host's rule and the state frames.
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-fun-rule -SeedSaves complete-100 -Id fun-base
+# A. The host's file says fun_moon=1 with an option out of its range (taken at the table's limit); the guest's own fun_ key is
+#    ignored. His rule reaches her game, and the gate opens in both: STF1 flows both ways under one epoch.
+# B. A bonk event from the guest arrives once in the host's game (the mode is off there: not taken); then the host turns the bonk on
+#    (rule #2, both games) and her next event is taken. The rule off again: rule #3, everything off in both.
+# covers: fun
+role host
+graphics low
+timeout 300
+launcherini local-test
+ini fun_moon=1
+ini fun_moon_gravity=5
+@guest ini fun_speed=1
+start control 200
+waitlog 10 \[config\] fun_moon_gravity=5: 20 taken \(20 to 80\)
+waitlog 10 \[fun\] start \(host\): modes moon gravity 20
+@guest waitlog 10 \[fun\] start \(guest\): this game's own fun_ keys are ignored: the host decides
+# ---- A. the rule and the frames
+waitlog 120 \[fun\] rule sent to the guest
+@guest waitlog 60 \[fun\] rule #1: moon gravity 20 \(the host's setting; epoch 0x[0-9A-F]{8}, from the host\)
+waitlog 90 \[fun\] gate: moon acts
+@guest waitlog 90 \[fun\] gate: moon acts
+@both action fun 0
+waitlog 5 \[fun\] status \(host, p0\): rule #[0-9]+ moon gravity 20; epoch 0x[0-9A-F]{8}; active 0x20; sent 1; frames out [1-9][0-9]* \(refused [0-9]+\) in [1-9][0-9]* \(bad 0\)
+@guest waitlog 5 \[fun\] status \(guest, p1\): rule #1 moon gravity 20; epoch 0x[0-9A-F]{8}; active 0x20; sent 0; frames out [1-9][0-9]* \(refused [0-9]+\) in [1-9][0-9]* \(bad 0\)
+waitlog 5 \[fun\] status p1: fresh, .* body 1, place known
+@guest waitlog 5 \[fun\] status p0: fresh, .* body 1, place known
+# ---- B. the events, and a rule that changes
+@guest action fun 2 1 0
+waitlog 10 \[fun\] event #1 kind 1 from p1: a \(100, 0, 0, 0\) arg 0: not taken
+action fun 1 2 1
+@guest waitlog 10 \[fun\] rule #2: bonk, moon gravity 20 
+@guest waitnew 15 \[fun\] gate: bonk acts, moon acts
+wait 2500
+@guest action fun 2 1 0
+waitlog 10 \[fun\] event #2 kind 1 from p1: a \(100, 0, 0, 0\) arg 0: taken
+nolog \[fun\] event #3
+@both screenshot 01-fun-rule
+action fun 1 2 0
+action fun 1 5 0
+@guest waitlog 10 \[fun\] rule #[34]: all off
+@guest waitlog 10 \[fun\] gate: nothing on
+waitlog 10 \[fun\] gate: nothing on
+@both action fun 0
+nolog \[fun\] a state frame dropped
+@guest nolog \[fun\] a state frame dropped
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit
