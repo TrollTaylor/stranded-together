@@ -46,6 +46,19 @@ void TestWindow() {
     CHECK(w.ticks == 0 && w.over[2] == 0 && w.frames == 0 && w.start_ms == 5);
 }
 
+void TestSpread() {
+    Window w;
+    CHECK(w.tick_spread.At(0.5, kTickBinMs) == 0);
+    for (int i = 0; i < 98; ++i) w.AddTick(440), w.AddFrame(16.6);
+    w.AddTick(2010), w.AddTick(90000), w.AddFrame(33.4), w.AddFrame(900);
+    char out[200];
+    FormatSpread(w, out, sizeof(out));
+    CHECK(std::string(out) == "mod tick p50 0.5 p95 0.5 p99 2.1 ms; frame p50 17.0 p95 17.0 p99 33.5 ms (100 frames)");
+    CHECK(w.tick_spread.At(1, kTickBinMs) > 25.5);  // the last bin
+    w.Reset(1);
+    CHECK(w.tick_spread.At(0.5, kTickBinMs) == 0);
+}
+
 void TestModule() {
     Module m;
     m.name = "etarget::Tick";
@@ -183,6 +196,7 @@ void TestAlone() {
 
 int main() {
     TestWindow();
+    TestSpread();
     TestModule();
     TestFormat();
     TestTimers();

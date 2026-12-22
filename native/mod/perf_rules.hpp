@@ -32,7 +32,29 @@ inline constexpr unsigned kSlowListed = 6;        // at most this many modules n
 // The per-module timers are worth their cost only on a machine whose timer is cheap (a QPC call well under a microsecond).
 inline bool ModuleTimersOn(double qpc_us_per_call) noexcept { return qpc_us_per_call >= 0 && qpc_us_per_call <= kQpcSlowUs; }
 
+// How the window's values are spread, for the load gate (tools/testenv/scenarios/players-load-8.txt): a hidden run's frame rate is
+// capped and shared by several games, so medians and p99 say more than a mean. Fixed bins: nothing is kept per frame.
+struct Spread {
+    static constexpr unsigned kBins = 256;
+    std::uint32_t bin[kBins] = {};
+    void Add(double v, double width) noexcept {
+        const double b = v / width;
+        ++bin[b >= kBins ? kBins - 1 : static_cast<unsigned>(b)];
+    }
+    // The value `share` (0..1) of them are at or under: the upper edge of its bin (the last bin holds everything above).
+    double At(double share, double width) const noexcept {
+        std::uint64_t all = 0, sum = 0;
+        for (const std::uint32_t n : bin) all += n;
+        if (!all) return 0;
+        for (unsigned i = 0; i < kBins; ++i)
+            if (sum += bin[i]; static_cast<double>(sum) >= share * static_cast<double>(all)) return (i + 1) * width;
+        return kBins * width;
+    }
+};
+inline constexpr double kTickBinMs = 0.1, kFrameBinMs = 0.5;  // up to 25.6 ms and 128 ms
+
 struct Window {
+    Spread tick_spread, frame_spread;
     unsigned ticks = 0, over[3] = {0, 0, 0};
     double tick_sum_us = 0, tick_max_us = 0;
     unsigned frames = 0, fover[2] = {0, 0};
@@ -43,6 +65,7 @@ struct Window {
         if (!(us >= 0) || !std::isfinite(us)) return;
         ++ticks, tick_sum_us += us;
         if (us > tick_max_us) tick_max_us = us;
+        tick_spread.Add(us / 1000.0, kTickBinMs);
         for (int i = 0; i < 3; ++i)
             if (us > kTickOverMs[i] * 1000.0) ++over[i];
     }
@@ -50,6 +73,7 @@ struct Window {
         if (!(ms > 0) || !std::isfinite(ms) || ms > 10000) return;  // a gap over 10 s is not a frame (a load, a debugger)
         ++frames, frame_sum_ms += ms;
         if (ms > frame_max_ms) frame_max_ms = ms;
+        frame_spread.Add(ms, kFrameBinMs);
         for (int i = 0; i < 2; ++i)
             if (ms > kFrameOverMs[i]) ++fover[i];
     }
@@ -73,6 +97,13 @@ struct Module {
     double MeanUs() const noexcept { return calls ? sum_us / calls : 0.0; }
     void Reset() noexcept { calls = 0, slow = 0, sum_us = 0, max_us = 0; }
 };
+
+// "mod tick p50 0.4 p95 0.9 p99 1.6 ms; frame p50 16.5 p95 17.0 p99 21.0 ms (3600 frames)"
+inline int FormatSpread(const Window& w, char* out, std::size_t cap) noexcept {
+    const auto t = [&w](double s) { return w.tick_spread.At(s, kTickBinMs); };
+    const auto f = [&w](double s) { return w.frame_spread.At(s, kFrameBinMs); };
+    return std::snprintf(out, cap, "mod tick p50 %.1f p95 %.1f p99 %.1f ms; frame p50 %.1f p95 %.1f p99 %.1f ms (%u frames)", t(0.5), t(0.95), t(0.99), f(0.5), f(0.95), f(0.99), w.frames);
+}
 
 // The line's body (after its "[perf] <label>: " head): every count carries its own threshold word, so a scenario reads one count
 // (`over 8 ms: [0-2];`). The slow modules: those with a call over kSlowCallMs, the largest max first, at most kSlowListed.

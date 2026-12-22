@@ -71,9 +71,13 @@ void LogWindow(const char* label) noexcept {
     Log("[perf] %s: %s", label, body);
 }
 
-// Hidden runs only (the scenarios' numbers): the ten modules with the largest max in the window, slow or not.
+// Hidden runs only (the scenarios' numbers): the spread, and the ten modules with the largest max in the window, slow or not.
 void LogTop(const char* label) noexcept {
-    if (!automation::Enabled() || !g_modules) return;
+    if (!automation::Enabled()) return;
+    char spread[200];
+    P::FormatSpread(g_win, spread, sizeof(spread));
+    Log("[perf] %s spread (hidden runs): %s", label, spread);
+    if (!g_modules) return;
     const P::Module* top[kSiteCap];
     int n = 0;
     for (int i = 0; i < g_nmods; ++i)
@@ -167,7 +171,13 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         std::snprintf(msg, cap, "perf 1: the benches ran again (the '[perf] machine' line); per-module timers %s", g_modules ? "on" : "off");
         return true;
     }
-    if (op != 0) return std::snprintf(msg, cap, "perf: 0 the current window now, 1 the benches again"), false;
+    if (op == 2) {
+        ResetWindow(g_last_now_ms);
+        g_win.start_ms = -1;  // from the next tick in the world
+        std::snprintf(msg, cap, "perf 2: a new window");
+        return true;
+    }
+    if (op != 0) return std::snprintf(msg, cap, "perf: 0 the current window now, 1 the benches again, 2 a new window"), false;
     if (!g_log) return std::snprintf(msg, cap, "perf 0: perf_log=0 (nothing measured)"), false;
     char label[48];
     std::snprintf(label, sizeof(label), "now (%.0f s)", g_win.start_ms >= 0 && g_last_now_ms >= g_win.start_ms ? (g_last_now_ms - g_win.start_ms) / 1000.0 : 0.0);
