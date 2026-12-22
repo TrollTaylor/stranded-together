@@ -112,8 +112,13 @@ void FormatAddress(std::uint32_t address, char (&out)[16]) noexcept;
 // frames (pose, joints, name, gear, look, sound, ride) to its other guests in it; origin is the player the frame came from:
 // 0 the host, 1..kMaxGuests a guest slot. Never sent in a two-player session; a reader that predates it skips it.
 enum class MsgType : std::uint8_t { frame = 1, reliable = 2, close = 3, relack = 4, datagram = 5, relayed = 6 };
-// The host's star: at most this many guests (max_players 3 = the host + 2 guests).
-inline constexpr unsigned kMaxGuests = 2;
+// The host's star: at most this many guests (max_players 8 = the host + 7 guests). It sizes the arrays and the range of
+// RELAYED's origin; how many players a host may choose is kOfferedPlayers (the launcher and config.cpp), which a load test
+// may lower without a wire change.
+inline constexpr unsigned kMaxGuests = 7;
+inline constexpr unsigned kMaxPlayers = kMaxGuests + 1;  // player number: 0 the host, 1..kMaxGuests a guest (her slot + 1)
+inline constexpr unsigned kOfferedPlayers = 8;
+static_assert(kOfferedPlayers >= 2 && kOfferedPlayers <= kMaxPlayers, "the players a host may choose fit the link");
 inline constexpr std::size_t kMsgHeaderSize = 4;
 struct Message {
     std::uint8_t type;

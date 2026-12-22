@@ -908,19 +908,21 @@ void TestCallbacks() {
 // ---------------------------------------------- 4. the send ring (pure)
 void TestRing() {
     static lab::SteamSendRing ring;
+    constexpr unsigned kSlots = lab::SteamSendRing::kSlots;
+    static_assert(kSlots == 512 && lab::SteamSendRing::kDrainDepth * 2 < kSlots, "room for one message's relays past the drain depth");
     std::uint8_t data[1200];
-    for (unsigned i = 0; i < 64; ++i) {
+    for (unsigned i = 0; i < kSlots; ++i) {
         data[0] = static_cast<std::uint8_t>(i);
         const lab::WireChunk chunk{data, 10 + i};
         Check(ring.Push(lab::SteamEndpoint(kGuest), &chunk, 1, 10 + i), "push");
     }
     const lab::WireChunk one{data, 1};
-    Check(!ring.Push(lab::SteamEndpoint(kGuest), &one, 1, 1) && ring.Depth() == 64, "full ring refuses");
+    Check(!ring.Push(lab::SteamEndpoint(kGuest), &one, 1, 1) && ring.Depth() == kSlots, "full ring refuses");
     lab::Endpoint to{};
     const std::uint8_t* d = nullptr;
     std::size_t n = 0;
-    for (unsigned i = 0; i < 64; ++i) {
-        Check(ring.Peek(to, d, n) && d[0] == i && n == 10 + i && to.address == sn::AccountOf(kGuest), "FIFO order");
+    for (unsigned i = 0; i < kSlots; ++i) {
+        Check(ring.Peek(to, d, n) && d[0] == static_cast<std::uint8_t>(i) && n == 10 + i && to.address == sn::AccountOf(kGuest), "FIFO order");
         ring.Pop();
     }
     Check(!ring.Peek(to, d, n) && ring.Depth() == 0, "empty");
@@ -1083,6 +1085,76 @@ void TestReleaseAndFilter() {
     Check(WaitFor([&] { return net.GetStats().sends >= 20; }, 2000), "sent");
     const FakeNet::Stats ns = net.GetStats();
     Check(ns.bad_flags == 0 && ns.bad_channel == 0 && net.LastFlags() == 0x21, "flags 0x21, channel 0x4D47");
+    t.stop();
+    net.Drain();
+}
+
+// More than two players: the host forwards each received datagram to six guests from inside on_datagram. One receive pass
+// (128 datagrams, 768 sends) loses nothing although the ring holds 512; a full ring is said to a caller who asks (droppable =
+// false), and the end of the game closes every guest's session.
+constexpr std::uint64_t kFan[6] = {0x0110000100040001ull, 0x0110000100040002ull, 0x0110000100040003ull,
+                                   0x0110000100040004ull, 0x0110000100040005ull, 0x0110000100040006ull};
+struct Fan {
+    lab::SteamTransport* t = nullptr;
+    volatile LONG got = 0, refused = 0, flood_taken = 0, flood_quiet = 0;
+};
+void FanDatagram(void* ctx, const std::uint8_t* d, std::size_t n, const lab::Endpoint&) noexcept {
+    auto* f = static_cast<Fan*>(ctx);
+    const lab::WireChunk chunk{d, n};
+    if (d[0] == 'F') {  // the flood: more than the ring holds, with nothing drained in between
+        for (unsigned i = 0; i < lab::SteamSendRing::kSlots + 50; ++i)
+            if (f->t->transmit_to(lab::SteamEndpoint(kFan[0]), &chunk, 1, false)) InterlockedIncrement(&f->flood_taken);
+        if (f->t->transmit_to(lab::SteamEndpoint(kFan[0]), &chunk, 1, true)) InterlockedIncrement(&f->flood_quiet);
+        return;
+    }
+    for (const std::uint64_t to : kFan)
+        if (!f->t->transmit_to(lab::SteamEndpoint(to), &chunk, 1, false)) InterlockedIncrement(&f->refused);
+    InterlockedIncrement(&f->got);
+}
+void FanNothing(void*) noexcept {}
+void FanFailed(void*, const char*) noexcept {}
+void TestFanOut() {
+    static FakeNet net;
+    net.Add(kHost);
+    net.Add(kGuest);
+    for (const std::uint64_t id : kFan) net.Add(id);
+    static FakeMessages002 m(&net, kHost);
+    static ApiBox box;
+    box.api.messages = &m;
+    box.api.on_fault = &OnFault;
+    box.api.fault_ctx = &box;
+    static lab::SteamTransport t;
+    static Fan fan;
+    fan.t = &t;
+    lab::SteamTransportConfig c{};
+    c.role = lab::SteamRole::host;
+    c.self_id = kHost;
+    c.resolve = &Resolve;
+    c.resolve_ctx = &box;
+    lab::SteamSink s{};
+    s.on_datagram = &FanDatagram;
+    s.on_idle = &FanNothing;
+    s.on_ready = &FanNothing;
+    s.on_failed = &FanFailed;
+    s.on_shutdown = &FanNothing;
+    s.ctx = &fan;
+    std::uint8_t data[600]{};
+    data[0] = 'M';
+    for (unsigned i = 0; i < 128; ++i) net.Inject(kHost, MakeMessage(Id(kGuest), data, 600));  // all waiting before the first pass
+    const unsigned sends = net.GetStats().sends;
+    Check(t.start(c, s), "fan-out host starts");
+    Check(WaitFor([&] { return fan.got == 128 && net.GetStats().sends == sends + 768; }, 5000), "768 forwarded datagrams from one pass all sent");
+    Check(fan.refused == 0 && t.steam_stats().ring_full == 0, "nothing lost in the ring");
+    data[0] = 'F';
+    net.Inject(kHost, MakeMessage(Id(kGuest), data, 100));
+    Check(WaitFor([&] { return fan.flood_quiet == 1; }, 3000), "flooded");
+    Check(fan.flood_taken == static_cast<LONG>(lab::SteamSendRing::kSlots) && t.steam_stats().ring_full == 51, "a full ring refuses who asks (droppable = false) and counts");
+    t.set_peer(kGuest);
+    for (unsigned i = 0; i < 6; ++i) t.set_peer_slot(i + 1, kFan[i]);
+    Sleep(60);  // taken by the transport's next pass
+    t.request_shutdown();
+    Check(WaitFor([&] { return net.Closes(kHost, kFan[5]) == 1; }, 3000) && net.Closes(kHost, kGuest) == 1 && net.Closes(kHost, kFan[0]) == 1,
+          "the end closes every guest's session");
     t.stop();
     net.Drain();
 }
@@ -2228,6 +2300,7 @@ int main() {
     TestGuestFilter();
     TestSlots();
     TestReleaseAndFilter();
+    TestFanOut();
     TestFault();
     TestResolveFailure();
     TestShutdown();

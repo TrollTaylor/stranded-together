@@ -481,6 +481,21 @@ void TestInviteRules() {
     in.stopped = true;
     CHECK(iv::DesiredPresence(in).status == nullptr && !iv::DesiredPresence(in).connect);
     in.stopped = false;
+    // A host of more than two players: Join Game stays up while a place is free, whoever is here or pinned.
+    in.star = in.free_slot = in.connected = in.pinned = true;
+    p = iv::DesiredPresence(in);
+    CHECK(p.status == iv::kStatusHostPlaying && p.connect);
+    in.free_slot = false;  // full
+    p = iv::DesiredPresence(in);
+    CHECK(p.status == iv::kStatusHostPlaying && !p.connect);
+    in.connected = in.pinned = false;  // free_slot decides, not these
+    CHECK(!iv::DesiredPresence(in).connect);
+    in.free_slot = true;
+    in.have_code = false;
+    CHECK(!iv::DesiredPresence(in).connect);
+    in.have_code = true;
+    in.star = in.free_slot = false;  // two players: free_slot is not looked at
+    CHECK(iv::DesiredPresence(in).connect);
     in.steam = false;  // UDP: nothing
     CHECK(iv::DesiredPresence(in).status == nullptr);
     in.steam = true;

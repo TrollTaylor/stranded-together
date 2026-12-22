@@ -6391,7 +6391,8 @@ encrypted), the raw log showed peer IPs and SteamIDs, and the Steam invite code 
     launcher's Host code; `link::BuildJoinCode`) **only while the host waits for its first guest** (no guest pinned, not
     connected): a Steam friend
     sees "Join Game". Rich presence is visible to every Steam friend and the code is the credential, so `connect` is taken down
-    as soon as the first guest is pinned or connected (and with the pin no other account gets in anyway). A guest shows
+    as soon as the first guest is pinned or connected (and with the pin no other account gets in anyway). A host of more than two
+    players (`max_players` above 2) keeps it up until every place is taken (`link::FreeSlot`). A guest shows
     `status` "Stranded Together: in co-op (partner)" only. Checked once a second on the game thread, set only on change:
     `[invite] rich presence: status '...', connect set (...) | removed (...) | none`. Steam clears it when the game exits. The
     whole-mod emergency stop (a per-frame tick fault) clears both keys at once (`invite::EmergencyStop`; `[invite] emergency

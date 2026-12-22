@@ -280,6 +280,15 @@ void SteamAcceptPolicy::SetPeerSlot(unsigned slot, std::uint64_t id, std::uint64
     }
     if (peer_ == id) peer_ = 0;
     if (last_peer_ == id) last_peer_ = 0;
+    // The guest this slot had before: her Steam session closes after a minute without messages, as a former link speaker's.
+    const std::uint64_t before = extra_[slot - 1];
+    if (before && before != id && !Find(before)) {
+        for (auto& e : entries_)
+            if (!e.used) {
+                e = Entry{true, before, now_ms, now_ms, true};
+                break;
+            }
+    }
     extra_[slot - 1] = id;
     extra_rx_ms_[slot - 1] = now_ms;
     if (Entry* e = Find(id)) *e = Entry{};
@@ -500,7 +509,7 @@ bool SteamTransport::start(const SteamTransportConfig& config, const SteamSink& 
     return true;
 }
 
-bool SteamTransport::transmit_to(Endpoint to, const WireChunk* chunks, unsigned count, bool) noexcept {
+bool SteamTransport::transmit_to(Endpoint to, const WireChunk* chunks, unsigned count, bool droppable) noexcept {
     if (!running_ || stop_ || faulted_ || !chunks || !count || count > 4) return false;
     std::size_t total = 0;
     for (unsigned i = 0; i < count; ++i) {
@@ -513,7 +522,10 @@ bool SteamTransport::transmit_to(Endpoint to, const WireChunk* chunks, unsigned 
     }
     if (config_.leg == SteamLeg::messages && (to.port != steam_net::kSteamPortTag || !to.address)) return false;
     if (shutdown_ && parked_) return false;
-    if (!ring_.Push(to, chunks, count, total)) InterlockedIncrement64(&ring_full_);  // lost; link v2 recovers
+    if (!ring_.Push(to, chunks, count, total)) {
+        InterlockedIncrement64(&ring_full_);  // lost; link v2 recovers
+        return droppable;  // droppable = false (the host's later guests): the caller wants to know and counts it
+    }
     return true;
 }
 
@@ -816,7 +828,11 @@ unsigned SteamTransport::receive() noexcept {
         if (f) { fault("receive"); return total; }
         if (n <= 0) break;
         if (n > kReceiveBatch) n = kReceiveBatch;
-        for (std::int32_t i = 0; i < n && !faulted_; ++i) deliver(messages[i]);
+        for (std::int32_t i = 0; i < n && !faulted_; ++i) {
+            deliver(messages[i]);
+            // The host's star forwards inside on_datagram, to every other guest: a full ring would lose those frames.
+            if (ring_.Depth() >= SteamSendRing::kDrainDepth) drain_ring();
+        }
         total += static_cast<unsigned>(n);
         if (n < kReceiveBatch) break;
     }
@@ -876,9 +892,9 @@ void SteamTransport::accept_work(std::uint64_t now) noexcept {
     }
     // 2. Poll-accept known ids at 4 Hz (false = no session). These are ids the
     // host chose (peer, last peer, invited friends, beacon hits): no rate token.
-    std::uint64_t ids[SteamAcceptPolicy::kKnownEntries + 2]{};
-    KnownKind kinds[SteamAcceptPolicy::kKnownEntries + 2]{};
-    const unsigned n = policy_.DuePolls(now, accepting, ids, kinds, SteamAcceptPolicy::kKnownEntries + 2);
+    std::uint64_t ids[SteamAcceptPolicy::kMaxPolls]{};
+    KnownKind kinds[SteamAcceptPolicy::kMaxPolls]{};
+    const unsigned n = policy_.DuePolls(now, accepting, ids, kinds, SteamAcceptPolicy::kMaxPolls);
     for (unsigned i = 0; i < n && !faulted_; ++i) {
         const auto decision = policy_.CheckKnown(ids[i], accepting, now);
         if (decision != SteamAcceptPolicy::Decision::accept && decision != SteamAcceptPolicy::Decision::known_peer) continue;
@@ -1010,18 +1026,22 @@ void SteamTransport::wait_idle() noexcept {
 
 void SteamTransport::shutdown_sequence() noexcept {
     // C11: one CLOSE (queued by the owner), the queued datagrams, one
-    // CloseSessionWithUser for the peer, then no further Steam call.
+    // CloseSessionWithUser for each peer, then no further Steam call.
     if (sink_.on_shutdown) sink_.on_shutdown(sink_.ctx);
     drain_ring();
     // Section 20: the pointers are reset before the session closes.
     uninstall_dispatch();
     const std::uint64_t peer = Load64(peer_id_);
-    if (!faulted_ && config_.leg == SteamLeg::messages && peer) {
+    bool extras = false;  // more than two players: slots 1.. of the peer set
+    for (unsigned i = 1; i < SteamAcceptPolicy::kMaxPeers; ++i) extras = extras || policy_.peer_at(i) != 0;
+    if (!faulted_ && config_.leg == SteamLeg::messages && (peer || extras)) {
         // CloseSessionWithUser closes without linger: give Steam's service
         // thread a moment to put the queued CLOSE on the wire first (no
         // Steam call of ours meanwhile; stop() ends the wait in tests).
         if (stop_event_) WaitForSingleObject(stop_event_, kCloseGraceMs);
-        close_session(peer);
+        if (peer) close_session(peer);
+        for (unsigned i = 1; i < SteamAcceptPolicy::kMaxPeers && !faulted_; ++i)
+            if (policy_.peer_at(i) && policy_.peer_at(i) != peer) close_session(policy_.peer_at(i));
     }
     log_stats(NowMs(), true);
     log_line("steam=parked; reason=shutdown\r\n");

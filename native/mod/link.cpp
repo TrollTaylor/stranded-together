@@ -3735,6 +3735,23 @@ bool GuestPinned() noexcept {  // round 48 (M14 G25)
     return pinned;
 }
 
+bool AnyUp() noexcept {
+    if (InterlockedCompareExchange(&g_state, 0, 0) == static_cast<long>(lk::LinkState::connected)) return true;
+    if (!g_star) return false;
+    AcquireSRWLockShared(&g_tx);
+    const bool up = g_set.connected() != 0;
+    ReleaseSRWLockShared(&g_tx);
+    return up;
+}
+
+bool FreeSlot() noexcept {
+    if (!g_running || !g_host) return false;
+    AcquireSRWLockShared(&g_tx);
+    const bool free = g_set.HasFreeSlot(NowMs());
+    ReleaseSRWLockShared(&g_tx);
+    return free;
+}
+
 bool BuildJoinCode(char* out, std::size_t capacity) noexcept {
     if (!g_host || !g_secret_valid || !g_use_steam) return false;
     const std::uint64_t self = steam::SelfId();

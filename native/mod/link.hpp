@@ -342,6 +342,10 @@ Info GetInfo() noexcept;
 bool BuildJoinCode(char* out, std::size_t capacity) noexcept;
 // Round 48 (M14 G25): a Steam host whose first guest is pinned (pin_guest): steam_invite then drops its 'connect' presence.
 bool GuestPinned() noexcept;
+// Anybody is connected: the partner (guest 1, or a guest's host) or, on a host of more than two players, any later guest.
+bool AnyUp() noexcept;
+// A host: a guest place is free (not connected, not pinned): somebody new could join now. Join Game stays up while it is.
+bool FreeSlot() noexcept;
 // ---- Friendly visits (visit.cpp, visit_rules.hpp; docs/coop-session.md "Friendly visits"). Game thread.
 // A visitor (session.ini visit=1 on a guest): Start holds the link back (Held; GetInfo says "waiting"); the code a visit hands over
 // starts it: Retarget(the host's SteamID (Steam; ignored on UDP: session.ini's peer), the per-visit secret). Once only (one visit

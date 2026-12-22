@@ -162,6 +162,19 @@ bool Session::FreeFor(const Endpoint& from, std::uint64_t now_ms) const noexcept
     return true;
 }
 
+std::uint64_t Session::LostForMs(std::uint64_t now_ms) const noexcept {
+    if (config_.role != Role::host || state_ != LinkState::lost || !current_.valid || now_ms <= current_.last_rx_ms) return 0;
+    return now_ms - current_.last_rx_ms;
+}
+
+void Session::DropPending() noexcept {
+    if (config_.role != Role::host) return;
+    for (auto& slot : pending_) {
+        SecureZero(&slot, sizeof(slot));
+        slot = Pending{};
+    }
+}
+
 bool Session::SealKeys(std::uint8_t (&tx)[kSealKeyBytes], std::uint8_t (&rx)[kSealKeyBytes]) const noexcept {
     if (!current_.valid) {
         SecureZero(tx, sizeof(tx));
@@ -861,10 +874,7 @@ void Session::Rekey(const HmacKey& psk) noexcept {
     if (config_.role != Role::host) return;
     config_.psk = psk;
     DeriveHandshakeKey(config_.psk, hs_);
-    for (auto& slot : pending_) {
-        SecureZero(&slot, sizeof(slot));
-        slot = Pending{};
-    }
+    DropPending();
 }
 
 void Session::Unpin(bool pin_first) noexcept {
@@ -928,21 +938,50 @@ void SessionSet::Start(const SessionConfig& config, const SessionIo& io, unsigne
     SessionConfig host = config;
     host.role = Role::host;
     for (unsigned i = 0; i < guests_; ++i) slots_[i].Start(host, io, now_ms);
+    reserved_until_ms_ = 0;
+}
+
+void SessionSet::Reserve(unsigned slot, const Endpoint& endpoint, std::uint64_t until_ms) noexcept {
+    if (slot >= guests_) return;
+    reserved_slot_ = slot;
+    reserved_for_ = endpoint;
+    reserved_until_ms_ = until_ms;
+    slots_[slot].DropPending();
+}
+
+bool SessionSet::Reserved(unsigned slot, std::uint64_t now_ms) const noexcept {
+    if (!reserved_until_ms_ || now_ms >= reserved_until_ms_ || slot != reserved_slot_) return false;
+    // She is there: the slot is hers like any other.
+    return !(slots_[slot].state() == LinkState::connected && SameEndpoint(slots_[slot].peer(), reserved_for_));
+}
+
+bool SessionSet::HasFreeSlot(std::uint64_t now_ms) const noexcept {
+    for (unsigned i = 0; i < guests_; ++i)
+        if (slots_[i].state() != LinkState::connected && !slots_[i].pinned() && !Reserved(i, now_ms)) return true;
+    return false;
 }
 
 unsigned SessionSet::Route(const std::uint8_t* data, std::size_t size, const Endpoint& from, std::uint64_t now_ms) const noexcept {
     Header h{};
     if (DecodeHeader(data, size, h) != DecodeResult::ok) return 0;  // slot 0 answers or drops it as a lone session
     if (h.type == PacketType::hello) {
+        if (Reserved(reserved_slot_, now_ms) && SameEndpoint(from, reserved_for_)) return reserved_slot_;  // kept for it
         for (unsigned i = 0; i < guests_; ++i)
             if (slots_[i].OwnsEndpoint(from)) return i;  // its own slot: a reconnect, a duplicate
         for (unsigned i = 0; i < guests_; ++i)
             if (slots_[i].PendingFrom(from)) return i;   // its handshake in progress
+        // The first slot again when its guest is long gone (guests_ == 1: the loop below says the same).
+        if (guests_ > 1 && !Reserved(0, now_ms) && slots_[0].LostForMs(now_ms) >= kFirstSlotLostMs && slots_[0].FreeFor(from, now_ms)) return 0;
         for (unsigned i = 0; i < guests_; ++i)
-            if (!slots_[i].live() && slots_[i].FreeFor(from, now_ms)) return i;  // a never used (or reset) slot first
+            if (!slots_[i].live() && !Reserved(i, now_ms) && slots_[i].FreeFor(from, now_ms)) return i;  // a never used (or reset) slot first
         for (unsigned i = 0; i < guests_; ++i)
-            if (slots_[i].FreeFor(from, now_ms)) return i;  // then a lost one
-        return 0;  // full: slot 0 refuses it (busy, or pinned)
+            if (!Reserved(i, now_ms) && slots_[i].FreeFor(from, now_ms)) return i;  // then a lost one
+        // Full: slot 0 refuses it (busy, or pinned). A slot kept for somebody else is free and would take it: a taken one
+        // answers instead.
+        if (Reserved(0, now_ms))
+            for (unsigned i = 1; i < guests_; ++i)
+                if (slots_[i].state() == LinkState::connected || slots_[i].pinned()) return i;
+        return 0;
     }
     if (h.type == PacketType::confirm || h.type == PacketType::data) {
         for (unsigned i = 0; i < guests_; ++i)

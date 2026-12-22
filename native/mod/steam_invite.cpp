@@ -112,12 +112,12 @@ void ApplyPresence(const Presence& want) noexcept {
     steam::SetRichPresence("status", want.status ? want.status : "");
     steam::SetRichPresence("connect", want.connect ? invite : "");
     SecureZeroMemory(invite, sizeof(invite));
-    const bool had_connect = g_applied_once && g_applied.connect;
+    const bool had_connect = g_applied_once && g_applied.connect, star = g_host && link::Players() > 2;
     g_applied = want;
     g_applied_once = true;
     Log("[invite] rich presence: status '%s', connect %s", want.status ? want.status : "(none)",
-        want.connect ? "set (Join Game for Steam friends until the first guest joins)"
-                     : had_connect ? "removed (the first guest is pinned or connected)" : "none");
+        want.connect ? (star ? "set (Join Game for Steam friends until every place is taken)" : "set (Join Game for Steam friends until the first guest joins)")
+                     : had_connect ? (star ? "removed (every place is taken)" : "removed (the first guest is pinned or connected)") : "none");
 }
 
 void TakeJoinRequests() noexcept {
@@ -221,6 +221,11 @@ void Tick() noexcept {
     const link::Info li = link::GetInfo();
     in.connected = li.connected;
     in.pinned = g_host && li.pinned;
+    in.star = g_host && link::Players() > 2;
+    if (in.star) {  // more than two players: Join Game while a place is free, "in co-op" with any guest
+        in.connected = link::AnyUp();
+        in.free_slot = link::FreeSlot();
+    }
     in.stopped = !link::Running();
     ApplyPresence(DesiredPresence(in));
     TakeJoinRequests();

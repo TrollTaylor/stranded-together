@@ -6,6 +6,8 @@
 //     connected): a friend's Join Game then starts that friend's game with the code on its command line (or posts 337 to a
 //     running one). The code is the link's credential, and rich presence is visible to every Steam friend: so it is taken
 //     down as soon as a guest is pinned (G24 pin_guest: no other account is taken after that anyway) or connected.
+//     A host of more than two players (max_players above 2) keeps it up while any place is free (not connected, not pinned):
+//     the third player joins the same way as the second.
 // A guest shows 'status' only.
 //
 // The join request (her side):
@@ -42,8 +44,10 @@ struct PresenceIn {
     bool steam_ready = false;  // steam_owner ready (rich presence can be set)
     bool host = false;         // role host (else a guest)
     bool have_code = false;    // link::BuildJoinCode gave the code
-    bool connected = false;    // the link is connected
+    bool connected = false;    // the link is connected (star: any guest)
     bool pinned = false;       // the host's first guest is pinned
+    bool star = false;         // a host of more than two players: free_slot decides
+    bool free_slot = false;    // star: a guest place is not connected and not pinned
     bool stopped = false;      // co-op stopped (emergency stop, link failed): nothing advertised
 };
 struct Presence {
@@ -59,7 +63,7 @@ inline Presence DesiredPresence(const PresenceIn& in) noexcept {
         return p;
     }
     p.status = in.connected ? kStatusHostPlaying : kStatusHosting;
-    p.connect = in.have_code && !in.connected && !in.pinned;
+    p.connect = in.have_code && (in.star ? in.free_slot : !in.connected && !in.pinned);
     return p;
 }
 
