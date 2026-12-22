@@ -22,13 +22,17 @@ waitlog 120 \[link\] guest 2 CONNECTED
 waitlog 60 \[coop\] host: the title load returned 1
 @guest waitlog 120 \[coop\] guest: in the world after
 @guest2 waitlog 180 \[coop\] guest: in the world after
-@guest2 waitplayer 60
+# her game says so itself when she can play: a third game beside two others can load for minutes (run 20261222-172121)
+@guest2 waitlog 240 \[quick\] in the world after
 # ---- L1: what the host tells everybody reaches the second guest
 waitlog 30 \[scene\] guest 2 hello
 waitlog 10 \[scene\] guest 2 listens: your cutscene, area and story steps go out again
 @guest2 waitlog 30 \[scene\] partner hello \(role host
-@guest2 waitlog 30 \[orders\] host: Order
+# story point 14 has no order in progress: L5 shows one
+@guest2 waitlog 30 \[orders\] host: none
 @guest2 waitlog 60 \[bt\] wx: the host's forecast in
+@guest2 waitlog 30 \[bt\] wx applied: slot
+@guest2 waitlog 30 \[bt\] clock: guest: in step
 @guest2 waitlog 60 \[roster\] from the host: 3 of 3 players, this game is p2, line 0 1 2, in the world 0x07
 screenshot L1-host
 @guest2 screenshot L1-guest2
