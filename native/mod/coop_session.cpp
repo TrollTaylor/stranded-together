@@ -397,6 +397,7 @@ struct StoryHost {
     bool resync_pending = false, resync_told_wait = false;
     std::uint32_t resync_cut = 0;
     int resync_reason = 0;
+    std::uint8_t resync_slots = 0;
     double resync_rx_ms = 0, resync_quiet_since = 0;
 };
 StoryHost g_sh;
@@ -405,6 +406,7 @@ StoryHost g_sh;
 std::atomic<std::uint32_t> g_resync_req{0};
 std::atomic<std::uint32_t> g_resync_cut{0};
 std::atomic<int> g_resync_reason{0};
+std::atomic<unsigned> g_resync_slots{0};  // bit k: link slot k asked
 // Round 47 (M13 G112): section_content's post-game returns (HostPostGameReturn, game thread; a counter so none is lost) and the
 // seconds since the staff roll's end of the newest.
 std::atomic<std::uint32_t> g_postgame_req{0};
@@ -3118,6 +3120,7 @@ void HostResyncTick(StoryHost& h, double now, bool connected) {
         } else {
             if (h.resync_pending) Log("[coop] host: story follow: cut resync: the guest asks again (cut #%u): coalesced with the one waiting (cut #%u)", cut, h.resync_cut);
             else Log("[coop] host: story follow: cut resync asked by the guest (her copy of your cut #%u: %s): armed at the end of your cutscene", cut, name);
+            h.resync_slots = static_cast<std::uint8_t>((h.resync_pending ? h.resync_slots : 0) | g_resync_slots.exchange(0));
             h.resync_pending = true;
             h.resync_cut = cut;
             h.resync_reason = why;
@@ -3148,8 +3151,10 @@ void HostResyncTick(StoryHost& h, double now, bool connected) {
     if (!story::ReadNow(&s) || !s.valid) return;   // the next tick again (the 300 s cap ends it)
     h.resync_pending = false;
     const StoryKeys k = KeysOf(s);
+    const std::uint8_t only = h.trig.armed || h.trig.queued ? h.only : 0xFF;  // 0: a save for everybody is under way already
     rules::StorySectionArm(h.trig, now, k.full, rules::SectionArm::cut_resync, k.major);
     h.RealArm();
+    if (Star() && only) h.only = static_cast<std::uint8_t>((only == 0xFF ? 0 : only) | h.resync_slots);
     const char* fsw = nullptr;
     if (!connected) fsw = "no partner linked: no save is asked for";
     if (!fsw) {
@@ -4688,7 +4693,8 @@ void HostPostGameReturn(double after_s) noexcept {
     g_postgame_req.fetch_add(1);
 }
 
-void HostCutResync(std::uint32_t cut_no, int reason) noexcept {
+void HostCutResync(std::uint32_t cut_no, int reason, unsigned slot) noexcept {
+    if (slot < link::kMaxGuests) g_resync_slots.fetch_or(1u << slot);
     g_resync_cut.store(cut_no);
     g_resync_reason.store(reason);
     g_resync_req.fetch_add(1);

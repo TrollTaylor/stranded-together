@@ -145,6 +145,10 @@ void HostRule(double now) noexcept {
         NewRule();
         LogRule(g_want.modes != r.modes ? "less what this session cannot play" : "this game is the host");
     }
+    if (static std::uint32_t s_epoch = 0; s_epoch != scene::StateEpoch()) {  // more than two players: a guest begins to listen
+        s_epoch = scene::StateEpoch();
+        g_sent = false;
+    }
     if (g_side != Side::host || g_sent || now < g_next_send || !scene::PeerTakesFun()) return;
     const char* why = nullptr;
     if (scene::SendFunRule(g_rule, &why)) {

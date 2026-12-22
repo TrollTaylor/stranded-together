@@ -167,6 +167,8 @@ bool RxCurrent(std::uint32_t generation) noexcept;
 // Moves when this guest needs everything again: a new link session, or she fell so far behind that messages to every guest passed
 // her by. A module that keeps "what she has" per slot sends her its whole state when it moved. Nobody else is sent anything.
 std::uint32_t ResyncEpoch(unsigned slot) noexcept;
+// The host of more than two players: where the guest of `slot` stands (her newest pose, under 5 s old). False: not known, or two players.
+bool GuestPlace(unsigned slot, double (&p)[3]) noexcept;
 // One guest's own message on channel 1 / 3 / 6 (any thread), and a combat frame. Slot 0 as SendWorldEvent / SendVehicleEvent; and
 // SendCombatTo(0) is SendCombat for the first guest alone. A further guest has 256 messages of room behind the channel's window.
 // False: not connected, or no room: keep the message and try again later.

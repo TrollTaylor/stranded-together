@@ -156,12 +156,12 @@ inline double PlayTime(double newest_key_ms, double oldest_key_ms, double now_ms
 // Which parts of the game are ready for further guests. Each is opened by the work that makes its modules know the guest a message
 // is from (link::RxSlot); until then its messages would be taken for the first guest's.
 struct Open {
-    bool story = false;     // her own scene HELLO / CAPS; the host's orders, subtitles, bots, Hey, pings, weather and clock
+    bool story = false;     // her own scene HELLO / CAPS / RESYNC; the host's orders, subtitles, bots, Hey, pings, weather and clock
     bool world = false;     // structures (SWS1) and the resource ledger (LDG1)
     bool enemies = false;   // the shared enemies (SEH1, SEN1, SEP1, SFX1, SCB1)
     bool vehicles = false;  // the shared vehicles (SVM1, STD1)
 };
-inline constexpr Open kOpen{};
+inline constexpr Open kOpen{true, false, false, false};
 
 inline constexpr unsigned kChFrame = 0, kChWorld = 1, kChVehicle = 3, kChCombat = 6;  // the link's channels; 0: a FRAME (a datagram)
 
@@ -190,7 +190,7 @@ inline bool AcceptFromLater(unsigned channel, const std::uint8_t* d, std::size_t
                 default: return false;
             }
         case kChCombat: {
-            if (const int t = SceneType(d, n); t >= 0) return open.story && (t == kScnHello || t == kScnCaps || t == kScnCaps3);
+            if (const int t = SceneType(d, n); t >= 0) return open.story && (t == kScnHello || t == kScnCaps || t == kScnCaps3 || t == kScnResync);
             if (const int t = TypeOf(d, n, "LDG1"); t >= 0) return open.world && t == 1;             // a spend
             if (const int t = TypeOf(d, n, "SCB1"); t >= 0) return open.enemies && (t == 4 || t == 8);  // HIT, RESYNC
             return false;
@@ -224,8 +224,10 @@ inline constexpr std::uint32_t LaterCaps2(const Open& open) {
            (open.world ? 0x800u | 0x1000u : 0u) /* WorldPods, Roads */ | (open.enemies ? 0x2000u | 0x4000u : 0u) /* EnemyIdtab, EnemyCorpse */ |
            (open.vehicles ? 0x200u | 0x400u : 0u) /* Garage, OnlineVehicles */;
 }
-inline constexpr std::uint32_t kLaterCaps3 = kCaps3SecondGuestKeep & ~0x30u;  // friendly fire (rule, on) is host and first guest
+// FactMirror, Resync, Force, MovieFollow, GuestState. Not friendly fire, the carriers, lost cargo, likes, nor the enemies' and BTs' health.
+inline constexpr std::uint32_t kLaterCaps3 = 0x1u | 0x2u | 0x4u | 0x8u | 0x2000u;
 inline constexpr std::uint8_t kLaterBeaconClear = 8 | 32 | 128;               // SEH1 parts Own, Camp, Restrain (shot_wire.hpp)
+inline constexpr std::uint8_t kHeyVoiceSync = 4;                                  // hey_rules.hpp kVoiceSync
 inline constexpr std::uint16_t kLaterBtCaps = 0x300;                          // BTS1 HELLO: Wx, WxApply (bt_rules.hpp)
 
 namespace detail {
@@ -257,6 +259,10 @@ inline bool MaskForLater(std::uint8_t* d, std::size_t n, const Open& open = kOpe
         return true;
     }
     if (MaskSetsForLaterGuest(d, n)) return true;
+    if (HasMagic(d, n, "HEY1")) {  // flags at 4: "it comes with my voice lines (STS1) too" is true for the first guest only
+        d[4] = static_cast<std::uint8_t>(d[4] & ~kHeyVoiceSync);
+        return true;
+    }
     if (HasMagic(d, n, "SEH1")) {  // parts at 5
         d[5] = static_cast<std::uint8_t>(d[5] & ~kLaterBeaconClear);
         return true;

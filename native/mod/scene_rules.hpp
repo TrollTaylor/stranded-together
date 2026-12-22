@@ -1347,6 +1347,7 @@ struct MirrorIn {
     std::uint32_t partner_cut_no = 0;
     bool linked = false;             // both play the same cutscene
     bool partner_held = false;       // the partner's CUT has kFlagHeld (held behind our cutscene)
+    bool others = false;             // more than two players, the host: a further guest takes it (what she plays is not known here)
     bool held = false;               // this game is held behind the partner's cutscene (its input blocked)
     bool pause_open = false;         // this game's DemoPause is open
     bool menu_open = false;          // another menu or a system pause (gs PauseMenu | SystemPause)
@@ -1366,6 +1367,7 @@ inline Decision LocalOpenSends(const MirrorIn& in, bool echo) {
     if (!in.local_cut) return {false, "no cutscene here"};
     if (in.linked) return {true, "linked"};
     if (in.partner_held) return {true, "the partner waits behind our cutscene"};
+    if (in.others) return {true, "for the other guests: each decides whether it is hers"};
     return {false, "the partner is not in this cutscene"};
 }
 // Our DemoPause closed (the OnClose hook; skip_bytes: DemoPause +0x29 or 0x147BE630A was set before it: a skip, not a resume):
@@ -1377,6 +1379,7 @@ inline Decision LocalCloseSends(const MirrorIn& in, bool echo, bool skip_bytes) 
     if (!g.act) return g;
     if (in.linked) return {true, "linked"};
     if (in.partner_held) return {true, "the partner waits behind our cutscene"};
+    if (in.local_cut && in.others) return {true, "for the other guests: each decides whether it is hers"};
     if (in.local_cut) return {false, "the partner is not in this cutscene"};
     return {false, "no cutscene here"};
 }

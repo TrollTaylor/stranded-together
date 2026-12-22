@@ -96,8 +96,8 @@ void StarDropLocked(const std::uint8_t* d, std::size_t n) noexcept {
             return;
         }
 }
-// Relay thinning (players_rules.hpp RelayThin; five or more players only): where each guest is (her newest STP1), per slot, and
-// each pair's counter. Under g_tx.
+// Where each guest is (her newest STP1), per slot (GuestPlace, and the relay thinning: players_rules.hpp RelayThin, five or more
+// players only), and each pair's counter. Under g_tx.
 struct StarPlace {
     double x = 0, y = 0, z = 0;
     std::uint64_t ms = 0;  // 0: unknown
@@ -1375,13 +1375,11 @@ void StarRelayLocked(unsigned from_slot, const RelayFrames& frames, std::uint64_
     if (!g_star || !frames.count) return;
     const std::uint8_t origin = static_cast<std::uint8_t>(from_slot + 1);
     const unsigned players_now = g_relay_thin ? g_set.connected() + 1 : 0;
-    if (players_now >= players::kThinPlayers) {
-        for (unsigned i = 0; i < frames.count; ++i) {
-            wire::Pose p;
-            if (frames.data[i][2] != 'P' || !wire::DecodePose(frames.data[i], frames.size[i], p)) continue;
-            const bool known = (p.flags & wire::kPoseValid) && !(p.flags & wire::kPoseHidden);
-            g_star_place[from_slot] = StarPlace{p.x, p.y, p.z, known ? now : 0};
-        }
+    for (unsigned i = 0; i < frames.count; ++i) {
+        wire::Pose p;
+        if (frames.data[i][2] != 'P' || !wire::DecodePose(frames.data[i], frames.size[i], p)) continue;
+        const bool known = (p.flags & wire::kPoseValid) && !(p.flags & wire::kPoseHidden);
+        g_star_place[from_slot] = StarPlace{p.x, p.y, p.z, known ? now : 0};
     }
     const auto distance = [&](unsigned to) noexcept {
         const StarPlace &a = g_star_place[from_slot], &b = g_star_place[to];
@@ -4188,6 +4186,17 @@ std::uint32_t SlotGeneration(unsigned slot) noexcept {
 }
 
 bool RxCurrent(std::uint32_t generation) noexcept { return generation == SlotGeneration(g_rx_slot); }
+
+bool GuestPlace(unsigned slot, double (&p)[3]) noexcept {
+    if (!g_star || slot >= lk::kMaxGuests) return false;
+    AcquireSRWLockShared(&g_tx);
+    const StarPlace at = g_star_place[slot];
+    const bool up = slot < g_set.guests() && g_set.slot(slot).CanSendData();
+    ReleaseSRWLockShared(&g_tx);
+    if (!up || !at.ms || NowMs() - at.ms > players::kThinStaleMs) return false;
+    p[0] = at.x, p[1] = at.y, p[2] = at.z;
+    return true;
+}
 
 std::uint32_t ResyncEpoch(unsigned slot) noexcept {
     if (slot == 0) return Generation();

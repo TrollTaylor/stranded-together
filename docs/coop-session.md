@@ -7165,8 +7165,8 @@ ordered messages of every channel, both ways, with a transcript recorded from v1
   sender; a kind on channel 6 that no module reads gives way after 10 s (SCB1 never).
 * **What may pass** is in three tables (`players_rules.hpp`): `AcceptFromLater` (a further guest to the host), `Broadcast` (the host
   to every guest) and `MaskForLater` (what his HELLO, CAPS, CAPS3, SETS, BT hello and enemy beacon say to a further guest). Anything not
-  named is refused. `kOpen` switches the parts on as their modules learn to use `RxSlot`; all four are off now, so the story,
-  section and cutscene follow is what goes out and nothing comes in, as before. New with it: a further guest no longer sees the
+  named is refused. `kOpen` switches the parts on as their modules learn to use `RxSlot`. The story part is on (below); the world, the
+  enemies and the vehicles wait for their modules. New with it: a further guest no longer sees the
   caps of parts the host does not do with her. Above all `kCap2CutRelay`: with it her own cutscenes waited for an answer that never came.
 * **Sending.** A message for everybody goes to the further guests when the first one took it, or when he is not there; then
   `SendCombat` is true when any of them took it. (Before, a full window of the first guest gave the others a copy per tick.) Behind each
@@ -7208,7 +7208,34 @@ ordered messages of every channel, both ways, with a transcript recorded from v1
   every 5 s: her number, `max_players`, who is connected, who is in the world, and the line. The line is the order of joining: who leaves is
   taken out, who comes back goes to the end. `roster::Get`, `roster::Neighbours`. With two players nothing is sent and both sides know the answer.
   Log: `[roster] from the host: 3 of 3 players, this game is p2, line 0 1 2, in the world 0x07 (epoch 5)`.
-* **Proof.** `st_player_roster_tests`, `st_save_xfer_tests` (the world number, the turns, the story's targets); the game run is named below.
+* **Proof.** `st_player_roster_tests`, `st_save_xfer_tests` (the world number, the turns, the story's targets). The game runs: docs/open-work.md
+  "More than two players".
+
+### More than two players: the story, weather and clock for every guest (v1.5.0)
+
+* **Who listens.** `scene_sync.cpp` keeps `g_lp[slot]` for each further guest: her HELLO, CAPS and CAPS3, which reach the host now
+  (`players_rules.hpp` `kOpen.story`). `g_ln` and the partner's cutscene stay the first guest's. What the host tells everybody asks `AnyCan`: the
+  first guest **or** any further one takes it. That is the cutscene, its plan, pause and skip, the area, the story steps and tag, fast travel, the facts, the
+  flashbacks, the Fun modes' rule, the difficulty, the orders, the subtitles, the bots, the host's pings and Hey, and the clock. So nothing stops for the
+  others when the first guest leaves. With two players `AnyCan` is the old test.
+* **A guest who joins late, or whose messages overflowed** (`link::ResyncEpoch`): `scene::StateEpoch` moves and the modules which send only
+  changes send everything once more (cutscene, area, tag, steps, orders, difficulty, Fun rule, forecast). It is all absolute, so the others
+  lose nothing. Log: `[scene] guest 2 listens: your cutscene, area and story steps go out again`.
+* **Weather and clock.** The host's BTS1 HELLO is kept by the link and goes to every further guest with the weather and clock bits only
+  (`MaskForLater`), so her game never waits for BTs of his. The host sends WXROW, WXBEAT and CLOCK while anybody listens, and his HELLO
+  does not wait for the first guest. A further guest's game takes her link for the sign that he is there (no enemy beacon comes to her yet).
+* **What she is told he takes** (`kLaterCaps3`) is the facts, the resync, the forced cutscene, the flashbacks and the guest states. Health of enemies
+  and BTs, carriers, lost cargo and likes are the first guest's, and a Hey comes to her without "my voice lines come too": they do not, and
+  her game then plays the shout itself.
+* **Her ask for a resync** (her copy of a cutscene was cut short) is heard: his next save is offered to those who asked, or to everybody when
+  a story save was under way already.
+* **The pause in a cutscene.** The host cannot see what a further guest plays, so his PAUSE and RESUME always go out in a cutscene and each guest's game
+  decides whether it is hers. A further guest's own pause does not stop the others.
+* **The bots** nearest to any player go first when there are more than one message holds (`link::GuestPlace`).
+* **Still the first guest's only:** a cutscene she starts pulling the host, cargo of the orders, the down and revive, the New Game together,
+  her likes, looks and pings.
+* **Proof.** `st_players_rules_tests`, `st_scene_rules_tests`, `st_link_star_tests three` (her HELLO, CAPS and RESYNC come in, everything else of hers
+  does not). Scenario `three-games-guest1-leaves`; the runs: docs/open-work.md.
 
 ### More than two players (stage 1: presence, 2026-12-10)
 

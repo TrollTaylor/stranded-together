@@ -213,6 +213,13 @@ bool PeerTakesNewGameTogether() noexcept;
 // Round 45 (M11 G87): the partner's HELLO and CAPS have arrived on this link (its caps2 are known: an old peer says none).
 bool PeerCapsKnown() noexcept;
 bool PeerHelloKnown() noexcept;
+// More than two players (docs/coop-session.md; game thread). On the host the PeerTakes of what he tells everybody (orders, story steps,
+// subtitles, pings, Hey, bots, clock, difficulty, facts, flashbacks, the Fun modes' rule) is true while any guest takes it; the others, and
+// PeerCapsKnown and PeerHelloKnown, are about the first guest. LaterListens: a further guest is linked and said hello.
+// StateEpoch moves when somebody needs the host's whole state again (a guest begins to listen, or missed something): who sends
+// only changes sends everything once more. With two players it stays 0.
+bool LaterListens() noexcept;
+std::uint32_t StateEpoch() noexcept;
 bool SendNode(const scenerules::NodeMsg& m) noexcept;
 // Round 38 (G31, the host, any thread): the guest's newest ask for the host's newest save (her SCN1 DOWN, down_rejoin=1) that
 // coop_session has not taken yet: its number (her asks count up), else 0 (none, she is up again, or her DOWN went stale).

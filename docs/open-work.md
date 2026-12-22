@@ -792,7 +792,8 @@ body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2
 - A cutscene the second guest starts first does not pull the host (her SCN1 messages are acked and dropped at the host), so
   the "guest-first pull chain" is open; the host's cutscenes pull both guests.
 - New Game together, the down / revive save, likes, look, settings answers and the friendly-fire hit stay host + first guest.
-- No slot promotion: if guest 1 leaves, guest 2 stays the host's second slot (still presence only) until she reconnects.
+- No slot promotion: if guest 1 leaves, guest 2 stays the host's second slot. Since v1.5.0 she keeps the whole follow, the weather and the clock
+  (docs/coop-session.md "the story, weather and clock for every guest"); what is the first guest's only stays off until somebody takes his slot.
 - The third local game shares the pad split with the first guest (`local_input=guest`) and the right window slot.
 - Steam: the accept policy holds a peer set and the unit tests pass (`st_net_tests` star tests), but no Steam run with
   three accounts has been done. `max_players` stays 2 in the ini; the launcher offers 3 (default 2) and its "3 players"

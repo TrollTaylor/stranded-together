@@ -349,6 +349,11 @@ void HostTick(double now) {
         g_have_sent = false;  // a new partner hears the whole list at once
         g_next_read = 0;
     }
+    if (static std::uint32_t s_epoch = 0; s_epoch != scene::StateEpoch()) {  // more than two players: a guest begins to listen
+        s_epoch = scene::StateEpoch();
+        g_have_sent = false;
+        g_next_read = 0;
+    }
     if (now < g_next_read) return;
     g_next_read = now + (g_peer ? kReadMs : 5 * kReadMs);  // without a partner that takes ORD1: the host's own log only
     Check();

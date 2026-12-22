@@ -1,0 +1,77 @@
+# More than two players (docs/coop-session.md "More than two players: the story, weather and clock for every guest"): the first guest
+# quits and the second one keeps following the host. Three games on one PC on the launcher's own Local test files with "A second
+# guest", hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios three-games-guest1-leaves -SeedSaves story-pack -GuestSeed profile-only
+# Pass:
+#   L1 with everybody there: the second guest says her own HELLO to the host and gets his; she gets his orders, his clock and his forecast
+#      (the BT hello reaches her) and the roster says who she is;
+#   L2 the first guest's game quits: the host knows, the second guest's roster is without him;
+#   L3 the host changes area (Central -> East): the second guest follows him by the same area change, at his position;
+#   L4 the host's story changes and his game saves: she is offered it, loads it and has his story;
+#   L5 his orders still reach her: Order 39 started by the host after the first guest left.
+# Saves unchanged and no game server write (every run checks).
+# covers: players3 section-follow story-follow orders bt-weather host-save
+role host
+graphics low
+timeout 580
+launcherini local-test
+players 3
+start story 14 control 200
+waitlog 120 \[link\] CONNECTED
+waitlog 120 \[link\] guest 2 CONNECTED
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest2 waitlog 180 \[coop\] guest: in the world after
+@guest2 waitplayer 60
+# ---- L1: what the host tells everybody reaches the second guest
+waitlog 30 \[scene\] guest 2 hello
+waitlog 10 \[scene\] guest 2 listens: your cutscene, area and story steps go out again
+@guest2 waitlog 30 \[scene\] partner hello \(role host
+@guest2 waitlog 30 \[orders\] host: Order
+@guest2 waitlog 60 \[bt\] wx: the host's forecast in
+@guest2 waitlog 60 \[roster\] from the host: 3 of 3 players, this game is p2, line 0 1 2, in the world 0x07
+screenshot L1-host
+@guest2 screenshot L1-guest2
+# ---- L2: the first guest quits
+log HOST: THE FIRST GUEST QUITS
+@guest quit
+@guest2 waitlog 60 \[roster\] from the host: 2 of 3 players, this game is p2, line 0 2, in the world 0x05
+wait 5000
+@guest2 screenshot L2-guest2
+# ---- L3: the section follow
+log HOST: AREA JUMP TO 100 (EAST), THE SECOND GUEST FOLLOWS
+action story_area 100
+waitlog 90 \[story\] area jump: in area 100 after
+@guest2 waitlog 40 \[scene\] section follow: the host is in East \(area 100\): this game follows by the same area change \(area 200 -> 100, at the host's position\)
+@guest2 waitlog 90 \[story\] area jump: in area 100 after
+@guest2 waitlog 10 \[scene\] section follow: in area 100 with the host after
+@guest2 waitplayer 60
+wait 3000
+screenshot L3-host-east
+@guest2 screenshot L3-guest2-east
+# ---- L4: the story follow
+log HOST: A FAKE STORY CHANGE, THEN A SAVE
+action story_follow 9
+waitlog 5 \[coop\] test: a fake story change \(#1\)
+action story_save 1
+waitlog 60 \[story\] save here: written to manualsave[0-9]+
+waitlog 30 \[coop\] host: guest 2: offer #[0-9]+ \(xfer [0-9]+\): manualsave[0-9]+ for story follow
+@guest2 waitlog 180 \[coop\] guest: story follow: in the host's world #1 again
+@guest2 waitplayer 60
+@guest2 waitlog 25 \[coop\] guest: story follow verified \(episode
+screenshot L4-host
+@guest2 screenshot L4-guest2
+# ---- L5: the orders
+log HOST: ORDER 39 STARTS
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+action story_order 1 39
+waitlog 40 \[story\] order 39 started: attempt [0-9]+ after
+@guest2 waitlog 20 \[orders\] host: .*Order 39 \(main, id 320\)
+@guest2 action story_follow 0
+nolog \[link\] guest 2 (lost|pinned)
+@guest2 nolog \[link\] (lost|rejected)
+@guest2 nolog \[coop\] guest: story follow MISMATCH
+@guest2 nolog \[coop\] ERROR
+@guest2 quit
+wait 3000
+quit

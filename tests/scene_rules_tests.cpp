@@ -1204,6 +1204,17 @@ void TestPauseMirror() {
     CHECK(!LocalOpenSends(host, true).act && std::strcmp(LocalOpenSends(host, true).why, "our echo of the partner's pause") == 0);
     host.partner_held = false;
     CHECK(!LocalOpenSends(host, false).act && std::strcmp(LocalOpenSends(host, false).why, "the partner is not in this cutscene") == 0);
+    {   // more than two players: the host's pause goes out for the others in a cutscene of his own, never as an echo, and closes again
+        MirrorIn x = host;
+        x.others = true;
+        CHECK(LocalOpenSends(x, false).act && !LocalOpenSends(x, true).act && LocalCloseSends(x, false, false).act && !LocalCloseSends(x, false, true).act &&
+              !LocalCloseSends(x, true, false).act);
+        x.partner_held = true;
+        CHECK(LocalOpenSends(x, false).act);
+        x.partner_held = false;
+        x.local_cut = false;
+        CHECK(!LocalOpenSends(x, false).act);
+    }
     host.partner_held = true;
     // the held guest's PAUSE names our cut number
     CHECK(RemotePauseOpens(host, PauseMsg{7, 0, kPauseHeld}).act);

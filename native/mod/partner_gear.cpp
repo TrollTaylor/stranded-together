@@ -2561,7 +2561,7 @@ void ReadLocalTick(game::Entity* local, bool local_active, double now) {
     // the log uses our gear: read once a second (the read was 2.3-2.5 ms ten times a second on the tester's PC, 0.7-1.2 ms here). At
     // once again when a partner links or the self view comes. The weapon watch's forced reads stay.
     if (local) {
-        const bool slow = perfrules::GearReadSlow(perfcost::AloneOn(), g_role_echo || scene::PeerHelloKnown(), realbody::SelfConfigured());
+        const bool slow = perfrules::GearReadSlow(perfcost::AloneOn(), g_role_echo || scene::PeerHelloKnown() || scene::LaterListens(), realbody::SelfConfigured());
         if (slow != g_read_slow) {
             g_read_slow = slow;
             if (++g_read_spells <= 20) {

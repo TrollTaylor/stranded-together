@@ -8,6 +8,7 @@
 
 #include "bt_rules.hpp"
 #include "enemy_wire.hpp"
+#include "hey_rules.hpp"
 #include "ledger_rules.hpp"
 #include "players_rules.hpp"
 #include "scene_rules.hpp"
@@ -210,17 +211,20 @@ void TestTables() {
             for (unsigned ch = 0; ch < 8; ++ch) {
                 // guest -> host
                 const bool accept = (ch == 0 && is("SEH1")) || (ch == 1 && is("SWS1") && In(t, {1, 2, 4, 6, 8, 11, 12, 16})) ||
-                                    (ch == 3 && is("SVM1") && In(t, {1, 4, 5, 7, 16})) || (ch == 6 && is("SCN1") && In(t, {0, 11, 17})) ||
+                                    (ch == 3 && is("SVM1") && In(t, {1, 4, 5, 7, 16})) || (ch == 6 && is("SCN1") && In(t, {0, 11, 17, 20})) ||
                                     (ch == 6 && is("LDG1") && t == 1) || (ch == 6 && is("SCB1") && In(t, {4, 8}));
                 CHECK(AcceptFromLater(ch, m.d, sizeof(m.d), kAll) == accept);
-                CHECK(!AcceptFromLater(ch, m.d, sizeof(m.d)));  // as shipped: her messages reach no module yet
+                // as shipped: the story part. Her hello and her ask for a resync, nothing else
+                CHECK(AcceptFromLater(ch, m.d, sizeof(m.d)) == (ch == 6 && is("SCN1") && In(t, {0, 11, 17, 20})));
+                CHECK(!AcceptFromLater(ch, m.d, sizeof(m.d), Open{}));
                 // host -> every guest
                 const bool scene = ch == 6 && is("SCN1") && ToEveryGuest(t);
                 const bool all = scene || (ch == 0 && (is("SEH1") || is("SEN1") || is("SEP1") || is("SFX1"))) ||
                                  (ch == 6 && (is("ORD1") || is("SUB1") || is("BOT1") || is("HEY1") || is("PNG1"))) || (ch == 6 && is("BTS1") && In(t, {1, 9, 10, 18})) ||
                                  (ch == 6 && is("SCB1") && In(t, {6, 13, 14}));
                 CHECK(Broadcast(ch, m.d, sizeof(m.d), kAll) == all);
-                CHECK(Broadcast(ch, m.d, sizeof(m.d)) == scene);  // as shipped: the scene follow, as before
+                const bool story_part = ch == 6 && (is("ORD1") || is("SUB1") || is("BOT1") || is("HEY1") || is("PNG1") || (is("BTS1") && In(t, {1, 9, 10, 18})));
+                CHECK(Broadcast(ch, m.d, sizeof(m.d)) == (scene || story_part) && Broadcast(ch, m.d, sizeof(m.d), Open{}) == scene);
             }
         }
     // Each part opens its own messages only.
@@ -238,13 +242,17 @@ void TestTables() {
 void TestMasks() {
     // The open bits, by the modules' names.
     constexpr std::uint32_t c1 = R::kCapCut | R::kCapPause | R::kCapSkip | R::kCapArea | R::kCapStoryTag | R::kCapCutPlan | R::kCapNode | R::kCapFast;
-    static_assert(LaterCaps(kOpen) == c1 && LaterCaps(kAll) == (c1 | R::kCapOrders | R::kCapSub | R::kCapPing | R::kCapLedger));
+    constexpr Open closed{};
+    static_assert(kOpen.story && !kOpen.world && !kOpen.enemies && !kOpen.vehicles);  // what is ready now
+    static_assert(LaterCaps(closed) == c1 && LaterCaps(kOpen) == (c1 | R::kCapOrders | R::kCapSub | R::kCapPing) && LaterCaps(kAll) == (c1 | R::kCapOrders | R::kCapSub | R::kCapPing | R::kCapLedger));
     static_assert(!(LaterCaps(kAll) & (R::kCapDown | R::kCapFaint | R::kCapCargo | R::kCapBb)));
-    static_assert(LaterCaps2(kOpen) == R::kCap2Settings);
+    static_assert(LaterCaps2(closed) == R::kCap2Settings && LaterCaps2(kOpen) == (R::kCap2Settings | R::kCap2Hey | R::kCap2Bots | R::kCap2Time));
     static_assert(LaterCaps2(kAll) == (R::kCap2Settings | R::kCap2Hey | R::kCap2Bots | R::kCap2Time | R::kCap2WorldPods | R::kCap2Roads | R::kCap2EnemyIdtab |
                                        R::kCap2EnemyCorpse | R::kCap2Garage | R::kCap2OnlineVehicles));
     static_assert(!(LaterCaps2(kAll) & R::kCap2CutRelay));  // he drops her CUTASK: she must not wait for the answer
-    static_assert(kLaterCaps3 == (R::Caps3ForSecondGuest(0xFFFFFFFFu) & ~(R::kCap3FriendlyFireRule | R::kCap3FriendlyFireOn)));
+    static_assert(kLaterCaps3 == (R::kCap3FactMirror | R::kCap3Resync | R::kCap3Force | R::kCap3MovieFollow | R::kCap3GuestState) &&
+                  (kLaterCaps3 & ~R::Caps3ForSecondGuest(0xFFFFFFFFu)) == 0);
+    static_assert(kHeyVoiceSync == st::heyrules::kVoiceSync);
     static_assert(kLaterBeaconClear == (st::shotw::kPartOwn | st::shotw::kPartCamp | st::shotw::kPartRestrain));
     static_assert(kLaterBtCaps == (st::btrules::kCapWx | st::btrules::kCapWxApply));
     static_assert(kMaskedMax >= R::kScnHelloSize && kMaskedMax >= R::kScnCapsSize && kMaskedMax >= R::kScnCaps3Size && kMaskedMax >= R::kScnSetsSize &&
@@ -253,7 +261,7 @@ void TestMasks() {
         static std::uint8_t caps[16], caps3[16], bt[20];
         std::uint32_t c = 0;
         if (!twice) CHECK(R::EncodeCaps(1, 0xFFFFFFFFu, caps, 16) == 16 && R::EncodeCaps3(2, 0xFFFFFFFFu, caps3, 16) == 16);
-        CHECK(MaskForLater(caps, 16) && R::DecodeCaps(caps, 16, c) && c == R::kCap2Settings);
+        CHECK(MaskForLater(caps, 16) && R::DecodeCaps(caps, 16, c) && c == LaterCaps2(kOpen));
         CHECK(MaskForLater(caps3, 16) && R::DecodeCaps3(caps3, 16, c) && c == kLaterCaps3);
         st::btrules::BtsHello h;
         h.level = 2, h.role = 1, h.caps = 0xFFFF;
@@ -267,6 +275,9 @@ void TestMasks() {
     M beacon("SEH1", 1);
     beacon.d[5] = 0xFF;
     CHECK(MaskForLater(beacon.d, 24) && beacon.d[5] == (0xFF & ~(8 | 32 | 128)) && beacon.d[4] == 1);
+    M hey("HEY1", 1);
+    hey.d[4] = 0xF;
+    CHECK(MaskForLater(hey.d, 20) && hey.d[4] == 0xB);  // his voice lines (STS1) do not come to her: her game plays the shout itself
     // Everything else goes as it is.
     for (const char* magic : kEveryMagic)
         for (unsigned t = 0; t < 40; ++t) {
@@ -274,12 +285,13 @@ void TestMasks() {
             std::memset(m.d + 8, 0xFF, 24);
             const M was = m;
             const bool masked = MaskForLater(m.d, 32);
-            const bool kind = (std::strcmp(magic, "SCN1") == 0 && (t == kScnHello || t == kScnCaps)) || std::strcmp(magic, "SEH1") == 0 || (std::strcmp(magic, "BTS1") == 0 && t == 1);
+            const bool kind = (std::strcmp(magic, "SCN1") == 0 && (t == kScnHello || t == kScnCaps)) || std::strcmp(magic, "SEH1") == 0 || std::strcmp(magic, "HEY1") == 0 ||
+                              (std::strcmp(magic, "BTS1") == 0 && t == 1);
             CHECK(masked == kind && (masked || std::memcmp(m.d, was.d, 32) == 0));
         }
     // Kept for who joins later: the scene kinds first, the BT hello once the story part is open.
     CHECK(KeptMessage(hello.d, 12) == 0 && KeptMessage(M("SCN1", kScnCut).d, 32) == -1 && KeptMessage(M("ORD1", 1).d, 32, kAll) == -1);
-    CHECK(KeptMessage(M("BTS1", 1).d, 20) == -1 && KeptMessage(M("BTS1", 1).d, 20, kAll) == static_cast<int>(kKeptTypes) && KeptMessage(M("BTS1", 9).d, 20, kAll) == -1);
+    CHECK(KeptMessage(M("BTS1", 1).d, 20, closed) == -1 && KeptMessage(M("BTS1", 1).d, 20) == static_cast<int>(kKeptTypes) && KeptMessage(M("BTS1", 1).d, 20, kAll) == static_cast<int>(kKeptTypes) && KeptMessage(M("BTS1", 9).d, 20, kAll) == -1);
     static_assert(kKeptMessages == kKeptTypes + 1);
 }
 
