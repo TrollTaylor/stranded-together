@@ -7153,8 +7153,8 @@ players may play the same character. Stage 0 is the link only.
 
 ### More than two players: the link for up to eight (v1.5.0)
 
-The link, its tables and its tests take a host and seven guests (`link_protocol.hpp` `kMaxGuests`, `kMaxPlayers`; the launcher's
-choice and session.ini's range follow `kOfferedPlayers` once the game modules are ready). A player's number is 0 for the host and
+The link, its tables and its tests take a host and seven guests (`link_protocol.hpp` `kMaxGuests`, `kMaxPlayers`; session.ini's
+range follows `kOfferedPlayers`, how many the launcher offers is its own choice). A player's number is 0 for the host and
 the guest slot + 1 for a guest, on every screen. At `max_players=2` none of this runs: `st_link_star_tests two` compares the
 ordered messages of every channel, both ways, with a transcript recorded from v1.0.18's link.
 

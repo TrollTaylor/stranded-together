@@ -472,6 +472,8 @@ graphics low [fps]           30 fps cap, appdir settings.cfg + profile overrides
                              launcher merges (sandbox.hpp LowGraphicsSettingsCfgAt); supervisor.log says which
                              ("graphics low: the game's frame limit 60 fps (the launcher's Local test rate)")
 @guest <step>                the step goes to the guest game (role host); @both <mod command> to both
+players <2..8>, fakes <n>,   more than two players, the last n of them st_fakepeer's: see "Three games" and "Fake
+fakes start|stop, @fakes     guests"
 timeout <s>                  steps limit, 30..1200 (default 360). The game's whole lifetime is capped
                              at 360 s, or at the scenario's own limit above 360 s (round 45, G84:
                              the user's decision of 2026-12-05, a long trip gets a longer run, not a
@@ -1072,7 +1074,7 @@ pwsh -File tools\testenv\Stop-TestSession.ps1 -Run $run
 ```
 
 The supervisor's `--hold`: after the scenario it takes step files from `<run>\inbox\NNNN.txt` (parsed as scenario lines of the
-run's role; `start`, `ini`, `graphics`, `timeout`, `launcherini` and `guest` are refused: the run is set up already) and answers
+run's role; `start`, `ini`, `graphics`, `timeout`, `launcherini`, `guest`, `players` and `fakes <n>` are refused: the run is set up already) and answers
 in `<run>\outbox\NNNN.json` (`ok` and every step's result). A failed required step skips the rest of that file; the session
 goes on. It ends on `end` (Stop-TestSession.ps1), the run's time limit (`-TimeoutSec`, default 360 s: about 5 minutes from the
 start; up to 1200 s, the lifetime cap follows), a game exit, or 60 s without a client heartbeat (`<run>\inbox\alive`, touched by Send-TestStep.ps1 while it
@@ -1660,6 +1662,43 @@ joint frames and pose writes arriving, the body under 3 m from the newest pose a
 faults 0`); the host's story follow reaches both guests (P3: `story_follow 9` + `story_save 1`, `STORY for guest 2's
 offer #2`, both guests load save #2 and verify the host's story). Since stage 1 the second guest writes the host's save
 too, so `three-games-link`'s old "guest2 never writes the host's save" line is gone.
+
+### Fake guests (`players 4`..`8`, `fakes <n>`, `@fakes`; v1.5.0)
+
+A PC runs two or three copies of the game, not eight. The rest of a session's players can be `st_fakepeer`'s fake guests
+([testing.md](testing.md) "Fake guests"): each has a link session of its own, takes the host's save, has a name and a character,
+and moves with the host's own animation, so every real game gives it a body.
+
+```
+role host
+graphics low
+launcherini local-test
+players 5                      everybody: the host's max_players (the supervisor adds it to the launcher's file)
+fakes 3 --path walk --radius 6 the last three of them, with st_fakepeer's options
+start
+fakes start 2                  (optional) when they come: two now, `fakes start` later for the rest
+@fakes waitlog 60 2 of 2 in the world
+@fakes @2 hide 5               an action for fake 2; without @2 for all of them
+fakes stop
+```
+
+* The real games are `players` minus `fakes`: 1 (the host alone, the cheapest way to look at several bodies), 2, or 3 with `@guest2`.
+* With no `fakes start` line they start right after the `start` line. `fakes start` first waits until every real guest is linked: a
+  host gives his places in the order guests come, and the real guest must be guest 1. Fake 1 is then guest 2 (player 2), and so on.
+* `@fakes waitlog` / `waitnew` / `nolog` read `<run>\fakes.log`, what they print: a line a second for each (where it is, what it
+  sends, what it hears from whom and the longest wait), the counts of every message kind, `[fakes] 3 of 3 in the world`. Any other
+  `@fakes` step is an action; it is done when each fake answered `done`.
+* The supervisor starts the program from its own folder, in the run's job, and ends only that. It gives them the port and the secret
+  through the deployed session.ini's copy, not on a command line. A fakes process that ends by itself fails the run.
+* `resources.csv` gets `fakes` rows, `summary.json` `players` and `fakes`.
+* Inline steps: `Start-TestRun.ps1 -LauncherIni -Players 5 -Fakes 3 -FakeArgs '--path walk' -Steps '...'`. A held session takes
+  `@fakes` steps too.
+
+**The load gate.** `players-load-8` puts 0, 2, 4 and then 6 fakes (five minutes) within 5 m of the host, with no frame cap, and
+`python tools\testenv\players-load.py <run>` sets the phases side by side: the mod's tick (median and p99, `[perf] 60 s spread`, a line
+only hidden runs write), the frame times, the host's upload, GPU and private memory, the bodies. It says whether the gate holds: a median
+at most 2.0 ms above no fakes, a p99 under 8 ms, at most 1.5 GB more GPU memory, every body live and clean, nobody lost. The run takes
+about 14 minutes. `players-fakes-4` proves the tools themselves with two fakes. `action perf 2` starts a new window for the cost line.
 
 ## Fragile's textures: the extraction check (`Test-TextureExtract.ps1`, round 6)
 

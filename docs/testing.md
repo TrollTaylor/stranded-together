@@ -26,8 +26,10 @@ ctest --test-dir build -C Release --output-on-failure
   burst cap, the read-only reader / sandbox writer / part store on temporary folders (never a real save), and the game
   side's decision rules (`coop_rules.hpp`: the -2 follow-up rule, the host's phase, late join, a stale offer on
   reconnect, the guest's slot alternation).
-- `st_fakepeer_selftest`: two `st_fakepeer` processes connect over UDP on 127.0.0.1 and
-  exchange ~30 poses/s for 6 s using the same `link.cpp` the game DLL uses.
+- `st_fakepeer_selftest_1`, `_3`, `_7`: the `link.cpp` the game DLL uses, as a host, against one, three and seven fake guests over
+  UDP on 127.0.0.1: each takes a small save over the real transfer, gets its own character and name, and hears all the others; a
+  script's spend and structure reach the host; the Fun state arrives; one hides, leaves and comes back.
+- `st_fakepeer_tests`: the fakes' options, ways, actions and Fun state frame (read back by the game's own reader).
 
 ## 1. Solo in-game test (echo)
 
@@ -80,9 +82,34 @@ What to look for, and what each failure means:
 .\build\Release\st_fakepeer.exe --role guest --local 27556 --remote 27555
 ```
 
-The fakepeer prints `link=connected` and your position; in game the partner circles you
+The fakepeer says when it is in your world and prints a line a second; in game the partner circles you
 (3 m radius, 8 s per lap). Allow `st_fakepeer` and `ds.exe` through Windows Firewall
 if asked (loopback normally needs nothing).
+
+### Fake guests
+
+One `st_fakepeer` plays up to seven guests of a host with `max_players` in his session.ini:
+
+```powershell
+.\build\Release\st_fakepeer.exe --remote 27555 --count 3 --path walk --radius 4
+```
+
+| option | |
+|---|---|
+| `--count N`, `--first N`, `--of N` | how many, and which numbers they have (the name, the character, the place on the ring) |
+| `--name TEXT`, `--body sam,higgs,12` | names (default `Fake 1`..) and characters (keys or ids, body_table.cpp; default: seven different ones) |
+| `--path orbit`, `stand`, `walk`, `follow` | round the host; still, looking at him; out and back; behind him on his own way |
+| `--radius`, `--lap`, `--walk`, `--speed`, `--gap`, `--offset X,Y` | metres and seconds for those |
+| `--joints off`, `--gear echo` | no animation (then no body); the host's own cargo and gear sent back |
+| `--no-world`, `--load S` | no answer to the host's save; how long the "load" takes (2 s). The save is never written anywhere |
+| `--fun walk`, `stand`, `brace`, `hang`, `--mass KG` | how hard it pulls on the rope while the host's Fun rule has a mode on |
+| `--script "2 hello; 5@1 build 11 3 0"` | actions, so many seconds after it came into the world; `@1` for fake 1 alone |
+| `--control FILE` | actions while it runs: every new line of the file |
+| `--host-ini FILE` | the port and the secret from a host's session.ini |
+
+`st_fakepeer --help` lists the actions (hello, build, spend, hit, hide, leave, vanish, join, body, name, path, fun, bonk, pain, raw).
+What the host does with a further guest's build, spend or hit depends on players_rules.hpp: a part that is off refuses it.
+In hidden runs: [hidden-testing.md](hidden-testing.md) "Fake guests".
 
 ## 3. Two PCs over Steam
 
