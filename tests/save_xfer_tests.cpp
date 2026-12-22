@@ -2168,6 +2168,119 @@ void TestSkipOrderStart() {
     CHECK(!r::StorySkipOrderStart(v, e3, start) && v.armed);
 }
 
+// ---- More than two players: the world a guest counts herself into, the turns of the save data, who gets a story save.
+void TestGuestWorld() {
+    namespace r = st::coop::rules;
+    Story s;
+    s.load_counter = 7;
+    s.world_counter = 2;
+    // a late join: the host's STORY for that offer names his world; without one (two players), or with another offer's, the offer's number
+    CHECK(r::GuestWorldCounter(Reason::late_join, 7, &s) == 2);
+    CHECK(r::GuestWorldCounter(Reason::late_join, 7, nullptr) == 7);
+    CHECK(r::GuestWorldCounter(Reason::late_join, 8, &s) == 8);
+    s.world_counter = 0;
+    CHECK(r::GuestWorldCounter(Reason::late_join, 7, &s) == 7);
+    s.world_counter = 2;
+    // the host's own loads are new worlds under the offer's number, whatever STORY is known
+    for (const Reason x : {Reason::title_continue, Reason::title_load, Reason::new_game_first_save, Reason::in_world_load, Reason::retry})
+        CHECK(r::GuestWorldCounter(x, 7, &s) == 7 && r::GuestWorldCounter(x, 7, nullptr) == 7);
+    // the book: a STORY of a newer offer does not hide the one of the save that still loads
+    r::StoryBook b;
+    CHECK(!b.Find(0) && !b.Find(7));
+    b.Put(s);
+    s.load_counter = 8, s.world_counter = 3;
+    b.Put(s);
+    CHECK(b.Find(7) && b.Find(7)->world_counter == 2 && b.Find(8)->world_counter == 3 && !b.Find(9));
+    s.load_counter = 7, s.world_counter = 5;  // a restarted host counts from the start again: his newest counts
+    b.Put(s);
+    CHECK(b.Find(7)->world_counter == 5);
+    for (std::uint32_t i = 100; i < 108; ++i) s.load_counter = i, b.Put(s);
+    CHECK(!b.Find(7) && !b.Find(8) && b.Find(100) && b.Find(107));
+    // a late join's STORY (nothing but the world) passes the wire
+    Story w;
+    w.load_counter = 9, w.world_counter = 4;
+    std::uint8_t buf[kMaxMessage];
+    const std::size_t n = EncodeStory(3, w, buf, sizeof(buf));
+    Message m;
+    CHECK(n && Decode(buf, n, m) && m.h.kind == Kind::story && m.story.episode == 0xFF && r::GuestWorldCounter(Reason::late_join, 9, &m.story) == 4);
+}
+
+void TestXferTurn() {
+    namespace r = st::coop::rules;
+    using T = r::XferTurn;
+    T t;
+    T::In in[r::kGuestSlots];
+    CHECK(t.Step(in, 0) == T::kNone);
+    in[1].streaming = in[3].streaming = true;
+    CHECK(t.Step(in, 10) == 1);
+    for (double now = 20; now < 40000; now += 500) {  // it keeps the turn as long as data flows
+        ++in[1].sent;
+        CHECK(t.Step(in, now) == 1);
+    }
+    CHECK(t.Step(in, 49000) == 1);   // under 10 s without a chunk
+    CHECK(t.Step(in, 50000) == 3);   // over: the next one
+    in[0].streaming = true;
+    ++in[3].sent;
+    CHECK(t.Step(in, 55000) == 3);
+    in[3].streaming = false;         // done: on to the next after it, round robin
+    CHECK(t.Step(in, 55010) == 0);
+    in[0].streaming = false;
+    CHECK(t.Step(in, 55020) == 1);
+    CHECK(t.Step(in, 70000) == 1);   // stalled, but nobody else has anything: hers again
+    in[1].streaming = false;
+    CHECK(t.Step(in, 70010) == T::kNone);
+    // What it gates: the data. An OFFER and an ABORT are control messages and go at once.
+    Pair p;
+    const Bytes save = MakeCheckpoint(4321);
+    CHECK(!p.host.control_pending());
+    CHECK(p.host.Offer(MakeOffer(1), save.data(), save.size()) && p.host.control_pending());
+    std::uint8_t buf[kMaxMessage];
+    CHECK(p.host.Build(buf, sizeof(buf)) != 0);
+    p.host.Advance();
+    CHECK(!p.host.control_pending() && p.host.phase() == Sender::Phase::offered);
+    Message want;
+    want.h.kind = Kind::want;
+    want.h.xfer_id = p.host.xfer_id();
+    want.want.sha = p.host.offer().sha;
+    p.host.OnMessage(want);
+    CHECK(p.host.phase() == Sender::Phase::streaming && !p.host.control_pending() && p.host.has_output());
+    p.host.Cancel(AbortCode::cancelled);
+    CHECK(p.host.control_pending());
+}
+
+void TestStoryTargets() {
+    namespace r = st::coop::rules;
+    r::StoryGuestIn g[r::kGuestSlots];
+    r::StoryTargets t = r::StoryTargetsOf(g, 1000, 0);
+    CHECK(!t.to && !t.wait && !t.has && !t.connected && !t.NobodyNeedsIt());  // nobody there: the save waits
+    const auto world = [&](unsigned k) {
+        g[k].connected = g[k].have_gstate = true;
+        g[k].phase = GuestPhase::world;
+    };
+    // guest 1 is gone, guest 2 follows (critique 1)
+    world(1);
+    t = r::StoryTargetsOf(g, 1000, 0);
+    CHECK(t.to == 2 && !t.wait && t.connected == 2);
+    world(0), world(2), world(3), world(4);
+    g[2].busy = true;
+    g[3].phase = GuestPhase::waiting;   // at her title: her late join brings the newest save
+    g[4].phase = GuestPhase::loading;
+    t = r::StoryTargetsOf(g, 1000, 0);
+    CHECK(t.to == 3 && t.wait == 0x14 && !t.has && t.connected == 0x1F);
+    g[2].busy = false;
+    g[4].phase = GuestPhase::refused;   // her story differs for a moment: waited for, not left out
+    t = r::StoryTargetsOf(g, 1000, 0);
+    CHECK(t.to == 7 && t.wait == 0x10);
+    g[4].mismatch = true;               // another game version: nothing is ever offered to her
+    g[0].late_ms = 1500;                // joined after that save was written: she has it, or a newer one
+    t = r::StoryTargetsOf(g, 1000, 0);
+    CHECK(t.to == 6 && t.has == 0x11 && !t.NobodyNeedsIt());
+    t = r::StoryTargetsOf(g, 1000, 2);  // again for guest 2 alone
+    CHECK(t.to == 2 && !t.wait && t.has == 0x1D);
+    for (auto& x : g) x.late_ms = 2000;
+    CHECK(r::StoryTargetsOf(g, 1000, 0).NobodyNeedsIt());
+}
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);   // a crash still shows the FAIL lines before it
     TestSha256();
@@ -2192,6 +2305,9 @@ int main() {
     TestFollowSaveRules();
     TestGuestReqRules();
     TestSkipOrderStart();
+    TestGuestWorld();
+    TestXferTurn();
+    TestStoryTargets();
     if (g_fail) {
         std::printf("st_save_xfer_tests: %d of %d checks FAILED\n", g_fail, g_checks);
         return 1;

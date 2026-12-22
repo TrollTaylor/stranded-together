@@ -52,6 +52,7 @@
 #include "sub_relay.hpp"
 #include "overlay/overlay_input.hpp"
 #include "partner_source.hpp"
+#include "player_roster.hpp"
 #include "player_sync.hpp"
 #include "real_body.hpp"
 #include "rescue_rules.hpp"
@@ -1086,6 +1087,8 @@ void Drain(double now) {
             if (g_ln.peer_hello) ff::OnFhit(b, n);
         } else if (h.type == R::kScnFun) {  // Fun modes: the host's rule (the guest)
             if (g_ln.peer_hello && g_cfg.role == 2) fun::OnRule(b, n);
+        } else if (h.type == R::kScnRoster) {  // more than two players: who is in the session (the guest; needs no HELLO)
+            if (g_cfg.role != 2 || !roster::OnMessage(b, n, gen)) ++g_ln.rx_bad;
         } else if (h.type == R::kScnMovie) {  // GitHub issue #2 extra D3: the host's private-room flashback (the guest)
             moviefollow::MovieMsg m;
             if (!moviefollow::DecodeMovie(b, n, m)) {
