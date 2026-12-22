@@ -69,7 +69,8 @@ log B: SHE PICKS IT UP WITH THE PAD
 @guest screenshot B1-guest-next-to-the-made-copy
 screenshot B1-host-his-piece
 @guest until 20 1500 \[wcargo\] guest: follow: she picked up her copy \(slot #[0-9]+\) of the host's piece #[0-9]+ NameCode 0x2A49BC9E => pad Y 400
-waitlog 10 \[wcargo\] host: table: the guest picked up her copy of piece sid [1-9][0-9]* in her world: a pick-up request
+# (since r15 her PICK asks; r22: a small order key is still the hand-over's claim)
+waitlog 10 \[wcargo\] host: drop: her PICK #[0-9]+ of her piece #[0-9]+ \(NameCode 0x2A49BC9E\): his piece #[0-9]+ is ORDER cargo \(order key 0x14\): the hand-over's claim
 waitlog 5 \[wcargo\] host: the guest's her-copy request #[0-9]+ for piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E\): granted; owner the guest
 @guest waitlog 10 \[hand\] guest: the host grants her own copy of his piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, her slot #[0-9]+; made in her world: no order key of its own\): it is the proxy
 @guest waitlog 5 \[hand\] guest: the host's piece sid [1-9][0-9]* \(NameCode 0x2A49BC9E, order 20 on his side\) is on her Sam as a proxy

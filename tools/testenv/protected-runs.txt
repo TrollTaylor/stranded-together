@@ -808,3 +808,25 @@
 20261222-090642-two-games-cargo-story-lock  # PASS: r21, unchanged
 20261222-085609-two-games-hold-menu  # PASS: r21, unchanged
 20261222-090243-two-games-enemy-camp  # PASS: r21, its byte-check nolog holds again
+# r22 (2026-12-22, devdash r22): a lost package beside his cargo menu (docs/hidden-testing.md "r22")
+20261222-125046-two-games-menu-lost-roll  # PASS: r22 final (after the review), her copy rolled away, under and after his menu
+20261222-125406-two-games-menu-lost-pick  # PASS: r22 final (after the review), legs A to E, every package counted in both worlds
+20261222-125923-two-games-hold-menu  # PASS: r22 final (after the review), unchanged
+20261222-130622-two-games-lost-take  # PASS: r22 final (after the review), unchanged
+20261222-131143-two-games-cargo-drop  # PASS: r22 final (after the review), unchanged
+20261222-112344-two-games-menu-lost-pick  # PASS: r22 before the review, legs A to E
+20261222-104941-two-games-menu-lost-pick  # PASS: r22, legs A to D
+20261222-105446-two-games-hold-menu  # PASS: r22 before the review, unchanged
+20261222-110155-two-games-lost-take  # PASS: r22 before the review, unchanged
+20261222-110653-two-games-cargo-drop  # PASS: r22 before the review, unchanged
+20261222-111309-two-games-delivery-lost  # PASS: r22 before the review, unchanged
+20261222-113314-two-games-cargo-story-lock  # PASS: r22 before the review, unchanged
+20261222-114921-two-games-cargo-menudrop  # PASS: r22 before the review, unchanged
+20261222-120148-two-games-cargo-spawn  # PASS: r22 before the review, his order cargo (key 0x14) still claimed and granted
+20261221-203738-two-games-hold-menu-probe  # EVIDENCE for r22: the refused claim of a package his menu gave an order
+20261221-204502-two-games-hold-menu-probe  # EVIDENCE for r22: her pick-up under his menu answered "hers only"
+20261221-205901-two-games-hold-menu  # EVIDENCE for r22: her census dropped her slot just before her PICK
+20261222-132155-two-games-delivery-lost  # PASS: r22, final build
+20261222-132917-two-games-cargo-story-lock  # PASS: r22, final build
+20261222-133049-two-games-cargo-spawn  # PASS: r22, final build
+20261222-133313-two-games-cargo-menudrop  # PASS: r22, final build

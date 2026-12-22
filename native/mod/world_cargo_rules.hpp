@@ -349,7 +349,12 @@ struct Entry {
     std::uint32_t owner_req = 0;  // the request that won (her grant)
     bool used = false;
     std::uint32_t vehicle = 0;    // round 43 (G71): in that shared vehicle's carrier in the host's world (its host id; 0: not)
+    // r22: her slot before her census dropped it, for the next kHerLastN of her censuses: her PICK can come just after the census that
+    // no longer has the piece, and her copy may have rolled away from his (run 20261221-205901: 5.5 m)
+    int her_last = -1;
+    unsigned her_last_n = 0;
 };
+inline constexpr unsigned kHerLastN = 3;
 
 // What a merge or a claim did, for the log (and, for the guest, an answer to send).
 struct Event {
@@ -403,6 +408,29 @@ struct Table {
             if (x.used && x.idx[w] == idx && x.code == code) return &x;
         return nullptr;
     }
+    // r22: his piece whose copy was in her slot `her_idx` until a moment ago (her_last), with his slot known.
+    Entry* ByHerLast(int her_idx, std::uint32_t code) noexcept {
+        for (Entry& x : e)
+            if (x.used && x.code == code && x.her_last_n && x.her_last == her_idx && x.idx[kGuestW] < 0 && x.idx[kHostW] >= 0) return &x;
+        return nullptr;
+    }
+    // r22: the session id her slot `her_idx` stands for: its entry now, else the one it left a moment ago (her_last), also when that
+    // entry went with it (his cargo menu's empty census had taken his slot before). 0: none.
+    std::uint16_t SidOfHers(int her_idx, std::uint32_t code) const noexcept {
+        for (const Entry& x : e)
+            if (x.used && x.code == code && x.idx[kGuestW] == her_idx) return x.sid;
+        for (const Entry& x : e)
+            if (x.code == code && x.her_last_n && x.her_last == her_idx && x.idx[kGuestW] < 0) return x.sid;
+        return 0;
+    }
+    // r22: his cargo menu's empty census took the slot of his piece `idx` from its entry `sid`: the slot goes back before his next
+    // census is merged. Else the piece becomes a second entry (held for her; or her copy had rolled away: no twin by place).
+    bool Rebind(int idx, std::uint32_t code, std::uint16_t sid) noexcept {
+        Entry* x = Find(sid);
+        if (!x || x->code != code || x->idx[kHostW] >= 0 || idx < 0 || BySlot(kHostW, idx, code)) return false;
+        x->idx[kHostW] = idx;
+        return true;
+    }
     // A piece of that NameCode within kTwinM of `pos` not yet bound in world w (the same piece in the other world).
     Entry* TwinFor(unsigned w, std::uint32_t code, const float pos[3]) noexcept {
         Entry* best = nullptr;
@@ -429,6 +457,7 @@ struct Table {
         return nullptr;
     }
     void Unbind(Entry& x, unsigned w, Events* ev) noexcept {
+        if (w == kGuestW) x.her_last = x.idx[w], x.her_last_n = kHerLastN;  // r22
         x.idx[w] = -1, x.held[w] = false;
         if (w == kHostW) x.vehicle = 0;
         if (x.idx[kHostW] < 0 && x.idx[kGuestW] < 0) {
@@ -440,12 +469,16 @@ struct Table {
     // (an entry only that world had goes); a grant to her is revoked when her world goes (her proxy comes back: G69).
     void ResetWorld(unsigned w, Events* ev) noexcept {
         for (Entry& x : e) {
-            if (!x.used) continue;
+            if (!x.used) {
+                if (w == kGuestW) x.her_last = -1, x.her_last_n = 0;
+                continue;
+            }
             if (w == kGuestW && x.owner == Owner::guest) {
                 x.owner = Owner::none, x.owner_req = 0;
                 if (ev) ev->Add(Event::revoke, x, w);
             }
             if (x.idx[w] >= 0) Unbind(x, w, ev);
+            if (w == kGuestW) x.her_last = -1, x.her_last_n = 0;  // her slots start over
         }
         have_world[w] = false;
         if (w == kGuestW) ClearAnswers();  // her session's answers go with her world
@@ -462,6 +495,9 @@ struct Table {
             ResetWorld(w, ev);
         }
         have_world[w] = true, world[w] = world_serial;
+        if (w == kGuestW)  // r22: her_last ages with her censuses
+            for (Entry& x : e)
+                if (x.her_last_n && --x.her_last_n == 0) x.her_last = -1;
         bool seen[kTableMax] = {};
         for (unsigned i = 0; i < n; ++i) {
             const Piece& q = p[i];
@@ -815,6 +851,9 @@ struct AnsweredIds {
 // 1 s after it opens (even 100 m from Sam), and a piece far from him streams out. It is where it was: nobody took it. Never
 // `ground` (that would mark a far made piece as seen lying, and the next read would send a TAKE that deletes her cargo).
 enum class Where : std::uint8_t { unknown = 0, ground, on_sam, shared_vehicle, other, away };
+// r22: +0x21 is one of the game's live states (1..8, > 10). 9 is a piece his game gave up (0x142C692C0: deleted a moment later), 0 an
+// empty slot, 10 not a piece it works on any more.
+inline constexpr bool LiveState(std::uint8_t use) noexcept { return use && (static_cast<std::uint8_t>(use - 1) < 8 || use > 10); }
 inline constexpr std::uint8_t kCarrierSam = 1;  // EDSBaggage2CarrierType: the player's own carrier (vehicle_cargo's kCarSam)
 struct WhereIn {
     bool read = false;            // the piece read now: in use with the expected NameCode
@@ -1269,7 +1308,15 @@ struct Give {
     unsigned take_tries = 0;
     double end_ms = 0;  // ended then
     bool seen_ground = false;  // his piece was read lying on his ground (with an entity) at least once while lying
+    // r22: her game refused the TAKE of a piece he took while it was held for her (hers lies elsewhere: her put-down has not settled
+    // yet, or it is in a vehicle). Kept `taken` until kTakeRefusedKeepMs after this, so her DROP finds that he has it.
+    double refused_ms = -1;
 };
+// The TAKE ids of a hold that ended with his pick-up (lost_take); the give's own TAKEs have 0x40000000.
+inline constexpr std::uint32_t kHoldTakeId = 0x50000000u;
+// Her put-down settles within 3 s (droprules::kSettleMaxMs) and her outbox sends its DROP again every 2 s.
+inline constexpr double kTakeRefusedKeepMs = 15000;
+inline bool TakeWaitsForDrop(const Give& g, bool refused) noexcept { return refused && !g.made && (g.take_id & 0xF0000000u) == kHoldTakeId; }
 inline void GiveEnd(Give& g, double now_ms) noexcept { g.st = GiveSt::ended, g.end_ms = now_ms; }
 // Where her piece is now, from her newest census: `q` her piece by slot and NameCode (nullptr: not in it). Her piece lying where his
 // was put; moved (lying elsewhere); taken (on her Sam again); gone (her complete census does not have it although its place lies

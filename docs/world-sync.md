@@ -877,6 +877,9 @@ RE (Ghidra and byte reads on ds.exe; menudrop notes of r16):
 * **Entities and places**: about 1 s after a menu opens every loose piece has no entity (+0xD8 = -1) until 0.6-1.5 s after it
   closes; a listed piece's +0x38 place is not its place in the world until then. Opening the menu gives each lost package near it
   the game's own lost-cargo order (+0xB0), also one kept out of the column.
+* **That order** (0x1433AF510; r22, read in the code unless said): does nothing when +0xB0 is set; writes +0xB0 and +0xB8 = the
+  piece's cargo id (+0x18) and +0x204 |= 0x80000. It stays after the menu closed (seen). The callers are the menu's open, the first
+  pick-up (0x142C71E60) and two terminal paths. An area change (0x1433AFEB0) deletes a loose lost piece that has one.
 
 ## Her deliveries (r15 B3: `delivery_group`, `delivery_lost`, defaults see docs/hidden-testing.md "r15: guest delivery")
 

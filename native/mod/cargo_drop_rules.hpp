@@ -303,6 +303,14 @@ struct Outbox {
         *best = Out{};
         return id;
     }
+    // r22: a PICK of that NameCode within kTwinM of `at` waits for its answer: his piece there is the one she just picked up (never
+    // "no copy of hers": cargo_spawn would make a second one).
+    bool PickNear(std::uint32_t code, const float at[3]) const noexcept {
+        Pick p;
+        for (const Out& x : o)
+            if (x.used && x.type == kTypePick && x.code == code && DecodePick(x.bytes, x.len, p) && W::Dist(p.pos, at) <= W::kTwinM) return true;
+        return false;
+    }
     bool Waiting(std::uint8_t type, std::uint16_t her_idx, std::uint32_t code) const noexcept {
         for (const Out& x : o)
             if (x.used && x.type == type && x.her_idx == her_idx && x.code == code) return true;
@@ -509,6 +517,56 @@ struct Ledger {
     }
 };
 
+// ---------------------------------------------------------------- the host: his loose pieces before his cargo menu (r22, B)
+// While a cargo menu of his is up, its pieces have no place in the world (the menu's own space), his census is empty and the table
+// has lost his slots: her PICK of one of them found nothing ("hers only": two pieces). His loose pieces near him are remembered once
+// a second while NO menu is up; under one her PICK finds his piece by where it lay before. The slot must still hold the same piece:
+// the same cargo id (+0x18, unique) and NameCode.
+struct MenuLay {
+    int idx = -1;             // his slot
+    std::uint32_t code = 0;
+    std::uint64_t cid = 0;
+    float at[3] = {};
+    std::uint16_t sid = 0;    // the table's session id then (0 none)
+};
+inline constexpr unsigned kMenuLayMax = 256;
+struct MenuMemory {
+    MenuLay e[kMenuLayMax];
+    unsigned n = 0;
+    void Clear() noexcept { n = 0; }
+    bool Put(const MenuLay& x) noexcept {
+        if (n >= kMenuLayMax || x.idx < 0 || !x.code || !W::Finite3(x.at)) return false;
+        e[n++] = x;
+        return true;
+    }
+    // The remembered piece in that slot now (its live cargo id and NameCode agree), or nullptr.
+    const MenuLay* At(int idx, std::uint32_t code, std::uint64_t cid) const noexcept {
+        for (unsigned i = 0; i < n; ++i)
+            if (e[i].idx == idx && e[i].code == code && e[i].cid == cid) return &e[i];
+        return nullptr;
+    }
+    // The remembered piece of that session id (her copy's), wherever hers lies now: it may have rolled away from his. `ok` as below.
+    template <class F>
+    const MenuLay* BySid(std::uint16_t sid, std::uint32_t code, F ok) const noexcept {
+        for (unsigned i = 0; sid && i < n; ++i)
+            if (e[i].sid == sid && e[i].code == code && ok(e[i])) return &e[i];
+        return nullptr;
+    }
+    // The nearest remembered piece of that NameCode within kTwinM of `at` that `ok` accepts (the caller reads its slot now: the same
+    // piece, not held for her, not another give's, not order cargo).
+    template <class F>
+    const MenuLay* Near(std::uint32_t code, const float at[3], F ok) const noexcept {
+        const MenuLay* best = nullptr;
+        double bd = W::kTwinM;
+        for (unsigned i = 0; i < n; ++i) {
+            if (e[i].code != code) continue;
+            const double d = W::Dist(e[i].at, at);
+            if (d <= bd && ok(e[i])) bd = d, best = &e[i];
+        }
+        return best;
+    }
+};
+
 // ---------------------------------------------------------------- the host: her PICK
 enum class PickDo : std::uint8_t {
     hold = 0,   // his piece lies on his ground: held for her (hidden, his pick-up refused)
@@ -538,7 +596,10 @@ struct PickIn {
     W::Where his = W::Where::unknown;
     bool held_other = false;     // his piece is held already for another slot of hers
     bool held_same = false;      // ... for this slot (a resend after the answer was lost)
-    bool order = false;          // his piece's order key (+0xB0)
+    bool order = false;          // his piece is order cargo (r22: lostrules::OrderBlocksHold of its order key +0xB0)
+    bool menu_lay = false;       // r22 (B): his cargo menu is up, the piece lay loose before it (MenuMemory) and no delivery took it: it
+                                 // counts as lying whatever the menu's preview does with it now (after the menu the hold's step reads it);
+                                 // never for order cargo
     bool full = false;           // no ledger entry could be had
     bool duplicate = false;      // the per-slot sequence says a resend
 };
@@ -550,8 +611,9 @@ inline PickDo PickDecide(const PickIn& in) noexcept {
     // r15 review fix: no piece of his (or his piece is nowhere known): hers only, also with a full ledger (deleting her copy when
     // he has nothing would lose the piece from both worlds)
     if (!in.found) return PickDo::not_his;
-    if (in.his == W::Where::on_sam || in.his == W::Where::shared_vehicle || in.his == W::Where::other || in.held_other) return PickDo::his_first;
-    if (!W::LiesThere(in.his)) return PickDo::not_his;  // r20: `away` (no entity now) lies there: held, never "his first"
+    const W::Where his = in.menu_lay && !in.order ? W::Where::ground : in.his;
+    if (his == W::Where::on_sam || his == W::Where::shared_vehicle || his == W::Where::other || in.held_other) return PickDo::his_first;
+    if (!W::LiesThere(his)) return PickDo::not_his;  // r20: `away` (no entity now) lies there: held, never "his first"
     if (in.order) return PickDo::claim;
     if (in.full) return PickDo::his_first;
     return PickDo::hold;
@@ -582,6 +644,7 @@ struct DropIn {
     bool duplicate = false;
     bool story = false;          // StoryOf(case, contents)
     bool held = false;           // a hold for her slot / sid
+    bool taken = false;          // r22: a TAKE for her slot is on its way (he has his piece): her copy goes, never a second piece made
     bool lying_for_slot = false; // a give for her slot whose piece of his still lies on his ground
     bool bound = false;          // her DROP names his piece (sid) and his table / ledger has its slot
     W::Where his = W::Where::unknown;  // that piece, read now
@@ -596,6 +659,7 @@ inline DropDo DropDecide(const DropIn& in, DropWhy* why) noexcept {
     else if (!in.on) d = DropDo::refuse, w = DropWhy::off;
     else if (in.story) d = DropDo::refuse, w = DropWhy::story;
     else if (in.held) d = DropDo::move_held;
+    else if (in.taken) d = DropDo::refuse, w = DropWhy::his_has_it;
     else if (in.lying_for_slot) d = DropDo::again;
     else if (in.bound && W::LiesThere(in.his)) d = DropDo::move_his;  // r20: `away` too (the move waits for its entity)
     else if (in.bound && (in.his == W::Where::on_sam || in.his == W::Where::shared_vehicle || in.his == W::Where::other)) d = DropDo::refuse, w = DropWhy::his_has_it;

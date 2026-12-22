@@ -243,6 +243,90 @@ void TestProps() {
     CHECK(buf[0] == 0);
 }
 
+// r22: +0x21: 9 is a piece his game gave up (deleted a moment later): not in his world any more.
+void TestLiveState() {
+    CHECK(!LiveState(0) && !LiveState(9) && !LiveState(10));
+    for (int s = 1; s <= 8; ++s) CHECK(LiveState(static_cast<std::uint8_t>(s)));
+    CHECK(LiveState(11) && LiveState(255));
+    WhereIn w;
+    w.read = w.has_entity = true, w.valid_state = LiveState(9);
+    CHECK(WhereOf(w) == Where::unknown);
+}
+// r22: her copy rolled 5 m away from his, and his cargo menu empties his census: her slot still names the piece's session id, and his
+// piece gets that entry back after the menu (else a second entry: no twin by place).
+void TestRolledUnderMenu() {
+    static Table t;
+    t = Table{};
+    Piece h = P(500, 0xAAAA, 5, 0, 0), g = P(77, 0xAAAA, 5, 0, 0);
+    t.Merge(kHostW, &h, 1, 1, kSam, 120, nullptr);
+    t.Merge(kGuestW, &g, 1, 9, kSam, 120, nullptr);
+    g.pos[0] = 10;
+    t.Merge(kGuestW, &g, 1, 9, kSam, 120, nullptr);
+    t.Merge(kHostW, nullptr, 0, 1, kSam, 120, nullptr);  // the menu
+    t.Merge(kGuestW, &g, 1, 9, kSam, 120, nullptr);
+    CHECK(t.Count() == 1 && t.Find(1)->idx[kHostW] == -1 && t.SidOfHers(77, 0xAAAA) == 1);
+    CHECK(!t.ByHerLast(77, 0xAAAA) && !t.SidOfHers(78, 0xAAAA) && !t.SidOfHers(77, 0xBBBB));
+    {  // the menu closes, nobody picked anything up
+        static Table a, b;
+        a = b = t;
+        a.Merge(kHostW, &h, 1, 1, kSam, 120, nullptr);
+        CHECK(a.Count() == 2);  // the fault without the rebind
+        CHECK(b.Rebind(500, 0xAAAA, 1));
+        b.Merge(kHostW, &h, 1, 1, kSam, 120, nullptr);
+        CHECK(b.Count() == 1 && b.Find(1)->idx[kHostW] == 500 && b.Find(1)->idx[kGuestW] == 77);
+    }
+    t.Merge(kGuestW, nullptr, 0, 9, kSam, 120, nullptr);  // she picks it up under it: the entry goes, its session id is still known
+    CHECK(t.Count() == 0 && t.SidOfHers(77, 0xAAAA) == 1);
+    static Table u;
+    u = t;
+    for (unsigned i = 0; i < kHerLastN; ++i) t.Merge(kGuestW, nullptr, 0, 9, kSam, 120, nullptr);
+    CHECK(!t.SidOfHers(77, 0xAAAA));  // too long ago
+    u.Merge(kGuestW, nullptr, 0, 10, kSam, 120, nullptr);  // her world was loaded again
+    CHECK(!u.SidOfHers(77, 0xAAAA));
+}
+// r22: a hold's TAKE her game refused waits for her DROP; any other answer or TAKE ends the give as before.
+void TestTakeWaits() {
+    Give g;
+    g.used = true, g.st = GiveSt::taken, g.take_id = kHoldTakeId | 7;
+    CHECK(TakeWaitsForDrop(g, true) && !TakeWaitsForDrop(g, false));
+    g.take_id = 0x40000007u;
+    CHECK(!TakeWaitsForDrop(g, true));
+    g.take_id = kHoldTakeId | 7, g.made = true;
+    CHECK(!TakeWaitsForDrop(g, true));
+    static_assert(kTakeRefusedKeepMs > 3000 + 2 * 2000);  // her put-down settles (3 s) and one lost send (2 s)
+}
+// r22: her slot is remembered for a few of her censuses after one dropped it; a held piece's entry survives his menu's empty census.
+void TestHerLastRebind() {
+    static Table t;
+    t = Table{};
+    Piece h = P(500, 0xAAAA, 5, 0, 0), g = P(77, 0xAAAA, 5.2f, 0, 0);
+    t.Merge(kHostW, &h, 1, 1, kSam, 120, nullptr);
+    t.Merge(kGuestW, &g, 1, 9, kSam, 120, nullptr);
+    CHECK(t.Count() == 1 && t.Find(1)->idx[kGuestW] == 77 && !t.ByHerLast(77, 0xAAAA));
+    t.Merge(kGuestW, nullptr, 0, 9, kSam, 120, nullptr);  // she picked it up: her census has it no more, her PICK comes next
+    CHECK(t.ByHerLast(77, 0xAAAA) == t.Find(1) && !t.ByHerLast(78, 0xAAAA) && !t.ByHerLast(77, 0xBBBB));
+    for (unsigned i = 1; i < kHerLastN; ++i) {
+        t.Merge(kGuestW, nullptr, 0, 9, kSam, 120, nullptr);
+        CHECK(t.ByHerLast(77, 0xAAAA));
+    }
+    t.Merge(kGuestW, nullptr, 0, 9, kSam, 120, nullptr);
+    CHECK(!t.ByHerLast(77, 0xAAAA));  // too long ago
+    t.Merge(kGuestW, &g, 1, 9, kSam, 120, nullptr);
+    t.Merge(kGuestW, nullptr, 0, 9, kSam, 120, nullptr);
+    t.Merge(kGuestW, nullptr, 0, 10, kSam, 120, nullptr);  // her world was loaded again: her slots start over
+    CHECK(!t.ByHerLast(77, 0xAAAA));
+    // his menu's empty census takes his slot; the held piece gets its entry back before the next one
+    t = Table{};
+    t.Merge(kHostW, &h, 1, 1, kSam, 120, nullptr);
+    t.Merge(kGuestW, &g, 1, 9, kSam, 120, nullptr);
+    t.Merge(kHostW, nullptr, 0, 1, kSam, 120, nullptr);
+    CHECK(t.Find(1) && t.Find(1)->idx[kHostW] == -1);
+    CHECK(!t.Rebind(500, 0xBBBB, 1) && !t.Rebind(500, 0xAAAA, 2) && t.Rebind(500, 0xAAAA, 1));
+    CHECK(!t.Rebind(501, 0xAAAA, 1));  // bound already
+    h.pos[0] = 9;
+    t.Merge(kHostW, &h, 1, 1, kSam, 120, nullptr);
+    CHECK(t.Count() == 1 && t.Find(1)->idx[kHostW] == 500);
+}
 void TestMerge() {
     static Table t;
     t = Table{};
@@ -1168,6 +1252,10 @@ int main() {
     TestSendDue();
     TestProps();
     TestMerge();
+    TestHerLastRebind();
+    TestLiveState();
+    TestRolledUnderMenu();
+    TestTakeWaits();
     TestRace();
     TestHeldNotTracked();
     TestProxyBinding();

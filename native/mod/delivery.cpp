@@ -2043,6 +2043,11 @@ int QueueLostJob(std::uint32_t gone, std::uint16_t sid, std::uint16_t her_idx, s
         ++g_lost_fell, g_lost_last = D::LostWhy::off;
         return 2;
     }
+    if (!sid) {  // r22: the job finds its hold by the session id: without one it could never end (his piece hidden for good)
+        if (why) *why = "the hold has no session id";
+        ++g_lost_fell, g_lost_last = D::LostWhy::no_hold;
+        return 2;
+    }
     D::LostJob j;
     j.gone = gone, j.sid = sid, j.her_idx = her_idx, j.code = code, j.t_gone = now;
     switch (g_lostq.Admit(j, g_lr.on ? g_lr.j.sid : 0)) {

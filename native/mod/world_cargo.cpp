@@ -386,6 +386,9 @@ bool SandboxNoted(std::uint32_t idx, std::uint32_t code) {
     return false;
 }
 D::Ledger g_ledger;  // host
+// r22 (B), host: his loose pieces near him as of the newest census with no cargo menu up (droprules::MenuMemory)
+D::MenuMemory g_menu_mem;
+double g_menu_mem_ms = -1e18;
 // r15 review fix (B1 / B2: every pick-up of a piece of his is a hold by default): a hold survives a link drop (kept hidden, his
 // pick-up still refused; her first CARRY after the link is back re-checks it; released after kLinkKeepMs with the link still
 // down) and a reload of his world (his piece looked for again where it lay and held again; her next CARRY re-checks it).
@@ -916,6 +919,56 @@ void LogEvents(const R::Events& ev) {
 
 int HostHeldNow(std::uint16_t sid);
 R::Answer HostClaim(const R::Request& r);
+std::uintptr_t BagAt(int idx);
+R::Where LiveWhereAt(int idx, std::uint32_t code);
+// r22 (B), host: his loose pieces near him remembered at each census while no cargo menu is up. One the menu's close left without an
+// entity for a moment (`away`: not in this census) keeps its old entry.
+void MenuMemoryTick(double now) {
+    if (!g_hm_on || g_role != 1 || HmHold()) return;
+    static D::MenuMemory old;
+    old = g_menu_mem;
+    g_menu_mem.Clear(), g_menu_mem_ms = now;
+    for (unsigned i = 0; i < g_n_local; ++i) {
+        const R::Piece& p = g_local[i];
+        const std::uintptr_t bag = BagAt(p.idx);
+        std::uint64_t holder = 0;
+        D::MenuLay y;
+        if (!bag || !mem::Rd(bag + kHolder, holder) || holder || !mem::Rd(bag + kCargoId, y.cid)) continue;
+        y.idx = p.idx, y.code = p.code;
+        std::memcpy(y.at, p.pos, sizeof(y.at));
+        if (const R::Entry* x = g_table.BySlot(R::kHostW, p.idx, p.code)) y.sid = x->sid;
+        g_menu_mem.Put(y);
+    }
+    for (unsigned i = 0; i < old.n; ++i) {
+        const D::MenuLay& y = old.e[i];
+        std::uint64_t cid = 0;
+        if (g_menu_mem.At(y.idx, y.code, y.cid) || LiveWhereAt(y.idx, y.code) != R::Where::away || !mem::Rd(BagAt(y.idx) + kCargoId, cid) || cid != y.cid) continue;
+        g_menu_mem.Put(y);
+    }
+}
+// r22 (B), host, before his census is merged: a loose piece back from his cargo menu (his empty census took its slot from the table)
+// gets its old entry again. Without it her copy, when it had rolled more than kTwinM from his, was no twin of his any more: a second
+// entry, and her next PICK "hers only". Order cargo is left as it was (merged by place).
+void MenuRebind(const R::Census& c) {
+    if (!g_hm_on || g_role != 1) return;
+    unsigned n = 0;
+    std::uint16_t sids[R::kMaxPieces] = {};
+    for (unsigned i = 0; i < c.n; ++i) {
+        const R::Piece& p = c.p[i];
+        if ((p.flags & R::kHeld) || g_table.BySlot(R::kHostW, p.idx, p.code)) continue;
+        const std::uintptr_t bag = BagAt(p.idx);
+        std::uint64_t cid = 0, key = 0;
+        if (!bag || !mem::Rd(bag + kCargoId, cid) || !mem::Rd(bag + kMission, key) || L::OrderBlocksHold(key, cid)) continue;
+        const D::MenuLay* y = g_menu_mem.At(p.idx, p.code, cid);
+        if (y && g_table.Rebind(p.idx, p.code, y->sid) && n < R::kMaxPieces) sids[n++] = y->sid;
+    }
+    if (!n || g_hm_lines >= 200) return;
+    ++g_hm_lines;  // one line per menu
+    char list[200] = {};
+    std::size_t at = 0;
+    for (unsigned i = 0; i < n && at + 8 < sizeof(list); ++i) at += static_cast<std::size_t>(std::snprintf(list + at, sizeof(list) - at, " %u", sids[i]));
+    Log("[wcargo] host: hold menu: %u loose piece(s) of his on the ground again after his cargo menu keep their entries: sid%s", n, list);
+}
 
 bool LostTryHold(std::uint16_t sid, std::uint32_t code);
 void HerCopyClaims(const R::Events& ev) {
@@ -943,7 +996,12 @@ void CensusTick(double now) {
     R::Census& c = g_local_census;
     if (g_role == 1) {  // the host's table learns his world first, then his census carries its session ids and owners
         R::Events ev;
+        for (const L::Hold& h : g_holds.h)  // r22: a held piece back from his cargo menu keeps its entry
+            for (unsigned i = 0; h.used && h.sid && i < c.n; ++i)
+                if (static_cast<int>(c.p[i].idx) == h.host_idx && c.p[i].code == h.code) g_table.Rebind(h.host_idx, h.code, h.sid);
+        MenuRebind(c);
         g_table.Merge(R::kHostW, c.p, c.n, c.world, c.sam, c.radius, &ev);
+        MenuMemoryTick(now);
         LogEvents(ev);
         HerCopyClaims(ev);
         for (unsigned i = 0; i < c.n; ++i) {
@@ -1001,7 +1059,7 @@ R::Where LiveWhereAt(int idx, std::uint32_t code) {
     std::memcpy(&holder, b + kHolder, 8);
     std::uint32_t k = 0;
     in.read = use && ListItemOk(li) && mem::Rd(li + kLiCode, k) && k == code;
-    in.valid_state = use && (static_cast<std::uint8_t>(use - 1) < 8 || use > 10);
+    in.valid_state = R::LiveState(use);
     in.held = b[kHeld];
     in.has_holder = holder != 0;
     std::int32_t ent = -1;
@@ -1121,6 +1179,7 @@ void HmLog(const char* fmt, ...) {
 }
 void HmReset() {  // this game left its world: no menu of the old one counts
     g_hm_up = g_hm_settling = false;
+    g_menu_mem.Clear();
     g_hm_gs.store(0, std::memory_order_relaxed);
 }
 void HmTick(double now) {
@@ -1138,8 +1197,10 @@ void HmTick(double now) {
         for (L::Hold& h : g_holds.h) {
             if (!h.used) continue;
             const std::uintptr_t bag = BagAt(h.host_idx);
-            if (up) h.menu_lay = R::LiesThere(LiveWhereAt(h.host_idx, h.code)), h.menu_slot = 0;
-            else h.menu_slot = bag ? mem::Q(bag + kHolder) : 0;
+            if (up) {
+                // r22: a hold his last menu began and no step has read since: it lay when that menu opened (he may have it by now)
+                if (!h.menu_new) h.menu_lay = R::LiesThere(LiveWhereAt(h.host_idx, h.code)), h.menu_slot = 0;
+            } else h.menu_slot = bag ? mem::Q(bag + kHolder) : 0;
         }
         if (g_holds.Count() || g_hm_menus <= 20)
             HmLog("a cargo menu %s (+0x11B8 0x%02X, game state 0x%llX): %u piece(s) held for her%s", up ? "is up" : "closed", s.flags, static_cast<unsigned long long>(s.gs),
@@ -1513,6 +1574,15 @@ bool SpawnDelete(int idx, std::uint32_t code, const char** why) {
 
 // One pass over the follows (the 250 ms tick): the host's census learnt, each follow stepped and its action carried out.
 void DropFollowPick(int idx, std::uint32_t code, const float lay[3], double now);  // r15 (B2)
+// r22: she picked her copy up from that place just now: her PICK waits for his answer, or he holds his for her and his newest census
+// is from before it. No second copy is made for it (run 20261221-203738: one was, 0.3 s after her pick-up).
+bool HerCarries(int idx, std::uint32_t code);
+bool PickedFromThere(std::uint32_t code, const float at[3]) {
+    if (g_out.PickNear(code, at)) return true;
+    for (const LtMine& m : g_lt_mine)
+        if (m.idx >= 0 && m.code == code && m.pick_known && R::Dist(m.pick, at) <= R::kTwinM && HerCarries(m.idx, m.code)) return true;
+    return false;
+}
 void FollowTick(double now) {
     if (!g_follow_on) return;
     const bool fresh = g_have_rx && now - g_rx_ms < kStaleMs;
@@ -1578,6 +1648,7 @@ void FollowTick(double now) {
                 const bool twin = R::LocalTwin(*p, g_local, g_n_local);
                 const double dist = g_have_sam ? R::Dist(p->pos, g_sam) : -1.0;
                 if (!R::SpawnWanted(f, *p, dist, twin)) break;
+                if (PickedFromThere(f.code, p->pos)) break;  // r22: his piece there is the one she just picked up
                 const int there = SearchHer(f.code, p->pos);  // a piece of hers lies there already (no entity now): it is her copy
                 if (there >= 0) {
                     R::FollowAdopt(f, there, *p);
@@ -2114,7 +2185,12 @@ void GiveTick(double now) {
     }
     // taken: her answer, else the TAKE again
     for (R::Give& g : g_gives.g) {
-        if (!g.used || g.st != R::GiveSt::taken || now - g.take_ms < R::kTakeRetryMs) continue;
+        if (!g.used || g.st != R::GiveSt::taken) continue;
+        if (g.refused_ms >= 0) {  // r22: answered `refused`: only her DROP asks again
+            if (now - g.refused_ms >= R::kTakeRefusedKeepMs) R::GiveEnd(g, now);
+            continue;
+        }
+        if (now - g.take_ms < R::kTakeRetryMs) continue;
         if (g.take_tries >= R::kTakeTries) {
             ++g_give_fail;
             GiveLog("TAKE #%u for her piece #%u NameCode 0x%08X: no answer after %u tries: given up%s", g.take_id, g.her_idx, g.code, g.take_tries,
@@ -2284,6 +2360,12 @@ void OnTaken(const R::Taken& a, double now) {
     ++g_give_answers;
     for (R::Give& g : g_gives.g)
         if (g.used && g.st == R::GiveSt::taken && g.take_id == a.id) {
+            if (R::TakeWaitsForDrop(g, a.result == R::TakeResult::refused)) {  // r22: her DROP may still be on its way
+                if (g.refused_ms < 0) g.refused_ms = now;
+                GiveLog("the guest's answer to TAKE #%u (her piece #%u NameCode 0x%08X): %s; he has his: a put-down of hers in the next %.0f s is asked to go again", a.id,
+                        a.her_idx, a.code, R::TakeResultText(a.result), R::kTakeRefusedKeepMs / 1000);
+                return;
+            }
             R::GiveEnd(g, now);
             const bool gone = R::TakeLeftNoPiece(a.result);
             if (gone) g_given.Drop(g.her_idx, g.code);  // review fix (round 12): her piece is gone: the mark can go
@@ -2600,7 +2682,7 @@ void LtPublish() {
     unsigned n = 0;
     for (unsigned j = 0; j < L::kHoldMax; ++j) {
         const L::Hold& x = g_holds.h[j];
-        const std::uintptr_t a = x.used ? BagAt(x.host_idx) : 0;
+        const std::uintptr_t a = x.used && !x.menu_new ? BagAt(x.host_idx) : 0;  // r22: menu_new: not refused to him in that menu
         g_lt_addr[j].store(a, std::memory_order_relaxed);
         n += a ? 1u : 0u;
     }
@@ -2646,16 +2728,31 @@ bool HisSameAt(int idx, std::uint32_t code, const float at[3]) {
     const float pf[3] = {static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2])};
     return R::Finite3(pf) && R::Dist(pf, at) <= R::kTwinM;
 }
+// r22: slot `idx` is in use with that NameCode now (wherever the piece is), in a live state: not one his game has given up already
+// (state 9, deleted a moment later); `any`: that one too.
+bool HisSlotHas(int idx, std::uint32_t code, bool any = false) {
+    const std::uintptr_t bag = BagAt(idx);
+    std::uint8_t use = 0;
+    std::uintptr_t li = 0;
+    std::uint32_t k = 0;
+    return bag && mem::Rd(bag + kUse, use) && (any ? use != 0 : R::LiveState(use)) && mem::Rd(bag + kItem, li) && ListItemOk(li) && mem::Rd(li + kLiCode, k) && k == code;
+}
+// r22: his piece at `idx` is `code` with a key that lets it be held (no order cargo) and nothing else of hers is about it.
+bool HisFreeToHold(int idx, std::uint32_t code) {
+    std::uint64_t key = 0, cid = 0;
+    return HisSlotHas(idx, code) && mem::Rd(BagAt(idx) + kMission, key) && mem::Rd(BagAt(idx) + kCargoId, cid) && !L::OrderBlocksHold(key, cid) &&
+           !g_holds.BySlot(idx) && !GiveSlotTaken(idx);
+}
 void LtVisible(int idx, bool on) {
     game::Entity* e = BagEntity(idx);
     if (!e) return;
     gate::ScopeMirroring m;
     partner::SetVisible(e, on);
 }
-void LtSend(L::Picked v, std::uint16_t her_idx, std::uint16_t sid, std::uint32_t code) {
+void LtSend(L::Picked v, std::uint16_t her_idx, std::uint16_t sid, std::uint32_t code, std::uint8_t why = 0) {
     if (!g_peer) return;
     L::PickedMsg m;
-    m.verdict = v, m.her_idx = her_idx, m.sid = sid, m.code = code;
+    m.verdict = v, m.why = why, m.her_idx = her_idx, m.sid = sid, m.code = code;
     std::uint8_t b[L::kPickedSize];
     Send(b, L::EncodePicked(m, b, sizeof(b)), "BAG1 picked");
 }
@@ -2687,7 +2784,9 @@ bool LostTryHold(std::uint16_t sid, std::uint32_t code) {
     // mission of her game), his piece lying in his world has none then; no piece of his found: the table's flag
     std::uint64_t his_order = 0;
     const bool his_order_read = idx >= 0 && BagAt(idx) && mem::Rd(BagAt(idx) + kMission, his_order);
-    in.order = his_order_read ? his_order != 0 : (x->flags & R::kOrder) != 0;
+    std::uint64_t his_cid = 0;  // r22 (A): his game's own order of a lost package is no order cargo
+    if (his_order) mem::Rd(BagAt(idx) + kCargoId, his_cid);
+    in.order = his_order_read ? L::OrderBlocksHold(his_order, his_cid) : (x->flags & R::kOrder) != 0;
     in.found = idx >= 0;
     in.his = in.found ? LiveWhereAt(idx, code) : R::Where::unknown;
     in.host_owns = x->owner == R::Owner::host;
@@ -2745,6 +2844,9 @@ void LtNoteShown(const L::Hold& h) {
     z.used = true, z.host_idx = h.host_idx, z.sid = h.sid, z.code = h.code;
     std::memcpy(z.at, h.at, sizeof(z.at));
 }
+// r22: he took his held piece: her waiting DROP of that slot is answered (never run: it would make a second piece); `at` gets the
+// place she put hers down at.
+bool DropPendHisFirst(std::uint16_t her_idx, std::uint32_t code, float at[3], double now);
 // One hold ends (`step` says why); his piece shown (moved first for `move`).
 bool LtEnd(L::Hold& h, L::Step step, const R::Piece* q, double now) {
     const char* why = "";
@@ -2754,7 +2856,10 @@ bool LtEnd(L::Hold& h, L::Step step, const R::Piece* q, double now) {
         if (!moved) LtLog("piece sid %u: her drop at (%.2f, %.2f, %.2f): his piece #%d NOT moved there (%s): shown again where it lay", h.sid,
                           static_cast<double>(q->pos[0]), static_cast<double>(q->pos[1]), static_cast<double>(q->pos[2]), h.host_idx, why);
     }
-    if (step != L::Step::took && step != L::Step::delivered) LtVisible(h.host_idx, true);  // r16 (B3): a delivered piece is never shown (C5b)
+    // r22: his game deleted the piece meanwhile (it does that to a lost package with an order of its own when he leaves the area, or
+    // stays far away from one he had carried): nothing of his to show, and she is told that hers is the only one left
+    const bool gone = step == L::Step::show && !HisSlotHas(h.host_idx, h.code);
+    if (step != L::Step::took && step != L::Step::delivered && (!gone || HisSlotHas(h.host_idx, h.code, true))) LtVisible(h.host_idx, true);  // r16 (B3): a delivered piece is never shown (C5b)
     if (R::Entry* x = g_table.Find(h.sid))
         if (x->owner == R::Owner::guest) x->owner = R::Owner::none, x->owner_req = 0;
     if (moved) {
@@ -2780,16 +2885,23 @@ bool LtEnd(L::Hold& h, L::Step step, const R::Piece* q, double now) {
         LtLog("piece sid %u: his game delivered his held piece #%d (delivery_lost=3's lost job): the hold ends, nothing shown; 'released' to her", h.sid, h.host_idx);
     } else if (step == L::Step::took) {
         ++g_lt_took;
+        float put[3] = {h.at[0], h.at[1], h.at[2]};
+        const bool dropped = DropPendHisFirst(h.her_idx, h.code, put, now);  // r22
         R::Give* g = g_give_on ? g_gives.New() : nullptr;
         if (g) {
             *g = R::Give{};
             g->used = true, g->her_idx = h.her_idx, g->code = h.code, g->sid = h.sid, g->made = false, g->host_idx = h.host_idx, g->st = R::GiveSt::taken;
-            std::memcpy(g->at, h.at, sizeof(g->at));
-            g->take_id = 0x50000000u | (++g_lt_take_seq & 0x0FFFFFFFu), g->take_tries = 0;
+            std::memcpy(g->at, put, sizeof(g->at));
+            g->take_id = R::kHoldTakeId | (++g_lt_take_seq & 0x0FFFFFFFu), g->take_tries = 0;
             SendTake(*g, now);
         }
-        LtLog("piece sid %u: he picked up his held piece #%d anyway (the can-move refusal did not apply): the hold ends; %s", h.sid, h.host_idx,
+        LtLog("piece sid %u: he picked up his held piece #%d %s: the hold ends%s; %s", h.sid, h.host_idx,
+              h.menu_new ? "in his cargo menu, where he had it listed before she took hers (his first)" : "anyway (the can-move refusal did not apply)",
+              dropped ? ", her waiting DROP is answered 'he has it'" : "",
               g ? "TAKE asks her game to delete her copy (one owner: the one who holds it)" : "cargo_give is off: her copy stays (two pieces)");
+    } else if (gone) {
+        LtLog("piece sid %u: his held piece #%d is not in his world any more (his game deleted it, or is about to): the hold ends; her copy stays hers (the only one)", h.sid,
+              h.host_idx);
     } else {
         ++g_lt_shown;
         LtNoteShown(h);
@@ -2800,13 +2912,29 @@ bool LtEnd(L::Hold& h, L::Step step, const R::Piece* q, double now) {
               h.host_idx,
               static_cast<double>(h.at[0]), static_cast<double>(h.at[1]), static_cast<double>(h.at[2]));
     }
-    LtSend(L::Picked::released, h.her_idx, h.sid, h.code);
+    LtSend(L::Picked::released, h.her_idx, h.sid, h.code, gone ? L::kPickedWhyGone : 0);
     h = L::Hold{};
     LtPublish();
     return moved;
 }
 void LostReholdTick(double now);  // r15 review fix
 L::Hold* HoldOfHer(std::uint16_t her_idx, std::uint32_t code, std::uint16_t sid);
+// r22 (B): a hold that began in his cargo menu. True: the menu is still up (or settling): only noted where the piece is. After it a
+// piece that lies there is held as any other from now on (hidden, refused); any other place is left to the hold's step (`took`).
+bool MenuNewTick(L::Hold& h, R::Where his, double now) {
+    if (!h.menu_new) return false;
+    if (HmHold()) {
+        if (his != R::Where::unknown) h.menu_his = !R::LiesThere(his);
+        return true;
+    }
+    if (R::LiesThere(his)) {
+        h.menu_new = h.menu_his = false, h.hide_ms = now;
+        LtPublish();
+        HmLog("piece sid %u NameCode 0x%08X: his cargo menu closed and he left his piece #%d where it lay: hidden and refused from now on (held for her)", h.sid, h.code,
+              h.host_idx);
+    }
+    return false;
+}
 // The host's 250 ms pass (after the drain: her newest census is in g_rx; before the give).
 void LostTick(double now) {
     if (g_role == 2) {  // her 5 s re-reads of her piece's order key
@@ -2843,6 +2971,7 @@ void LostTick(double now) {
     for (L::Hold& h : g_holds.h) {
         if (!h.used) continue;
         const R::Where his = LiveWhereAt(h.host_idx, h.code);
+        if (MenuNewTick(h, his, now)) continue;  // r22 (B)
         const R::Piece* q = HerPiece(h.her_idx, h.code, now);
         L::Her her = L::Her::unknown;
         if (h.recheck && !carry) {
@@ -2862,6 +2991,7 @@ void LostTick(double now) {
         }
         L::MenuNow mn;  // r20 (E): his cargo menu
         mn.on = g_hm_on, mn.up = HmHold();
+        mn.used_up = L::MenuUsedUp(h.menu_new, h.menu_his, his);  // r22
         if (mn.on && !mn.up) {
             const std::uintptr_t bag = BagAt(h.host_idx);
             const std::uintptr_t slot = bag ? mem::Q(bag + kHolder) : 0;
@@ -3055,8 +3185,10 @@ void LostLinkDownTick(double now) {
         LostReleaseAll("the link stayed down for 5 minutes");
         return;
     }
-    for (L::Hold& h : g_holds.h)
+    for (L::Hold& h : g_holds.h) {
+        if (h.used && h.menu_new && (MenuNewTick(h, LiveWhereAt(h.host_idx, h.code), now) || h.menu_new)) continue;  // r22: his menu, or he has it
         if (h.used && now >= h.hide_ms) h.hide_ms = now + L::kHideEveryMs, LtVisible(h.host_idx, false);
+    }
 }
 // r15 (B1), the guest: her world changed (a world-ready rising edge: a reload, a native retry, a Knot Space return, but also the
 // private room, a pull: world_cargo 9 stands in for those). Only the remembered held pick-ups (guest_state's pack filter, the
@@ -3288,7 +3420,8 @@ L::Hold* HoldOfHer(std::uint16_t her_idx, std::uint32_t code, std::uint16_t sid)
     return nullptr;
 }
 // His piece `idx` held for her (lost_take's hold: hidden where it lies, his pick-up refused). False: no free hold.
-bool HoldPiece(int idx, std::uint16_t sid, std::uint16_t her_idx, std::uint32_t code, bool far_find, double now) {
+// r22 (B): `lay`: his cargo menu is up and lists it: where it lay before that menu; hidden and refused only once the menu closed.
+bool HoldPiece(int idx, std::uint16_t sid, std::uint16_t her_idx, std::uint32_t code, bool far_find, double now, const D::MenuLay* lay = nullptr) {
     if (R::Give* g = g_give_on ? g_gives.ByHost(idx, code) : nullptr) {
         if (g->made) return false;
         R::GiveEnd(*g, now);
@@ -3301,15 +3434,23 @@ bool HoldPiece(int idx, std::uint16_t sid, std::uint16_t her_idx, std::uint32_t 
     h->menu_lay = g_hm_on && g_hm_up;  // r20: held while his menu lists it: it lay loose
     BagInfo b;
     if (ReadBag(idx, b)) std::memcpy(h->at, b.pos, sizeof(h->at));
-    LtVisible(idx, false);
+    if (lay) {
+        h->menu_new = h->menu_lay = true;
+        if (!g_hm_up) h->menu_slot = b.holder;  // the menu closed just now (settling): the slot it left the piece in
+        std::memcpy(h->at, lay->at, sizeof(h->at));  // in the menu its place is not one of the world
+    } else {
+        LtVisible(idx, false);
+    }
     if (R::Entry* x = sid ? g_table.Find(sid) : nullptr) x->owner = R::Owner::guest, x->owner_req = 0;
     LtPublish();
     ++g_lt_held;
     if (far_find) ++g_lt_far;
-    LtLog("her pick-up of piece sid %u (NameCode 0x%08X, her slot #%u): HIS piece #%d at (%.2f, %.2f, %.2f)%s HELD for her: hidden where it lies, owner the guest, "
+    LtLog("her pick-up of piece sid %u (NameCode 0x%08X, her slot #%u): HIS piece #%d at (%.2f, %.2f, %.2f)%s HELD for her: %s, owner the guest, "
           "nothing deleted%s (his piece's order key 0x%llX; case %u, contents %u; %u held now; her PICK)",
           sid, code, her_idx, idx, static_cast<double>(h->at[0]), static_cast<double>(h->at[1]), static_cast<double>(h->at[2]),
-          far_find ? " (outside his census: found by the far search)" : "", g_lt_guard ? "; his pick-up of it is refused" : "", static_cast<unsigned long long>(b.order), b.kase,
+          far_find ? " (outside his census: found by the far search)" : "",
+          lay ? "his cargo menu is up and it lay there before (hidden and refused to him once the menu closes, unless he takes it there: then his is first)" : "hidden where it lies",
+          !lay && g_lt_guard ? "; his pick-up of it is refused" : "", static_cast<unsigned long long>(b.order), b.kase,
           b.contents, g_holds.Count());
     return true;
 }
@@ -3398,26 +3539,54 @@ void OnPickMsg(const D::Pick& p, double now) {
         idx = FindHisAt(p.code, p.pos);
         far_find = idx >= 0;
     }
+    if (idx < 0)  // r22: her census dropped her slot from the table just before this PICK, and her copy lay away from his
+        if (const R::Entry* x = g_table.ByHerLast(p.her_idx, p.code); x && HisFreeToHold(x->idx[R::kHostW], p.code)) {
+            idx = x->idx[R::kHostW], sid = x->sid;
+            DrLog("her PICK #%u of her piece #%u (NameCode 0x%08X) at (%.2f, %.2f, %.2f): her copy of piece sid %u until just now, %.1f m from his #%d", p.id, p.her_idx,
+                  p.code, static_cast<double>(p.pos[0]), static_cast<double>(p.pos[1]), static_cast<double>(p.pos[2]), sid, R::Dist(x->pos, p.pos), idx);
+        }
+    // r22 (B): his cargo menu is up (or closed and no census since): his loose pieces as they lay before it
+    const D::MenuLay* lay = nullptr;
+    if (!same && g_hm_on && (HmHold() || g_menu_mem_ms < g_hm_edge_ms)) {
+        std::uint64_t cid = 0;
+        if (idx >= 0) {
+            if (mem::Rd(BagAt(idx) + kCargoId, cid)) lay = g_menu_mem.At(idx, p.code, cid);
+        } else {
+            const auto free = [&](const D::MenuLay& y) { return HisFreeToHold(y.idx, y.code) && mem::Rd(BagAt(y.idx) + kCargoId, cid) && cid == y.cid; };
+            // by the session id first: her copy may have rolled away from his (run 20261221-205901: 5.5 m); then by the place
+            const std::uint16_t hers = sid ? sid : g_table.SidOfHers(p.her_idx, p.code);
+            lay = g_menu_mem.BySid(hers, p.code, free);
+            if (lay && R::Dist(lay->at, p.pos) > R::kTwinM)
+                DrLog("her PICK #%u of her piece #%u (NameCode 0x%08X) at (%.2f, %.2f, %.2f): her copy of piece sid %u, %.1f m from where his #%d lay before his cargo menu", p.id,
+                      p.her_idx, p.code, static_cast<double>(p.pos[0]), static_cast<double>(p.pos[1]), static_cast<double>(p.pos[2]), hers, R::Dist(lay->at, p.pos), lay->idx);
+            if (!lay) lay = g_menu_mem.Near(p.code, p.pos, free);
+            if (lay) idx = lay->idx;
+        }
+    }
     if (idx >= 0 && !sid)
         for (const R::Entry& x : g_table.e)
             if (x.used && x.code == p.code && x.idx[R::kHostW] == idx) sid = x.sid;
     if (idx >= 0 && !sid)  // his piece outside his census: her census' entry for her piece names it
         for (const R::Entry& x : g_table.e)
             if (x.used && x.code == p.code && x.idx[R::kGuestW] == static_cast<int>(p.her_idx) && x.idx[R::kHostW] < 0) sid = x.sid;
+    if (idx >= 0 && !sid && lay) sid = lay->sid;
     BagInfo hb;
     const bool hrd = idx >= 0 && ReadBag(idx, hb) && hb.code == p.code;
     in.found = idx >= 0 && hrd;
     if (in.found && in.his == R::Where::unknown) in.his = LiveWhereAt(idx, p.code);
     in.held_other = in.found && !same && g_holds.BySlot(idx) != nullptr;
     in.story = cargorules::StoryOf(hrd ? hb.kase : p.kase, hrd ? hb.contents : p.contents) != cargorules::Story::none;
-    in.order = hrd && hb.order != 0 && !in.made_untouched;
+    std::uint64_t hcid = 0;  // r22 (A): his game's own order of a lost package is no order cargo
+    if (hrd) mem::Rd(hb.bag + kCargoId, hcid);
+    in.order = hrd && L::OrderBlocksHold(hb.order, hcid) && !in.made_untouched;
+    in.menu_lay = lay && hrd && HmHold() && !in.order && HisSlotHas(idx, p.code) && !(g && (g->made || g->st == R::GiveSt::taken)) && !(hb.f204 & kBagDelivered);
     in.full = e == nullptr;
     const D::PickDo d = D::PickDecide(in);
     std::uint8_t why = 0;
     switch (d) {
         case D::PickDo::hold:
             if (same) same->release = false;  // she holds it again
-            if (same || HoldPiece(idx, sid, p.her_idx, p.code, far_find, now)) {
+            if (same || HoldPiece(idx, sid, p.her_idx, p.code, far_find, now, in.menu_lay ? lay : nullptr)) {
                 ++g_dr_held;
                 DrSendPicked(e, p.her_idx, sid, p.code, L::Picked::held, 0);
                 if (e) e->st = D::St::held, e->host_idx = idx, e->sid = sid;
@@ -3500,6 +3669,24 @@ void DropPendClear(const char* why) {
     g_drop_pend.Clear(), g_gone_pend.Clear();
     if (n || k) DrLog("%u DROP(s) and %u GONE(s) of hers waiting for his cargo menu forgotten: %s", n, k, why);
 }
+bool DropPendHisFirst(std::uint16_t her_idx, std::uint32_t code, float at[3], double now) {
+    bool any = false;
+    for (auto& p : g_drop_pend.e) {
+        if (!p.used || p.m.her_idx != her_idx || p.m.code != code) continue;
+        const D::Drop m = p.m;
+        D::Entry* e = g_ledger.Find(her_idx, code);
+        if (D::DropStale(e, m.id, m.seq)) continue;  // she picked it up again since: its next run answers 'already'
+        p = {};
+        std::memcpy(at, m.pos, sizeof(m.pos));
+        ++g_dr_drop_refused;
+        DrLog("her DROP #%u of her piece #%u (NameCode 0x%08X) at (%.2f, %.2f, %.2f) waited for his cargo menu: REFUSED: %s", m.id, her_idx, code,
+              static_cast<double>(m.pos[0]), static_cast<double>(m.pos[1]), static_cast<double>(m.pos[2]), D::DropWhyText(D::DropWhy::his_has_it));
+        DrSendDropped(e, m.id, m.sid, -1, code, D::Dropped::refused, D::DropWhy::his_has_it);
+        if (e) e->st = D::St::ended, e->seq = m.seq, e->seq_known = true, e->nonce = m.id & D::kNonceMask, e->t_ms = now;
+        any = true;
+    }
+    return any;
+}
 // One line per message of hers that starts to wait (its re-runs every second are not logged).
 bool HmWaitTold(std::uint32_t id) {
     for (const std::uint32_t t : g_hm_drop_told)
@@ -3507,12 +3694,13 @@ bool HmWaitTold(std::uint32_t id) {
     g_hm_drop_told[g_hm_drop_told_next++ % (sizeof(g_hm_drop_told) / sizeof(g_hm_drop_told[0]))] = id;
     return false;
 }
-// The held piece is not where it lay any more: on his Sam, in a vehicle, in another carrier. The hold's own step (LostTick) reads
-// that first, then her message is decided without it.
+// The held piece is not where it lay any more: on his Sam, in a vehicle, in another carrier, or used up by the menu it was held
+// under (r22: delivered there, its slot empty). The hold's own step (LostTick) reads that first, then her message is decided
+// without it.
 bool HeldIsHisNow(const L::Hold* h) {
     if (!g_hm_on || !h) return false;
     const R::Where w = LiveWhereAt(h->host_idx, h->code);
-    return w == R::Where::on_sam || w == R::Where::shared_vehicle || w == R::Where::other;
+    return w == R::Where::on_sam || w == R::Where::shared_vehicle || w == R::Where::other || L::MenuUsedUp(h->menu_new, h->menu_his, w);
 }
 void OnDropMsg(const D::Drop& m, double now);
 void OnGoneMsg(const D::GoneMsg& m, double now, bool again);
@@ -3570,6 +3758,7 @@ void OnDropMsg(const D::Drop& m, double now) {
     L::Hold* h = HoldOfHer(m.her_idx, m.code, (m.flags & D::kDropBound) ? m.sid : 0);
     in.held = h != nullptr;
     R::Give* g = g_give_on ? g_gives.Find(m.her_idx, m.code) : nullptr;
+    in.taken = !h && g && g->st == R::GiveSt::taken;  // r22
     in.lying_for_slot = g && g->st == R::GiveSt::lying && g->host_idx >= 0 && R::LiesThere(LiveWhereAt(g->host_idx, m.code));
     const R::Entry* x = (m.flags & D::kDropBound) ? g_table.Find(m.sid) : nullptr;
     const int xidx = x && x->code == m.code ? x->idx[R::kHostW] : -1;
@@ -3586,6 +3775,7 @@ void OnDropMsg(const D::Drop& m, double now) {
         const bool his_now = !menu && HeldIsHisNow(h);
         if (menu || his_now) {
             if (h) h->menu_wait_ms = menu ? now + 5000 : -1;
+            if (in.taken && g->refused_ms >= 0) g->refused_ms = now;  // r22: still known as his when the menu has closed
             if (!HmWaitTold(m.id)) {
                 ++g_hm_drop_waits;
                 HmLog("her DROP #%u of her piece #%u (NameCode 0x%08X) waits: %s", m.id, m.her_idx, m.code,
@@ -3711,7 +3901,13 @@ void OnDropMsg(const D::Drop& m, double now) {
             }
             return;  // answered when the made piece is found (DropMade)
         }
-        case D::DropDo::refuse: break;
+        case D::DropDo::refuse:
+            if (in.taken) {  // r22: the TAKE on its way looks for hers where it was: asked again at the place she put it
+                std::memcpy(g->at, m.pos, sizeof(g->at));
+                g->take_id = R::kHoldTakeId | (++g_lt_take_seq & 0x0FFFFFFFu), g->take_tries = 0, g->refused_ms = -1;
+                SendTake(*g, now);
+            }
+            break;
         case D::DropDo::duplicate: return;
     }
     if (v == D::Dropped::refused) {
@@ -4626,8 +4822,9 @@ void KeepBegin(const char* why, double now) {
 void KeepReleased(const L::PickedMsg& m, double now) {
     (void)now;
     if (g_role != 2) return;
+    const bool his_gone = m.why == L::kPickedWhyGone;  // r22: his piece is gone: hers is the only one, never deleted, still taken back
     for (KeepEntry& k : g_keep) {
-        if (!k.used || k.m.sid != m.sid || k.m.code != m.code) continue;
+        if (his_gone || !k.used || k.m.sid != m.sid || k.m.code != m.code) continue;
         k.released = true;  // r16 fixer: a take / give still watched (KeepLateTick) is deleted if it lands later
         if (!L::KeepDone(k.st)) {
             k.st = L::KeepSt::failed, k.why = "the host ended the hold meanwhile";
@@ -4644,7 +4841,7 @@ void KeepReleased(const L::PickedMsg& m, double now) {
         if (rd) mem::Rd(b.bag + kCargoId, cid);
         L::KeepRelIn in;
         in.restored = true, in.same_code = rd && b.code == r.code, in.same_id = rd && cid == r.cid, in.on_sam = rd && b.held == 1,
-        in.delivered = rd && (b.f204 & kBagDelivered) != 0;
+        in.delivered = rd && (b.f204 & kBagDelivered) != 0, in.his_gone = his_gone;
         const char* why = nullptr;
         bool del = false;
         const bool want = L::KeepReleasedDeletes(in);
@@ -4654,7 +4851,8 @@ void KeepReleased(const L::PickedMsg& m, double now) {
             if (del) ++g_keep_rel_deleted, guestkit::GivenAway(r.code);
         }
         KeepLog("the host ended the hold of piece sid %u: her restored copy (slot #%d, NameCode 0x%08X) %s%s%s", m.sid, r.idx, r.code,
-                !want ? "is not on her Sam any more (she put it down or delivered it): nothing deleted"
+                his_gone ? "stays hers: his piece is not in his world any more"
+                : !want ? "is not on her Sam any more (she put it down or delivered it): nothing deleted"
                 : del ? "deleted from her sandbox (his piece is shown in his world: never two)" : "could NOT be deleted",
                 why ? ": " : "", why ? why : "");
         r = KeepRestored{};
@@ -6450,6 +6648,26 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         return Put(msg, cap, "world cargo 12: %u tracked, %u waiting in the outbox", n, g_out.Count()), true;
     }
     if (op >= 13 && op <= 15) return MenuCommand(op, v, msg, cap);  // r16 (B2, cargo_menu_ground): the cargo menu's ground carrier (dev tools)
+    if (op == 18) {  // r22's run: her loose piece of a NameCode nearest her Sam rolled away: moved m meters along x, nobody told
+        if (g_role != 2) return Put(msg, cap, "world cargo 18: a piece of the guest's world (this is the host)"), false;
+        if (!dev::Enabled() || dev::RealSaveRefusal()) return Put(msg, cap, "world cargo 18: dev tools and redirected saves only"), false;
+        const std::uint32_t want = v[1] > 0 && v[1] <= 4294967295.0 ? static_cast<std::uint32_t>(v[1]) : 0;
+        const double by = std::fabs(v[2]) >= 0.5 && std::fabs(v[2]) <= 20 ? v[2] : 5.0;
+        const R::Piece* best = nullptr;
+        for (unsigned i = 0; i < g_n_local; ++i)
+            if (g_local[i].code == want && (!best || R::Dist(g_local[i].pos, g_sam) < R::Dist(best->pos, g_sam))) best = &g_local[i];
+        if (!best) return Put(msg, cap, "world cargo 18: no piece of NameCode 0x%08X on the ground near this Sam", want), false;
+        R::Piece to = *best;
+        to.pos[0] = static_cast<float>(best->pos[0] + by);
+        double gz = 0;
+        if (dev::GroundUnder(to.pos[0], to.pos[1], best->pos[2] + 5.0, best->pos[2] - 10.0, &gz) > 0 && std::isfinite(gz)) to.pos[2] = static_cast<float>(gz + 0.2);
+        const char* why = "";
+        const bool ok = FollowPlace(best->idx, want, to, &why);
+        Log("[wcargo] guest: world cargo 18: her loose piece #%u NameCode 0x%08X moved from (%.2f, %.2f, %.2f) to (%.2f, %.2f, %.2f) (the stand-in for a roll): %s", best->idx, want,
+            static_cast<double>(best->pos[0]), static_cast<double>(best->pos[1]), static_cast<double>(best->pos[2]), static_cast<double>(to.pos[0]),
+            static_cast<double>(to.pos[1]), static_cast<double>(to.pos[2]), ok ? "ok" : why);
+        return Put(msg, cap, "world cargo 18: %s", ok ? "moved" : why), ok;
+    }
     if (op == 17) return SnapCommand(msg, cap);  // r20 (B1): the menu's snapshot save + restore under an own key (dev tools)
     if (op == 16) {  // r16 (B1, cargo_hold_keep): the keep's status in the log (read only); r20 (B1): the menu dump, both roles
         unsigned col = 0, r2 = 0;

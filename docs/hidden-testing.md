@@ -6429,6 +6429,61 @@ stood in), WorldReady on a native death retry, a second guest receiving the mask
 delivery of a held copy (B3's run `20261214-153928-two-games-delivery-lost` covers it: his held piece deleted). two-games-cargo-give was not rerun (its owner reruns it). All passing runs:
 saves unchanged, 0 game-server writes; they are in tools/testenv/protected-runs.txt.
 
+## r22: a lost package beside his cargo menu (devdash `r22`; `lost_take`, `cargo_drop`, `cargo_hold_menu`; the launcher's Local test files with no ini lines)
+
+docs/coop-session.md "A lost package beside his cargo menu (r22)". The faults were found in r20's logs: `20261221-203738` (his menu gave
+the package an order, her pick-up's claim refused), `20261221-204502` (her pick-up under his menu: "hers only"), `20261221-205901` (no
+menu: her census dropped her slot just before her PICK). New scenario two-games-menu-lost-pick (complete-100, `-GuestSeed
+profile-only`; covers `world-cargo`, `delivery`). It counts each package in both worlds (`world_cargo 8`) and asserts the counts. The
+real menu again, two more buttons known: DPAD_UP from the first row goes to the last one ("Not Carried", the package on the ground),
+its first command is "Carry on Back", and holding A 1.8 s confirms the changes and closes the menu.
+
+| run | scenario | result |
+|---|---|---|
+| `20261222-102259-two-games-menu-lost-pick` | first version | FAIL at its last count (scenario): `delivery 5 -1` delivered the package of leg A, not the one counted. A and B passed. |
+| `20261222-103118-two-games-menu-lost-pick` | leg C on leg A's package | FAIL at her count (scenario): after the debug op her Sam keeps the piece, marked delivered. The count now takes that or none. |
+| `20261222-104043-two-games-menu-lost-pick` | with leg D, he takes it in the menu | FAIL (scenario): the confirm had closed the menu and START opened it again. His-first and TAKE had worked. |
+| `20261222-104941-two-games-menu-lost-pick` | A to D | **PASS** (172 steps), DLL fe93089f81237b18. |
+| `20261222-112344-two-games-menu-lost-pick` | A to E, the final scenario | **PASS** (219 steps). A: key 0x200000000098EDA8 on his piece, HELD; his 1 (hidden), hers 1 on her Sam. B: HELD under his menu at its place before it, a DROP and a second pick-up under it, hidden at the close; his 1, hers 1, none made, no TAKE. C: `has its lost-cargo order ... already`, one completion, one line of 40 Likes; his 0. D: he takes it with real buttons: his 1 on his Sam, hers 0. E: the same with her DROP waiting: REFUSED, TAKE deletes hers where she put it; his 1, hers 0. |
+| `20261222-105446-two-games-hold-menu` | two-games-hold-menu | **PASS** (269 steps), scenario unchanged. |
+| `20261222-110155-two-games-lost-take` | two-games-lost-take | **PASS** (255 steps), scenario unchanged. |
+| `20261222-110653-two-games-cargo-drop` | two-games-cargo-drop | **PASS** (161 steps), scenario unchanged. |
+| `20261222-111309-two-games-delivery-lost` | two-games-delivery-lost | **PASS** (93 steps), scenario unchanged: his piece had no order here, made once by the job. |
+| `20261222-111517-two-games-cargo-story-lock` | two-games-cargo-story-lock (`-SeedSaves story-pack`) | FAIL at its first cargo step: the line it waits for (`1/1 arrived`) is in the guest's log 3 s after the ask, but the test runner did not see it within 15 s. Cause not found, nothing of r22 had run yet. |
+| `20261222-113314-two-games-cargo-story-lock` | the same | **PASS** (44 steps), scenario unchanged. |
+| `20261222-114921-two-games-cargo-menudrop` | two-games-cargo-menudrop | **PASS** (216 steps), scenario unchanged. |
+| `20261222-113554-two-games-cargo-spawn` | two-games-cargo-spawn | FAIL, started with the wrong seed (complete-100): never reached the world. |
+| `20261222-115656-two-games-cargo-spawn` | the same (`-SeedSaves story-pack`) | FAIL (scenario out of date): it waited for a table line that her PICK replaced in r15 (last run 2026-12-11). Now it waits for the claim's line. |
+| `20261222-120148-two-games-cargo-spawn` | the same | **PASS** (127 steps): real order cargo (order key 0x14) still goes through the hand-over's claim and is granted. |
+
+The runs above from hold-menu on have DLL cef8d96ed1058072, the build before the review. After the A-to-D pass one condition changed (a
+made piece under a menu is not held). The rule tests fail with the new rules taken out (checked once with changed copies of the headers).
+
+**After the review** (her rolled copy under or after his menu, state 9, a TAKE refused before her DROP, order cargo under his menu as
+before, a DROP or GONE waiting for a piece his menu used up). New scenario two-games-menu-lost-roll (complete-100, `-GuestSeed
+profile-only`; covers `world-cargo`); the roll is `world_cargo 18`, a stand-in. All runs from
+20261222-125046 on have the final DLL 9f172c8ac8c397db.
+
+| run | scenario | result |
+|---|---|---|
+| `20261222-122651-two-games-menu-lost-roll` | first version, DLL 812690a3a8342169 | **PASS** (95 steps). After it only a log line changed (one per menu, not one per piece). |
+| `20261222-123100-two-games-menu-lost-pick` | | stopped while the games started, for that change; restored, saves unchanged. |
+| `20261222-125046-two-games-menu-lost-roll` | final | **PASS** (97 steps). A: her copy 5.9 m from his, picked up under his menu: found by its session id, HELD; his 1 (hidden), hers 1. B: rolled, his menu opened and closed: his piece keeps its entry (sid 10, both slots); her later pick-up HELD; his 1, hers 1. No TAKE, none made. |
+| `20261222-125406-two-games-menu-lost-pick` | A to E, unchanged | **PASS** (219 steps), the same counts as before the review. |
+| `20261222-125923-two-games-hold-menu` | unchanged | **PASS** (269 steps). |
+| `20261222-130622-two-games-lost-take` | unchanged | **PASS** (255 steps). |
+| `20261222-131143-two-games-cargo-drop` | unchanged | **PASS** (161 steps). |
+| `20261222-132155-two-games-delivery-lost` | unchanged | **PASS** (93 steps). |
+| `20261222-132353-two-games-cargo-menudrop` | unchanged | FAIL at its last checks only: `nolog [wcargo].* NOT` found two periodic censuses the link turned away while his save went to her (32.6 s and 33.6 s; sent again a second later; 16 other runs since 2026-12-21, passing ones and ones from before r22 too, have the same line). Every cargo step passed. The check now leaves that line out. |
+| `20261222-132917-two-games-cargo-story-lock` | story-pack, unchanged | **PASS** (44 steps). |
+| `20261222-133049-two-games-cargo-spawn` | story-pack, unchanged | **PASS** (127 steps). |
+| `20261222-133313-two-games-cargo-menudrop` | the old, stricter check | **PASS** (216 steps). |
+
+Not run: her DROP settling while TAKE is refused, and a DROP or GONE beside a piece his menu used up (the first has rule tests in part,
+the second is read in code); his menu putting the package into a carrier or delivering it at a terminal; a MULE postbox's or terminal's menu; C, F and G of
+the coop-session.md section by themselves; his game deleting a held package; an older partner; a load, a lost link or his autosave while
+a package is held under a menu; she puts hers into a vehicle while he takes his in the menu (known: both keep one).
+
 ## r21: the guest's MULE guard (devdash `r21`; `mule_guard`; the launcher's Local test files)
 
 The guard was off in every guest log from v1.0.11 to v1.0.16 (its byte check read this mod's own jump). It now sits on the MULE's own

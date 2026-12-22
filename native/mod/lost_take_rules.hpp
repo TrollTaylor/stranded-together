@@ -92,6 +92,15 @@ inline Why Decide(const In& in) noexcept {
     return Why::ok;
 }
 
+// A lost-cargo id (+0x18 / an order key with bit 61: a dynamic lost-cargo piece; delivery_rules IsLostKey).
+inline bool LostId(std::uint64_t id) noexcept { return (id >> 61) == 1; }
+// r22 (A): is his piece ORDER cargo for "hold it for her" (the hand-over's claim decides then)? `key` its order key +0xB0, `cid` its
+// own cargo id +0x18. His game gives a lost package an order of its own, whose key is that package's id (bit 61), when he opens a
+// cargo menu within 4 m of it and when he picks it up for the first time (0x1433AF510): it is still a lost package, held as one
+// without a key. Before r22 every key counted, the hand-over refused the claim ("not a kind it carries"), she kept hers and his
+// stayed: two pieces. A small order id, a bit-62 key and a lost key of ANOTHER piece are order cargo, as before.
+inline bool OrderBlocksHold(std::uint64_t key, std::uint64_t cid) noexcept { return key != 0 && !(LostId(key) && key == cid); }
+
 // One of his pieces held for her.
 struct Hold {
     bool used = false;
@@ -119,6 +128,11 @@ struct Hold {
     // r20 review fix: something other than StepOf ended this hold while his cargo menu was up (a lost job that did not deliver,
     // an older partner's link or world change): his piece is shown once the menu closed (ReleaseWaits), never under it
     bool release = false;
+    // r22 (B): she picked it up while his cargo menu lists it: until that menu closed it is neither hidden nor refused to him (he saw
+    // it first there; a refusal in the menu leaves its row without a slot); after it the hold is as any other, or he took it.
+    // `menu_his`: the newest read of it under that menu had it off the ground (his Sam, a carrier, a delivery)
+    bool menu_new = false;
+    bool menu_his = false;
 };
 struct Holds {
     Hold h[kHoldMax];
@@ -199,7 +213,13 @@ struct MenuNow {
     bool on = false;         // cargo_hold_menu=1 (false: every step as v1.0.15)
     bool up = false;         // a cargo menu is up, or closed less than kMenuSettleMs ago
     bool took_slot = false;  // MenuTookSlot: this menu put the piece into another carrier's slot
+    bool used_up = false;    // r22: MenuUsedUp: a menu_new hold's piece went through this menu (another carrier, delivered, gone)
 };
+// r22 (B): the piece of a menu_new hold after the menu: his menu put it into another carrier or used it up (a delivery at his terminal:
+// its slot is empty soon after). Gone without having left the ground in the menu: not his doing (her copy is then the only one).
+inline constexpr bool MenuUsedUp(bool menu_new, bool menu_his, W::Where his) noexcept {
+    return menu_new && (his == W::Where::other || (his == W::Where::unknown && menu_his));
+}
 // In another readable carrier's slot (a postbox, a locker, a shelf) after a menu: he took it ONLY when it lay loose as this menu
 // opened and is still in the slot it had when the menu closed. A slot reached any other way (a MULE, a delivery, a job) is not
 // his pick-up: `took` sends TAKE, which deletes her copy. `can_take` cargo_give is on (else TAKE cannot be sent).
@@ -217,6 +237,7 @@ inline Step StepOf(Hold& x, Her her, W::Where his, double now, double grace_ms =
         return now >= x.hide_ms ? Step::hide : Step::none;
     }
     if (his == W::Where::on_sam || his == W::Where::shared_vehicle) return Step::took;
+    if (m.on && m.used_up) return Step::took;  // r22
     if (now < x.menu_wait_ms) return now >= x.hide_ms ? Step::hide : Step::none;  // r16 (B2): her DROP's move waits: pinned
     if (x.job) return now >= x.hide_ms ? Step::hide : Step::none;                 // r16 (B3): his game's lost job: pinned (C4)
     if (his == W::Where::away) return now >= x.hide_ms ? Step::hide : Step::none;  // r20: loose, its entity not back yet
@@ -264,6 +285,9 @@ enum class Picked : std::uint8_t {
 };
 // r15 (B2): PICKED's header b (offset 7) says why a his_first came (0 his pick-up first, 1 his ledger is full); older decoders ignore b.
 inline constexpr std::uint8_t kPickedWhyFirst = 0, kPickedWhyFull = 1;
+// r22: a 'released' with this in header b: his piece is not in his world any more (his game deleted it): her copy is the only one
+// left, so her keep never deletes it (an older guest ignores b: as before).
+inline constexpr std::uint8_t kPickedWhyGone = 2;
 inline const char* PickedText(Picked p) noexcept {
     switch (p) {
         case Picked::held: return "his piece is hidden and held for her";
@@ -459,8 +483,6 @@ inline constexpr double kKeepMaxMs = 45000;      // her CARRY waits at most this
 inline constexpr double kKeepConfirmMs = 10000;  // a re-take not on her Sam within this: the give fallback
 inline constexpr double kKeepGiveMs = 15000;     // a give not seen on her Sam within this: failed
 inline constexpr unsigned kKeepPerTick = 4;      // game calls per tick (guest_kit's limit)
-// A lost-cargo id (+0x18 / an order key with bit 61: a dynamic lost-cargo piece; delivery_rules IsLostKey).
-inline bool LostId(std::uint64_t id) noexcept { return (id >> 61) == 1; }
 
 // Which remembered held pick-up goes into the keep (KeepPlan).
 enum class KeepWhy : std::uint8_t { keep = 0, empty, off, no_serial, released, left, full };
@@ -593,8 +615,11 @@ struct KeepRelIn {
     bool same_id = false;     // the same cargo id +0x18 as when it was restored
     bool on_sam = false;      // held by her Sam (+0x80 == 1)
     bool delivered = false;   // +0x204 0x80
+    bool his_gone = false;    // r22: kPickedWhyGone: nothing of his is shown: hers is the only one
 };
-inline bool KeepReleasedDeletes(const KeepRelIn& in) noexcept { return in.restored && in.same_code && in.same_id && in.on_sam && !in.delivered; }
+inline bool KeepReleasedDeletes(const KeepRelIn& in) noexcept {
+    return in.restored && in.same_code && in.same_id && in.on_sam && !in.delivered && !in.his_gone;
+}
 // r16 fixer (review): which of her entries a 'released' names. The host's 'released' after a reload of his world (LostForget's
 // Rehold, LostReholdTick) carries her slot from BEFORE her own load, while the keep registered the piece under its NEW slot: the
 // host's session id (sid, with the NameCode) names it whatever the slot; the slot alone only when the sids do not disagree (a

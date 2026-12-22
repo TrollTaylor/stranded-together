@@ -1,6 +1,7 @@
 // cargo_drop, the pure part (native/mod/cargo_drop_rules.hpp; r15 B2). No game.
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include "cargo_drop_rules.hpp"
 
@@ -296,7 +297,75 @@ void TestPickDecide() {
     CHECK(PickDecide(x) == PickDo::refuse);
     x = in, x.duplicate = true;
     CHECK(PickDecide(x) == PickDo::again);
+    // r22 (B): his cargo menu is up and the piece lay loose before it: held, wherever the menu's preview has it now
+    for (const W::Where w : {W::Where::ground, W::Where::away, W::Where::on_sam, W::Where::shared_vehicle, W::Where::other, W::Where::unknown}) {
+        x = in, x.his = w, x.menu_lay = true;
+        CHECK(PickDecide(x) == PickDo::hold);
+        x.held_other = true;
+        CHECK(PickDecide(x) == PickDo::his_first);
+        x.held_other = false, x.order = true;
+        PickIn y = x;  // order cargo: as before the menu rule, wherever it is
+        y.menu_lay = false;
+        CHECK(PickDecide(x) == PickDecide(y));
+        CHECK(PickDecide(x) == (w == W::Where::ground || w == W::Where::away ? PickDo::claim : w == W::Where::unknown ? PickDo::not_his : PickDo::his_first));
+        x.story = true;
+        CHECK(PickDecide(x) == PickDo::refuse);
+    }
     for (int d = 0; d <= static_cast<int>(PickDo::again); ++d) CHECK(std::strcmp(PickDoText(static_cast<PickDo>(d)), "?") != 0);
+}
+
+// r22 (A + B together): his lost package with his game's own order is held; other order cargo is claimed; story refused.
+void TestPickLostKey() {
+    PickIn in;
+    in.found = true, in.his = W::Where::ground;
+    const std::uint64_t lost = 0x200000000098EDA8ull;
+    in.order = L::OrderBlocksHold(lost, lost);
+    CHECK(PickDecide(in) == PickDo::hold);
+    in.order = L::OrderBlocksHold(0x64, lost);
+    CHECK(PickDecide(in) == PickDo::claim);
+    in.order = L::OrderBlocksHold(lost, lost), in.story = true;
+    CHECK(PickDecide(in) == PickDo::refuse);
+}
+// r22 (B): his loose pieces remembered from before his cargo menu.
+void TestMenuMemory() {
+    static MenuMemory m;
+    m.Clear();
+    auto lay = [](int idx, std::uint32_t code, std::uint64_t cid, float x) {
+        MenuLay y;
+        y.idx = idx, y.code = code, y.cid = cid, y.at[0] = x, y.sid = static_cast<std::uint16_t>(idx);
+        return y;
+    };
+    CHECK(m.Put(lay(10, 0xAA, 100, 0)) && m.Put(lay(11, 0xAA, 101, 1.0f)) && m.Put(lay(12, 0xBB, 102, 0)));
+    CHECK(!m.Put(lay(-1, 0xAA, 1, 0)) && !m.Put(lay(5, 0, 1, 0)) && m.n == 3);
+    CHECK(m.At(10, 0xAA, 100) && m.At(10, 0xAA, 100)->sid == 10);
+    CHECK(!m.At(10, 0xAA, 999) && !m.At(10, 0xBB, 100) && !m.At(11, 0xAA, 100));  // the slot holds another piece now
+    const auto any = [](const MenuLay&) { return true; };
+    const float p[3] = {0.8f, 0, 0};
+    CHECK(m.Near(0xAA, p, any) && m.Near(0xAA, p, any)->idx == 11);  // the nearest
+    CHECK(m.Near(0xAA, p, [](const MenuLay& y) { return y.idx != 11; })->idx == 10);  // 11 is held already: the next
+    CHECK(m.Near(0xBB, p, any)->idx == 12);
+    CHECK(!m.Near(0xCC, p, any));
+    const float far_at[3] = {3.0f, 0, 0};
+    CHECK(!m.Near(0xAA, far_at, any));  // 2 m from the nearest: not that piece
+    CHECK(m.BySid(10, 0xAA, any) && m.BySid(10, 0xAA, any)->idx == 10);  // by her entry's session id: the place does not matter
+    CHECK(!m.BySid(10, 0xBB, any) && !m.BySid(0, 0xAA, any) && !m.BySid(99, 0xAA, any));
+    CHECK(!m.BySid(10, 0xAA, [](const MenuLay&) { return false; }));  // held already, or the slot holds another piece
+    m.Clear();
+    CHECK(!m.Near(0xAA, p, any) && !m.BySid(10, 0xAA, any));
+    for (unsigned i = 0; i < kMenuLayMax; ++i) CHECK(m.Put(lay(static_cast<int>(i), 1, i, 0)));
+    CHECK(!m.Put(lay(1, 1, 1, 0)));
+}
+// r22 (G): no copy is made for his piece where her own unanswered PICK of that NameCode is.
+void TestPickNear() {
+    Outbox ob;
+    std::uint8_t b[64];
+    Pick p;
+    p.id = 5, p.her_idx = 9, p.code = 0xAA, p.pos[0] = 10;
+    const std::size_t n = EncodePick(p, b, sizeof(b));
+    ob.Put(kTypePick, 5, 9, 0xAA, b, static_cast<std::uint16_t>(n), 0);
+    const float here[3] = {10.5f, 0, 0}, there[3] = {13, 0, 0};
+    CHECK(ob.PickNear(0xAA, here) && !ob.PickNear(0xAA, there) && !ob.PickNear(0xBB, here));
+    CHECK(ob.Answer(5) && !ob.PickNear(0xAA, here));
 }
 
 void TestDropDecide() {
@@ -312,6 +381,10 @@ void TestDropDecide() {
     CHECK(DropDecide(x, &w) == DropDo::refuse && w == DropWhy::his_has_it);
     x = in, x.lying_for_slot = true;
     CHECK(DropDecide(x, &w) == DropDo::again);
+    x = in, x.taken = true;  // r22: he has his piece and a TAKE for hers is on its way: never a second one made
+    CHECK(DropDecide(x, &w) == DropDo::refuse && w == DropWhy::his_has_it);
+    x.held = true;  // she holds it again by a newer hold: that one decides
+    CHECK(DropDecide(x, &w) == DropDo::move_held);
     x = in, x.story = true, x.held = true;
     CHECK(DropDecide(x, &w) == DropDo::refuse && w == DropWhy::story);
     x = in, x.her_order = true;
@@ -497,6 +570,9 @@ int main() {
     TestGoneOf();
     TestLedger();
     TestPickDecide();
+    TestPickLostKey();
+    TestMenuMemory();
+    TestPickNear();
     TestHoldMenu();
     TestMenuWaitList();
     TestDropDecide();

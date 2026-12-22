@@ -1,6 +1,15 @@
-# Open work after v1.0.17
+# Open work after v1.0.18
 
-What v1.0.17 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+What v1.0.18 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(round 22 / r22: a lost package beside his cargo menu is one package again; docs/coop-session.md "A lost package beside his cargo menu
+(r22)", docs/hidden-testing.md "r22". Open from it: he takes the package in his menu while hers is already in a vehicle or on a
+carrier: her game refuses TAKE there, both have one (older than r22; TAKE would have to look into her vehicles). Unit-tested or
+code-read only: his menu putting the listed package into a carrier or delivering it at a terminal, the MULE postbox and terminal menus,
+her PICK just after her census dropped the slot (`her_last`), the guest's guard against making a copy, his game deleting a held
+package on an area change or far away (`kPickedWhyGone`, state 9), her put-down settling while her game refuses TAKE (the 15 s wait
+`kTakeRefusedKeepMs`; after it, a later unloading from her vehicle is refused as "he has it" and both still have one), an older partner on either side, his autosave and reload with a package held
+under a menu. Seen on the way: after the debug op for her terminal (`delivery 5`) her game keeps the delivered piece on her Sam, marked
+delivered, and guest_kit lists it as her cargo; a real terminal removes it as its screen closes, which no hidden run has driven.)
 (round 21 / r21: the guest's `mule_guard` was off in every guest log since r15 (v1.0.11): ShareCanMove hooked 0x142CD2390 first, the
 guard's byte check read our own jump. Fixed and moved to the MULE's own question 0x142AA48E0, for frozen mirrors only;
 docs/coop-session.md "The guard's place (r21)", docs/hidden-testing.md "r21". Open from it: a frozen mirror never asked by itself in
@@ -23,13 +32,9 @@ only) and the row guard's hiding (it scanned 24 rows in the run and had nothing 
 From the review: her GONE of a held piece waits for his menu too (run, leg M8). Unit-tested or code-read only: more than a few of
 her messages waiting (room for 64 of each kind, 16 before), a GONE overtaken by her next pick-up of that slot, and a lost job's
 fallback, the five-minute link loss and her world's re-check under an open menu.
-**Three older gaps the first real-menu run showed, not fixed:** (1) while his cargo menu is up his census is empty, so her copies of
+**One older gap the first real-menu run showed, not fixed:** while his cargo menu is up his census is empty, so her copies of
 pieces he carried in and dropped are deleted from her world and made again after it, with new session ids; sending the last census
-again while `MenuIsUp()` looks right, but it changes the table's merge, so it needs its own run; (2) her pick-up of a piece his open
-menu lists finds no piece of his (its place is in the menu's space): "hers only", two pieces; keep that PICK until the menu closes,
-as her DROP is; (3) a lost package near any open cargo menu of his gets the game's own lost-cargo order, and her later pick-up of it
-goes to the hand-over's claim, which refuses it: she keeps hers, his stays, two pieces. Probably common: he only has to open the
-menu beside it once.)
+again while `MenuIsUp()` looks right, but it changes the table's merge, so it needs its own run. The two others are fixed in r22.)
 (round 19 / r19, B1: the same tester's guest crashed at ds.exe+0x319A0C0 when a story-follow load of the host's terminal-entry
 autosave put her back inside his terminal and the after-load strip deleted her copy of his order cargo under the hand-over
 screen; docs/coop-session.md "The baggage-edit gate (r19)", docs/hidden-testing.md "r19: B1". Fixed: `bag_edit_gate=1`

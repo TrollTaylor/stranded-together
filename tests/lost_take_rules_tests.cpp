@@ -148,6 +148,34 @@ void TestMenuGroundHold() {
 
 // r20 (B1, cargo_hold_menu): no hold ends under his cargo menu; `away` (no entity) keeps it; another carrier's slot is his only
 // when this menu put it there.
+// r22 (A): which order key keeps his piece from being held for her.
+void TestOrderBlocksHold() {
+    const std::uint64_t id = 0x200000000098EDA8ull;
+    CHECK(!OrderBlocksHold(0, 0) && !OrderBlocksHold(0, id));
+    CHECK(!OrderBlocksHold(id, id));                         // his game's own order of a lost package: its key is its cargo id
+    CHECK(OrderBlocksHold(id, 0x200000000098EDA9ull));       // the lost order of another piece
+    CHECK(OrderBlocksHold(id, 0));                           // its cargo id not read: as before
+    CHECK(OrderBlocksHold(0x64, 0x64) && OrderBlocksHold(0x64, id));  // a small order id
+    CHECK(OrderBlocksHold(0x4000000000000123ull, 0x4000000000000123ull));  // bit 62
+    CHECK(OrderBlocksHold(0x6000000000000123ull, 0x6000000000000123ull));  // bits 61 and 62
+}
+// r22 (B): a hold that began in his cargo menu, after that menu.
+void TestMenuNewSteps() {
+    using P = W::Where;
+    CHECK(MenuUsedUp(true, true, P::unknown) && MenuUsedUp(true, false, P::other) && MenuUsedUp(true, true, P::other));
+    CHECK(!MenuUsedUp(true, false, P::unknown));  // gone without having left the ground in the menu: not taken by him
+    CHECK(!MenuUsedUp(true, true, P::ground) && !MenuUsedUp(true, true, P::away));
+    for (const P w : {P::unknown, P::ground, P::on_sam, P::shared_vehicle, P::other, P::away}) CHECK(!MenuUsedUp(false, true, w));
+    for (const P w : {P::unknown, P::other, P::on_sam, P::ground}) {
+        Hold x;
+        x.used = x.menu_new = x.menu_his = true, x.hide_ms = 5000;
+        MenuNow m;
+        m.on = true, m.used_up = MenuUsedUp(x.menu_new, x.menu_his, w);
+        CHECK(StepOf(x, Her::held, w, 1000, kGoneGraceMs, m) == (w == P::ground ? Step::none : Step::took));
+        m.up = true;
+        CHECK(StepOf(x, Her::held, w, 1000, kGoneGraceMs, m) == Step::none);  // never while it is up
+    }
+}
 void TestHoldMenuSteps() {
     using P = W::Where;
     const P all[] = {P::unknown, P::ground, P::on_sam, P::shared_vehicle, P::other, P::away};
@@ -596,6 +624,8 @@ void TestKeepReleased() {
     CHECK(!KeepReleasedDeletes(x));
     x = r, x.delivered = true;  // her sandbox delivered it
     CHECK(!KeepReleasedDeletes(x));
+    x = r, x.his_gone = true;  // r22: his piece is gone from his world: hers is the only one
+    CHECK(!KeepReleasedDeletes(x));
     CHECK(KeepNoPick(true) && !KeepNoPick(false));
 }
 }  // namespace
@@ -606,6 +636,8 @@ int main() {
     TestSteps();
     TestMenuGroundHold();
     TestHoldMenuSteps();
+    TestOrderBlocksHold();
+    TestMenuNewSteps();
     TestJobPin();
     TestListHasHeld();
     TestPickedWire();

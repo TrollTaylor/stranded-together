@@ -1,0 +1,109 @@
+# r22 (fixer): her copy of a lost package has rolled away from his (run 20261221-205901: 5.5 m), then his cargo menu: still one package
+# (docs/coop-session.md "A lost package beside his cargo menu (r22)", B). The launcher's own Local test files, no ini lines:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-menu-lost-roll -SeedSaves complete-100 -GuestSeed profile-only
+# The roll is a stand-in: world_cargo 18 moves her loose copy 5 m in her world; no message says so, his game sees it in her census.
+# A. his menu is up and lists the NormalMiddle 0x5F7E000E (= 1602093070 at (-1272.12, 383.57, 361.97)); she picks up her copy, 5 m away
+#    from his: held for her by the session id (nothing of his lies near hers). After the menu: his 1, hidden; hers 1, on her Sam.
+#    Before this fix: "no piece of his there: hers only", one each.
+# B. her copy of the NormalMiddle 0x07F1BC97 (= 133282967 at (-1278.43, 343.01, 349.87)) rolled, he opens and closes the menu beside
+#    his, nobody takes it: his piece keeps its table entry; her later pick-up holds it. Count as A. Before: a second entry, "hers only".
+# Pass: every step; no fault, no TAKE, no piece made; the run's own checks.
+# covers: world-cargo
+role host
+graphics low
+timeout 600
+launcherini local-test
+start control 200
+waitlog 60 \[config\] cargo_hold_menu=1
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 30 \[wcargo\] host: the guest takes BAG1
+@guest waitlog 30 \[wcargo\] guest: the host takes BAG1
+waitlog 60 \[wcargo\] host: give: the guest's game takes TAKE \(her GIVE hello\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 60 \[wcargo\] guest: drop: her world is steady
+# ---- A. rolled, then picked up under his menu
+log A: HER COPY ROLLED, SHE TAKES IT UNDER HIS MENU
+@guest log A: HER COPY ROLLED, SHE TAKES IT UNDER HIS MENU
+goto -1273.4 384.8
+@guest goto -1269.6 382.4
+waitworld 45 goto
+wait 6000
+@guest action world_cargo 18 1602093070 5
+@guest waitnew 5 \[wcargo\] guest: world cargo 18: her loose piece #[0-9]+ NameCode 0x5F7E000E moved from .*: ok
+wait 4000
+action world_cargo 0
+@guest action world_cargo 8 1602093070 30
+@guest waitnew 5 \[wcargo\] guest: pieces of NameCode 0x5F7E000E in this world: 0 held, 0 in a holder, 1 lying within 30 m of this Sam
+pad START 150
+wait 3000
+until 25 3000 \[menu\] subspace state 5 .*\(opens 1\) => pad A 150
+wait 5000
+action world_cargo 16
+waitnew 5 \[wcargo\] host: menu dump \(now\): \+0x11B8 .*the menu is UP; 1 piece\(s\) in its ground column, 0 held for her
+@guest action dev_cargo 10 1602093070 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 1602093070 = 0x5F7E000E, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitnew 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: drop: her PICK #[0-9]+ of her piece #[0-9]+ \(NameCode 0x5F7E000E\) at .*: her copy of piece sid [0-9]+, [2-9]\.[0-9] m from where his #[0-9]+ lay before his cargo menu
+waitlog 5 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x5F7E000E, her slot #[0-9]+\): HIS piece #[0-9]+ at \(-127[0-9]\.[0-9]+, 38[0-9]\.[0-9]+, [-0-9.]+\) HELD for her: his cargo menu is up and it lay there before
+wait 2000
+until 25 2500 \[menu\] subspace state 2 .*\(opens 1\) => pad B 150
+wait 1500
+pad START 150
+waitnew 15 \[wcargo\] host: hold menu: a cargo menu closed .* 1 piece\(s\) held for her
+waitlog 10 \[wcargo\] host: hold menu: piece sid [0-9]+ NameCode 0x5F7E000E: his cargo menu closed and he left his piece #[0-9]+ where it lay: hidden and refused from now on
+wait 8000
+action world_cargo 8 1602093070 400
+waitnew 5 \[wcargo\] host: pieces of NameCode 0x5F7E000E in this world: 0 held, 0 in a holder, 1 lying within 400 m of this Sam \(0 lying farther\): .*held for her \(hidden\)
+@guest action world_cargo 8 1602093070 400
+@guest waitnew 5 \[wcargo\] guest: pieces of NameCode 0x5F7E000E in this world: 1 held, 0 in a holder, 0 lying within 400 m of this Sam \(0 lying farther\)
+# ---- B. rolled, his menu opened and closed, then picked up
+log B: HER COPY ROLLED, HIS MENU CAME AND WENT, SHE TAKES IT
+@guest log B: HER COPY ROLLED, HIS MENU CAME AND WENT, SHE TAKES IT
+goto -1279.8 344.6
+@guest goto -1275.9 341.9
+waitworld 45 goto
+wait 6000
+@guest action world_cargo 18 133282967 5
+@guest waitnew 5 \[wcargo\] guest: world cargo 18: her loose piece #[0-9]+ NameCode 0x07F1BC97 moved from .*: ok
+wait 4000
+pad START 150
+wait 3000
+until 25 3000 \[menu\] subspace state 5 .*\(opens 2\) => pad A 150
+wait 5000
+until 25 2500 \[menu\] subspace state 2 .*\(opens 2\) => pad B 150
+wait 1500
+pad START 150
+waitnew 15 \[wcargo\] host: hold menu: a cargo menu closed
+waitnew 10 \[wcargo\] host: hold menu: [0-9]+ loose piece\(s\) of his on the ground again after his cargo menu keep their entries: sid( [0-9]+)+
+wait 4000
+action world_cargo 0
+waitnew 5 \[wcargo\] status:   sid [0-9]+ NameCode 0x07F1BC97 [A-Za-z]+ at .*: host slot [0-9]+, guest slot [0-9]+, owner nobody
+@guest action dev_cargo 10 133282967 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 133282967 = 0x07F1BC97, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitnew 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x07F1BC97, her slot #[0-9]+\): HIS piece #[0-9]+ at \(-127[0-9]\.[0-9]+, 34[0-9]\.[0-9]+, [-0-9.]+\) HELD for her: hidden where it lies
+wait 8000
+action world_cargo 8 133282967 400
+waitnew 5 \[wcargo\] host: pieces of NameCode 0x07F1BC97 in this world: 0 held, 0 in a holder, 1 lying within 400 m of this Sam \(0 lying farther\): .*held for her \(hidden\)
+@guest action world_cargo 8 133282967 400
+@guest waitnew 5 \[wcargo\] guest: pieces of NameCode 0x07F1BC97 in this world: 1 held, 0 in a holder, 0 lying within 400 m of this Sam \(0 lying farther\)
+action world_cargo 0
+nolog \[wcargo\] host: drop: her PICK .*NameCode 0x(5F7E000E|07F1BC97).*hers only
+nolog \[wcargo\] host: give: .*TAKE #
+@guest nolog \[wcargo\] guest: give: the host's TAKE
+nolog \[wcargo\] host: .*shown again where it lay
+nolog \[wcargo\] host: .*a real piece of that NameCode asked at its place
+@guest nolog \[wcargo\] guest: follow: her copy of the host's piece #[0-9]+ NameCode 0x(07F1BC97|5F7E000E) sid [0-9]+ made in her world
+nolog \[wcargo\] host: hold menu: a menu row's piece has NO slot
+nolog \[wcargo\].*(FAULT|FAILED)
+@guest nolog \[wcargo\].*(FAULT|FAILED)
+nolog byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

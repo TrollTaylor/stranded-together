@@ -231,7 +231,8 @@ waitnew 5 \[wcargo\] status \(host: on; .*menu ground \(r16\): on, menu closed, 
 @guest waitnew 5 \[wcargo\] status \(guest: on; .*menu ground \(r16\): on, menu closed, [0-9]+ read as ground, [0-9]+ move\(s\) waited, [0-9]+ went after the release, 0 gave up
 @guest waitlog 5 \[wcargo\] status: cargo_drop: on \(the host takes it\); her world steady; .*, 0 waiting
 nolog \[wcargo\].*FAILED
-nolog \[wcargo\].* NOT
+# (a periodic census the link turned away while his save goes to her is sent again a second later: not a failure of this run)
+nolog \[wcargo\](?!.*the link refused it).* NOT
 nolog \[wcargo\].*REFUSED
 nolog \[wcargo\].*off for this game run
 nolog \[wcargo\].*gave up \(no menu close released it\)

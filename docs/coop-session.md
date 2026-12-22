@@ -4380,7 +4380,9 @@ each had the piece. With **lost_take=1** (both games, CAPS3 kCap3LostTake 0x400,
 
 * The host's table sees her pick-up (`her_copy_taken`). His piece: the table's slot, else a scan of his whole baggage array for
   that NameCode at the place (her pick-up far from him: his census lists only the nearest 24 within 120 m). Not held: his order
-  cargo by HIS piece's order key (the hand-over's rules), a body bag, bomb or living cargo, his piece not on his ground.
+  cargo by HIS piece's order key (the hand-over's rules), a body bag, bomb or living cargo, his piece not on his ground. Since r22 a
+  key that is the package's own cargo id (bit 61, his game's lost-package order) is not order cargo: see "A lost package beside his
+  cargo menu (r22)".
 * Held: hidden where it lies (the follow's checked entity getter 0x142C55090 and SetVisible, again every 2 s), owner the guest
   in the table, left out of his census (no prop of it for her), nothing deleted or moved. His detour on the baggage can-move
   check 0x142CD2390 (mule_theft's checked site, installed on the host too) refuses any move list naming a held piece with the
@@ -4528,7 +4530,8 @@ kCap3CargoDrop 0x10000; `native/mod/cargo_drop_rules.hpp`, `st_cargo_drop_rules_
   search) and held for her (lost_take's hold); his piece already on his Sam or in his vehicle, or held for another piece of
   hers, answers **his_first** (header byte `why`: 0 he had it first, 1 the ledger is full); her game deletes her copy and posts
   one native line "<host> picked that up first" (or "<host>'s world is tracking too many shared pieces"); a piece made for
-  her drop that she takes back is deleted from his world (unmade); his order cargo goes through the hand-over's claim; no piece
+  her drop that she takes back is deleted from his world (unmade); his order cargo goes through the hand-over's claim (since r22
+  not a package whose key is its own cargo id, bit 61: held; "A lost package beside his cargo menu (r22)"); no piece
   of his there: hers only. Her **GONE**: his piece held for her is shown again where it lay, or, with **cargo_gone_delete=1**
   (default 0 since the r15 review) and a reason "used up" / "destroyed" (destroyed: worn to 1 % AND her slot gone), deleted
   (DeleteBaggage: the host pays; never a piece made from server data, +0x204 0x800000); delivered in her sandbox: his game
@@ -4653,11 +4656,50 @@ the same address at the first press of A in the START menu's cargo screen.
 * **F, the last net** (detours on 0x143123980 and 0x14316BA80): a baggage row whose piece has no slot is hidden for that one call.
   It logs `a menu row's piece has NO slot`; if that line ever shows up, A and B missed a path.
 
-Known limits, all from the real menu (first driven in r20; older than r20): while his menu is up his census is empty, so **her
-copies of pieces he carried in and dropped leave her world** and are made again after it (with new session ids); a listed piece's
-place is in the menu's own space, so her pick-up of a piece his open menu lists is answered "hers only" and both have one; and the
-game gives every lost package near an open menu its own lost-cargo order (+0xB0 0x2000000000xxxxxx), so her later pick-up of it is
-the hand-over's claim, which refuses it (`not a kind the hand-over carries`), and both have one. See docs/open-work.md.
+Known limit from the real menu (first driven in r20; older than r20): while his menu is up his census is empty, so **her copies of
+pieces he carried in and dropped leave her world** and are made again after it (with new session ids). See docs/open-work.md. The
+two ways both players ended up with a package his menu listed are fixed in r22, next section.
+
+#### A lost package beside his cargo menu (r22, no key of its own: part of `lost_take`, `cargo_drop` and `cargo_hold_menu`)
+
+Two ways one lost package became one in each world, both seen in r20's logs (docs/hidden-testing.md "r22"). Everything is decided by
+his game except G; no message and no CAPS bit is new.
+
+* **A, his game's own order.** Any cargo menu of his gives every lost package within 4 m an order of its own (+0xB0 = the package's
+  own cargo id +0x18, bit 61), and so does his first pick-up of one. The mod took any key for order cargo: her later pick-up was the
+  hand-over's claim, refused (`not a kind the hand-over carries`). Now `lostrules::OrderBlocksHold`: a key with bit 61 that IS the
+  piece's own cargo id is a lost package and is held like one without a key. A small order id, a bit-62 key, or a lost key of another
+  piece is order cargo and claimed as before; story cargo is refused before the key is looked at. The order stays on the held piece,
+  never removed or made again; delivery_lost=3 uses the order that is there (`has its lost-cargo order 0x... already`): one order,
+  one completion.
+* **B, her pick-up while his menu lists it.** In the menu a piece's place is in the menu's own space and his census is empty, so her
+  PICK found nothing: "hers only". Now his loose pieces near him are remembered at every census with no menu up
+  (`droprules::MenuMemory`: slot, NameCode, cargo id, place, session id; frozen while a menu is up), and her PICK finds the piece by
+  its slot, by the session id her copy had (`Table::SidOfHers`: wherever her copy lies now, it may have rolled away), or by that
+  place, if the slot still holds the same cargo id. Never for order cargo, which is answered as before. **It is held at once, not kept until the menu closes:** a PICK
+  that waits would leave her copy counted as her own cargo meanwhile (her save, her drops), and its answer would need the same
+  memory. Such a hold (`Hold::menu_new`) is neither hidden nor refused to him until the menu closed: he had it listed first, and a
+  refusal in the menu is what crashed in r20. At the close: it lies there: hidden and refused from then on; he has it, or his menu
+  put it into a carrier or delivered it: `took`, his first, TAKE asks her game to delete hers.
+* **C, her PICK just after her census.** (Run 20261221-205901, no menu open.) Her census can drop her slot from the table a moment
+  before her PICK arrives; if her copy had rolled more than 1.5 m from his, nothing was found. An entry keeps her last slot for three
+  of her censuses (`Entry::her_last`). `Table::Rebind` gives a held piece its entry back after a menu, and `MenuRebind` every other
+  remembered loose piece (not order cargo): a copy of hers more than 1.5 m from his is no twin by place, so his piece became a second
+  entry after any menu and her next pick-up was "hers only".
+* **D, he took it and she had put hers down meanwhile.** Her waiting DROP is answered "he has it", never made into a second piece,
+  and TAKE looks at the place she put it. A DROP that comes while that TAKE is on its way is answered the same. Her DROP goes only
+  once the piece has settled (up to 3 s), so TAKE can find hers more than 5 m from where it lay and be refused first: the give then
+  stays `taken` for 15 s (`kTakeRefusedKeepMs`), and a DROP in that time is refused with a new TAKE at its place. A DROP or GONE also
+  waits for the hold's own step when his menu used the package up (`HeldIsHisNow`).
+* **E, his game deletes a held piece.** It deletes a loose lost package that has an order when he leaves the area, and one he had
+  carried when he stays far away (state +0x21 = 9 first, the delete later: 9 counts as gone, `wcargorules::LiveState`). `released` then says so (header b = 2, `kPickedWhyGone`; older games ignore it) and her copy, the
+  only one left, is never removed by her keep.
+* **F.** A lost job needs a session id: a hold without one shows his piece again instead of keeping it hidden for good.
+* **G, her game.** No copy is made for his piece at the place of her own unanswered PICK, or of a held pick-up he has not taken out of
+  his census yet (run 20261221-203738: one was made 0.3 s after her pick-up).
+
+His game decides, so a v1.0.18 host fixes A to F for an older guest too (E's note and G need her update); an older host keeps both
+faults. Known limit: he takes the package in his menu while hers is already in a vehicle: her game refuses TAKE there, both have one.
 
 ### Deliveries (r15, B3: `delivery_group`, `delivery_lost`; the tester's "player 2 cant deliver the cargo")
 

@@ -915,7 +915,9 @@ struct Config {
     bool cargo_give = true;
     // Round 50 (r14, Discord "Guest picking up Lost Cargo is not synced on world pickup"; docs/coop-session.md "Lost cargo";
     // both games, CAPS3 kCap3LostTake, BAG1 type 14 PICKED; 13 / 15 reserved): lost_take=1: her pick-up of a piece lying in both
-    // worlds (lost cargo, a case, a material; not his order cargo by HIS piece's order key, not a body bag / bomb / living cargo)
+    // worlds (lost cargo, a case, a material; not his order cargo by HIS piece's order key, not a body bag / bomb / living cargo;
+    // r22: a key that is the package's own cargo id, bit 61, is his game's lost-package order and NOT order cargo: held like one
+    // without a key, lostrules::OrderBlocksHold; docs/coop-session.md "A lost package beside his cargo menu (r22)")
     // holds the host's piece for her: his game finds it at the place she took hers (even outside his census: a scan of his whole
     // baggage array), hides it (visibility only: it stays in his world and in his save, exactly once), leaves it out of his census
     // and refuses his own pick-up of it (his detour on the baggage can-move check 0x142CD2390, mule_theft's checked site: the game
