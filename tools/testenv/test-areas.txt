@@ -137,6 +137,9 @@ area native-ui             : round 40: the mod's notices in the game's own info 
 area subtitles             : round 39 G48: the host's subtitle lines in the guest's own native subtitles (sub_relay: the observer on partner_voice's subtitle hook, the removal hook, SUB1, the fake text resources, the guest's decision; round 18 (B3b): sub_lang, the language in SETS (later guests' SETS without it); gates two-games-sub-relay, sub-relay-probe, two-games-sub-relay-language; round 19 (B3): sub_stall_show, the lines over her stalled cutscene state, two-games-sub-relay-stall)
 area new-game-together     : GitHub issue #3: the guest co-starts the host's New Game (STX1 NGT, the guest's own "start a new game?" dialog, the in-world prompts' birthday hold, the first-save join; gates two-games-newgame-together)
 area friendly-fire         : the host's friendly-fire rule (friendly_fire: the launcher's host-only friendly_fire=1, CAPS3 kCap3FriendlyFireRule / kCap3FriendlyFireOn, the guest follows the host; the partner's replayed bullets kept on our Sam by the rule; FHIT SCN1 type 22 from enemy_combat's OnHit catch on the partner body, ff_melee and its query lane on ephit's sphere / capsule detours; gates two-games-ff-shots, two-games-ff-off, two-games-ff-melee; two-games-ff-probe is select: probe)
+area fun                   : the Fun modes (fun_table, fun, fun_modes, tether, rope_view: the host's rule FUN SCN1 type 23, the state frames STF1, the gate, the modes; gates two-games-fun-rule, two-games-fun-off)
+# (no-run until split screen's own scenario exists: take the word away with the first '# covers: split')
+area split no-run          : split screen on one PC (split_window, split_pads, split_audio, the launcher's Split screen): the split_ keys
 
 # ---- no hidden run
 docs/*                                 none
@@ -187,6 +190,7 @@ native/testenv/*                       testenv
 
 # ---- the launcher
 native/launcher/core/core_textures.*   launcher
+native/launcher/core/core_split*        split launcher
 native/launcher/core/*                 launcher
 native/launcher/*                      launcher-ui
 
@@ -201,6 +205,7 @@ native/textures/*                      textures
 native/net/pose_interp.cpp             link smooth
 native/include/stcoop/pose_interp.hpp  link smooth
 native/net/*                           link
+native/include/stcoop/split_control.hpp  split launcher
 native/include/*                       link
 
 # ---- the mod: core
@@ -222,7 +227,6 @@ native/mod/config.*                    boot
 native/mod/status.*                    link
 native/mod/players_rules.hpp           players3
 native/mod/star_queue.hpp              players3
-native/mod/extra_*                     players3
 native/mod/visit_rules.hpp             visits
 native/mod/visit.*                     visits host-save
 native/mod/steam_lobby.*               visits
@@ -233,6 +237,7 @@ native/mod/net_stats_rules.hpp         link
 native/mod/steam_selftest.*             link
 native/mod/net_census_rules.hpp        world-sync
 native/mod/road_rules.hpp              world-sync story-follow
+native/mod/overlay/split_window.*      split
 native/mod/overlay/overlay_tags.*      name-tags
 native/mod/overlay/*                   overlay
 native/mod/debug_actions.*             overlay
@@ -264,6 +269,13 @@ native/mod/move_fade*                  cut-follow story-follow
 # GitHub issue #2 extra D3: flashback movies together (cut_movie_follow; gates flashback-lab, two-games-flashback-follow)
 native/mod/movie_follow*               movie private-room cut-follow
 # Friendly fire: the host's rule over CAPS3, the bullets' switch, the FHIT relay (gates two-games-ff-shots, two-games-ff-off, two-games-ff-melee)
+# v1.5.0: the Fun modes (gates two-games-fun-rule, two-games-fun-off), split screen, the players past the first partner
+native/mod/fun*                        fun
+native/mod/tether*                     fun
+native/mod/rope_*                      fun
+native/mod/split_*                     split
+native/mod/player_roster.*             players3 fun
+native/mod/extra_*                     players3
 native/mod/friendly_fire*              friendly-fire shots
 native/mod/ff_rules.hpp                friendly-fire
 native/mod/cargo_strip.*               order-cargo
@@ -1008,6 +1020,19 @@ native/launcher/*           ~host_players|kPlayersThreeNote|hostplayers         
 native/net/link_session.cpp ~SessionSet                                                      players3
 native/testenv/supervisor.cpp ~g2\.|guest2                                                    players3
 native/launcher/core/*      ~second_guest|guest2|max_players|instance_number                 players3
+# v1.5.0: the Fun modes and split screen inside the big files
+native/mod/config.*         ~fun::|fun_|c\.fun|kAllModes                                    fun
+native/mod/config.*         ~split                                                           split
+native/mod/dllmain.cpp      ~fun::|tether::|ropeview::                                       fun
+native/mod/dllmain.cpp      ~split                                                           split
+native/mod/player_sync.*    ~fun::|tether::                                                  fun
+native/mod/player_sync.*    ~extras::|extragear::|roster::                                   players3
+native/mod/scene_sync.*     ~fun::|kScnFun|SendFunRule|PeerTakesFun                          fun
+native/mod/scene_rules.hpp  ~kScnFun                                                         fun
+native/mod/players_rules.hpp ~kScnFun                                                        fun
+native/mod/link.*           ~SendFun|PopFun|FunTake|RxFun                                    fun
+native/launcher/core/*      ~fun_|fun::|fun_expected                                         fun
+native/launcher/core/*      ~split                                                           split
 native/mod/sandbox.*        ~instance|MutexSuffix                                             players3
 native/mod/exo_parts.hpp    ~[Hh]ood                                                          hood
 native/mod/player_sync.*    ~vehicle                                                          vehicle-share

@@ -24,7 +24,7 @@ endif()
 set(_st_te "${CMAKE_CURRENT_SOURCE_DIR}/native/testenv")
 set(_st_te_defs UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 
-add_library(st_testenv_core STATIC ${_st_te}/testenv_core.cpp)
+add_library(st_testenv_core STATIC ${_st_te}/testenv_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/native/mod/fun_table.cpp)
 target_include_directories(st_testenv_core PUBLIC ${_st_te} ${CMAKE_CURRENT_SOURCE_DIR}/native/mod)
 target_compile_definitions(st_testenv_core PUBLIC ${_st_te_defs})
 target_compile_options(st_testenv_core PRIVATE ${ST_WARNINGS})

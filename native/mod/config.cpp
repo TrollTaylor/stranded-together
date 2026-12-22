@@ -12,12 +12,14 @@
 #include "bt_catlink_rules.hpp"
 #include "config_values.hpp"
 #include "cut_mirror_rules.hpp"
+#include "fun_table.hpp"
 #include "give_rules.hpp"
 #include "loc_rules.hpp"
 #include "log.hpp"
 #include "room_outfit_rules.hpp"
 #include "sandbox.hpp"
 #include "scene_rules.hpp"
+#include "split_rules.hpp"
 #include "story_rules.hpp"
 
 namespace st {
@@ -72,6 +74,12 @@ Config LoadConfig(const std::wstring& dir) {
         return c;
     }
     c.present = true;
+    // split_* as written; checked together after the last line (split_rules.hpp Check)
+    struct {
+        std::string rect, input, pad, control;
+        int player = 0, volume = 100;
+        bool settings = false, second_instance = false;
+    } split;
     std::string line;
     int lineno = 0;
     while (std::getline(in, line)) {
@@ -147,6 +155,35 @@ Config LoadConfig(const std::wstring& dir) {
         if (k == "friendly_fire" || k == "ff_melee") {
             if (k == "friendly_fire") c.friendly_fire = ParseBool(v), c.friendly_fire_set = true;
             else c.ff_melee = ParseBool(v);
+            continue;
+        }
+        // The Fun modes (fun_table.hpp), outside the else-if chain (C1061)
+        if (k.rfind("fun_", 0) == 0) {
+            const fun::Option* opt = nullptr;
+            int n = 0;
+            if (k == "fun_dev_tune") c.fun_dev_tune = v;
+            else if (k != "fun_expected" && !fun::FindByKey(k, &opt)) Log("[config] session.ini:%d unknown key '%s' ignored", lineno, k.c_str());
+            else if (!split::ParseInt(v, -999999, 999999, &n)) Log("[config] %s=%s ignored (a whole number)", k.c_str(), v.c_str());
+            else if (k == "fun_expected") c.fun_expected = n & static_cast<int>(fun::kAllModes);
+            else {
+                const int to = opt ? fun::ClampOption(*opt, n) : n != 0 ? 1 : 0;
+                if (opt && to != n) Log("[config] %s=%d: %d taken (%d to %d)", k.c_str(), n, to, opt->min, opt->max);
+                c.fun[k] = to;
+            }
+            continue;
+        }
+        // Split screen (split_rules.hpp), outside the else-if chain (C1061)
+        if (k == "split_player" || k == "split_volume") {
+            if (!split::ParseInt(v, -999999, 999999, k == "split_player" ? &split.player : &split.volume)) (k == "split_player" ? split.player : split.volume) = -1;
+            continue;
+        }
+        if (k == "split_rect" || k == "split_input" || k == "split_pad" || k == "split_control") {
+            (k == "split_rect" ? split.rect : k == "split_input" ? split.input : k == "split_pad" ? split.pad : split.control) = v;
+            continue;
+        }
+        if (k == "second_instance") split.second_instance = ParseBool(v);  // automation.cpp acts on it (DllMain); here for split_settings only
+        if (k == "split_settings") {
+            split.settings = ParseBool(v);
             continue;
         }
         // Round 34 F / G keys (boss_sync.hpp, boss_buff.hpp), outside the else-if chain (C1061)
@@ -1579,6 +1616,24 @@ Config LoadConfig(const std::wstring& dir) {
         tg.stim = c.enemy_partner_stim, tg.pick = c.enemy_target_pick, tg.redirect = c.enemy_target_redirect;
         tg = cfgval::TargetDefaults(c.enemy_hits, tg, c.enemy_partner_stim_set, c.enemy_target_pick_set, c.enemy_target_redirect_set);
         c.enemy_partner_stim = tg.stim, c.enemy_target_pick = tg.pick, c.enemy_target_redirect = tg.redirect;
+    }
+    // Split screen: the keys are one setting. A bad one turns the whole of it off, so no game ever half believes in a split session.
+    if (split.player != 0) {
+        split::Raw raw;
+        raw.player = split.player, raw.volume = split.volume, raw.settings = split.settings;
+        raw.rect = split.rect, raw.input = split.input, raw.pad = split.pad, raw.control = split.control;
+        raw.host = c.role == Role::host, raw.guest = c.role == Role::guest;
+        raw.sandbox = !c.sandbox_saves.empty(), raw.second_instance = split.second_instance;
+        const char* why = nullptr;
+        if (!split::Check(raw, &c.split, &why)) Log("[config] split screen off: %s", why);
+        else {
+            Log("[config] split player=%d rect=%d,%d,%d,%d input=%s pad=%s volume=%d control=%s settings=%d", c.split.player, c.split.rect.x, c.split.rect.y,
+                c.split.rect.w, c.split.rect.h, split::InputName(c.split.input), split::PadName(c.split.pad).c_str(), c.split.volume,
+                c.split.control[0] ? c.split.control : "-", c.split.settings ? 1 : 0);
+            if (why) Log("[config] split_settings ignored: %s", why);
+        }
+    } else if (split.settings || !split.rect.empty() || !split.input.empty() || !split.pad.empty() || !split.control.empty()) {
+        Log("[config] split_ keys ignored: no split_player");
     }
     // Friendly visits (visit_rules.hpp kVisitRules): a visitor game forces the visit ruleset on itself, whatever the ini says. The
     // host enforces the same on its side (each module's visit::RulesOn refusal), so a modified visitor gets nothing more.

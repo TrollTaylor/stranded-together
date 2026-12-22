@@ -57,6 +57,8 @@ add_library(st_launcher_core STATIC
   native/launcher/core/core_sandbox.cpp
   native/launcher/core/core_selftest.cpp
   native/launcher/core/core_session.cpp
+  native/launcher/core/core_split.cpp
+  native/launcher/core/core_split_win.cpp
   native/launcher/core/core_textures.cpp
   native/launcher/core/core_text.cpp
   native/launcher/core/core_update.cpp
@@ -67,7 +69,9 @@ add_library(st_launcher_core STATIC
   native/launcher/launcher_entry.cpp
   # The character list (pure data, no Windows or game code): the Join tab offers exactly the
   # bodies the mod's table marks `offered`. Only this file of the mod; nothing else is pulled in.
-  native/mod/body_table.cpp)
+  native/mod/body_table.cpp
+  # The Fun modes' table (pure data as well): the Fun page's cards and the fun_ keys with their ranges.
+  native/mod/fun_table.cpp)
 target_include_directories(st_launcher_core PUBLIC native native/launcher native/launcher/core "${_st_generated}")
 # native/mod/sandbox.hpp (header only): the session.ini keys and graphics text shared with the mod;
 # native/mod/body_table.hpp: the character list
@@ -83,6 +87,8 @@ target_compile_options(st_launcher_core PRIVATE /W4 /WX /utf-8 /permissive-)
 add_executable(st_launcher WIN32
   native/launcher/launcher_main.cpp
   native/launcher/launcher_app.cpp
+  native/launcher/launcher_split_page.cpp
+  native/launcher/launcher_fun_page.cpp
   native/launcher/launcher_theme.cpp
   native/launcher/resources/st_launcher.rc
   native/launcher/resources/st_launcher.manifest)

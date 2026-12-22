@@ -14,7 +14,7 @@ namespace st::players {
 inline constexpr std::uint8_t kScnHello = 0, kScnCut = 1, kScnPause = 2, kScnResume = 3, kScnSkip = 4, kScnArea = 5, kScnStoryTag = 6,
                               kScnCutPlan = 7, kScnDown = 8, kScnNode = 9, kScnFast = 10, kScnCaps = 11, kScnLike = 12, kScnLook = 13,
                               kScnSets = 14, kScnCutAsk = 15, kScnCutAns = 16, kScnCaps3 = 17, kScnFacts = 18, kScnFactReq = 19,
-                              kScnResync = 20, kScnMovie = 21, kScnFhit = 22;
+                              kScnResync = 20, kScnMovie = 21, kScnFhit = 22, kScnFun = 23;
 
 // The message's SCN1 type, or -1 when it is not an SCN1 message (other channel 6 traffic: enemies, BTs, orders, ...).
 inline int SceneType(const std::uint8_t* d, std::size_t n) {
@@ -24,7 +24,8 @@ inline int SceneType(const std::uint8_t* d, std::size_t n) {
 
 // The host's story, section and cutscene follow (stage 1: the host to every guest): his HELLO and CAPS (the guest needs them
 // before she takes anything), his cutscene (CUT, the pause mirror, SKIP), his area (the section follow), his story tag, his
-// cutscene plan and cut facts (the 1:1 cutscenes and the pull), the mission node, the fast travel follow, the movie follow.
+// cutscene plan and cut facts (the 1:1 cutscenes and the pull), the mission node, the fast travel follow, the movie follow, and
+// his Fun modes' rule.
 // Not: what answers or concerns the first guest only (CUTANS to her CUTASK, the friendly-fire hit, her likes and looks, the
 // resync of her state), nor what only a guest sends (DOWN, CUTASK, FACTREQ). Those stay between the host and the first guest.
 inline bool ToEveryGuest(int type) {
@@ -43,16 +44,17 @@ inline bool ToEveryGuest(int type) {
         case kScnSets:
         case kScnCaps3:
         case kScnFacts:
-        case kScnMovie: return true;
+        case kScnMovie:
+        case kScnFun: return true;
         default: return false;
     }
 }
 
 // What a second guest whose link session starts after the host sent it gets again at once (the newest of each type): his
-// HELLO and his CAPS, without which her scene sync takes nothing of his.
-inline bool KeptForLateGuest(int type) { return type == kScnHello || type == kScnCaps || type == kScnCaps3; }
-inline int KeptIndex(int type) { return type == kScnHello ? 0 : type == kScnCaps ? 1 : type == kScnCaps3 ? 2 : -1; }
-inline constexpr unsigned kKeptTypes = 3;
+// HELLO and his CAPS, without which her scene sync takes nothing of his, and then his Fun modes' rule (kept only once he sent one).
+inline bool KeptForLateGuest(int type) { return type == kScnHello || type == kScnCaps || type == kScnCaps3 || type == kScnFun; }
+inline int KeptIndex(int type) { return type == kScnHello ? 0 : type == kScnCaps ? 1 : type == kScnCaps3 ? 2 : type == kScnFun ? 3 : -1; }
+inline constexpr unsigned kKeptTypes = 4;
 
 // r15 (critique 17): the host's CAPS3 as a second (or later) guest's link slot gets it: every bit from 0x8000 up masked
 // (scene_rules.hpp kCap3FirstGuestOnly / Caps3ForSecondGuest: the cargo modules talk to the first guest only). CAPS3 is

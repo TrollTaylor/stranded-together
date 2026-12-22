@@ -6990,6 +6990,28 @@ neither has run on this build (the addresses and bytes were checked statically a
 Not covered by a run either: the link loss before the INVITE, a v1.0.2 partner in either role (unit tests of the protocol only),
 the 5 s "select to join" fallback, and an ABORT during her fade.
 
+### Fun modes (the host's `fun_*` keys)
+
+Six optional modes, all off by default, chosen by the host alone. The table is `native/mod/fun_table.cpp` (the mod and the
+launcher share it): `fun_tether` (bit 0), `fun_bighead` (1), `fun_bonk` (2), `fun_speed` (3), `fun_pain` (4), `fun_moon` (5), and each
+mode's options `fun_<id>_<option>` (whole numbers, brought into the table's range). Without a key on the host there is no message,
+no hook and no log line.
+
+* The rule: the host's keys, less the modes this session cannot play (a visit: all of them; more players than the mode's row
+  allows), go to every guest as FUN (SCN1 type 23, 32 bytes, reliable, kept for a late guest). Its epoch moves with every change.
+  A guest's own `fun_*` keys are ignored (`[fun] start (guest): this game's own fun_ keys are ignored: the host decides`), and she
+  gets the game's own info-log line "Fun modes on: ..." per change. The rule rides on the scene sync: with `cutscene_sync=0` on
+  the host no mode ever acts.
+* The state: while a mode is on, each game sends STF1 (48 bytes and up to four 16-byte events, unreliable): 2 Hz, 10 Hz while an
+  event is under way, 30 Hz with the rope. An event is repeated in every frame for 2 s and taken once (its id and the link
+  session's generation). Frames of another epoch keep the player's state but not his events.
+* The gate (`fun_rules.hpp GateBlock`): a mode rests without the partner under the same rule for 3 s, during a load, a cutscene, a
+  private room, a menu or photo mode, while down or fainted, in a boss fight and in a visit; the rope, the bonk and the moon boots also on
+  a vehicle. The weapon wheel and a radio call do not count as a menu. Line: `[fun] gate: moon acts, tether rests (...)`.
+* Lines: `[fun] start (host): modes ...`, `[fun] rule #n: ... (the host's setting; epoch 0x.., from the host | this game is the
+  host)`, `[fun] rule sent to the guest`. Debug action `fun` (docs/debug-actions.md "Fun"). Code: `fun_rules.hpp` (pure),
+  `fun.cpp` (the rule, the frames, the gate), `fun_modes.cpp`, `tether.cpp`, `rope_view.cpp`.
+
 ### Friendly fire (the host's launcher toggle)
 
 The host decides once, in the launcher: **Friendly fire** on Play > Host and on the Local test card, default off. Ticked, the

@@ -38,7 +38,7 @@ static_assert(kScnSkip == R::kScnSkip && kScnArea == R::kScnArea && kScnStoryTag
 static_assert(kScnDown == R::kScnDown && kScnNode == R::kScnNode && kScnFast == R::kScnFast && kScnCaps == R::kScnCaps, "players_rules.hpp keeps scene_rules.hpp's wire numbers");
 static_assert(kScnLike == R::kScnLike && kScnLook == R::kScnLook && kScnSets == R::kScnSets && kScnCutAsk == R::kScnCutAsk, "players_rules.hpp keeps scene_rules.hpp's wire numbers");
 static_assert(kScnCutAns == R::kScnCutAns && kScnCaps3 == R::kScnCaps3 && kScnFacts == R::kScnFacts && kScnFactReq == R::kScnFactReq, "players_rules.hpp keeps scene_rules.hpp's wire numbers");
-static_assert(kScnResync == R::kScnResync && kScnMovie == R::kScnMovie && kScnFhit == R::kScnFhit, "players_rules.hpp keeps scene_rules.hpp's wire numbers");
+static_assert(kScnResync == R::kScnResync && kScnMovie == R::kScnMovie && kScnFhit == R::kScnFhit && kScnFun == R::kScnFun, "players_rules.hpp keeps scene_rules.hpp's wire numbers");
 
 void TestSceneType() {
     std::uint8_t b[12] = {'S', 'C', 'N', '1', 1, 7, 0, 0};
@@ -57,7 +57,7 @@ void TestSceneType() {
 void TestToEveryGuest() {
     // the host's follow: to both guests
     for (int t : {kScnHello, kScnCut, kScnPause, kScnResume, kScnSkip, kScnArea, kScnStoryTag, kScnCutPlan, kScnNode, kScnFast, kScnCaps,
-                  kScnSets, kScnCaps3, kScnFacts, kScnMovie})
+                  kScnSets, kScnCaps3, kScnFacts, kScnMovie, kScnFun})
         CHECK(ToEveryGuest(t));
     // the first guest's only, or a guest's own
     for (int t : {kScnDown, kScnLike, kScnLook, kScnCutAsk, kScnCutAns, kScnFactReq, kScnResync, kScnFhit}) CHECK(!ToEveryGuest(t));
@@ -65,9 +65,9 @@ void TestToEveryGuest() {
 }
 
 void TestKept() {
-    CHECK(KeptForLateGuest(kScnHello) && KeptForLateGuest(kScnCaps) && KeptForLateGuest(kScnCaps3));
+    CHECK(KeptForLateGuest(kScnHello) && KeptForLateGuest(kScnCaps) && KeptForLateGuest(kScnCaps3) && KeptForLateGuest(kScnFun));
     CHECK(!KeptForLateGuest(kScnCut) && !KeptForLateGuest(kScnArea));
-    CHECK(KeptIndex(kScnHello) == 0 && KeptIndex(kScnCaps) == 1 && KeptIndex(kScnCaps3) == 2 && KeptIndex(kScnCut) == -1);
+    CHECK(KeptIndex(kScnHello) == 0 && KeptIndex(kScnCaps) == 1 && KeptIndex(kScnCaps3) == 2 && KeptIndex(kScnFun) == 3 && KeptIndex(kScnCut) == -1);
     for (int t = 0; t < 32; ++t)
         if (KeptForLateGuest(t)) CHECK(ToEveryGuest(t) && KeptIndex(t) >= 0 && KeptIndex(t) < static_cast<int>(kKeptTypes));
 }
