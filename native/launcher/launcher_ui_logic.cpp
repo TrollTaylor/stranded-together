@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cwchar>
 
+#include "core/core_text.hpp"   // how many players a host may choose
+
 namespace st::ui {
 
 const char* PageLabel(Page page) {
@@ -269,6 +271,24 @@ int IdleWaitMs(Phase phase, bool animating) {
     }
 }
 
+int IdleWaitMs(Phase phase, bool animating, bool hidden, bool split_running) {
+    const int wait = hidden ? 250 : IdleWaitMs(phase, animating);
+    return split_running && wait > 100 ? 100 : wait;
+}
+
+std::string PlayersLabel(int players) {
+    return std::to_string(players) + " players" + (players >= core::kExperimentalPlayers ? " (experimental: needs a fast upload)" : "");
+}
+
+std::string PlayersNote(int players) {
+    if (players <= 2) return {};
+    std::string t = "Everyone joins with the same code, gets your save and follows your story. All players see each other and share structures, enemies "
+                    "and vehicles, and you pay for what they build. Only the first guest who joins shares BTs, bosses, lost packages, deliveries and "
+                    "handing things over. Enemies notice only you and the first guest.";
+    if (players >= core::kExperimentalPlayers) t += " Your upload matters: about 5 Mbit/s for 6 players and 10 Mbit/s for 8.";
+    return t + " More than two players over Steam has not been tested yet.";
+}
+
 namespace {
 bool Is(const std::wstring& a, const wchar_t* b) { return a == b; }
 
@@ -481,8 +501,8 @@ Options ParseCommandLine(const std::vector<std::wstring>& args) {
         } else if (Is(a, L"--write-session")) {
             if (!has_value ||
                 (!Is(args[i + 1], L"host") && !Is(args[i + 1], L"join") && !Is(args[i + 1], L"echo") && !Is(args[i + 1], L"solo") &&
-                 !Is(args[i + 1], L"local-test"))) {
-                o.error = L"--write-session needs host, join, echo, solo or local-test.";
+                 !Is(args[i + 1], L"local-test") && !Is(args[i + 1], L"split"))) {
+                o.error = L"--write-session needs host, join, echo, solo, local-test or split.";
                 return o;
             }
             o.mode = Options::Mode::write_session;
@@ -582,15 +602,16 @@ Options ParseCommandLine(const std::vector<std::wstring>& args) {
         return o;
     }
     const bool session_flag = o.mode == Options::Mode::write_session || o.mode == Options::Mode::end_session;
+    const bool two_games = Is(o.write_role, L"local-test") || Is(o.write_role, L"split");
     if (!o.game_dir.empty() && !session_flag) o.error = L"--game-dir goes with --write-session or --end-session.";
     else if (session_extras && o.mode != Options::Mode::write_session)
         o.error = L"--code, --out, --transport, --udp-peer and --udp-port-* go with --write-session.";
     else if (o.mode == Options::Mode::write_session && o.write_role == L"join" && o.write_code.empty())
         o.error = L"--write-session join needs --code <the host's code>.";
-    else if (o.mode == Options::Mode::write_session && Is(o.write_role, L"local-test") && o.write_out.empty())
-        o.error = L"--write-session local-test needs --out <folder> (it never writes into the game folder).";
-    else if (o.mode == Options::Mode::write_session && !Is(o.write_role, L"local-test") && !o.write_out.empty())
-        o.error = L"--out goes with --write-session local-test.";
+    else if (o.mode == Options::Mode::write_session && two_games && o.write_out.empty())
+        o.error = L"--write-session local-test and split need --out <folder> (they never write into the game folder).";
+    else if (o.mode == Options::Mode::write_session && !two_games && !o.write_out.empty())
+        o.error = L"--out goes with --write-session local-test or split.";
     else if (o.write_second_guest && !(o.mode == Options::Mode::write_session && Is(o.write_role, L"local-test")))
         o.error = L"--second-guest goes with --write-session local-test.";
     else if (session_flag && o.mock) o.error = L"--mock does not go with --write-session or --end-session.";
@@ -623,6 +644,8 @@ const wchar_t* UsageText() {
            L"  --write-session local-test --out <dir>   the local two-player test's host.ini + guest.ini, exactly as\n"
            L"                            Debug > Local test writes them, into <dir> (testenv -LauncherIni)\n"
            L"    --second-guest          also guest2.ini (a third game; the host's max_players=3)\n"
+           L"  --write-session split --out <dir>   split screen's host.ini + guest.ini and their two settings files,\n"
+           L"                            exactly as Play > Split screen writes them now, into <dir>\n"
            L"  --end-session [--game-dir <dir>]  remove session.ini again (not while the game runs)\n"
            L"  --collect-logs [--game-dir <dir>] [--out <dir>] [--include-dumps]   Tools > Collect logs without the window:\n"
            L"                            the redacted zip on the Desktop (or in <dir>); prints its path and entries\n"

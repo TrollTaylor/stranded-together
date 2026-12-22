@@ -285,7 +285,7 @@ bool SandboxIsSessionGuest(const SandboxPaths& sandbox) {
 }
 
 bool SeedSessionGuest(const InstancePaths& paths, const std::wstring& real_root, std::uint32_t account, SessionGuestReport& report,
-                      std::string& error, const char* name) {
+                      std::string& error, const char* name, bool refresh_profile) {
     report = SessionGuestReport{};
     if (!name || !IsHostSaveGuestSandbox(name)) {
         error = "Not a co-op guest folder.";
@@ -368,7 +368,7 @@ bool SeedSessionGuest(const InstancePaths& paths, const std::wstring& real_root,
     const std::wstring record_path = JoinPath2(sb.root, kProfileSourceName);
     const std::string record = src.empty() ? std::string() : ProfileSourceRecord(src, account);
     const bool have_copy = IsDir(JoinPath2(dst, L"profile"));
-    if (record.empty()) {
+    if (record.empty() || (have_copy && !refresh_profile)) {
         report.profile = have_copy ? "kept" : "none";   // no real profile (yet): the copy, if any, stays
     } else if (!have_copy) {
         // First use: as before, a copy that cannot be made refuses the session (the game would make a default profile).

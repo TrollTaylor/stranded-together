@@ -641,13 +641,13 @@ int RunWindow(const Options& o) {
     bool done = false;
     while (!done) {
         const bool recent_input = Now() - app.last_input < 0.6;
-        int wait = st::ui::IdleWaitMs(app.model->phase(), recent_input);
+        const bool hidden = app.gfx.occluded || IsIconic(app.hwnd);
+        int wait = st::ui::IdleWaitMs(app.model->phase(), recent_input, hidden, app.model->split_running());
         {
             const st::UpdateInfo u = app.model->update_info();
-            if ((st::ui::UpdateInProgress(u) || u.status == st::UpdateStatus::checking) && wait > 100) wait = 100;
+            if (!hidden && (st::ui::UpdateInProgress(u) || u.status == st::UpdateStatus::checking) && wait > 100) wait = 100;
         }
-        if (!recent_input && app.ui->Animating() && wait > 100) wait = 100;
-        if (app.gfx.occluded || IsIconic(app.hwnd)) wait = 250;
+        if (!hidden && !recent_input && app.ui->Animating() && wait > 100) wait = 100;
         MsgWaitForMultipleObjectsEx(0, nullptr, static_cast<DWORD>(wait), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {

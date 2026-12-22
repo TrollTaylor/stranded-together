@@ -86,6 +86,13 @@ std::string RemoteText(const std::string& remote);   // "Visible", "Appearing...
 
 // ---- Redraw pacing ---------------------------------------------------------
 int IdleWaitMs(Phase phase, bool animating);
+// The same for a window that may be hidden (minimised, covered: nothing to draw) while split screen runs: its two games still need the
+// launcher ten times a second, for the order of the windows on the screen.
+int IdleWaitMs(Phase phase, bool animating, bool hidden, bool split_running);
+
+// ---- Players (Play > Host) ---------------------------------------------------
+std::string PlayersLabel(int players);   // "3 players", "6 players (experimental: needs a fast upload)"
+std::string PlayersNote(int players);    // what is shared with whom, and what it costs ("" for 2)
 
 // ---- Updates -----------------------------------------------------------------
 // The card on top of Play: an update to install, its download, its install, Update
@@ -171,8 +178,8 @@ struct Options {
     std::wstring watch_session;     // --watch <session>
     // Developer: --write-session host|join|echo|solo [--code <code>] [--game-dir <dir>]
     //            [--transport steam|udp] [--udp-peer <ip>] [--udp-port-local <n>] [--udp-port-peer <n>]
-    std::wstring write_role;        // host | join | echo | solo | local-test
-    std::wstring write_out;         // local-test: --out <dir> (host.ini + guest.ini go there)
+    std::wstring write_role;        // host | join | echo | solo | local-test | split
+    std::wstring write_out;         // local-test, split: --out <dir> (host.ini + guest.ini go there)
     bool write_second_guest = false;  // local-test: --second-guest (guest2.ini too, the host's max_players=3)
     std::wstring write_code;
     std::wstring write_transport;

@@ -8,6 +8,7 @@
 // session.ini; the MGSV status sentences, missions and launch evidence are gone).
 #pragma once
 #include <cstdint>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,8 +36,18 @@ inline constexpr char kLocalTestGuestSandbox[] = "local-guest";
 // More than two players, stage 0: the local test's third game, the second guest ("A second guest" on the Local test card;
 // core_sandbox.hpp kLocalGuest2Sandbox is the same name). Prepared like local-guest.
 inline constexpr char kLocalTestGuest2Sandbox[] = "local-guest2";
-// The folders a host-held save guest may run on (MakeSessionIniText's rule): coop-guest (Join) and local-guest (the local
-// two-player test). Never "" (the real saves) and never a test-save folder the host plays on.
+// Split screen's player 2 (Play > Split screen, core_split.hpp): prepared like coop-guest. A folder of its own, because its
+// settings.cfg holds the small split picture: in coop-guest that would be the picture of the next online Join too.
+inline constexpr char kSplitGuestSandbox[] = "split-guest";
+// Players in a session, the host included. kMaxSessionPlayers: what session.ini and the link can carry (the mod's
+// stcoop::link::kMaxPlayers). kOfferedSessionPlayers: what the launcher lets a host choose (its kOfferedPlayers); the load
+// test may lower it without touching anything else. From kExperimentalPlayers on the choice is marked experimental.
+inline constexpr int kMaxSessionPlayers = 8;
+inline constexpr int kOfferedSessionPlayers = 8;
+inline constexpr int kExperimentalPlayers = 5;
+static_assert(kOfferedSessionPlayers >= 2 && kOfferedSessionPlayers <= kMaxSessionPlayers, "the players a host may choose fit the link");
+// The folders a host-held save guest may run on (MakeSessionIniText's rule): coop-guest (Join), split-guest (split screen) and
+// local-guest (the local two-player test). Never "" (the real saves) and never a test-save folder the host plays on.
 bool IsHostSaveGuestSandbox(const std::string& name);
 
 // ---- Secrets, Steam IDs -------------------------------------------------------
@@ -85,8 +96,8 @@ struct SessionIni {
     bool appdir_settings = false;     // the game folder's settings.cfg -> the sandbox's settings.cfg
     bool second_instance = false;     // the second game on this PC (its single-instance mutex is renamed)
     int instance_number = 0;          // 3: the third game on this PC (its own mutex name; with second_instance); 0 = not written
-    // More than two players, stage 0 (docs/coop-session.md "More than two players"): a host taking two guests. Written only
-    // for a host and only above 2 (max_players=3), so two-player files stay byte for byte the same.
+    // More than two players (docs/coop-session.md "More than two players"): the host and up to seven guests. Written only for a
+    // host and only above 2, so two-player files stay byte for byte the same.
     int max_players = 2;
     // Friendly visits (docs/coop-session.md "Friendly visits"; the mod's visit.cpp). All off by default, and nothing of it is
     // written then, so two-player files stay byte for byte the same.
@@ -197,6 +208,27 @@ struct SessionIni {
     // Fragile's ready-made colours (docs/textures.md "Ready-made colours"; the card's READY-MADE COLOURS). The mod's
     // default is on: only textures_defaults=0 is written.
     bool textures_defaults = true;
+    // The Fun modes (native/mod/fun_table.hpp): "fun_tether" = 1 for a mode that is on, then its options by their own keys. For a
+    // host only (the host decides for everybody), written in the table's order after everything else; empty = no line at all.
+    // The writer refuses a key or a value the table does not have, an option without its mode, two modes that exclude each
+    // other and a mode this many players cannot have.
+    std::map<std::string, int> fun;
+    // A guest started on the same PC (split screen, the Local test): the modes her host's file turns on, as bits, so her game
+    // gets ready for them at once. 0 = not written. An online guest never has it: she cannot know.
+    int fun_expected = 0;
+    // guest_stats=0: this guest's game reaches no Steam achievements or statistics (split screen's player 2: both games run on
+    // the same Steam account). Written only when off.
+    bool guest_stats = true;
+    // Split screen (native/mod/split_rules.hpp, core_split.hpp): two games on this PC, one window each. split_player 1 or 2; 0 =
+    // no split session and none of these lines. split_settings=1: player 1 on the real save, whose settings.cfg alone is
+    // redirected.
+    int split_player = 0;
+    std::string split_rect;         // "x,y,w,h", physical pixels of the virtual desktop
+    std::string split_input;        // kbm | pad
+    std::string split_pad;          // none | xinput:0..3 | ps:0..3
+    int split_volume = 100;         // 0..100
+    std::string split_control;      // the shared control block's name, 8 lower-case hex digits
+    bool split_settings = false;
 };
 inline constexpr double kMaxEchoDelayS = 10.0;
 inline constexpr double kMaxEchoOffsetM = 20.0;

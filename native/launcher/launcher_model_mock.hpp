@@ -150,6 +150,21 @@ public:
     void set_local_test_host_character(const std::string& key) override;
     void set_local_test_guest_character(const std::string& key) override;
     bool start_local_test(std::string& error_out) override;
+    // The Fun page, and split screen: the real rules (core/core_split.hpp) on a made-up PC. Player 1's game is there after 4 s, player 2's
+    // after 9 s, both are linked after 20 s; Close both games takes 3 s.
+    FunSettings fun_settings() const override { return fun_; }
+    void set_fun_settings(const FunSettings& settings) override;
+    SplitView split() const override;
+    bool split_running() const override { return split_start_ >= 0.0; }
+    SplitOptions split_options() const override;
+    void set_split_options(const SplitOptions& options) override;
+    bool start_split(std::string& error_out) override;
+    void close_split() override;
+    bool restart_split_guest(std::string& error_out) override;
+    bool end_split_guest(std::string& error_out) override;
+    // screenshot driver: split screen in a given state (idle: not running); `small_pc`: a PC with 8 GB of graphics memory and little
+    // free memory, player 2's controller not connected
+    void set_split_state(SplitView::State state, bool small_pc = false);
     // Tools > Fragile's textures: a simulated extraction (6 s on the mock clock) into a placeholder folder.
     TexturesView textures() const override;
     bool extract_textures(std::string& error_out) override;
@@ -231,6 +246,11 @@ private:
     std::string local_host_character_ = "sam";       // core::kHostCharacter
     std::string guest_character_ = "fragile_suit";   // core::kGuestCharacter
     double local_start_ = -1.0;   // mock clock; < 0 when no local test runs
+    FunSettings fun_;
+    SplitOptions split_ = {SplitLayoutKind::side, "", SplitQuality::low, 60, {{"sam", "kbm", 100}, {"fragile_suit", "xinput:0", 60}}};
+    double split_start_ = -1.0, split_close_ = -1.0;        // mock clock; < 0: not running, not closing
+    SplitView::State split_forced_ = SplitView::State::idle;   // set_split_state's (idle: the clock decides)
+    bool split_small_pc_ = false, split_ended_ = false;
     std::string tex_folder_;          // "" = the default placeholder
     bool tex_boots_own_ = true;       // her boots: her own, painted / Sam's boots
     bool tex_room_black_ = true;      // Fragile in the private room: her black suit / her porter suit

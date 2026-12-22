@@ -50,6 +50,7 @@ int RunWatch(const std::wstring& session) { return core::RunWatch(ExeFolder(), c
 int RunWriteSession(const ui::Options& o, std::string& report) {
     if (core::Utf8(o.write_role) == "local-test")
         return core::RunWriteLocalTestIni(SessionFolder(o.game_dir), core::FullPath(o.write_out), report, o.write_second_guest);
+    if (core::Utf8(o.write_role) == "split") return core::RunWriteSplitIni(SessionFolder(o.game_dir), core::FullPath(o.write_out), report);
     core::WriteSessionRequest r;
     r.role = core::Utf8(o.write_role);
     r.code = core::Utf8(o.write_code);

@@ -10,9 +10,12 @@
 // second, about 4 Hz while a game runs).
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
+
+#include "split_view.hpp"
 
 namespace st {
 
@@ -100,9 +103,9 @@ struct DebugOptions {
     // only for a host (Host, the Local test's host) and only when on; the guest's game follows the host's rule over the link.
     // Vehicles keep their own per-player option (partner_vehicle_damage).
     bool friendly_fire = false;
-    // More than two players, stage 1 (Play > Host, "Players"; docs/coop-session.md "More than two players"): 2 (default) or 3, written
-    // for a host only as session.ini max_players=3 (nothing for 2). Two guests may join the same join code; the second one sees,
-    // follows and gets the host's save, but enemies, BTs, vehicles and cargo stay between the host and the first guest.
+    // More than two players (Play > Host, "Players"; docs/coop-session.md "More than two players"): 2 (default) up to
+    // core::kOfferedSessionPlayers, written for a host only as session.ini max_players=N (nothing for 2). Every guest joins with the
+    // same code. What is shared with everyone and what only with the first guest: ui::PlayersNote.
     int host_players = 2;
     // Friendly visits (docs/coop-session.md "Friendly visits"). allow_visitors (Play > Host, "Allow friendly visitors", default
     // off): a Host session also takes one random Stranded Together visitor at a time with no prompt while no friend is linked
@@ -149,6 +152,22 @@ struct DebugOptions {
     // game is asked for its own autosave at your next safe point, so your partner follows your story within seconds.
     // session.ini story_follow_quicksave=1 (on) / 0 (off), written for every host_save host.
     bool follow_quicksave = true;
+};
+
+// The Fun page's choices, by the ini keys of native/mod/fun_table.hpp: "fun_tether" = 1 for a mode that is on (absent = off), an
+// option's key = its value where the player changed it (absent = its default). An option keeps its value while its mode is off.
+// Saved in launcher-settings.json "fun"; the host decides, so only a host's session.ini gets them.
+struct FunSettings {
+    std::map<std::string, int> values;
+    bool on(const std::string& mode_key) const {
+        const auto at = values.find(mode_key);
+        return at != values.end() && at->second != 0;
+    }
+    int option(const std::string& key, int fallback) const {
+        const auto at = values.find(key);
+        return at == values.end() ? fallback : at->second;
+    }
+    bool operator==(const FunSettings& o) const { return values == o.values; }
 };
 
 // The Advanced / LAN section (transport udp).
@@ -416,6 +435,36 @@ public:
     virtual void set_local_test_host_character(const std::string& key) = 0;    // persisted, like host_pad
     virtual void set_local_test_guest_character(const std::string& key) = 0;   // persisted, like host_pad
     virtual bool start_local_test(std::string& error_out) = 0;
+
+    // The Fun page (all off by default). A value outside its range, an unknown key and a mode that excludes one before it in the
+    // table are put right on the way in.
+    virtual FunSettings fun_settings() const { return {}; }
+    virtual void set_fun_settings(const FunSettings& settings) { (void)settings; }
+
+    // Play > Split screen: two games on this PC, one window each (split_view.hpp, core/core_split.hpp). phase() stays `ready` while it
+    // runs, as with the Local test. split() looks at the PC (controllers, memory, screens) while it is asked for.
+    virtual SplitView split() const { return {}; }
+    virtual bool split_running() const { return false; }
+    virtual SplitOptions split_options() const { return {}; }
+    // Saved. While split screen runs only the controllers and the volumes take effect at once; the rest counts for the next start.
+    // A device the other player has: the two swap.
+    virtual void set_split_options(const SplitOptions& options) { (void)options; }
+    virtual bool start_split(std::string& error_out) {
+        error_out = "Split screen is not available here.";
+        return false;
+    }
+    // Asks both games to close, as their own X does: player 2 first, then player 1. Never ends player 1's game by force.
+    virtual void close_split() {}
+    // SplitView::can_restart_guest: player 2's game again, into the running session.
+    virtual bool restart_split_guest(std::string& error_out) {
+        error_out = "Split screen is not running.";
+        return false;
+    }
+    // SplitView::can_end_guest: player 2's game did not close by itself. Ends it by force (it has no save to lose).
+    virtual bool end_split_guest(std::string& error_out) {
+        error_out = "Split screen is not running.";
+        return false;
+    }
 
     // Tools > Fragile's textures.
     virtual TexturesView textures() const = 0;

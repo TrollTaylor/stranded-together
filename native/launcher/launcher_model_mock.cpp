@@ -7,6 +7,8 @@
 #include <ctime>
 #include <random>
 
+#include "core/core_model.hpp"
+#include "core/core_split.hpp"
 #include "core/core_text.hpp"
 #include "launcher_join_code.hpp"
 #include "launcher_ui_logic.hpp"
@@ -628,7 +630,129 @@ void MockModel::set_textures_state(TexturesView::State state, float progress) {
 
 void MockModel::jump_to_local_test(double seconds) { local_start_ = seconds < 0.0 ? -1.0 : now() - seconds; }
 
+// ---- the Fun page and split screen ------------------------------------------------------------
+void MockModel::set_fun_settings(const FunSettings& settings) { fun_ = core::NormalizeFun(settings); }
+
+namespace {
+constexpr double kSplitHostAt = 4.0, kSplitGuestAt = 9.0, kSplitLinkedAt = 20.0, kSplitCloseTakes = 3.0;
+
+std::vector<core::MonitorRow> MockMonitors() {
+    return {{"\\\\.\\DISPLAY1", 0, 0, 2560, 1440, true}, {"\\\\.\\DISPLAY2", 2560, 180, 1920, 1080, false}};
+}
+SplitOptions MockSplitDefaults() { return core::SplitDefaults({{"xinput:0", false}}, {}); }
+}  // namespace
+
+SplitOptions MockModel::split_options() const { return split_; }
+
+void MockModel::set_split_options(const SplitOptions& options) {
+    split_ = core::ClampSplitOptions(core::ChangeSplitOptions(split_, options), MockSplitDefaults());
+}
+
+bool MockModel::start_split(std::string& error_out) {
+    for (const SplitCheck& c : split().checks)
+        if (c.blocking) {
+            error_out = c.text;
+            return false;
+        }
+    split_start_ = now();
+    split_close_ = -1.0;
+    split_forced_ = SplitView::State::idle;
+    split_ended_ = false;
+    return true;
+}
+
+void MockModel::close_split() {
+    if (split_start_ >= 0.0 && split_close_ < 0.0) split_close_ = now();
+}
+
+bool MockModel::restart_split_guest(std::string& error_out) {
+    if (!split().can_restart_guest) {
+        error_out = "Player 2's game is still running.";
+        return false;
+    }
+    split_forced_ = SplitView::State::idle;
+    split_start_ = now() - kSplitGuestAt;
+    return true;
+}
+
+bool MockModel::end_split_guest(std::string& error_out) {
+    if (!split().can_end_guest) {
+        error_out = "Player 2's game can be ended only after it did not close by itself.";
+        return false;
+    }
+    set_split_state(SplitView::State::ended);
+    return true;
+}
+
+void MockModel::set_split_state(SplitView::State state, bool small_pc) {
+    split_small_pc_ = small_pc;
+    split_forced_ = state;
+    split_ended_ = state == SplitView::State::ended;
+    split_close_ = -1.0;
+    split_start_ = state == SplitView::State::idle || split_ended_ ? -1.0 : now();
+}
+
+SplitView MockModel::split() const {
+    using State = SplitView::State;
+    SplitView v;
+    core::SplitFacts f;
+    std::vector<core::PadRow> pads = {{"xinput:0", false}, {"ps:0", false}};
+    if (split_small_pc_) {
+        pads.erase(pads.begin());
+        f.memory.ram_total = 16ull << 30;
+        f.memory.ram_free = 6ull << 30;
+        f.memory.vram = 8ull << 30;
+    }
+    f.steam = checks().steam_running;
+    if (phase_ != Phase::ready) f.not_ready = ui::SessionActive(phase_) ? "A game is already running. Close it first." : last_error_;
+    else if (local_start_ >= 0.0) f.not_ready = "The local two-player test is still running. Close both test games first.";
+    f.options = split_;
+    f.devices = core::SplitDevices(pads, split_);
+    f.plan = core::PlanSplit(MockMonitors(), split_.layout, split_.monitor, split_.quality);
+    v.devices = f.devices;
+    v.screens = core::SplitScreens(MockMonitors());
+    for (const core::SplitPane& p : f.plan.pane) v.panes.push_back({p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.render.w, p.render.h});
+    for (const core::MonitorRow& m : f.plan.screens) v.areas.push_back({m.x, m.y, m.w, m.h});
+    v.backup = debug_.backup_host_saves;
+    if (split_start_ < 0.0) {
+        v.checks = core::SplitPreflight(f);
+        v.can_start = true;
+        for (const SplitCheck& c : v.checks) v.can_start = v.can_start && !c.blocking;
+        if (split_ended_) {
+            v.state = State::ended;
+            v.headline = "Split screen has ended";
+            v.detail = "Co-op is switched off again. Starting DEATH STRANDING from Steam now runs it without the mod.";
+        }
+        return v;
+    }
+    const double s = now() - split_start_;
+    v.running = true;
+    v.state = split_forced_ != State::idle ? split_forced_
+              : split_close_ >= 0.0        ? State::closing
+              : s < kSplitGuestAt          ? State::starting_host
+              : s < kSplitLinkedAt         ? State::starting_guest
+                                           : State::playing;
+    core::SplitRun run;
+    core::SplitNow n;
+    run.state = v.state;
+    n.linked = v.state == State::playing;
+    n.host_alive = v.state != State::host_lost && (v.state != State::starting_host || s >= kSplitHostAt);
+    n.guest_alive = v.state != State::starting_host && v.state != State::guest_lost;
+    if (n.host_alive) run.host_seen_ms = 1;
+    v.can_restart_guest = v.state == State::guest_lost;
+    v.can_end_guest = v.state == State::host_lost && s >= 20.0;
+    v.live = n.linked;
+    const bool alive[kSplitPlayers] = {n.host_alive, n.guest_alive};
+    for (int i = 0; i < kSplitPlayers; ++i) {
+        v.game[i].pid = alive[i] ? 20480u + 512u * static_cast<unsigned>(i) : 0u;
+        v.game[i].state = alive[i] ? (n.linked ? "linked" : "title screen or loading") : v.state == State::starting_host ? (i == 0 ? "Steam starts it" : "starts after player 1") : "stopped";
+    }
+    core::SplitTexts(v, run, n, 0, {});
+    return v;
+}
+
 void MockModel::tick() {
+    if (split_close_ >= 0.0 && now() - split_close_ >= kSplitCloseTakes) set_split_state(SplitView::State::ended);
     if (tex_start_ >= 0.0 && now() - tex_start_ >= kMockExtractSeconds) {
         tex_start_ = -1.0;
         tex_extracted_ = true;

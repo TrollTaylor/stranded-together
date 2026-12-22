@@ -35,6 +35,23 @@ DebugOptions DebugOptionsFromSettings(const json::Value& settings);
 void DebugOptionsToSettings(const DebugOptions& options, json::Value& settings);
 void ApplyDebugOptions(const DebugOptions& options, SessionIni& ini);
 
+// ---- The Fun modes (native/mod/fun_table.hpp is the one list of modes, options and ranges) ----
+// Only known keys, options in their range and on a step (one at its default is dropped), of two modes that exclude each other the
+// one earlier in the table.
+FunSettings NormalizeFun(const FunSettings& settings);
+// launcher-settings.json "fun": {"tether":{"on":true,"length":6}}, only modes that are on or have a changed option; no "fun" at all
+// when there is none.
+FunSettings FunFromSettings(const json::Value& settings);
+void FunToSettings(const FunSettings& fun, json::Value& settings);
+// SessionIni::fun of a host with this many players: every mode that is on and goes with them, with all its options (the log then
+// says what was played). Empty when nothing is on.
+std::map<std::string, int> FunIni(const FunSettings& settings, int players);
+int FunMask(const std::map<std::string, int>& ini);   // the modes in such a map as bits (SessionIni::fun_expected)
+// The Fun page's switch: `mode_key` on or off. Switching one on switches the modes off that cannot be on with it; their titles.
+FunSettings SwitchFun(const FunSettings& settings, const std::string& mode_key, bool on, std::vector<std::string>* switched_off = nullptr);
+// The titles of the modes that are on: with `fits` the ones that go with this many players, without it the ones that do not.
+std::vector<std::string> FunTitles(const FunSettings& settings, int players, bool fits = true);
+
 // launcher-settings.json "character_defaults": 2 since Fragile (porter suit) is the guest's default
 // character. A stored guest pick ("my_character", "test_save"."guest_character") from before it
 // that is empty or "sam" (the old default) reads as kGuestCharacter; any other pick is kept
@@ -66,6 +83,8 @@ struct LocalTestChoices {
     // More than two players, stage 0: "A second guest" (a third game on sandbox local-guest2, UDP port 27557,
     // instance_number=3; the host gets max_players=3). Link and presence only (docs/coop-session.md).
     bool second_guest = false;
+    // The Fun page's choices: the host's fun_ keys, and fun_expected for the guests on this PC.
+    FunSettings fun;
 };
 // The Local test's frame rate choice: 30, 60, 120 or 0 (uncapped: the game's own maximum, 240); anything else -> 60.
 constexpr int kLocalTestFpsDefault = 60;
@@ -97,6 +116,9 @@ struct WriteSessionRequest {
     int udp_port_peer = 0;
 };
 int RunWriteSession(const std::wstring& game_dir, const WriteSessionRequest& request, std::string& report);
+// Developer / testenv: the two files Play > Split screen would write now, from the stored settings, as <out_dir>\host.ini and
+// guest.ini, with the two graphics files as host-settings.cfg and guest-settings.cfg. Writes nothing in the game folder.
+int RunWriteSplitIni(const std::wstring& game_dir, const std::wstring& out_dir, std::string& report);
 int RunEndSession(const std::wstring& game_dir, std::string& report);
 
 // The core's part of --selftest: pure checks (join code, session.ini, status

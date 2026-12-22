@@ -27,13 +27,6 @@ constexpr const char* kFriendlyFireOnNote = "You and your partner can hurt each 
                                             "partner's game follows your choice. Vehicles keep their own option (Debug page).";
 constexpr const char* kFriendlyFireOffNote = "Your partner's attacks never hurt you, and yours never hurt them. Your partner's game "
                                              "follows your choice.";
-// Play > Host, "Players" (session.ini max_players; docs/coop-session.md "More than two players", stage 1).
-constexpr const char* kPlayersThreeNote =
-    "Two guests can join with the same code. Everyone sees the other two players, their names and their moves, and both guests "
-    "get your save and follow your story and cutscenes. Only the first guest who joins shares enemies, BTs, vehicles, cargo, "
-    "deliveries and handing things over with you; the second guest's enemies, BTs and vehicles are her own, and her deliveries "
-    "count only in her copy of your world. Voices, sounds and gear of the second guest are not shown yet. Three players "
-    "over Steam (three PCs) is new and has not been tested yet.";
 // Friendly visits (docs/coop-session.md "Friendly visits"): Play > Host "Allow friendly visitors", Play > Join "Visit someone".
 constexpr const char* kVisitorsOnNote =
     "While no friend is linked, one Stranded Together player at a time may join your world for the visit length, with no "
@@ -41,7 +34,7 @@ constexpr const char* kVisitorsOnNote =
     "passenger only and never pulls you into a cutscene. Your save stays yours: a visitor never writes it. While a visitor "
     "is in your world, your friend's code does not work until the visit ends, so untick this when a friend is about to join. "
     "Matchmaking between two PCs is new and has not been tested yet.";
-constexpr const char* kVisitorsThreeNote = "With 3 players, visitors are not taken (a visit needs the second seat free).";
+constexpr const char* kVisitorsThreeNote = "With 3 or more players, visitors are not taken (a visit needs the second seat free).";
 constexpr const char* kVisitNote =
     "Your game finds a host who allows visitors (at the episode you choose under Hosts up to, or earlier) and joins their "
     "world for one visit. You play "
@@ -826,21 +819,24 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
         Text(o.friendly_fire ? kFriendlyFireOnNote : kFriendlyFireOffNote, col::kTextFaint, kSmall, nullptr, 0.0f);
     }
     Gap(2.0f);
-    // Players: 2 (you and one guest) or 3 (two guests, presence first). session.ini max_players, written for the host only.
+    // Players: 2 up to what the launcher offers (core_text.hpp). session.ini max_players, written for the host only.
     SectionLabel("PLAYERS");
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(4.0f));
     {
         DebugOptions o = model_.debug_options();
-        int pick = o.host_players == 3 ? 1 : 0;
-        const char* items[] = {"2 players (you and one guest)", "3 players (you and two guests)"};
-        ImGui::SetNextItemWidth(Px(300.0f));
+        ImGui::SetNextItemWidth(Px(340.0f));
         ImGui::BeginDisabled(session);
-        if (ImGui::Combo("##hostplayers", &pick, items, 2)) {
-            o.host_players = pick == 1 ? 3 : 2;
-            model_.set_debug_options(o);
+        if (ImGui::BeginCombo("##hostplayers", ui::PlayersLabel(o.host_players).c_str())) {
+            for (int n = 2; n <= core::kOfferedSessionPlayers; ++n)
+                if (ImGui::Selectable(ui::PlayersLabel(n).c_str(), n == o.host_players)) {
+                    o.host_players = n;
+                    model_.set_debug_options(o);
+                }
+            ImGui::EndCombo();
         }
         ImGui::EndDisabled();
-        if (o.host_players == 3) Text(kPlayersThreeNote, col::kTextFaint, kSmall, nullptr, 0.0f);
+        const std::string note = ui::PlayersNote(o.host_players);
+        if (!note.empty()) Text(note.c_str(), col::kTextFaint, kSmall, nullptr, 0.0f);
     }
     Gap(2.0f);
     // Friendly visits: "Allow friendly visitors" (off by default) and the visit length. session.ini visits=1, visit_len_s.
@@ -861,7 +857,7 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
             }
             ImGui::EndDisabled();
             Text(kVisitorsOnNote, col::kTextFaint, kSmall, nullptr, 0.0f);
-            if (o.host_players == 3) Text(kVisitorsThreeNote, col::kWarn, kSmall, nullptr, 0.0f);
+            if (o.host_players > 2) Text(kVisitorsThreeNote, col::kWarn, kSmall, nullptr, 0.0f);
             if (model_.transport() == Transport::udp) Text("Visitors come through Steam only: none in LAN mode.", col::kWarn, kSmall, nullptr, 0.0f);
         } else if (!o.host_save) {
             Text("Visits need Host holds the save (Debug page).", col::kTextFaint, kSmall, nullptr, 0.0f);

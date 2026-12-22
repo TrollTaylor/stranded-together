@@ -11,9 +11,11 @@
 
 #include "body_table.hpp"   // native/mod, pure data: the character list shared with the mod
 #include "core_util.hpp"
+#include "fun_table.hpp"      // native/mod, pure: the Fun modes, their options and ranges
 #include "redact_rules.hpp"     // native/mod, pure: the mod log's redaction (round 48), used for public addresses anywhere
 #include "net_stats_rules.hpp"   // native/mod, pure: the link's reject text and the connecting-too-long rule (round 49)
 #include "self_voice_setting.hpp"   // native/mod, pure: the self_voice values the mod understands
+#include "split_rules.hpp"          // native/mod, pure: the split_ keys
 
 namespace st::core {
 namespace {
@@ -86,7 +88,8 @@ std::string FunctionKeyName(int key) { return key >= 1 && key <= 12 ? "F" + std:
 
 // ---- Secrets, Steam IDs -------------------------------------------------------
 bool IsHostSaveGuestSandbox(const std::string& name) {
-    return name == kCoopGuestSandbox || name == kLocalTestGuestSandbox || name == kLocalTestGuest2Sandbox;
+    return name == kCoopGuestSandbox || name == kLocalTestGuestSandbox || name == kLocalTestGuest2Sandbox ||
+           name == kSplitGuestSandbox;
 }
 
 bool IsCanonicalSecret(const std::string& secret) {
@@ -235,6 +238,66 @@ std::vector<CharacterChoice> CharacterChoices() {
 }
 
 // ---- session.ini ----------------------------------------------------------------
+namespace {
+
+// The fun_ lines of a file: "" when they are fine, else the reason.
+std::string FunProblem(const SessionIni& s) {
+    if (!s.fun.empty() && s.role != "host") return "the fun_ keys are for a host only";
+    if (s.fun_expected) {
+        if (s.fun_expected < 0 || (static_cast<unsigned>(s.fun_expected) & ~fun::kAllModes)) return "fun_expected has a mode that does not exist";
+        if (s.role != "guest" || !s.second_instance) return "fun_expected is for a guest on the host's own PC only";
+    }
+    std::uint32_t on = 0;
+    for (const auto& kv : s.fun) {
+        const fun::Option* option = nullptr;
+        const fun::Mode* mode = fun::FindByKey(kv.first, &option);
+        if (!mode) return kv.first + " is not a fun_ key";
+        if (option ? fun::ClampOption(*option, kv.second) != kv.second : kv.second != 1) return kv.first + " has a value outside its range";
+        if (option && !s.fun.count(mode->key)) return kv.first + " needs " + mode->key + "=1";
+        if (s.max_players < mode->min_players || s.max_players > mode->max_players) return std::string(mode->key) + " does not go with this number of players";
+        on |= fun::Mask(mode->bit);
+    }
+    for (unsigned bit = 0; bit < fun::kBitCount; ++bit) {
+        const fun::Mode* mode = fun::FindByBit(bit);
+        if (mode && (on & fun::Mask(bit)) && (on & mode->excludes)) return std::string(mode->key) + " cannot be on together with another mode that is on";
+    }
+    return {};
+}
+
+// The split_ lines of a file: "" when they are fine, else the reason.
+std::string SplitProblem(const SessionIni& s) {
+    if (s.split_player == 0) {
+        if (!s.split_rect.empty() || !s.split_input.empty() || !s.split_pad.empty() || !s.split_control.empty() || s.split_settings || s.split_volume != 100)
+            return "the split_ keys need split_player";
+        return {};
+    }
+    const bool host = s.role == "host", guest = s.role == "guest";
+    split::Raw raw;
+    raw.player = s.split_player;
+    raw.rect = s.split_rect;
+    raw.input = s.split_input;
+    raw.pad = s.split_pad;
+    raw.control = s.split_control;
+    raw.volume = s.split_volume;
+    raw.settings = s.split_settings;
+    raw.host = host;
+    raw.guest = guest;
+    raw.sandbox = !s.sandbox_saves.empty();
+    raw.second_instance = s.second_instance;
+    split::SplitConfig checked;
+    const char* why = nullptr;
+    const bool ok = split::Check(raw, &checked, &why);
+    if (!ok || why) return why ? why : "the split_ keys are not valid";
+    if (s.split_control.empty()) return "split_control is missing";
+    if (s.split_player != (host ? 1 : 2)) return "split screen is player 1 as the host and player 2 as the guest";
+    if (s.transport != "udp" || s.udp_peer != "127.0.0.1" || !s.host_save) return "split screen is two games on this PC (udp to 127.0.0.1) with host_save=1";
+    if (!s.local_input.empty() || !s.local_window.empty()) return "split screen does not go with local_input or local_window";
+    if (guest && (!s.second_instance || !s.appdir_settings)) return "split screen's guest needs second_instance=1 and appdir_settings=1";
+    return {};
+}
+
+}  // namespace
+
 bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& error) {
     text.clear();
     const bool host = s.role == "host", guest = s.role == "guest", echo = s.role == "echo", solo = s.role == "solo";
@@ -323,8 +386,8 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
         error = "host_save is only for a host or a guest";
         return false;
     }
-    if (s.max_players < 2 || s.max_players > 3 || (s.max_players > 2 && !host)) {
-        error = "max_players is 2 or 3, and above 2 only for a host";
+    if (s.max_players < 2 || s.max_players > kMaxSessionPlayers || (s.max_players > 2 && !host)) {
+        error = "max_players is 2 to " + std::to_string(kMaxSessionPlayers) + ", and above 2 only for a host";
         return false;
     }
     if (s.instance_number != 0 && (s.instance_number != 3 || !s.second_instance)) {
@@ -415,6 +478,10 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
         error = "the name may only use plain letters, digits, spaces and simple punctuation (32 characters at most)";
         return false;
     }
+    error = FunProblem(s);
+    if (!error.empty()) return false;
+    error = SplitProblem(s);
+    if (!error.empty()) return false;
     std::string t;
     t += kHeader;
     t += s.one_shot ? ". The mod renames it to session.last.ini once read; without this file the game runs unmodded.\n"
@@ -493,9 +560,56 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
     if (!s.shots_sync) t += "shots_sync=0\n";
     // Friendly fire: the host's rule only (the guest's game follows it over the link and ignores a key of its own).
     if (host && s.friendly_fire) t += "friendly_fire=1\n";
+    // The Fun modes, split screen and player 2's statistics come last and only when set: every file without them is the same,
+    // byte for byte, as before they existed.
+    if (!s.guest_stats) t += "guest_stats=0\n";
+    std::size_t modes = 0;
+    const fun::Mode* mode = fun::Modes(&modes);
+    for (std::size_t i = 0; i < modes; ++i) {
+        const auto line = [&](const char* key) {
+            const auto at = s.fun.find(key);
+            if (at != s.fun.end()) t += at->first + "=" + std::to_string(at->second) + "\n";
+        };
+        line(mode[i].key);
+        for (int o = 0; o < mode[i].option_count; ++o) line(mode[i].options[o].key);
+    }
+    if (s.fun_expected) t += "fun_expected=" + std::to_string(s.fun_expected) + "\n";
+    if (s.split_player) {
+        t += "split_player=" + std::to_string(s.split_player) + "\n";
+        t += "split_rect=" + s.split_rect + "\n";
+        t += "split_input=" + s.split_input + "\n";
+        t += "split_pad=" + (s.split_pad.empty() ? std::string("none") : s.split_pad) + "\n";
+        t += "split_volume=" + std::to_string(s.split_volume) + "\n";
+        t += "split_control=" + s.split_control + "\n";
+        if (s.split_settings) t += "split_settings=1\n";
+    }
     text = std::move(t);
     return true;
 }
+
+namespace {
+// One fun_, split_ or guest_stats line. False: malformed. An unknown fun_ or split_ key is ignored like any unknown key.
+bool ParseNewKey(const std::string& k, const std::string& v, SessionIni& out) {
+    const auto flag = [&](bool& to) { return (v == "0" || v == "1") && (to = v == "1", true); };
+    if (k == "guest_stats") return flag(out.guest_stats);
+    if (k == "fun_expected") return ParseIntStrict(v, 0, static_cast<int>(fun::kAllModes), out.fun_expected);
+    if (k == "split_player") return ParseIntStrict(v, 0, 2, out.split_player);
+    if (k == "split_rect") return split::ParseRect(v, nullptr) && (out.split_rect = v, true);
+    if (k == "split_input") return split::ParseInput(v, nullptr) && (out.split_input = v, true);
+    if (k == "split_pad") return split::ParsePad(v, nullptr) && (out.split_pad = v, true);
+    if (k == "split_volume") return ParseIntStrict(v, 0, 100, out.split_volume);
+    if (k == "split_control") return split::ControlOk(v) && (out.split_control = v, true);
+    if (k == "split_settings") return flag(out.split_settings);
+    const fun::Option* option = nullptr;
+    const fun::Mode* mode = fun::FindByKey(k, &option);
+    if (!mode) return true;
+    int n = 0;
+    if (!ParseIntStrict(v, option ? option->min : 0, option ? option->max : 1, n)) return false;
+    if (option || n) out.fun[k] = n;
+    else out.fun.erase(k);
+    return true;
+}
+}  // namespace
 
 bool ParseSessionIniText(const std::string& text, SessionIni& out, std::string& error) {
     out = SessionIni{};
@@ -506,6 +620,14 @@ bool ParseSessionIniText(const std::string& text, SessionIni& out, std::string& 
         const std::string& k = kv.first;
         const std::string& v = kv.second;
         bool ok = true;
+        // The newer keys, outside the else-if chain below (it is as long as the compiler takes: C1061)
+        if (StartsWith(k, "fun_") || StartsWith(k, "split_") || k == "guest_stats") {
+            if (!ParseNewKey(k, v, out)) {
+                error = "session.ini: " + k + " is malformed";
+                return false;
+            }
+            continue;
+        }
         if (k == "role") out.role = v;
         else if (k == "transport") out.transport = v;
         else if (k == "peer_steamid") out.peer_steamid = v;
@@ -529,7 +651,7 @@ bool ParseSessionIniText(const std::string& text, SessionIni& out, std::string& 
         else if (k == "appdir_settings") out.appdir_settings = IniBool(v);
         else if (k == "second_instance") out.second_instance = IniBool(v);
         else if (k == "instance_number") ok = ParseIntStrict(v, 2, 3, out.instance_number);
-        else if (k == "max_players") ok = ParseIntStrict(v, 2, 3, out.max_players);
+        else if (k == "max_players") ok = ParseIntStrict(v, 2, kMaxSessionPlayers, out.max_players);
         else if (k == "visits") ok = (v == "0" || v == "1") && (out.visits = v == "1", true);
         else if (k == "visit") ok = (v == "0" || v == "1") && (out.visit = v == "1", true);
         else if (k == "visit_lobby") ok = (v == "0" || v == "1") && (out.visit_lobby = v == "1", true);
