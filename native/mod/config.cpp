@@ -18,6 +18,7 @@
 #include "room_outfit_rules.hpp"
 #include "sandbox.hpp"
 #include "scene_rules.hpp"
+#include "stcoop/link_protocol.hpp"
 #include "story_rules.hpp"
 
 namespace st {
@@ -829,8 +830,9 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "max_players") {  // more than two players, stage 0: link.cpp (the host's star)
             const long n = std::strtol(v.c_str(), nullptr, 10);
-            c.max_players = n < 2 ? 2 : n > 3 ? 3 : static_cast<int>(n);
-            if (c.max_players != n) Log("[config] max_players=%s is not 2..3: %d", v.c_str(), c.max_players);
+            constexpr long kMost = static_cast<long>(stcoop::link::kOfferedPlayers);
+            c.max_players = static_cast<int>(n < 2 ? 2 : n > kMost ? kMost : n);
+            if (c.max_players != n) Log("[config] max_players=%s is not 2..%ld: %d", v.c_str(), kMost, c.max_players);
             continue;
         }
         if (k == "visits" || k == "visit" || k == "visit_lobby" || k == "visit_test_broker") {  // friendly visits (visit.cpp)

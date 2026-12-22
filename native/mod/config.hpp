@@ -787,6 +787,7 @@ struct Config {
     // his story follow, every screen draws the other two players named and moving, saves unchanged, 0 uploads); the two-player
     // runs story-follow / cutscene-mirror / body-load-time passed at 2 after it. So the launcher offers 3 (Play > Host,
     // "Players"); the ini default stays 2 and the launcher's choice defaults to 2.
+    // v1.5.0: 2..stcoop::link::kOfferedPlayers (8). How many the launcher offers is the launcher's own choice.
     int max_players = 2;
     // relay_thin (a host of five or more players, players_rules.hpp RelayThin): guests far from each other get fewer of each other's
     // joint and gear frames, which saves the host's upload. 0: every frame goes to everybody.
