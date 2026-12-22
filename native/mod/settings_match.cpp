@@ -199,6 +199,10 @@ void SendTick(double now) {
         g_sent_before = false;
         g_told_not_taken = false;
     }
+    if (static std::uint32_t s_epoch = 0; s_epoch != scene::StateEpoch()) {  // more than two players: a guest begins to listen
+        s_epoch = scene::StateEpoch();
+        g_sent_before = false;
+    }
     if (!scene::PeerTakesSettings()) {
         if (scene::PeerCapsKnown() && !g_told_not_taken) {
             g_told_not_taken = true;

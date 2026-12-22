@@ -369,8 +369,11 @@ void HostTick() {
     for (int i = 0; i < static_cast<int>(g_live.size()); ++i) {
         const R::Bot& b = g_live[static_cast<std::size_t>(i)].b;
         if (!R::Out(b) || !R::PosOk(b.pos)) continue;
-        const double d = have_sam ? R::Dist(b.pos, sam) : 0;
+        double d = have_sam ? R::Dist(b.pos, sam) : 0;
         if (d > R::kSendM) continue;
+        // more than two players: the bots nearest to any of them go first when there are more than one message holds
+        for (unsigned k = 0; have_sam && link::Slots() > 1 && k < link::Slots(); ++k)
+            if (double at[3]; link::GuestPlace(k, at) && R::Dist(b.pos, at) < d) d = R::Dist(b.pos, at);
         picks.push_back({i, d});
     }
     std::sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.d < b.d; });
@@ -735,7 +738,7 @@ void Tick(double now_ms) noexcept {
         }
         if (linked) PoseMirrors();
     }
-    if (g_now - g_last_status >= 5000 && (scene::PeerHelloKnown() || !g_live.empty())) {
+    if (g_now - g_last_status >= 5000 && (scene::PeerHelloKnown() || scene::LaterListens() || !g_live.empty())) {
         g_last_status = g_now;
         if (g_role == 1) Walk(g_live);
         StatusLine(nullptr, 0);

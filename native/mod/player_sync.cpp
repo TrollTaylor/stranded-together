@@ -2630,7 +2630,7 @@ static void TickBody() noexcept {
         win.role = shin.role;
         ST_PERF("war::Tick", war::Tick(win, now));
         // round 17 (R3, actor_index.hpp): the shared registry index, a slice a frame, before its first consumer (enemy sync below)
-        ST_PERF("actidx::Tick", actidx::Tick(now, g_local_valid && !game::LoadOrSetup(nullptr, nullptr), scene::PeerHelloKnown()));
+        ST_PERF("actidx::Tick", actidx::Tick(now, g_local_valid && !game::LoadOrSetup(nullptr, nullptr), scene::PeerHelloKnown() || scene::LaterListens()));
         // enemy sync (enemy_sync.hpp; docs/enemy-sync.md 8): the host's sender, the guest's mirrors; and the P1-0 probe
         esync::TickIn ein;
         ein.local = g_local;

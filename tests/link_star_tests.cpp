@@ -614,7 +614,8 @@ bool FunRound(Guest& g, unsigned p, std::uint32_t serial, std::uint32_t gen) {
     return WaitFor([&] { return L::PopFun(buf, sizeof(buf), &n, &from, &got); }, 2000) && from == p && got == gen && n == 48 && Serial(Bytes(buf, buf + n)) == serial;
 }
 
-// Closed (as shipped): nothing of a further guest reaches the modules; the host's follow does reach her, masked.
+// As shipped (the story part open, the others closed): the host's follow reaches a further guest, masked; of hers only what she takes and
+// her ask for a resync reach the modules.
 int RunThree() {
     const std::uint16_t port = StartHost(3);
     CHECK(L::Players() == 3 && L::Slots() == 2 && !L::AnyUp() && L::FreeSlot() && !L::SlotUp(0) && !L::SlotUp(1) && !L::SlotUp(2));
@@ -629,16 +630,16 @@ int RunThree() {
     CHECK(!L::FreeSlot() && L::SlotGeneration(1) == 1 && L::SlotGeneration(0) == L::Generation());
     CHECK(SendC(Scn(9, 78)));   // NODE: every guest
     CHECK(SendC(Scn(16, 79)));  // CUTANS: the first guest only
-    CHECK(SendC(Msg("ORD1", 1, 1, 80)) && SendC(Msg("SCB1", 6, 1, 81)) && SendC(Msg("BTS1", 1, 1, 82)));  // closed
-    CHECK(WaitFor([&] { return a.Count(6) == 10 && b.Count(6) == 4; }, 3000));
+    CHECK(SendC(Msg("ORD1", 1, 1, 80)) && SendC(Msg("SCB1", 6, 1, 81)) && SendC(Msg("BTS1", 1, 1, 82)));  // SCB1: closed
+    CHECK(WaitFor([&] { return a.Count(6) == 10 && b.Count(6) == 6; }, 3000));
     Sleep(100);
     {
         const std::vector<Bytes> got = Take(b, 6, "SCN1");
         CHECK(got.size() == 4);
         if (got.size() == 4) {
             CHECK(got[0][5] == 0 && CapsOf(got[0]) == st::players::LaterCaps(st::players::kOpen));
-            CHECK(got[1][5] == 11 && CapsOf(got[1]) == 0x20000000u);  // Settings only: not CutRelay (he drops her question)
-            CHECK(got[2][5] == 17 && CapsOf(got[2]) == (0x7FFFu & ~0x30u));
+            CHECK(got[1][5] == 11 && CapsOf(got[1]) == st::players::LaterCaps2(st::players::kOpen));  // not CutRelay (he drops her question)
+            CHECK(got[2][5] == 17 && CapsOf(got[2]) == st::players::kLaterCaps3);
             CHECK(got[3][5] == 9 && Serial(got[3]) == 78);
         }
         unsigned full = 0;
@@ -657,6 +658,13 @@ int RunThree() {
         CHECK(s.size() == 1 && Serial(s[0].b) == 500 && s[0].slot == 0 && s[0].current);
         CHECK(w.size() == 1 && Serial(w[0].b) == 501 && w[0].slot == 0);
     }
+    CHECK(b.SendReliable(6, Capped(0, 0x1234)) && b.SendReliable(6, Capped(11, 7)) && b.SendReliable(6, Scn(18, 502)) && b.SendReliable(6, Scn(20, 503)));
+    {
+        const std::vector<Tagged> s = PopN(&L::PopScene, 3);  // HELLO, CAPS and RESYNC; not her ask for the facts
+        CHECK(s.size() == 3);
+        for (const Tagged& t : s) CHECK(t.slot == 1 && t.current && t.gen == 1);
+        if (s.size() == 3) CHECK(s[0].b[5] == 0 && CapsOf(s[0].b) == 0x1234 && s[1].b[5] == 11 && Serial(s[2].b) == 503);
+    }
     // Presence: hers on the host (player 2) and at the first guest (RELAYED, origin 2), his at hers (origin 1), nobody her own.
     CHECK(L::FirstExtra() == 0 && L::GetExtraInfo(2).origin == -1);
     for (unsigned i = 1; i <= 5; ++i) {
@@ -666,6 +674,10 @@ int RunThree() {
     CHECK(b.SendFrame(Msg("STC1", 1, 1, 42, 300)));
     CHECK(WaitFor([&] { return a.Count(kRelayedCh + 2) == 6 && b.Count(kRelayedCh + 1) == 5 && L::GetExtraInfo(2).poses == 5; }, 3000));
     CHECK(a.Count(kRelayedCh + 1) == 0 && b.Count(kRelayedCh + 2) == 0);
+    {
+        double at[3] = {};
+        CHECK(L::GuestPlace(0, at) && at[1] == 5 && L::GuestPlace(1, at) && at[0] == 5 && !L::GuestPlace(2, at) && !L::GuestPlace(9, at));
+    }
     CHECK(L::FirstExtra() == 2 && L::GetExtraInfo(2).origin == 2 && L::GetExtraInfo(1).origin == -1 && L::GetExtraInfo(3).origin == -1);
     std::uint32_t epoch = 0;
     {

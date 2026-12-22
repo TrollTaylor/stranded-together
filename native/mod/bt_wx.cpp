@@ -749,7 +749,9 @@ void Tick(const TickCtx& c) noexcept {
     if (g_key <= 0 || g_stopped.load()) return;
     if (c.role != 1 && c.role != 2) return;
     g_now = c.now_ms;
-    const bool partner = c.link_up && c.peer && W::WxPartner(c.role, c.partner.role, c.partner.caps);
+    // c.others: with more than two players the host's rows and beat go out for the further guests too
+    const bool partner = (c.link_up && c.peer && W::WxPartner(c.role, c.partner.role, c.partner.caps)) || (c.role == 1 && c.others);
+    if (static std::uint32_t s_epoch = 0; s_epoch != c.others_epoch) s_epoch = c.others_epoch, g_send_now = true;
     if (!g_hooks_tried) {
         if (!partner || W::WxLevel(g_key, c.sync_level) <= 0) return;
         InstallHooks(c);

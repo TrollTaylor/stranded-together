@@ -373,6 +373,10 @@ void SendTick(double now) noexcept {
         g_need_reset = true;
     }
     g_peer = peer;
+    if (static std::uint32_t s_epoch = 0; s_epoch != scene::StateEpoch()) {  // more than two players: somebody needs all of them again
+        s_epoch = scene::StateEpoch();
+        g_need_reset = true;
+    }
     if (!peer || !g_w.ready) return;
     if (now >= g_next_resend) {
         g_need_reset = true;

@@ -59,6 +59,7 @@
 #include "log.hpp"
 #include "native_ui.hpp"
 #include "partner_source.hpp"
+#include "player_roster.hpp"
 #include "player_sync.hpp"
 #include "real_body.hpp"
 #include "ride_together.hpp"
@@ -1659,6 +1660,8 @@ void SyncTick(double now_ms) {
     HpTick(now_ms);   // round 49 (r12-health): BTHP (5 Hz)
     if (now_ms < g_s_next_ms) return;
     g_s_next_ms = now_ms + 1000.0;
+    // for the further guests at once (the link keeps it for whoever joins later): nothing of ours counts there before it
+    if (g_role == 1 && !g_s_hello_sent && scene::LaterListens()) SendHello(now_ms);
     if (link::GetInfo().connected) {
         if (!g_s_beacon) {
             shotw::Beacon b;
@@ -3579,7 +3582,12 @@ PeerHello PeerNow() {
 }
 
 // review (wire 1): nothing before our own hello (the partner would drop it as stale)
-bool FeatSend(const std::uint8_t* b, std::size_t n) noexcept { return g_s_peer && g_s_hello_sent && Send(b, n); }
+// With more than two players the host's weather and clock go out while a further guest listens; nothing else before the first one's hello.
+bool OthersListen() { return g_role == 1 && g_s_hello_sent && scene::LaterListens(); }
+bool FeatSend(const std::uint8_t* b, std::size_t n) noexcept {
+    if (!g_s_peer && !(OthersListen() && n > 4 && (b[4] == R::kBtsWxRow || b[4] == R::kBtsWxBeat || b[4] == R::kBtsClock))) return false;
+    return g_s_hello_sent && Send(b, n);
+}
 std::uint32_t FeatSeq() noexcept { return g_s_seq; }
 
 void FeatureInstall(const Config& config) {
@@ -3695,6 +3703,7 @@ void FeatTick(double now_ms) {
     c.link_up = link::GetInfo().connected;
     c.peer = g_s_peer;
     c.partner = PeerNow();
+    c.others = OthersListen(), c.others_epoch = scene::StateEpoch();
     c.real_save = RealSaveHere();
     c.saves_redirected = automation::SavesRedirected();
     c.hidden_run = automation::Enabled();
@@ -3724,7 +3733,9 @@ void FeatTick(double now_ms) {
         // Two missed beacons: the SEH1 beacon goes every 5 s (shot_sync.cpp BeaconTick), so 5 s plus the link's latency read as
         // gone (gate batch 20261128-01*: spurious partner_gone in bt_hunt, bt_wx, bt_mirror and bt_void). No beacon yet on this
         // link session (a reconnect clears it; the hello comes first): gone only 12 s after the hello (run 20261128-010942 91.672).
-        gone = shots::PeerBeacon(&b, &age) ? !(age <= 12000.0) : now_ms - g_f_peer_ms > 12000.0;
+        // A further guest may get no beacon of the host's at all: her link alone says that he is there.
+        const bool beacon = shots::PeerBeacon(&b, &age);
+        gone = beacon ? !(age <= 12000.0) : now_ms - g_f_peer_ms > 12000.0 && roster::Get().me < 2;
     } else {
         g_f_peer_ms = -1;
     }
