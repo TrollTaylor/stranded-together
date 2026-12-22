@@ -11,6 +11,7 @@
 #include "MinHook.h"
 #include "log.hpp"
 #include "mouse_lock.hpp"
+#include "split_window.hpp"
 
 namespace st::overlay::input {
 namespace {
@@ -631,6 +632,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return prev ? CallWindowProcW(prev, hwnd, m, wp, lp) : DefWindowProcW(hwnd, m, wp, lp);
     };
 
+    if (LRESULT answer = 0; splitwin::OnMessage(hwnd, m, wp, lp, &answer)) return answer;  // split screen only
     if (m != 0 && m == PlaceMessage()) {
         PlaceWindowNow(hwnd);
         return 0;
@@ -879,7 +881,23 @@ BOOL WINAPI HookClipCursor(const RECT* r) {
     return ok;
 }
 
+// Split screen (SetSplitPad): bit 31 on, 30 the pad reader is hooked, 29 the assigned controller is an XInput one, 0..1 its index.
+constexpr std::uint32_t kSplitOn = 1u << 31, kSplitReader = 1u << 30, kSplitXInput = 1u << 29;
+std::atomic<std::uint32_t> g_split_pad{0};
+// The real index behind the one the game asks for; false: not connected, as far as this game knows.
+bool SplitIndex(std::uint32_t split, DWORD* index) noexcept {
+    if (!(split & kSplitXInput)) return false;
+    const DWORD mine = split & 3u;
+    if (split & kSplitReader) return *index == mine;
+    if (*index != 0) return false;  // without the reader's hook the game always asks for its first pad
+    *index = mine;
+    return true;
+}
+
 DWORD AnswerXInput(XInputGetStateFn orig, DWORD index, XINPUT_STATE* state) {
+    const std::uint32_t split = g_split_pad.load(std::memory_order_relaxed);
+    // With the pad reader hooked the blocks and the buttons the mod reads are done there (SplitPadSeen): twice would be wrong.
+    const bool raw = (split & kSplitReader) != 0;
     if (g_automation.load(std::memory_order_relaxed)) {
         // Only the virtual pad exists: a real pad never reaches the hidden game.
         AcquireSRWLockShared(&g_pad_lock);
@@ -893,9 +911,11 @@ DWORD AnswerXInput(XInputGetStateFn orig, DWORD index, XINPUT_STATE* state) {
         if (!state) return ERROR_BAD_ARGUMENTS;
         std::memset(state, 0, sizeof(*state));
         state->dwPacketNumber = packet;
-        g_ride_buttons[0].store(p.buttons, std::memory_order_relaxed);
-        g_ride_buttons_tick[0].store(GetTickCount64(), std::memory_order_relaxed);
-        if (!Blocking()) {  // an open menu keeps the pad idle, as for a real pad
+        if (!raw) {
+            g_ride_buttons[0].store(p.buttons, std::memory_order_relaxed);
+            g_ride_buttons_tick[0].store(GetTickCount64(), std::memory_order_relaxed);
+        }
+        if (raw || !Blocking()) {  // an open menu keeps the pad idle, as for a real pad
             state->Gamepad.wButtons = p.buttons;
             state->Gamepad.bLeftTrigger = p.lt;
             state->Gamepad.bRightTrigger = p.rt;
@@ -903,7 +923,7 @@ DWORD AnswerXInput(XInputGetStateFn orig, DWORD index, XINPUT_STATE* state) {
             state->Gamepad.sThumbLY = p.ly;
             state->Gamepad.sThumbRX = p.rx;
             state->Gamepad.sThumbRY = p.ry;
-            if (Carrying()) {
+            if (!raw && Carrying()) {
                 state->Gamepad.wButtons = CarryPassButtons(p.buttons);  // Start held beside a vehicle disposes of it, Back likes it: a Start tap only
                 state->Gamepad.bLeftTrigger = state->Gamepad.bRightTrigger = 0;
                 state->Gamepad.sThumbLX = state->Gamepad.sThumbLY = 0;
@@ -920,8 +940,10 @@ DWORD AnswerXInput(XInputGetStateFn orig, DWORD index, XINPUT_STATE* state) {
         g_local_hidden_pads.fetch_add(1, std::memory_order_relaxed);
         return ERROR_DEVICE_NOT_CONNECTED;
     }
+    if (split && !SplitIndex(split, &index)) return ERROR_DEVICE_NOT_CONNECTED;
     if (!orig) return ERROR_DEVICE_NOT_CONNECTED;
     const DWORD r = orig(index, state);
+    if (raw) return r;
     if (r == ERROR_SUCCESS && state && index < 4) {
         g_ride_buttons[index].store(state->Gamepad.wButtons, std::memory_order_relaxed);
         g_ride_buttons_tick[index].store(GetTickCount64(), std::memory_order_relaxed);
@@ -962,6 +984,7 @@ DWORD AnswerXInputSet(XInputSetStateFn orig, DWORD index, XINPUT_VIBRATION* vib)
         return ERROR_SUCCESS;
     }
     if (g_local.load(std::memory_order_relaxed) == LocalMode::host) return ERROR_DEVICE_NOT_CONNECTED;  // the guest's pads
+    if (const std::uint32_t split = g_split_pad.load(std::memory_order_relaxed); split && !SplitIndex(split, &index)) return ERROR_DEVICE_NOT_CONNECTED;
     return orig ? orig(index, vib) : ERROR_DEVICE_NOT_CONNECTED;
 }
 
@@ -1066,12 +1089,13 @@ bool CreateApiHooks(void** targets, std::size_t* count, std::size_t cap) noexcep
         Log("[overlay] XINPUTUAP XInputGetState not hooked (%s)", xi ? "export missing or hook failed" : "dll not loadable");
     }
     const LocalMode local = g_automation.load() ? LocalMode::off : g_local.load();
+    const bool split = splitwin::Active();  // the player may change between keyboard and pad while the game runs: both hooks for both
     if (local == LocalMode::host || local == LocalMode::host_pad) {
         // The real foreground is read through this pointer (LocalCursorKept); not hooked.
         g_orig_foreground = reinterpret_cast<GetForegroundWindowFn>(GetProcAddress(user, "GetForegroundWindow"));
     }
     if (g_automation.load() || local == LocalMode::guest || local == LocalMode::host) {
-        void* fg = (g_automation.load() || local == LocalMode::guest) ? reinterpret_cast<void*>(GetProcAddress(user, "GetForegroundWindow")) : nullptr;
+        void* fg = (g_automation.load() || split || local == LocalMode::guest) ? reinterpret_cast<void*>(GetProcAddress(user, "GetForegroundWindow")) : nullptr;
         if (fg && Create(fg, reinterpret_cast<void*>(&HookGetForegroundWindow), reinterpret_cast<void**>(&g_orig_foreground),
                          "GetForegroundWindow")) {
             g_foreground_target = fg;
@@ -1162,9 +1186,11 @@ bool Attach(HWND hwnd) noexcept {
             Log("[mouse] lock ON: the cursor stays in the game window while it is in front; Alt+Tab leaves%s",
                 g_automation.load() ? " (hidden run: decisions logged, nothing applied)" : "");
     }
-    if (g_automation.load() && AssertActive())
-        Log("[overlay] automation: WM_ACTIVATEAPP(TRUE) posted to the game window (its pad input needs the app-active flag)");
+    if (AssertActive())
+        Log("[overlay] %s: WM_ACTIVATEAPP(TRUE) posted to the game window (its pad input needs the app-active flag)",
+            g_automation.load() ? "automation" : "split screen");
     PlaceWindow(hwnd);
+    splitwin::Attach(hwnd);
     return true;
 }
 
@@ -1220,7 +1246,7 @@ void PlaceWindowNow(HWND hwnd) noexcept {
 
 bool AssertActive() noexcept {
     const HWND hwnd = g_hwnd.load();
-    if (!g_automation.load() || !hwnd) return false;
+    if ((!g_automation.load() && !splitwin::Active()) || !hwnd) return false;
     // Posted to the window itself (never the user's desktop); the subclass passes it to
     // ds.exe's window procedure, which sets its app-active flag. lParam: the window's own
     // thread (WM_ACTIVATEAPP's "other thread"), nothing outside the process is named.
@@ -1585,6 +1611,39 @@ void ReleaseMouseLockAtExit() noexcept {
     if (ours && GetClipCursor(&clip) && mouselock::SameRect(clip, r)) RealClipCursor(nullptr);
 }
 UINT HookKeyMessage() noexcept { return HookKeyMessageId(); }
+
+HWND RealForegroundWindow() noexcept { return RealForeground(); }
+
+void SetSplitPad(bool active, bool kind_xinput, int index, bool reader_hooked) noexcept {
+    g_split_pad.store(!active ? 0u : kSplitOn | (reader_hooked ? kSplitReader : 0u) | (kind_xinput ? kSplitXInput : 0u) | static_cast<std::uint32_t>(index & 3));
+}
+splitpads::PadVerdict SplitPadSeen(int index, std::uint16_t buttons) noexcept {
+    g_ride_buttons[index & 3].store(buttons, std::memory_order_relaxed);
+    g_ride_buttons_tick[index & 3].store(GetTickCount64(), std::memory_order_relaxed);
+    if (Blocking()) {
+        g_idle_pads.fetch_add(1, std::memory_order_relaxed);
+        return {splitpads::PadKeep::nothing, static_cast<std::uint16_t>(WaitOnly() ? XINPUT_GAMEPAD_A : 0)};
+    }
+    if (Carrying()) {
+        g_carry_pads.fetch_add(1, std::memory_order_relaxed);
+        return {splitpads::PadKeep::look, CarryPassButtons(buttons)};
+    }
+    return {};
+}
+// The unhooked functions, or the system's own before our hooks are there.
+static HMODULE XInputDll() noexcept { return GetModuleHandleW(L"xinput1_4.dll"); }
+bool RealXInputConnected(int index) noexcept {
+    if (g_automation.load(std::memory_order_relaxed) || !g_orig_xinput14 || index < 0 || index > 3) return false;
+    XINPUT_STATE s{};
+    return g_orig_xinput14(static_cast<DWORD>(index), &s) == ERROR_SUCCESS;
+}
+void StopRumble(int index) noexcept {
+    if (g_automation.load(std::memory_order_relaxed) || index < 0 || index > 3) return;
+    XInputSetStateFn set = g_orig_xinput14_set;
+    if (!set && XInputDll()) set = reinterpret_cast<XInputSetStateFn>(GetProcAddress(XInputDll(), "XInputSetState"));
+    XINPUT_VIBRATION off{};
+    if (set) set(static_cast<DWORD>(index), &off);
+}
 
 bool RealForegroundIsOurs() noexcept {
     if (g_automation.load(std::memory_order_relaxed)) return false;  // the keyboard is the user's

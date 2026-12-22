@@ -31,6 +31,8 @@
 #include "overlay/overlay_input.hpp"
 #include "overlay/overlay_renderer.hpp"
 #include "sandbox.hpp"
+#include "split_audio.hpp"
+#include "split_pads.hpp"
 
 namespace st::automation {
 namespace {
@@ -128,10 +130,18 @@ wchar_t g_mod_dir[kPathCap];    // this instance's mod folder (<game>\stranded_t
 wchar_t g_base_mod_dir[kPathCap];  // <game>\stranded_together
 wchar_t g_auto_dir[kPathCap];
 wchar_t g_status_dir[kPathCap];    // where the active / refused files go (automation: g_auto_dir, sandbox: g_mod_dir)
-// automation (hidden runs) or sandbox (launcher test saves): set once in DllMain.
-std::atomic<int> g_mode{0};  // 0 none, 1 automation, 2 sandbox
-const char* Tag() noexcept { return g_mode.load(std::memory_order_relaxed) == 2 ? "[sandbox]" : "[auto]"; }
-std::atomic<bool> g_rd_active{false};
+// automation (hidden runs), sandbox (launcher test saves) or split (split screen's player 1 on the real save: settings.cfg
+// alone is redirected, sandbox.hpp Mode::settings_only): set once in DllMain.
+std::atomic<int> g_mode{0};  // 0 none, 1 automation, 2 sandbox, 3 split
+const char* Tag() noexcept {
+    const int m = g_mode.load(std::memory_order_relaxed);
+    return m == 3 ? "[split]" : m == 2 ? "[sandbox]" : "[auto]";
+}
+std::atomic<bool> g_rd_active{false};     // the SAVES are redirected (SavesRedirected(): "this game runs on a throwaway save")
+std::atomic<bool> g_paths_active{false};  // the file hooks map paths: with g_rd_active, and alone in mode 3
+// A path that could not be decided (out of memory): a save path must never slip through to the real files, so the call fails.
+// In mode 3 the saves ARE the real files and only a graphics file is mapped: the call goes through as it is.
+bool FailUndecided() noexcept { return g_mode.load(std::memory_order_relaxed) != 3; }
 std::atomic<bool> g_log_ready{false};
 std::atomic<unsigned long> g_rd_calls{0}, g_rd_failures{0};
 std::atomic<int> g_rd_hooks{0};
@@ -195,6 +205,7 @@ void FlushSeen() noexcept {
         char u[800];
         Utf8(text, u, sizeof(u));
         if (outside) Log("%s write outside the save root (%s): %s", Tag(), op, u);
+        else if (g_mode.load(std::memory_order_relaxed) == 3) Log("[split] settings: %s %s -> split\\host-settings.cfg", op, u);
         else Log("%s saves: %s %s -> scratch", Tag(), op, u[0] ? u : "(save root)");
     }
 }
@@ -272,7 +283,7 @@ bool LongNameOf(const std::wstring& path, std::wstring* name) {
 // (out of memory): the hook fails the call. A path counts as under the root when its
 // own lexical form, Win32's full path of it, or that with 8.3 names expanded is.
 int MapW(const wchar_t* path, std::wstring* out, const char* op) noexcept {
-    if (!g_rd_active.load(std::memory_order_acquire) || !path) return 0;
+    if (!g_paths_active.load(std::memory_order_acquire) || !path) return 0;
     try {
         const std::size_t n = wcsnlen(path, 32768);
         if (n == 0 || n >= 32768) return 0;
@@ -308,7 +319,7 @@ int MapW(const wchar_t* path, std::wstring* out, const char* op) noexcept {
         return 0;
     } catch (...) {
         g_rd_failures.fetch_add(1, std::memory_order_relaxed);
-        return -1;
+        return FailUndecided() ? -1 : 0;
     }
 }
 
@@ -329,7 +340,7 @@ struct PathA {
     std::string mapped;
     bool redirected = false, fail = false;
     PathA(const char* p, const char* op) noexcept : use(p) {
-        if (!g_rd_active.load(std::memory_order_acquire) || !p) return;
+        if (!g_paths_active.load(std::memory_order_acquire) || !p) return;
         try {
             const std::size_t n = strnlen(p, 32768);
             if (n < 3 || n >= 32768) return;
@@ -347,7 +358,7 @@ struct PathA {
             BOOL lossy = FALSE;
             const int an = WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, m.c_str(), static_cast<int>(m.size()), nullptr, 0, nullptr, &lossy);
             if (an <= 0 || lossy) {  // the scratch path has no ANSI spelling: never fall back to the real one
-                fail = true;
+                fail = FailUndecided();
                 return;
             }
             mapped.assign(static_cast<std::size_t>(an), '\0');
@@ -356,7 +367,7 @@ struct PathA {
             redirected = true;
         } catch (...) {
             g_rd_failures.fetch_add(1, std::memory_order_relaxed);
-            fail = true;
+            fail = FailUndecided();
         }
     }
 };
@@ -801,8 +812,9 @@ bool ReadIniRaw(const wchar_t* path, std::string* out) noexcept {
 }
 
 void RefuseAndExit(const char* why) noexcept {
-    // ds.exe must not run without the redirect: it would read and write the user's saves.
-    const bool sandbox = g_mode.load() == 2;
+    // ds.exe must not run without the redirect: it would read and write the user's saves (split screen's player 1: it would
+    // write the split window into the user's graphics settings, or open in fullscreen over the other player's window).
+    const bool sandbox = g_mode.load() != 1;
     const unsigned long code = sandbox ? sandbox::kRefusedExitCode : saves::kRefusedExitCode;
     const wchar_t* dir = sandbox ? g_mod_dir : g_auto_dir;
     if (dir[0]) {
@@ -917,6 +929,16 @@ void LogSaves() noexcept {
     FlushSeen();
 }
 
+// Init in mode 3: what is redirected, and that the saves are not.
+void LogSplitSettings() noexcept {
+    char to[kPathCap * 3];
+    Utf8(g_root_scratch[0], to, sizeof(to));
+    Log("[split] settings.cfg of the game folder is redirected to %s (%d file names, %d file API hooks, self-test passed); saves redirected: %s",
+        to, g_nroots.load(), g_rd_hooks.load(), g_rd_active.load() ? "yes (this must never be)" : "no, this game plays the real save");
+    g_log_ready.store(true, std::memory_order_release);
+    FlushSeen();
+}
+
 // ------------------------------------------------------------------ audio
 // Hidden runs are silent: every buffer the game hands to WASAPI (Wwise and
 // XAudio2 both end in IAudioRenderClient::ReleaseBuffer) is flagged SILENT.
@@ -1024,7 +1046,7 @@ bool Known() noexcept {
     if (known < 0) {
         const auto base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
         std::uint64_t head = 0;
-        known = Peek(base + kDevRead, &head) && head == 0x8348'5641'5756'5340ull ? 1 : 0;
+        known = splitpads::ReaderHooked() || (Peek(base + kDevRead, &head) && head == 0x8348'5641'5756'5340ull) ? 1 : 0;  // hooked: checked before
     }
     return known == 1;
 }
@@ -1476,7 +1498,7 @@ void WriteStatus(double started) {
                   static_cast<void*>(overlay::input::Window()), is.xinput_hook ? 1 : 0, is.xinput14_hook ? 1 : 0,
                   pad.connected ? 1 : 0, pad.buttons, is.virtual_pad_reads, is.isolated_pad_reads, is.foreground_answers,
                   is.activate_app_true, is.activate_app_rewritten, is.activate_app_posted, is.xinput_set_hook ? 1 : 0,
-                  is.vibration_kept, g_silenced.load(), g_rd_active.load() ? 1 : 0, g_rd_calls.load(), g_rd_failures.load(),
+                  is.vibration_kept, g_silenced.load() + splitaudio::Silenced(), g_rd_active.load() ? 1 : 0, g_rd_calls.load(), g_rd_failures.load(),
                   static_cast<unsigned long long>(LogNewestSeq()), SnapshotText().c_str());
     WriteAtomic(g_out + L"\\status.txt", buf);
 }
@@ -1530,7 +1552,7 @@ bool Init(const std::wstring& mod_dir) noexcept {
         std::ifstream in(mod_dir + L"\\session.ini");
         if (!in) return false;
         std::string line;
-        bool on = false, mute = true, isolate = true, sandbox = false, role_guest = false, host_save = false, first = true;
+        bool on = false, mute = true, isolate = true, sandbox = false, role_guest = false, role_host = false, host_save = false, split_settings = false, first = true;
         while (std::getline(in, line)) {
             if (first) line = detail::StripBom(line);   // as LoadConfig and EarlyInit
             first = false;
@@ -1544,11 +1566,24 @@ bool Init(const std::wstring& mod_dir) noexcept {
             else if (k == "automation_mute") mute = b;
             else if (k == "automation_isolate") isolate = b;
             else if (k == "sandbox_saves" && !v.empty()) sandbox = true;
-            else if (k == "role") role_guest = v == "guest";
+            else if (k == "role") role_guest = v == "guest", role_host = v == "host";
             else if (k == "host_save") host_save = b;
+            else if (k == "split_settings") split_settings = b;
             else if (k == "automation_quickstart") std::snprintf(g_quickstart, sizeof(g_quickstart), "%s", v.c_str());
         }
         if (!on) g_quickstart[0] = 0;  // only ever with automation=1 (a hidden run)
+        if (!on && !sandbox && split_settings && role_host) {
+            // Split screen's player 1: DllMain redirected settings.cfg, or the game must not run (it would open in fullscreen over
+            // the other player's window and write the split picture into the player's own graphics settings).
+            if (g_mode.load() != 3 || !g_paths_active.load()) {
+                Log("[split] settings.cfg is NOT redirected although session.ini asks for it: ending ds.exe");
+                LogShutdown();
+                g_mode.store(3);
+                RefuseAndExit("split_settings=1 but settings.cfg was not redirected in DllMain");
+                return false;
+            }
+            LogSplitSettings();
+        }
         if (!on && role_guest && !g_rd_active.load()) {
             // A guest (the guest never has a save, whatever host_save says): DllMain refuses it without a redirect; never let
             // it run on if that was missed.
@@ -1878,7 +1913,11 @@ void Start(const std::wstring& mod_dir, const char* build) noexcept {
         CreateDirectoryW(root.c_str(), nullptr);
         CreateDirectoryW(g_in.c_str(), nullptr);
         CreateDirectoryW(g_out.c_str(), nullptr);
-        if (g_mute.load()) InstallMute();
+        if (g_mute.load()) {
+            // Split screen's volume has its hook on the same function already, and makes a hidden run's buffers silent itself.
+            if (splitaudio::WaitSilent(5000)) Log("[auto] audio muted for this run (split screen's volume hook -> SILENT)");
+            else InstallMute();
+        }
         char ready[256];
         std::snprintf(ready, sizeof(ready), "ready\npid=%lu\nbuild=%s\noverlay=%d\n", GetCurrentProcessId(), g_build.c_str(),
                       overlay::Installed() ? 1 : 0);
@@ -2018,6 +2057,56 @@ void InstallShellBlock() noexcept {
     g_shell_hooks.store(n);
 }
 
+// The volume serial and file index: the same file, whatever name it was opened by.
+bool FileIdentity(const wchar_t* path, BY_HANDLE_FILE_INFORMATION* out) noexcept {
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    const bool ok = GetFileInformationByHandle(f, out) != FALSE;
+    CloseHandle(f);
+    return ok;
+}
+
+// Split screen's player 1 on the real save (sandbox.hpp Mode::settings_only): <game>\settings.cfg, and the temporary names a
+// writer uses next to it, go to <game>\stranded_together\split\host-settings.cfg (the launcher wrote it: split_rules.hpp
+// SettingsWindow). Nothing else is mapped, and g_rd_active stays false: this game plays the real save.
+// It works, or the game ends here with the reason in sandbox-refused.txt.
+void InstallSplitSettings(const wchar_t* exe_dir) noexcept {
+    g_mode.store(3);
+    char why[400] = {};
+    BY_HANDLE_FILE_INFORMATION want{}, got{};
+    wchar_t own[kPathCap] = {}, to[kPathCap] = {};
+    try {
+        CreateDirectoryW(g_mod_dir, nullptr);
+        wchar_t stale[kPathCap + 64];
+        std::swprintf(stale, kPathCap + 64, L"%s\\%s", g_mod_dir, sandbox::kRefusedFile);
+        DeleteFileW(stale);
+        std::swprintf(own, kPathCap, L"%s\\settings.cfg", exe_dir);
+        std::swprintf(to, kPathCap, L"%s\\split\\host-settings.cfg", g_base_mod_dir);
+        if (!FileIdentity(to, &want)) std::snprintf(why, sizeof(why), "split_settings: no stranded_together\\split\\host-settings.cfg (the launcher writes it)");
+        for (const wchar_t* suffix : {L"", L"temp", L".tmp"}) {
+            wchar_t root[kPathCap], scratch[kPathCap];
+            std::swprintf(root, kPathCap, L"%s%s", own, suffix);
+            std::swprintf(scratch, kPathCap, L"%s%s", to, suffix);
+            if (!why[0] && !AddRoot(root, scratch)) std::snprintf(why, sizeof(why), "split_settings: could not add %ls", root);
+        }
+    } catch (...) {
+        std::snprintf(why, sizeof(why), "split_settings: exception while preparing the redirect");
+    }
+    if (!why[0]) InstallSaveHooks(why, sizeof(why));
+    if (!why[0]) {
+        g_paths_active.store(true, std::memory_order_release);
+        // Self-test through the hooks: the game folder's name must open the split file.
+        if (GetFileAttributesW(own) == INVALID_FILE_ATTRIBUTES || !FileIdentity(own, &got))
+            std::snprintf(why, sizeof(why), "split_settings self-test: settings.cfg could not be opened through the redirect (error %lu)", GetLastError());
+        else if (got.dwVolumeSerialNumber != want.dwVolumeSerialNumber || got.nFileIndexHigh != want.nFileIndexHigh || got.nFileIndexLow != want.nFileIndexLow)
+            std::snprintf(why, sizeof(why), "split_settings self-test: settings.cfg was not answered from the split file");
+    }
+    if (why[0]) {
+        g_paths_active.store(false);
+        RefuseAndExit(why);
+    }
+}
+
 void InstallExitTrace() noexcept {
     void* exit_target = Resolve(L"ntdll.dll", "RtlExitUserProcess");
     void* term_target = Resolve(L"kernelbase.dll", "TerminateProcess");
@@ -2100,8 +2189,9 @@ void EarlyInit() noexcept {
             else if (k == "appdir_settings") req.appdir_settings = b;
             else if (k == "second_instance") req.second_instance = b;
             else if (k == "instance_number") req.instance_number = sandbox::ClampInstance(static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10)));
-            else if (k == "role") role_guest = lv == "guest";
+            else if (k == "role") role_guest = lv == "guest", req.host = lv == "host";
             else if (k == "host_save") host_save = b;
+            else if (k == "split_settings") req.split_settings = b;
             else if (k == "automation_save_root" && !v.empty()) {  // tests: an extra root (UTF-8)
                 const int wn = MultiByteToWideChar(CP_UTF8, 0, v.data(), static_cast<int>(v.size()), nullptr, 0);
                 extra_root.assign(static_cast<std::size_t>(wn > 0 ? wn : 0), L'\0');
@@ -2123,6 +2213,10 @@ void EarlyInit() noexcept {
         return;
     }
     if (mode == sandbox::Mode::none) return;  // every normal launch: nothing installed
+    if (mode == sandbox::Mode::settings_only) {
+        InstallSplitSettings(exe);
+        return;
+    }
     const bool automation = mode == sandbox::Mode::automation;
     g_mode.store(automation ? 1 : 2);
     WcsCopy(g_status_dir, kPathCap, automation ? g_auto_dir : g_mod_dir);
@@ -2213,6 +2307,7 @@ void EarlyInit() noexcept {
     if (!why[0] && g_rd_hooks.load() == 0) std::snprintf(why, sizeof(why), "no hooks installed");
     if (!why[0]) {
         g_rd_active.store(true, std::memory_order_release);
+        g_paths_active.store(true, std::memory_order_release);
         // Self-test through the hooks: the probe exists only in the scratch copy.
         for (int i = 0; !why[0] && i < g_nsave_roots; ++i) {
             wchar_t probe[kPathCap + 64];
@@ -2239,6 +2334,7 @@ void EarlyInit() noexcept {
     }
     if (why[0]) {
         g_rd_active.store(false);
+        g_paths_active.store(false);
         RefuseAndExit(why);
         return;
     }

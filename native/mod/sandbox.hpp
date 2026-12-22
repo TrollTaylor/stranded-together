@@ -26,6 +26,10 @@
 //                               run's automation redirect), whatever host_save says. Without one the mod ends ds.exe in
 //                               DllMain (Mode::refuse_host_save): a guest never runs a co-op session on its own saves.
 //                               A guest ini without host_save is a host-held save guest (EffectiveHostSave).
+//   split_settings=1            split screen's player 1 on the REAL save (split_rules.hpp; role=host only): of all files only
+//                               <game>\settings.cfg goes elsewhere, to <game>\stranded_together\split\host-settings.cfg, so
+//                               the split window and picture never land in the player's own file. The saves are NOT
+//                               redirected (SavesRedirected() stays false): they are read and written as in every normal launch.
 //
 // Without these keys nothing here runs. When a requested redirect cannot be installed the
 // mod ends ds.exe in DllMain (exit code kRefusedExitCode) and leaves
@@ -164,6 +168,8 @@ struct Request {
     bool instance_env = false;
     // role=guest (any host_save; the guest never has a save): only on a redirect.
     bool guest = false;
+    bool host = false;                // role=host
+    bool split_settings = false;      // split_settings=1: the graphics file alone (only a host's; Mode::settings_only)
 };
 enum class Mode : std::uint8_t {
     none,              // nothing requested: no hooks, no change (every normal launch)
@@ -173,6 +179,7 @@ enum class Mode : std::uint8_t {
     refuse_orphan,     // second_instance / appdir_settings / sandbox_foreign_saves without any redirect: refuse
     refuse_instance,   // ST_INSTANCE_DIR set but no redirect requested: refuse (a local-test game never uses the real saves)
     refuse_host_save,  // role=guest (whatever host_save says) but no redirect requested: refuse (the guest never has a save)
+    settings_only,     // split screen's player 1 on the real save: settings.cfg redirected, the saves as in every normal launch
 };
 // automation and sandbox install the redirect and self-test it, or refuse (automation.cpp): a guest on either runs
 // only redirected.
@@ -182,6 +189,8 @@ inline Mode Decide(const Request& r) {
     if (r.guest) return Mode::refuse_host_save;
     if (r.second_instance || r.appdir_settings || r.sandbox_foreign) return Mode::refuse_orphan;
     if (r.instance_env) return Mode::refuse_instance;
+    // Last: every refusal above wins, so neither a guest nor a second game ever runs on the real saves through this key.
+    if (r.split_settings && r.host) return Mode::settings_only;
     return Mode::none;
 }
 // The mod's host_save: the ini's value when the key is there; without it a guest is a host-held save guest (the guest
