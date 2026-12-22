@@ -26,7 +26,7 @@ set(_st_te_defs UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 
 # tools/fakepeer/fake_rules.hpp: a scenario's fake guests are checked by the tool's own rules (its two sources from the mod).
 add_library(st_testenv_core STATIC ${_st_te}/testenv_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/native/mod/pose_wire.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/native/mod/body_table.cpp)
+            ${CMAKE_CURRENT_SOURCE_DIR}/native/mod/body_table.cpp ${CMAKE_CURRENT_SOURCE_DIR}/native/mod/fun_table.cpp)
 target_include_directories(st_testenv_core PUBLIC ${_st_te} ${CMAKE_CURRENT_SOURCE_DIR}/native/mod ${CMAKE_CURRENT_SOURCE_DIR}/tools/fakepeer)
 target_compile_definitions(st_testenv_core PUBLIC ${_st_te_defs})
 target_compile_options(st_testenv_core PRIVATE ${ST_WARNINGS})

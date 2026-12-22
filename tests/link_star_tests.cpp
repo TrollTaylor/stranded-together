@@ -604,6 +604,16 @@ std::vector<Tagged> PopN(PopFn pop, std::size_t want, unsigned ms = 3000) {
     return out;
 }
 
+// One STF1 of a guest: the host's Fun modes get it as player `p`'s, with that session's generation.
+bool FunRound(Guest& g, unsigned p, std::uint32_t serial, std::uint32_t gen) {
+    if (!g.SendFrame(Msg("STF1", 1, 1, serial, 48))) return false;
+    std::uint8_t buf[256];
+    std::size_t n = 0;
+    unsigned from = 99;
+    std::uint32_t got = 0;
+    return WaitFor([&] { return L::PopFun(buf, sizeof(buf), &n, &from, &got); }, 2000) && from == p && got == gen && n == 48 && Serial(Bytes(buf, buf + n)) == serial;
+}
+
 // Closed (as shipped): nothing of a further guest reaches the modules; the host's follow does reach her, masked.
 int RunThree() {
     const std::uint16_t port = StartHost(3);
@@ -671,6 +681,14 @@ int RunThree() {
         CHECK(WaitFor([&] { return L::PopExtraRaw(2, raw, sizeof(raw), size, gen); }, 2000) && size == 300 && gen == epoch);
         CHECK(!L::PopExtraRaw(2, raw, sizeof(raw), size, gen));
     }
+    // The Fun modes' state: hers on the host as player 2's and at the first guest (RELAYED, origin 2); the host's own at both.
+    CHECK(FunRound(a, 1, 1, L::Generation()) && FunRound(b, 2, 2, L::SlotGeneration(1)));
+    CHECK(WaitFor([&] { return a.Count(kRelayedCh + 2, "STF1") == 1 && b.Count(kRelayedCh + 1, "STF1") == 1; }, 3000));
+    {
+        const Bytes f = Msg("STF1", 1, 1, 3, 48);
+        CHECK(L::SendFun(f.data(), f.size()));
+        CHECK(WaitFor([&] { return a.Count(kFrameCh, "STF1") == 1 && b.Count(kFrameCh, "STF1") == 1; }, 3000));
+    }
     // The first guest's window full: the caller calls again every tick; the second guest gets the message once.
     a.Hold(true);
     (void)b.Take();
@@ -699,6 +717,7 @@ int RunThree() {
     CHECK(L::SlotGeneration(1) == 2 && L::ResyncEpoch(1) == resync + 1 && L::Generation() == 1);
     CHECK(b.SendPose(1, 0, 0, 0));
     CHECK(WaitFor([&] { return L::GetExtraInfo(2).poses == 6; }, 2000) && L::GetExtraInfo(2).epoch != epoch);
+    CHECK(FunRound(b, 2, 4, 2));  // her Fun state too: another generation, so her seq may start over
     return g_fail;
 }
 

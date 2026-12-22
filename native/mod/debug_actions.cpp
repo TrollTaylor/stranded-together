@@ -32,6 +32,8 @@
 #include "ride_together.hpp"
 #include "movie_follow.hpp"
 #include "friendly_fire.hpp"
+#include "fun.hpp"
+#include "tether.hpp"
 #include "cut_follow.hpp"
 #include "move_fade.hpp"
 #include "save_guard.hpp"
@@ -316,6 +318,8 @@ bool DoBodyChain(const Request& r, char* msg, std::size_t cap) { return sync::Bo
 bool DoPerf(const Request& r, char* msg, std::size_t cap) { return perfcost::Command(r.v, msg, cap); }  // round 17 (R3)
 bool DoEnemyTarget(const Request& r, char* msg, std::size_t cap) { return ecombat::TargetProbe(r.v, msg, cap); }
 bool DoFriendlyFire(const Request& r, char* msg, std::size_t cap) { return ff::Command(r.v, msg, cap); }
+bool DoFun(const Request& r, char* msg, std::size_t cap) { return fun::Command(r.v, msg, cap); }
+bool DoTether(const Request& r, char* msg, std::size_t cap) { return tether::Command(r.v, msg, cap); }
 bool DoMoveFade(const Request& r, char* msg, std::size_t cap) { return movefade::DevCommand(r.v, msg, cap); }
 bool DoCutReq(const Request& r, char* msg, std::size_t cap) { return cutfollow::CutReqCommand(r.v, msg, cap); }  // round 18 (B1)
 bool DoVisitSelftest(const Request& r, char* msg, std::size_t cap) { return visit::Command(static_cast<int>(r.v[0]), msg, cap); }  // friendly visits
@@ -984,6 +988,14 @@ constexpr Row kRows[] = {
       "0x5354DEAD raised|dropped ...').",
       false},
      &DoCutReq},
+    {{Action::fun, Tab::tools, "Fun",
+      "The Fun modes (fun.hpp): 0 the status (the rule in effect, the modes acting now, the frames and events, each other player's newest state). "
+      "Hidden runs or dev tools: 1 <bit> <0|1> a mode off or on now (0 the rope, 1 big heads, 2 bonk, 3 speed, 4 shared pain, 5 moon boots; the "
+      "host's rule changes for both games; in a solo game a rule of its own, as if a partner were there); 2 <kind 1 bonk | 2 pain> <player, -1 "
+      "all> a test event to the others.",
+      false},
+     &DoFun},
+    {{Action::tether, Tab::tools, "Tether", "The rope of REALLY STRANDED TOGETHER (tether.hpp): 0 the status.", false}, &DoTether},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 static_assert(kRowCount == static_cast<std::size_t>(Action::count), "every Action needs exactly one registry row");

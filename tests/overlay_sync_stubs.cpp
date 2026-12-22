@@ -472,6 +472,12 @@ bool DevCommand(const double (&)[3], char* msg, std::size_t cap) noexcept { retu
 namespace st::ff {  // friendly fire: the friendly_fire action
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "friendly fire (stub)"), true; }
 }  // namespace st::ff
+namespace st::fun {  // the Fun modes: the fun action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "fun (stub)"), true; }
+}  // namespace st::fun
+namespace st::tether {  // the rope: the tether action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "tether (stub)"), true; }
+}  // namespace st::tether
 namespace st::bpuppet {
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss puppet (stub)"), true; }
 }  // namespace st::bpuppet

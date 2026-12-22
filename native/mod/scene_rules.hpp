@@ -83,13 +83,15 @@ enum ScnType : std::uint8_t { kScnHello = 0, kScnCut = 1, kScnPause = 2, kScnRes
                       // GitHub issue #2 extra D3: MOVIE, the host's private-room flashback (movie_follow_rules.hpp)
                       kScnMovie = 21,
                       // Friendly fire: FHIT, the partner's strike on our Sam (ff_rules.hpp; only to a partner whose CAPS3 say kCap3FriendlyFireRule)
-                      kScnFhit = 22 };
+                      kScnFhit = 22,
+                      // Fun modes: FUN, the host's rule (fun_rules.hpp; the host to every guest). 24: the players' roster (player_roster.hpp)
+                      kScnFun = 23 };
 inline constexpr std::size_t kScnHelloSize = 12, kScnCutSize = 46, kScnPauseSize = 16, kScnResumeSize = 16, kScnSkipSize = 28,
                              kScnAreaSize = 30, kScnStoryTagSize = 20, kScnCutPlanSize = 60, kScnDownSize = 20,
                              kScnNodeSize = 28, kScnFastSize = 44, kScnCapsSize = 16, kScnLikeSize = 20, kScnLookSize = 54,
                              kScnSetsSize = 16, kScnCutAskSize = 60, kScnCutAnsSize = 16,
                              kScnCaps3Size = 16, kScnFactsSize = 60, kScnFactReqSize = 12, kScnResyncSize = 16,
-                             kScnMovieSize = 52, kScnFhitSize = 32;
+                             kScnMovieSize = 52, kScnFhitSize = 32, kScnFunSize = 32;
 // What a game takes part in: kCapCut (the presence, the banner and the hold); Stage C: kCapPause (it sends and answers
 // PAUSE / RESUME: cutscene_pause_sync=1 in a host_save=1 session), kCapSkip (SKIP: a host_save=1 session); Stage E: kCapArea
 // (section_follow=1: the host sends AREA, the guest shows its banner and, host_save=1, holds by it); round 33 S3: kCapCutPlan
@@ -404,6 +406,7 @@ inline std::size_t ScnSizeOf(std::uint8_t type) {
         case kScnResync: return kScnResyncSize;
         case kScnMovie: return kScnMovieSize;
         case kScnFhit: return kScnFhitSize;
+        case kScnFun: return kScnFunSize;
     }
     return 0;
 }

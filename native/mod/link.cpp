@@ -296,6 +296,37 @@ bool LooksLikeDriveFrame(const std::uint8_t* d, std::size_t n) noexcept {
     return d && (n == 124 || n == kDriveMax) && d[0] == 'S' && d[1] == 'T' && d[2] == 'D' && d[3] == '1';
 }
 
+// The Fun modes' state frames (STF1, fun_rules.hpp) as they came, with the player they are from and that link session's
+// generation (of a player whose frames the host relays: ExtraEpoch, which moves when she starts over), for PopFun (game thread, which decodes them). Under g_fun_lock: taken inside g_tx or alone, nothing inside it.
+// A full queue drops the oldest: the newest state counts, and an event is in every frame for 2 s.
+constexpr std::size_t kFunMax = 112;  // fun::kStfMax
+struct RxFun {
+    std::uint8_t bytes[kFunMax];
+    std::uint8_t size;
+    std::uint8_t p;
+    std::uint32_t generation;
+};
+constexpr unsigned kFunQueue = 64;  // seven players at 30 Hz: a hitch of 0.3 s loses nothing
+SRWLOCK g_fun_lock = SRWLOCK_INIT;
+RxFun g_fun_q[kFunQueue];
+unsigned g_fun_head = 0, g_fun_count = 0;
+bool LooksLikeFunFrame(const std::uint8_t* d, std::size_t n) noexcept {
+    return d && n >= 48 && n <= kFunMax && d[0] == 'S' && d[1] == 'T' && d[2] == 'F' && d[3] == '1';
+}
+// Transport thread. `p`: the player the frame is from (0 the host, 1..7 the guests).
+void FunTake(const std::uint8_t* d, std::size_t n, unsigned p, std::uint32_t generation) noexcept {
+    if (!LooksLikeFunFrame(d, n) || p > lk::kMaxGuests) return;
+    AcquireSRWLockExclusive(&g_fun_lock);
+    RxFun& slot = g_fun_q[(g_fun_head + g_fun_count) % kFunQueue];
+    std::memcpy(slot.bytes, d, n);
+    slot.size = static_cast<std::uint8_t>(n);
+    slot.p = static_cast<std::uint8_t>(p);
+    slot.generation = generation;
+    if (g_fun_count < kFunQueue) ++g_fun_count;
+    else g_fun_head = (g_fun_head + 1) % kFunQueue;
+    ReleaseSRWLockExclusive(&g_fun_lock);
+}
+
 // The reliable ordered channel (docs/link-protocol.md "Reliable channel"; under g_tx with the session):
 // channel 2 (wire::kSpeechChannel) carries STS1. Reset on every new session.
 lk::ReliableSender g_rel_tx[lk::kReliableChannels];
@@ -1128,6 +1159,20 @@ void ExtraRestartLocked(unsigned p) noexcept {
     g_extra_raw[p].head = g_extra_raw[p].count = 0;
 }
 
+// The epoch of player `p` whose frames come from session `src_gen`: for the frames that are not queued here (STF1). A new session
+// starts her over exactly as her next pose would.
+std::uint32_t ExtraEpoch(unsigned p, std::uint32_t src_gen) noexcept {
+    AcquireSRWLockExclusive(&g_relay_lock);
+    ExtraRx& x = g_extra[p];
+    if (!x.epoch || x.src_gen != src_gen) {
+        x.src_gen = src_gen;
+        ExtraRestartLocked(p);
+    }
+    const std::uint32_t e = x.epoch;
+    ReleaseSRWLockExclusive(&g_relay_lock);
+    return e;
+}
+
 // ---- More than two players: one presence frame of player `p` (a host: a further guest's own; a guest: a RELAYED one) into her
 // queues. `src_gen` is her link session on a host. On a guest it is the guest's own one (RELAYED names no session of the player
 // behind it): a seq far behind, or an old one after a quiet spell, is that player's new game or another player in the slot
@@ -1481,6 +1526,7 @@ void StarDatagram(unsigned k, const std::uint8_t* data, std::size_t size, const 
                     frames.Add(m.data, m.size);
                     InterlockedIncrement64(&g_star_rx[k]);
                     ExtraTake(k + 1, m.data, m.size, now, p.generation);  // her body on the host's own screen
+                    FunTake(m.data, m.size, k + 1, p.generation);         // her Fun modes' state
                     wire::NameFrame name;
                     if (m.data[2] == 'N' && wire::DecodeName(m.data, m.size, name)) {
                         p.name = name;
@@ -1797,6 +1843,8 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
                     } else {
                         InterlockedIncrement64(&g_rx_drive_dropped);
                     }
+                } else if (LooksLikeFunFrame(m.data, m.size)) {  // Fun modes: from this link's other end (the host's first guest, or the host)
+                    FunTake(m.data, m.size, g_host ? 1u : 0u, g_generation + (new_session ? 1u : 0u));
                 } else if (const int ck = CombatKindOf(m.data, m.size); ck >= 0) {
                     if (combat_count < kMaxCombat) {
                         std::memcpy(combat[combat_count].bytes, m.data, m.size);
@@ -1824,6 +1872,8 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
                 if (lk::DecodeRelayed(m, rm)) {
                     InterlockedIncrement64(&g_relayed_rx[rm.origin]);
                     ExtraTake(rm.origin, rm.frame, rm.size, now, g_generation);  // that player's body on this guest's screen
+                    if (rm.origin >= 1 && rm.origin < lk::kMaxPlayers && LooksLikeFunFrame(rm.frame, rm.size))
+                        FunTake(rm.frame, rm.size, rm.origin, ExtraEpoch(rm.origin, g_generation));  // and her Fun modes' state
                     if (rm.size >= 4 && rm.frame[2] == 'N' && wire::DecodeName(rm.frame, rm.size, relay_name)) relay_name_origin = rm.origin;
                 }
             }
@@ -2957,6 +3007,25 @@ bool PopDrive(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32
     ReleaseSRWLockExclusive(&g_rx);
     g_rx_slot = 0;
     return ok || StarPop(0, star::Magic('S', 'T', 'D', '1'), out, cap, size, generation);
+}
+
+bool SendFun(const std::uint8_t* bytes, std::size_t size) noexcept { return LooksLikeFunFrame(bytes, size) && SendFrameBytes(bytes, size); }
+
+bool PopFun(std::uint8_t* out, std::size_t cap, std::size_t* size, unsigned* p, std::uint32_t* generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_fun_lock);
+    if (g_fun_count && out && cap >= kFunMax) {
+        const RxFun& f = g_fun_q[g_fun_head];
+        std::memcpy(out, f.bytes, f.size);
+        if (size) *size = f.size;
+        if (p) *p = f.p;
+        if (generation) *generation = f.generation;
+        g_fun_head = (g_fun_head + 1) % kFunQueue;
+        --g_fun_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_fun_lock);
+    return ok;
 }
 
 void DriveCounts(std::uint64_t* sent, std::uint64_t* received, std::uint64_t* dropped) noexcept {

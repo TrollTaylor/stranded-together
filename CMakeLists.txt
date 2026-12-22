@@ -33,7 +33,8 @@ if(GIT_FOUND)
                          native/mod/tackle_rules.hpp native/mod/tackle_rules.cpp native/mod/world_wire.hpp native/mod/world_wire.cpp
                          native/mod/world_rules.hpp native/mod/texture_wire.hpp native/mod/texture_wire.cpp
                          native/mod/face_rules.hpp native/mod/shot_wire.hpp native/mod/shot_wire.cpp
-                         native/mod/enemy_wire.hpp native/mod/enemy_wire.cpp native/mod/scene_rules.hpp native/mod/boss_rules.hpp)
+                         native/mod/enemy_wire.hpp native/mod/enemy_wire.cpp native/mod/scene_rules.hpp native/mod/boss_rules.hpp
+                         native/mod/fun_table.hpp native/mod/fun_table.cpp native/mod/fun_rules.hpp native/mod/player_roster.hpp)
       set(_st_wire_text "")
       foreach(_f IN LISTS _st_wire_files)
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/${_f}" _t)
@@ -114,6 +115,7 @@ set(ST_OVERLAY_SOURCES
   native/mod/overlay/overlay_renderer.cpp
   native/mod/overlay/overlay_tags.cpp
   native/mod/overlay/overlay_font.cpp
+  native/mod/overlay/split_window.cpp
   native/mod/game_font.cpp
   native/mod/game_font_raster.cpp)
 
@@ -264,6 +266,15 @@ add_library(st_mod SHARED
   native/mod/movie_follow.cpp
   native/mod/move_fade.cpp
   native/mod/friendly_fire.cpp
+  native/mod/fun_table.cpp
+  native/mod/fun.cpp
+  native/mod/fun_modes.cpp
+  native/mod/tether.cpp
+  native/mod/rope_view.cpp
+  native/mod/player_roster.cpp
+  native/mod/extra_gear.cpp
+  native/mod/split_pads.cpp
+  native/mod/split_audio.cpp
   native/mod/cut_diff.cpp
   native/mod/automation.cpp
 
@@ -703,6 +714,30 @@ target_include_directories(st_players_rules_tests PRIVATE native/mod)
 target_compile_options(st_players_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_players_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_players_rules_tests COMMAND st_players_rules_tests)
+# ---- The session's players and their order (native/mod/player_roster.hpp). tests/player_roster_tests.cpp.
+add_executable(st_player_roster_tests tests/player_roster_tests.cpp)
+target_include_directories(st_player_roster_tests PRIVATE native/mod)
+target_compile_options(st_player_roster_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_player_roster_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_player_roster_tests COMMAND st_player_roster_tests)
+
+# ---- The Fun modes, the pure parts: the table the launcher shares (native/mod/fun_table.*), the rule, the state frame, the events,
+# the gate and shared pain (native/mod/fun_rules.hpp), the rope's pull (tether_rules.hpp) and its curve (rope_rules.hpp).
+foreach(_t fun_table fun_rules tether_rules rope_rules)
+  add_executable(st_${_t}_tests tests/${_t}_tests.cpp native/mod/fun_table.cpp)
+  target_include_directories(st_${_t}_tests PRIVATE native/mod)
+  target_compile_options(st_${_t}_tests PRIVATE ${ST_WARNINGS})
+  target_compile_definitions(st_${_t}_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+  add_test(NAME st_${_t}_tests COMMAND st_${_t}_tests)
+endforeach()
+
+# ---- Split screen, the pure part (native/mod/split_rules.hpp; the launcher's control block in native/include/stcoop).
+add_executable(st_split_rules_tests tests/split_rules_tests.cpp)
+target_include_directories(st_split_rules_tests PRIVATE native/mod native/include)
+target_compile_options(st_split_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_split_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_split_rules_tests COMMAND st_split_rules_tests)
+
 # ---- Friendly visits, the pure part (native/mod/visit_rules.hpp): the lobby keys and the visitor's checks, the spoiler filter, the
 # block list, the host's and the visitor's state machines, the end reasons, the visit ruleset, VIS1, the chat code line, the test
 # broker's lines. tests/visit_rules_tests.cpp.
@@ -1125,9 +1160,21 @@ target_compile_definitions(st_fakepeer_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(st_fakepeer_tests PRIVATE ${ST_WARNINGS})
 add_test(NAME st_fakepeer_tests COMMAND st_fakepeer_tests)
 
+# ---- st_fun_link_tests: the mod's own link.cpp over loopback UDP, one process per player: the Fun modes' state frames
+# (st_net_tests has no link.cpp). tests/fun_link_tests.cpp.
+add_executable(st_fun_link_tests tests/fun_link_tests.cpp native/mod/link.cpp native/mod/steam_owner.cpp
+               native/mod/log.cpp native/mod/pose_wire.cpp native/mod/fun_table.cpp)
+target_include_directories(st_fun_link_tests PRIVATE native/mod)
+target_compile_definitions(st_fun_link_tests PRIVATE "ST_BUILD_ID=\"${ST_BUILD_ID}\"" _CRT_SECURE_NO_WARNINGS)
+target_compile_options(st_fun_link_tests PRIVATE ${ST_WARNINGS})
+target_link_libraries(st_fun_link_tests PRIVATE st_net st_minhook)
+add_test(NAME st_fun_link_tests_two COMMAND st_fun_link_tests 2)
+add_test(NAME st_fun_link_tests_three COMMAND st_fun_link_tests 3)
+set_tests_properties(st_fun_link_tests_two st_fun_link_tests_three PROPERTIES RESOURCE_LOCK st_fun_link_ports)
+
 # ---- st_link_star_tests: the real link.cpp as a host over loopback UDP, one run per number of players (one host per process)
 add_executable(st_link_star_tests tests/link_star_tests.cpp native/mod/link.cpp native/mod/steam_owner.cpp
-               native/mod/log.cpp native/mod/pose_wire.cpp)
+               native/mod/log.cpp native/mod/pose_wire.cpp native/mod/fun_table.cpp)
 target_include_directories(st_link_star_tests PRIVATE native/mod)
 target_compile_definitions(st_link_star_tests PRIVATE "ST_BUILD_ID=\"${ST_BUILD_ID}\"" _CRT_SECURE_NO_WARNINGS)
 target_compile_options(st_link_star_tests PRIVATE ${ST_WARNINGS})

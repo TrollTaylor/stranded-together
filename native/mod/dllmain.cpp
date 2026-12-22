@@ -25,7 +25,13 @@
 #include "enemy_l1_probe.hpp"
 #include "enemy_target.hpp"
 #include "enemy_phit.hpp"
+#include "extra_gear.hpp"
 #include "friendly_fire.hpp"
+#include "fun.hpp"
+#include "player_roster.hpp"
+#include "split_audio.hpp"
+#include "split_pads.hpp"
+#include "overlay/split_window.hpp"
 #include "truck_v3.hpp"
 #include "enemy_sync.hpp"
 #include "shot_sync.hpp"
@@ -181,8 +187,10 @@ bool GuardedEmergencyStop() noexcept {
     const bool coop = GuardedStop(&CoopStopAfterFault);
     const bool boss = GuardedStop(&st::bossshare::EmergencyStop);  // round 35 S1: her Cliff copy given back, no more SBS1 / BHT1 or boss applies
     const bool pup = GuardedStop(&st::bpuppet::EmergencyStop);  // round 35 puppet Build 1: off; torn down by AfterStop unless it faulted itself
+    const bool fun = GuardedStop(&st::fun::EmergencyStop);        // the Fun modes: the rope lets go, every effect ends
+    const bool xgear = GuardedStop(&st::extragear::EmergencyStop);  // the further players' gear
     const bool inv = GuardedStop(&st::invite::EmergencyStop);  // round 48 M14 review: the host's Join Game (DST1 code) and status come down
-    return l1 && tgt && phit && trk && odr && bts && save && coll && body && gear && veh && share && drive && ride && hit && world && suit && coop && boss && pup && inv;
+    return l1 && tgt && phit && trk && odr && bts && save && coll && body && gear && veh && share && drive && ride && hit && world && suit && coop && boss && pup && inv && fun && xgear;
 }
 
 // frame_cap=<fps> (session.ini; the launcher's local two-instance test and hidden two-game
@@ -387,6 +395,15 @@ DWORD WINAPI Bootstrap(LPVOID) {
         st::Log("[mod] local two-instance test: input %s", st::sandbox::LocalInputName(local));
     }
 
+    // Split screen (split_rules.hpp; the launcher's Split screen writes the keys): the window's place, the controller, the volume.
+    // The keyboard player's game takes keyboard and mouse only, the other one a controller only, as in the Local test.
+    if (cfg.split.player) {
+        st::overlay::splitwin::Configure(cfg.split);
+        st::splitpads::Install(cfg.split);
+        st::splitaudio::Install(cfg.split);
+        st::overlay::input::SetLocalMode(cfg.split.input == st::split::Input::pad ? st::overlay::input::LocalMode::guest : st::overlay::input::LocalMode::host);
+    }
+
     if (!cfg.local_window.empty()) {
         st::overlay::input::SetWindowSlot(cfg.local_window == "left" ? st::overlay::input::WindowSlot::left : st::overlay::input::WindowSlot::right);
         st::Log("[mod] local test: the game window goes to the %s half of the monitor", cfg.local_window.c_str());
@@ -472,7 +489,10 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::ecombat::Install(cfg); // enemy sync P2 (docs/enemy-sync.md 9): her hits on the host's enemies: the OnHit and MULE handler detours
     st::etarget::Install(cfg); // round 27 M2 / M3 (docs/enemy-sync.md 16): the partner stimulus / target pick keys (all off by default)
     st::ephit::Install(cfg);   // round 28 P1 / E2 (docs/enemy-sync.md 17 / 20): the attack probe; with enemy_partner_melee its detours go in now (after vhit's checks)
+    st::roster::Install(cfg.role != st::Role::guest);  // who is player 0..7 (player_roster.hpp); two players need no message
+    st::extragear::Install(cfg);  // more than two players: the further players' gear
     st::ff::Install(cfg);      // friendly fire (friendly_fire.hpp): the host's rule over CAPS3; FHIT rides enemy_combat's OnHit detour
+    st::fun::Install(cfg);     // the Fun modes (fun.hpp): the host's fun_ keys; the rope's detour goes in now when it is wanted
     // round 28 P2 (truck_v3.hpp): the truck controller probe, read-only (key default 0); round 29 T2: STO1's handler and the capsule's
     // byte checks for the seated mirrors (vehicle_mule_v3 and vehicle_mule_seat)
     st::truckv3::Install(cfg.vehicle_truck_probe, cfg.vehicle_mule_v3 && cfg.vehicle_mule_seat);
