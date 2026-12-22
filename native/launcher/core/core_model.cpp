@@ -2674,7 +2674,7 @@ private:
                               : !started[i] ? (i == 0 ? "Steam starts it" : "starts after player 1") : s.run.closing ? "closed" : "stopped";
             const std::string who = "Player " + std::to_string(i + 1) + "'s game: ";
             const auto add = [&](const std::string& what) { v.features_off += (v.features_off.empty() ? "" : "\n") + who + what; };
-            if (!s.off[i].empty()) add(s.off[i]);
+            if (!s.off[i].empty()) add("off: " + s.off[i]);
             if (s.report[i].errors & split::kErrPad) add("PlayStation controllers cannot be kept apart with this version of DEATH STRANDING.");
             if (s.report[i].errors & split::kErrAudio) add("the volume cannot be changed.");
             if (s.report[i].errors & split::kErrWindow) add("the window is not at its place.");

@@ -1197,7 +1197,7 @@ void LauncherUi::InGamePage(Phase phase) {
 // ---- Tools -----------------------------------------------------------------
 void LauncherUi::ToolsPage(Phase phase) {
     PageHeader("Tools", nullptr);
-    const bool in_game = phase == Phase::in_game || phase == Phase::launching;
+    const bool in_game = phase == Phase::in_game || phase == Phase::launching || model_.split_running();
     const float avail = ImGui::GetContentRegionAvail().x;
     const float gap = Px(12.0f);
     const float card_w = std::floor((avail - gap) * 0.5f);
@@ -1225,7 +1225,7 @@ void LauncherUi::ToolsPage(Phase phase) {
         const float y = ImGui::GetWindowHeight() - Px(14.0f) - Px(34.0f);
         if (ImGui::GetCursorPosY() < y) ImGui::SetCursorPosY(y);
     };
-    const float h = 158.0f;
+    const float h = 158.0f, h2 = 172.0f;   // (the second row has a box above its button)
     card("##modfolder", Icon::folder, col::kAccent, col::kAccentSoft, "Mod folder",
          "The stranded_together folder: session settings, status and logs.", h, [&] {
              bottom();
@@ -1240,7 +1240,7 @@ void LauncherUi::ToolsPage(Phase phase) {
     });
     Gap(2.0f);
     card("##collect", Icon::download, col::kTextDim, col::Rgb(0x9A, 0xA6, 0xB1, 0x22), "Collect logs",
-         "A zip on your Desktop to send for a bug report. Join codes, Steam IDs, addresses and your user name are removed.", h, [&] {
+         "A zip on your Desktop to send for a bug report. Join codes, Steam IDs, addresses and your user name are removed.", h2, [&] {
              // round 49 (M15 G132): the minidumps themselves only when ticked (they hold the game's memory)
              Checkbox("Include crash dumps (may hold IDs)", &include_dumps_, true);
              bottom();
@@ -1248,7 +1248,7 @@ void LauncherUi::ToolsPage(Phase phase) {
          });
     ImGui::SameLine(0.0f, gap);
     card("##end", Icon::stop, col::kBad, col::kBadSoft, "End session",
-         "Switches co-op off now (removes session.ini), so the game starts unmodded. Not while the game runs.", h, [&] {
+         "Switches co-op off now (removes session.ini), so the game starts unmodded. Not while the game runs.", h2, [&] {
              bottom();
              if (Button("End session##end", ButtonKind::secondary, ImVec2(-1.0f, 34.0f), !in_game && model_.session_pending())) {
                  std::string error;
@@ -1278,7 +1278,7 @@ void LauncherUi::ToolsPage(Phase phase) {
 // of your saves, newest first; Restore... asks once, then the model backs up your current saves and puts the picked one back
 // (refused while a game runs). The row it makes first ("Before a restore (undo)") undoes it.
 void LauncherUi::SaveBackupsCard(Phase phase) {
-    const bool in_game = phase == Phase::in_game || phase == Phase::launching || phase == Phase::after_game || model_.local_test().running;
+    const bool in_game = phase == Phase::in_game || phase == Phase::launching || phase == Phase::after_game || model_.local_test().running || model_.split_running();
     const std::vector<SaveBackupRow> rows = model_.save_backups();
     const SaveBackupRow* picked = nullptr;
     for (const SaveBackupRow& r : rows)
@@ -1347,7 +1347,7 @@ void LauncherUi::SaveBackupsCard(Phase phase) {
 // Tools > Fragile's textures (docs/textures.md): extract the game's suit and boots pictures into a folder the player edits.
 void LauncherUi::TexturesCard(Phase phase) {
     const TexturesView t = model_.textures();
-    const bool in_game = phase == Phase::in_game || phase == Phase::launching;
+    const bool in_game = phase == Phase::in_game || phase == Phase::launching || model_.split_running();
     const bool busy = t.state == TexturesView::State::extracting;
     if (scroll_to_textures_ && page_window_)   // screenshot scenes: the page scrolled to this card
         ImGui::SetScrollFromPosY(page_window_, ImGui::GetCursorScreenPos().y - page_window_->Pos.y - Px(12.0f), 0.0f);
@@ -1563,7 +1563,7 @@ void LauncherUi::DebugPage(Phase phase) {
 void LauncherUi::DebugSavesTab(Phase phase) {
     const TestSaveView t = model_.test_save();
     const LocalTestView lt = model_.local_test();
-    const bool can = ui::CanStartSession(phase) && !lt.running;
+    const bool can = ui::CanStartSession(phase) && !lt.running && !model_.split_running();
     const float avail = ImGui::GetContentRegionAvail().x / theme::Scale();
     BeginCard("##testsave");
     SectionLabel("TEST SAVE");
@@ -1632,13 +1632,13 @@ void LauncherUi::DebugSavesTab(Phase phase) {
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(9.0f));
     bool pad = lt.host_pad;
     if (Checkbox("Pads on the host too", &pad, !lt.running)) model_.set_local_test_host_pad(pad);
-    ImGui::SameLine(0.0f, Px(14.0f));
+    Gap(2.0f);   // (a row of their own: beside the button the last box is cut off at the default window size)
     {
         // More than two players, stage 0: a third game, the host's second guest (link and presence only, said below).
         bool g2 = lt.second_guest;
         if (Checkbox("A second guest##localg2", &g2, !lt.running)) model_.set_local_test_second_guest(g2);
     }
-    ImGui::SameLine(0.0f, Px(14.0f));
+    ImGui::SameLine(0.0f, Px(24.0f));
     {
         // Friendly fire: the host game's rule (its host.ini friendly_fire=1); the guest game follows it over the link.
         DebugOptions ff = model_.debug_options();
@@ -1656,7 +1656,7 @@ void LauncherUi::DebugSavesTab(Phase phase) {
         if (FpsCombo("##localfps", &fps, 200.0f, !lt.running)) model_.set_local_test_fps(fps);
         ImGui::SameLine(0.0f, Px(12.0f));
         ImGui::SetCursorPosY(row_y);   // as the guest row below: SameLine already adds the combo's text offset
-        Text("for both games (two games share this PC: lower it if either stutters).", col::kTextFaint, kSmall, nullptr, -1.0f);
+        Text("for both games. Lower it if either stutters.", col::kTextFaint, kSmall, nullptr, -1.0f);
     }
     // Each game's my_character: the quickest way to see a chosen character (each in the other's window). Sam or Fragile
     // (porter suit) for either game, the same one for both if you like; greyed out with Hologram (no pose hook).
@@ -1731,7 +1731,7 @@ void LauncherUi::DebugOptionsTab(Phase phase) {
     const bool session = ui::SessionActive(phase);
     BeginCard("##debugstart");
     SectionLabel("START A TEST");
-    const bool can = ui::CanStartSession(phase);
+    const bool can = ui::CanStartSession(phase) && !model_.split_running();
     if (Button("Debug tools only (solo)", ButtonKind::primary, ImVec2(232.0f, 40.0f), can, Icon::tools, true)) {
         CommitFields();
         std::string error;
@@ -1994,7 +1994,7 @@ void LauncherUi::DebugOptionsTab(Phase phase) {
 void LauncherUi::DebugFilesTab(Phase phase) {
     RefreshLog(false);
     const InstallChecks c = model_.checks();
-    const bool game = phase == Phase::launching || phase == Phase::in_game;
+    const bool game = phase == Phase::launching || phase == Phase::in_game || model_.split_running();
     const float avail = ImGui::GetContentRegionAvail().x / theme::Scale();
     const float gap = 8.0f;
     const float w3 = std::floor((avail - 2.0f * gap) / 3.0f);
@@ -2013,7 +2013,7 @@ void LauncherUi::DebugFilesTab(Phase phase) {
             debug_result_ = Result{false, "error.txt could not be read.", ""};
         }
     }
-    ModSwitchButton(c, !ui::SessionActive(phase), w3);
+    ModSwitchButton(c, !ui::SessionActive(phase) && !model_.split_running(), w3);
     ImGui::SameLine(0.0f, Px(gap));
     if (Button("Clear session", ButtonKind::secondary, ImVec2(w3, 38.0f), !game && model_.session_pending(), Icon::trash, true)) {
         std::string error;
