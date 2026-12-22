@@ -1,0 +1,89 @@
+# The fake guests themselves (v1.5.0; docs/hidden-testing.md "Fake guests"): four players, two of them real games and two
+# st_fakepeer's. Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios players-fakes-4 -SeedSaves complete-100
+# A. The host's game takes them for players: linked as guests 2 and 3, by name, in his world; the first one's body on both real
+#    screens. One minute of cost without them and one with them (players-load.py reads this run too).
+# B. Their actions: one hides and comes back, one leaves and joins again, one changes its character, one walks behind him.
+# C. The Fun rule: with the tether on, both send their state (STF1) to both real games.
+# covers: players3 testenv
+role host
+graphics low 240
+timeout 720
+launcherini local-test
+players 4
+fakes 2 --path stand --radius 5
+start control 200
+waitlog 10 \[config\] max_players=4
+waitlog 120 \[link\] CONNECTED
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 120 \[sync\] partner body: real '
+@guest waitlog 120 \[sync\] partner body: real '
+# No frame cap: a cap would hide the cost (the launcher's file says 60, and the preset's own limit is 240 here).
+@both action smooth 2 0
+wait 10000
+screenshot 00-host-0-fakes
+@both log LOAD PHASE 0 fakes
+@both action perf 2
+waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+fakes start
+waitlog 30 \[link\] guest 2 CONNECTED
+waitlog 30 \[link\] guest 3 CONNECTED
+@fakes waitlog 60 2 of 2 in the world
+waitlog 120 \[players\] .* body: real 'sam' is live for 'Fake 1'
+@guest waitlog 120 \[players\] .* body: real 'sam' is live for 'Fake 1'
+wait 10000
+screenshot 02-host-2-fakes
+@guest screenshot 02-guest-2-fakes
+@both log LOAD PHASE 2 fakes
+@both action perf 2
+waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+snapshot
+@guest snapshot
+waitnew 30 \[players\] .* 10s: 'Fake 1' body 'sam' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+@guest waitnew 30 \[players\] .* 10s: 'Fake 1' body 'sam' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+# ---- B. the actions
+@fakes @1 hide 8
+wait 4000
+screenshot 03-host-hidden
+@fakes waitnew 20 fake 1\] .* sends 0/0
+@fakes waitnew 20 fake 1\] .* sends [23][0-9]/[23][0-9]
+@fakes @2 leave
+waitlog 15 \[link\] guest 3 lost
+@fakes @2 join
+waitnew 20 \[link\] guest 3 CONNECTED session=[2-9]
+@fakes @2 name Porter two
+@fakes @1 body higgs
+waitlog 30 \[players\] .* character: 'higgs' \(body_id 12, changed
+waitlog 60 \[players\] .* body: real 'higgs' is live for 'Fake 1'
+@fakes path follow
+pad none 4000 ly=32767
+wait 2000
+screenshot 04-host-followed
+@guest screenshot 04-guest-followed
+# ---- C. the rope's state
+@fakes fun walk
+action fun 1 0 1
+@fakes waitlog 20 fake 1\] the host's Fun rule: modes 0x1
+@fakes waitlog 20 fake 2\] the host's Fun rule: modes 0x1
+wait 5000
+@both action fun 0
+waitlog 5 \[fun\] status p2: fresh
+waitlog 5 \[fun\] status p3: fresh
+@guest waitlog 5 \[fun\] status p2: fresh
+@guest waitlog 5 \[fun\] status p3: fresh
+action fun 1 0 0
+nolog \[fun\] a state frame dropped
+@guest nolog \[fun\] a state frame dropped
+nolog \[players\] .* body (failed|lost|not started)
+@guest nolog \[players\] .* body (failed|lost|not started)
+nolog \[link\] (guest 2 lost|lost peer)
+@guest nolog \[link\] (lost|rejected)
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+fakes stop
+@guest quit
+wait 3000
+quit
