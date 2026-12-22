@@ -58,7 +58,7 @@ void TestWaist() {
         const double t = AimAngle(w, k, to, 9.0);
         const V at = TiePoint(w, k, t), out = BeltOut(w, k, t);
         CHECK(std::isfinite(t) && Dot(out, V{std::cos(a), std::sin(a), 0}) > 0.999);
-        CHECK(Dist(at, to) < Dist(w.c, to) && Dist(at, w.c) > std::min(k.side, k.front) && Dist(at, w.c) < 0.25);
+        CHECK(Dist(at, to) < Dist(w.c, to) && Dist(at, w.c) > std::min(k.side, k.front) && Dist(at, w.c) < std::max(k.side, k.front) + k.out + 1e-6);
     }
     CHECK(AimAngle(w, k, w.c + V{0, 0, 4}, 1.25) == 1.25);  // straight above: it stays where it is
     CHECK(AimAngle(w, k, V{kNan, 0, 0}, 1.25) == 1.25);

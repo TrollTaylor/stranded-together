@@ -44,7 +44,7 @@ inline constexpr double kGone = 0.002;  // the scale of a bone that is not used:
 
 // How it looks, in metres. Hidden runs change these while looking (rope_view.cpp, the debug action rope).
 struct Look {
-    double side = 0.200, front = 0.165;  // the turn round the waist: half its width and half its depth
+    double side = 0.235, front = 0.200;  // the turn round the waist: half its width and half its depth
     double up = 0.06;                    // the turn above the hip joint
     double out = 0.02;                   // the knot in front of the turn
     double thick = 0.85;                 // x the model's own 2.8 cm; also how long a bone of the span is (x 25 cm)
