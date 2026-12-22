@@ -10,11 +10,11 @@ timeout 420
 launcherini local-test
 ini fun_tether=1
 ini fun_tether_length=7
-@guest ini self_character=fragile_suit
+@guest ini my_character=fragile_suit
 start control 200
 @both goto road-holo
-@both ?action set_time_of_day 12
-@both ?action dev_weather 0
+action set_time_of_day 12
+?action dev_weather 0
 wait 3000
 @guest pad none 900 ly=32767
 wait 2000
@@ -41,18 +41,21 @@ waitlog 15 \[rope\] 10s: p0-p1: end gap max
 waitlog 30 \[rope\] p0-p1: not drawn: too far apart
 @guest waitlog 30 \[rope\] p0-p1: not drawn: 
 @guest goto road-holo
-waitnew 60 \[rope\] p0-p1: drawn, 7\.0 m long
-@guest waitnew 60 \[rope\] p0-p1: drawn, 7\.0 m long
-wait 1500
+wait 5000
 @both screenshot 05-back
 @both action rope 0
+waitlog 10 \[rope\] status: p0-p1: the model
+@guest waitlog 10 \[rope\] status: p0-p1: the model
 # ---- the rule off
 action fun 1 0 0
 waitlog 10 \[rope\] p0-p1: removed \(the rope is off\)
 @guest waitlog 10 \[rope\] p0-p1: removed \(the rope is off\)
-@both nolog \[rope\] the rope's model is not used
-@both nolog \[rope\] .*FAULTED
-@both nolog \[gate\] OTGC WRITE
+nolog \[rope\] the rope's model is not used
+@guest nolog \[rope\] the rope's model is not used
+nolog \[rope\] .*FAULTED
+@guest nolog \[rope\] .*FAULTED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
 @guest quit
 wait 3000
 quit

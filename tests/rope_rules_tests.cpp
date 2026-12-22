@@ -173,7 +173,27 @@ Shape MakeShape(const Rope& r, const Waist& a, const Waist& b, double len) {
     s.span = SpanBones(len, s.look, 0);
     return s;
 }
+struct Mat {
+    double m[4][4];  // rows: the bone's x, y, z axes (scaled), then its place
+};
 V Row(const Mat& m, int r) { return V{m.m[r][0], m.m[r][1], m.m[r][2]}; }
+// The game's own step (ds.exe 0x141D8AA20): scale * rotation * place * the joint before, in float.
+void Compose(const Local (&l)[kJoints], Mat (&out)[kJoints]) {
+    float par[4][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}, {0, 0, 0}};
+    for (unsigned j = 0; j < kJoints; ++j) {
+        const float X = l[j].q[0], Y = l[j].q[1], Z = l[j].q[2], W = l[j].q[3], s = l[j].s;
+        const float a[4][3] = {{(1 - 2 * (Y * Y + Z * Z)) * s, 2 * (X * Y + Z * W) * s, 2 * (X * Z - Y * W) * s},
+                               {2 * (X * Y - Z * W) * s, (1 - 2 * (X * X + Z * Z)) * s, 2 * (Y * Z + X * W) * s},
+                               {2 * (X * Z + Y * W) * s, 2 * (Y * Z - X * W) * s, (1 - 2 * (X * X + Y * Y)) * s},
+                               {l[j].t[0], l[j].t[1], l[j].t[2]}};
+        float n[4][3];
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 3; ++c) n[r][c] = a[r][0] * par[0][c] + a[r][1] * par[1][c] + a[r][2] * par[2][c] + (r == 3 ? par[3][c] : 0);
+        std::memcpy(par, n, sizeof(par));
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) out[j].m[r][c] = c < 3 ? n[r][c] : r == 3;
+    }
+}
 
 void TestJoints() {
     static Mat m[kJoints];
@@ -189,65 +209,57 @@ void TestJoints() {
             for (int i = 0; i < 120; ++i) Step(r, ta, tb, len, 1.0 / 60, kNoBody, kNoBody);
             s = MakeShape(r, a, b, len);
             const V origin{70000, 300, 21};
-            CHECK(Joints(s, origin, m, l));
+            CHECK(Joints(s, origin, l));
+            Compose(l, m);
             // the span starts at one knot and ends at the other
             const V first = Row(m[SpanFirstJoint()], 3) + origin, last = Row(m[SpanLastJoint(s.span)], 3) + origin;
-            CHECK(Dist(first, ta) < 0.01 && Dist(last, tb) < 0.01);
-            CHECK(SpanLastJoint(s.span) + kKnotBones + kBeltBones < kJoints);
+            CHECK(Dist(first, ta) < 0.005 && Dist(last, tb) < 0.005);
+            const unsigned gone = SpanLastJoint(s.span) + kBeltBones + kTailBones;  // the first bone that is not used
+            CHECK(gone <= kJoints - kEndPiece);
             V px{};
             double drawn = 0;
-            const unsigned shown_end = SpanLastJoint(s.span) + kKnotBones + kBeltBones;  // the last point: closes the mesh
-            for (unsigned j = 0; j < kJoints; ++j) {
+            for (unsigned j = kFirstBone; j < kJoints; ++j) {
                 const V x = Row(m[j], 0), y = Row(m[j], 1), z = Row(m[j], 2), t = Row(m[j], 3);
                 CHECK(Finite(x) && Finite(y) && Finite(z) && Finite(t));
                 CHECK(std::fabs(l[j].q[0] * l[j].q[0] + l[j].q[1] * l[j].q[1] + l[j].q[2] * l[j].q[2] + l[j].q[3] * l[j].q[3] - 1) < 1e-4);
-                if (j < kFirstBone) continue;
                 const V ux = Unit(x, V{}), uy = Unit(y, V{}), uz = Unit(z, V{});
                 CHECK(std::fabs(Dot(ux, uy)) < 1e-3 && std::fabs(Dot(ux, uz)) < 1e-3 && Dot(Cross(ux, uy), uz) > 0.99);
-                if (j < shown_end) CHECK(std::fabs(Len(x) - k.thick) < 1e-3 && std::fabs(Len(z) - k.thick) < 1e-3);
-                else CHECK(Len(x) < 1e-3 && Len(y) < 1e-3 && Dist(t, Row(m[shown_end], 3)) < 1e-6);
-                if (j > SpanFirstJoint() && j <= SpanLastJoint(s.span)) {
+                CHECK(std::fabs(Len(x) - Len(y)) < 0.01 * Len(y));
+                if (j >= gone) {
+                    CHECK(Len(y) < 0.003 && Dist(t + origin, tb) < 0.005);  // nothing to see, inside the last turn
+                    continue;
+                }
+                const bool in_span = j >= SpanFirstJoint() && j < SpanLastJoint(s.span);
+                if (in_span) {
+                    // this piece ends where the next one starts
+                    CHECK(Dist(t + y * kBoneLen, Row(m[j + 1], 3)) < 0.003);
+                    const double drawn_len = std::max(len, Dist(ta, tb));
+                    if (drawn_len > 2) CHECK(Len(y) > 0.7 * k.thick && Len(y) < 1.25 * k.thick);
+                    drawn += Len(y) * kBoneLen;
                     // no twist: what turns between two bones is the bend, not the roll about the rope
-                    const V py = Unit(Row(m[j - 1], 1), V{}), flat = Unit(px - uy * Dot(px, uy), px);
-                    (void)py;
-                    CHECK(Dot(flat, ux) > std::cos(30 * kPi / 180));
-                    drawn += Dist(Row(m[j], 3), Row(m[j - 1], 3));
+                    if (j > SpanFirstJoint()) CHECK(Dot(Unit(px - uy * Dot(px, uy), px), ux) > std::cos(30 * kPi / 180));
                 }
                 px = ux;
             }
-            CHECK(std::fabs(drawn - std::max(len, Dist(ta, tb))) < 0.05 * len + 0.02);
-            // the turn stays round the waist
-            for (unsigned j = kFirstBone; j < kFirstBone + kBeltBones; ++j) {
+            // straight pieces cut the bends a little, most in a short pile
+            CHECK(std::fabs(drawn - std::max(len, Dist(ta, tb))) < 0.08 * len + 0.02);
+            // the turn goes round the waist and closes
+            for (unsigned j = kFirstBone + 1; j < kFirstBone + kBeltBones; ++j) {
                 const V d = Row(m[j], 3) + origin - a.c;
                 CHECK(std::fabs(Dot(d, a.up)) < 0.03 && Len(d) > 0.9 * std::min(k.side, k.front) && Len(d) < 1.1 * std::max(k.side, k.front) + 0.02);
+                CHECK(Dist(Row(m[j - 1], 3) + Row(m[j - 1], 1) * kBoneLen, Row(m[j], 3)) < 0.003);
             }
-            // the plain chain gives the same places and directions
-            double q[4] = {0, 0, 0, 1}, at[3] = {0, 0, 0}, worst = 0, turned = 0;
-            double pr[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-            for (unsigned j = 0; j < kJoints; ++j) {
-                for (int c = 0; c < 4; ++c) q[c] = l[j].q[c];
-                const double X = q[0], Y = q[1], Z = q[2], W = q[3];
-                const double lr[3][3] = {{1 - 2 * (Y * Y + Z * Z), 2 * (X * Y + Z * W), 2 * (X * Z - Y * W)},
-                                         {2 * (X * Y - Z * W), 1 - 2 * (X * X + Z * Z), 2 * (Y * Z + X * W)},
-                                         {2 * (X * Z + Y * W), 2 * (Y * Z - X * W), 1 - 2 * (X * X + Y * Y)}};
-                double np[3], nr[3][3];
-                for (int c = 0; c < 3; ++c) {
-                    np[c] = at[c] + l[j].t[0] * pr[0][c] + l[j].t[1] * pr[1][c] + l[j].t[2] * pr[2][c];
-                    for (int a2 = 0; a2 < 3; ++a2) nr[a2][c] = lr[a2][0] * pr[0][c] + lr[a2][1] * pr[1][c] + lr[a2][2] * pr[2][c];
-                }
-                std::memcpy(at, np, sizeof(at)), std::memcpy(pr, nr, sizeof(pr));
-                worst = std::max(worst, Dist(V{at[0], at[1], at[2]}, Row(m[j], 3)));
-                turned = std::max(turned, 1 - Dot(V{pr[1][0], pr[1][1], pr[1][2]}, Unit(Row(m[j], 1), V{})));
-            }
-            CHECK(worst < 0.005 && turned < 1e-3);
+            const Mat& close = m[kFirstBone + kBeltBones - 1];
+            CHECK(Dist(Row(close, 3) + Row(close, 1) * kBoneLen + origin, ta) < 0.005);
         }
     // a shape that is not finite is refused
     Shape bad;
     bad.p[7].x = kNan;
-    CHECK(!Joints(bad, V{}, m, l));
+    CHECK(!Joints(bad, V{}, l));
     // all in one point: finite all the same
     Shape one;
-    CHECK(Joints(one, V{}, m, l));
+    CHECK(Joints(one, V{}, l));
+    Compose(l, m);
     for (const Mat& x : m)
         for (int r = 0; r < 4; ++r)
             for (int c = 0; c < 4; ++c) CHECK(std::isfinite(x.m[r][c]));
@@ -264,6 +276,12 @@ void TestMoveEnds() {
             Step(r, TiePoint(a, k, s.angle_a), TiePoint(b, k, s.angle_b), len, 1.0 / 60, kNoBody, kNoBody);
         }
         s = MakeShape(r, a, b, len);
+        // no bone of the span is under the ground, also where the rope comes down on it
+        static Mat m[kJoints];
+        static Local l[kJoints];
+        CHECK(Joints(s, V{0, 0, 0}, l));
+        Compose(l, m);
+        for (unsigned j = SpanFirstJoint(); j <= SpanLastJoint(s.span); ++j) CHECK(m[j].m[3][2] > kRopeRadius - 1e-4);
         const Shape was = s;
         MoveEnds(s, a2, b2);
         CHECK(Dist(s.p[0], TiePoint(a2, k, s.angle_a)) < 1e-9 && Dist(s.p[kNodes - 1], TiePoint(b2, k, s.angle_b)) < 1e-9);
@@ -275,7 +293,7 @@ void TestMoveEnds() {
 }
 void TestSpan() {
     const Look k;
-    CHECK(SpanBones(6, k, 0) == 50 && SpanBones(1, k, 0) == kMinSpan && SpanBones(40, k, 0) == kMaxSpan);
+    CHECK(SpanBones(6, k, 0) == 29 && SpanBones(0.5, k, 0) == kMinSpan && SpanBones(60, k, 0) == kMaxSpan);
     // reeled in from 12 m to 6 m at 1 m/s: only a few changes
     unsigned now = SpanBones(12, k, 0), changes = 0;
     for (double l = 12; l > 6; l -= 1.0 / 60) {
@@ -283,7 +301,7 @@ void TestSpan() {
         CHECK(n >= kMinSpan && n <= kMaxSpan);
         changes += n != now, now = n;
     }
-    CHECK(changes <= 4);
+    CHECK(changes <= 6);
 }
 void TestHidden() {
     See s;

@@ -1001,8 +1001,8 @@ constexpr Row kRows[] = {
     {{Action::rope, Tab::tools, "Rope",
       "The drawn rope of REALLY STRANDED TOGETHER (rope_view.hpp): 0 the status (the ropes, their pose writes, the end gap, the cost). Hidden "
       "runs or dev tools: 1 <m> a rope that long to the partner's body without the rule (0: off again); 2 <n> <value> how it looks (0 half the "
-      "turn's width, 1 half its depth, 2 its height over the hips, 3 the knot in front of it, 4 the thickness, 5 the knot's radius, 6 a bone's "
-      "least length); 3 <0|1> as if the model could not be used (the plain line); 4 <0|1> the ends moved on to where the bodies will be.",
+      "turn's width, 1 half its depth, 2 its height over the hips, 3 the knot in front of it, 4 the thickness, 5 the "
+      "loose tail); 3 <0|1> as if the model could not be used (the plain line); 4 <0|1> the ends moved on to where the bodies will be.",
       false},
      &DoRope},
 };

@@ -413,18 +413,14 @@ const bodies::Body* SlotLiveBody(GearSlot slot) noexcept;
 bool HoodRow(GearSlot slot, std::uint8_t* row, bool* from_look = nullptr) noexcept;
 void ClearGearPose(unsigned k) noexcept;
 // The drawn ropes (rope_view.cpp; docs/coop-session.md "Fun modes"): the game's ship rope model, all 143 joints of its pose replaced in
-// its own model updates. They have targets of their own: a rope has more joints than a gear pose may have, and its bones are
-// stretched one by one, which the game's own chain of joints cannot say, so the finished matrices are written too.
+// its own model updates. They have targets of their own: a rope has more joints than a gear pose may have, and its bones are scaled.
 inline constexpr unsigned kMaxRopes = 7, kRopeJoints = 143;
-struct RopePose {
-    struct Local {
-        float q[4], t[3];
-    } local[kRopeJoints];                // the chain (no scale): what anything that builds the matrices again would get
-    float model[kRopeJoints][4][4];      // the matrices drawn, in the entity's own frame: three axes, then the place
+struct RopeLocal {
+    float q[4], t[3], s;  // rotation, place, scale in the joint before
 };
 // Fills rope k's pose for an entity placed at `p` with the axes `r`. False: not now (the pose before stays). Called on whatever
 // thread updates the model: atomics and fault-free reads only, no lock, no log, no allocation.
-using RopeFill = bool (*)(unsigned k, const double (&p)[3], const float (&r)[3][3], RopePose& out) noexcept;
+using RopeFill = bool (*)(unsigned k, const double (&p)[3], const float (&r)[3][3], RopeLocal (&out)[kRopeJoints]) noexcept;
 // Game thread. The prop is checked first (its SkinnedModel, a skeleton of 143 joints). False (why says): not taken.
 bool SetRope(unsigned k, const holo::Spawn* sp, RopeFill fill, char* why, std::size_t cap) noexcept;
 void ClearRope(unsigned k) noexcept;  // waits until no detour uses it: call before the prop is removed

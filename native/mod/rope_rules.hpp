@@ -2,9 +2,12 @@
 // memory, no Windows: unit-tested in tests/rope_rules_tests.cpp.
 //
 // The curve is a picture only: what the players feel comes from tether_rules.hpp, so two games never need the same curve. The model
-// is the game's own ship rope (143 joints: Root, Hips, then 141 rope bones 0.25 m apart along +Y, each bone's vertices shared with
-// the next one). Its bones are used in this order: a turn round the first player's waist, a knot, the span, a knot, a turn round the
-// second one's waist; what is left over is scaled to nothing inside the last turn. World metres, Z up.
+// is the game's own ship rope: 143 joints, of which Root and Hips draw nothing and the 141 rope bones each carry a stiff piece of
+// rope, 25 cm long along +Y and 2.8 cm thick. The pieces do not bend, and the game draws them from the pose's local joints, whose
+// scale is one number a bone can use (S * R * T * parent; the finished matrices are made anew for the picture, measured in run
+// 20261222-161920). So a bone is laid from one point to the next and scaled to reach exactly that far: the closer the points, the
+// thinner the rope. In this order: a turn round the first player's waist and the loose tail of its knot, the span, a turn and a tail
+// on the second one; what is left over is scaled to nothing inside the last turn. World metres, Z up.
 #pragma once
 
 #include <algorithm>
@@ -34,18 +37,18 @@ inline V Mix(const V& a, const V& b, double u) noexcept { return a + (b - a) * u
 inline constexpr unsigned kJoints = 143, kFirstBone = 2, kBones = kJoints - kFirstBone;
 inline constexpr double kBoneLen = 0.25;
 inline constexpr unsigned kEndPiece = 2;  // the last two bones carry the ship rope's own end piece: never shown
-inline constexpr unsigned kBeltBones = 18, kKnotBones = 9;
-inline constexpr unsigned kMaxSpan = kBones - kEndPiece - 2 * (kBeltBones + kKnotBones) - 1;
-inline constexpr unsigned kMinSpan = 24;
+inline constexpr unsigned kBeltBones = 9, kTailBones = 2;
+inline constexpr unsigned kMaxSpan = kBones - kEndPiece - 2 * (kBeltBones + kTailBones);
+inline constexpr unsigned kMinSpan = 6;
+inline constexpr double kGone = 0.002;  // the scale of a bone that is not used: half a millimetre of rope
 
-// How it looks, all in metres. Hidden runs change these while looking (rope_view.cpp, the debug action rope).
+// How it looks, in metres. Hidden runs change these while looking (rope_view.cpp, the debug action rope).
 struct Look {
-    double side = 0.185, front = 0.150;  // the turn round the waist: half its width and half its depth
+    double side = 0.200, front = 0.165;  // the turn round the waist: half its width and half its depth
     double up = 0.06;                    // the turn above the hip joint
     double out = 0.02;                   // the knot in front of the turn
-    double thick = 0.9;                  // x the model's own 2.8 cm
-    double knot = 0.022;                 // the knot's own radius
-    double bone = 0.12;                  // how long a bone of the span is drawn at least (0.25: as modelled)
+    double thick = 0.85;                 // x the model's own 2.8 cm; also how long a bone of the span is (x 25 cm)
+    double tail = 0.11;                  // a bone of the loose tail under the knot (0: no tail)
 };
 
 // ---------------------------------------------------------------- a player's waist
@@ -152,13 +155,16 @@ inline void Solve(Rope& r, const V& a, const V& b, double rest, const Body& ba, 
         else
             for (int i = 0; i < kNodes - 1; ++i) pair(i);
         // a rope is stiff: no sharp bend
-        for (int i = 0; i + 2 < kNodes; ++i) {
-            const V d = p[i + 2] - p[i];
-            const double l = Len(d), least = 1.75 * rest;
-            if (l >= least || l < 1e-9) continue;
-            const V push = d * (0.25 * (least - l) / l);
-            if (i > 0) p[i] = p[i] - push;
-            if (i + 2 < kNodes - 1) p[i + 2] = p[i + 2] + push;
+        for (int n = 2; n <= 4; n += 2) {
+            const double least = (n == 2 ? 1.85 : 3.1) * rest;
+            for (int i = 0; i + n < kNodes; ++i) {
+                const V d = p[i + n] - p[i];
+                const double l = Len(d);
+                if (l >= least || l < 1e-9) continue;
+                const V push = d * (0.25 * (least - l) / l);
+                if (i > 0) p[i] = p[i] - push;
+                if (i + n < kNodes - 1) p[i + n] = p[i + n] + push;
+            }
         }
         // no point is further from an end than the rope between them (a taut rope comes out straight)
         for (int i = 1; i < kNodes - 1; ++i) {
@@ -259,23 +265,16 @@ struct Shape {
     double angle_a = 0, angle_b = 0;
     Look look;
 };
-struct Mat {
-    float m[4][4];  // rows: the bone's x, y, z axes (scaled), then its place
-};
 struct Local {
-    float q[4], t[3];
+    float q[4], t[3], s;  // rotation, place and scale (all axes alike) in the joint before
 };
 
-// How many bones the span gets. It changes only when they would be drawn far too long or too short, so they do not crawl along the
-// rope while it is reeled in.
+// How many bones the span gets for the rope's thickness. It changes only when that would be an eighth off, so the bones do not crawl
+// along the rope while it is reeled in.
 inline unsigned SpanBones(double len, const Look& k, unsigned now) noexcept {
-    const auto fit = [&](double bone) {
-        const double n = std::ceil(len / bone);
-        return n < kMinSpan ? kMinSpan : n > kMaxSpan ? kMaxSpan : static_cast<unsigned>(n);
-    };
-    const unsigned want = fit(k.bone);
-    if (now >= kMinSpan && now <= kMaxSpan && now * 10 >= want * 8 && now * 10 <= want * 13) return now;
-    return want;
+    const double bone = kBoneLen * k.thick, n = std::ceil(len / bone);
+    if (now >= kMinSpan && now <= kMaxSpan && len <= now * bone * 1.125 && len >= now * bone * 0.875) return now;
+    return n < kMinSpan ? kMinSpan : n > kMaxSpan ? kMaxSpan : static_cast<unsigned>(n);
 }
 
 // The curve with its ends where the bodies are at this very moment (they moved on since the tick made it). A slack rope moves only
@@ -310,100 +309,100 @@ inline void Resample(const V (&p)[kNodes], unsigned n, V* out) noexcept {
         while (i < kNodes - 2 && at[i + 1] < s) ++i;
         const double l = at[i + 1] - at[i], u = l > 1e-9 ? std::min(1.0, std::max(0.0, (s - at[i]) / l)) : 0.0;
         out[k] = Spline(p[i > 0 ? i - 1 : 0], p[i], p[i + 1], p[i + 2 < kNodes ? i + 2 : kNodes - 1], u);
+        // where it comes down on the ground the smooth curve would swing under it
+        out[k].z = std::max(out[k].z, std::min(p[i].z, p[i + 1].z));
     }
     out[0] = p[0], out[n] = p[kNodes - 1];
 }
-// The knot: the rope wound round itself between the turn and the span.
-inline void Knot(const V& at, const V& axis, const V& up, double r, V* out) noexcept {
-    const V x = Unit(up - axis * Dot(up, axis), V{0, 0, 1}), y = Cross(axis, x);
-    for (unsigned k = 0; k < kKnotBones; ++k) {
-        const double u = static_cast<double>(k) / (kKnotBones - 1), a = 2 * kPi * 1.6 * u;
-        out[k] = at + axis * ((u - 0.5) * r * 1.6) + x * (r * std::cos(a)) + y * (r * std::sin(a));
+// The points moved along their own line until they are equally far apart in a straight line: a piece across a tight bend would
+// otherwise be shorter, and so thinner, than the others.
+inline void EvenOut(unsigned n, V* q) noexcept {
+    double at[kMaxSpan + 1];
+    V was[kMaxSpan + 1];
+    for (int pass = 0; pass < 3; ++pass) {
+        at[0] = 0, was[0] = q[0];
+        for (unsigned k = 1; k <= n; ++k) was[k] = q[k], at[k] = at[k - 1] + Len(q[k] - q[k - 1]);
+        unsigned i = 0;
+        for (unsigned k = 1; k < n; ++k) {
+            const double s = at[n] * k / n;
+            while (i + 1 < n && at[i + 1] < s) ++i;
+            const double l = at[i + 1] - at[i];
+            q[k] = Mix(was[i], was[i + 1], l > 1e-9 ? std::min(1.0, (s - at[i]) / l) : 0.0);
+        }
     }
 }
 }  // namespace detail
 
-// Which bone starts the span, and which one ends it (its far end), for a reader of the model's joints.
-inline constexpr unsigned SpanFirstJoint() noexcept { return kFirstBone + kBeltBones + kKnotBones; }
+// The bone at the start of the span, and the one that begins where it ends, for a reader of the model's joints.
+inline constexpr unsigned SpanFirstJoint() noexcept { return kFirstBone + kBeltBones + kTailBones; }
 inline constexpr unsigned SpanLastJoint(unsigned span) noexcept { return SpanFirstJoint() + span; }
 
-// Every joint of the model, relative to `origin` (a body without rotation): the matrices the skinning takes, and the plain chain of
-// rotations and offsets (no scale) for whatever reads the pose itself. False: the shape is not finite.
-inline bool Joints(const Shape& s, const V& origin, Mat (&out)[kJoints], Local (&loc)[kJoints]) noexcept {
+// Every joint of the model for an entity that stands at `origin` without a rotation. False: the shape is not finite.
+inline bool Joints(const Shape& s, const V& origin, Local (&out)[kJoints]) noexcept {
     for (const V& v : s.p)
         if (!Finite(v)) return false;
     const unsigned span = std::min(kMaxSpan, std::max(1u, s.span));
-    V q[kBones + 1];
+    struct Piece {
+        V a, b;
+    } piece[kBones];
     unsigned n = 0;
-    const auto belt = [&](const Waist& w, double angle, bool first) {
-        // one turn, starting and ending behind the knot; its two ends side by side, not in each other
-        for (unsigned k = 0; k < kBeltBones; ++k) {
-            const double u = static_cast<double>(first ? k : k + 1) / kBeltBones;
-            q[n++] = BeltPoint(w, s.look, angle + 2 * kPi * u) + w.up * ((u - 0.5) * 0.9 * s.look.thick * 0.026);
+    const V ta = s.p[0], tb = s.p[kNodes - 1];
+    const auto turn = [&](const Waist& w, double angle, const V& tie) {
+        // from the knot round the body and back to it; the two ends side by side, not in each other
+        V at = tie;
+        for (unsigned k = 1; k <= kBeltBones; ++k) {
+            const double u = static_cast<double>(k) / kBeltBones;
+            const V to = k == kBeltBones ? tie : BeltPoint(w, s.look, angle + 2 * kPi * u) + w.up * ((u - 0.5) * 0.02);
+            piece[n++] = {at, to};
+            at = to;
+        }
+        // the loose end hangs down from the knot, a little off the body and to one side
+        const V out_ = BeltOut(w, s.look, angle), side = Cross(w.up, out_);
+        const double l = std::max(s.look.tail, 1e-4);
+        at = tie;
+        for (unsigned k = 0; k < kTailBones; ++k) {
+            const V to = at + Unit(V{0, 0, -1} + out_ * (k ? 0.05 : 0.30) + side * (k ? 0.10 : 0.45), V{0, 0, -1}) * l;
+            piece[n++] = {at, to};
+            at = to;
         }
     };
-    const V ta = s.p[0], tb = s.p[kNodes - 1];
-    const V aim_a = Unit(s.p[1] - ta, BeltOut(s.a, s.look, s.angle_a)), aim_b = Unit(tb - s.p[kNodes - 2], BeltOut(s.b, s.look, s.angle_b) * -1.0);
-    belt(s.a, s.angle_a, true);
-    detail::Knot(ta, aim_a, s.a.up, s.look.knot, q + n), n += kKnotBones;
-    detail::Resample(s.p, span, q + n), n += span + 1;
-    detail::Knot(tb, aim_b, s.b.up, s.look.knot, q + n), n += kKnotBones;
-    belt(s.b, s.angle_b, false);
-    for (unsigned i = 0; i < n; ++i)
-        if (!Finite(q[i])) return false;
-    // the frames, carried along the curve so the rope does not twist
-    V x{0, 0, 1};
-    const V end = q[n - 1];
+    turn(s.a, s.angle_a, ta);
+    V q[kMaxSpan + 1];
+    detail::Resample(s.p, span, q);
+    detail::EvenOut(span, q);
+    for (unsigned k = 0; k < span; ++k) piece[n++] = {q[k], q[k + 1]};
+    turn(s.b, s.angle_b, tb);
+    // the frames are carried along from bone to bone, so the rope does not twist
+    for (Local& l : out) l = Local{{0, 0, 0, 1}, {0, 0, 0}, 1};
+    V px{1, 0, 0}, py{0, 1, 0}, pz{0, 0, 1}, from = origin, x{0, 0, 1};
+    double before = 1;  // the scale of the joint before
     for (unsigned k = 0; k < kBones; ++k) {
-        Mat& m = out[kFirstBone + k];
-        const V from = k < n ? q[k] : end;
-        const V before = k < n ? q[k > 0 ? k - 1 : 0] : end, after = k + 1 < n ? q[k + 1] : end;
-        const double links = k > 0 && k + 1 < n ? 2.0 : 1.0;
-        const V t = after - before;
-        const V y = Unit(t, Cross(V{0, 0, 1}, x));
-        x = Unit(x - y * Dot(x, y), Unit(Cross(y, V{0, 1, 0}), V{1, 0, 0}));
+        const bool shown = k < n;
+        const V a = shown ? piece[k].a : tb, d = shown ? piece[k].b - a : V{};
+        if (!Finite(a) || !Finite(d)) return false;
+        const V y = Unit(d, py);
+        x = Unit(x - y * Dot(x, y), Unit(Cross(y, V{0, 1, 0}), Unit(Cross(y, V{1, 0, 0}), V{0, 0, 1})));
         const V z = Cross(x, y);
-        const bool shown = k + 1 < n;
-        const double w = shown ? s.look.thick : 1e-4, l = shown ? std::max(1e-4, Len(t) / links / kBoneLen) : 1e-4;
-        const V o = from - origin;
-        const V row[3] = {x * w, y * l, z * w};
-        for (int r = 0; r < 3; ++r) m.m[r][0] = static_cast<float>(row[r].x), m.m[r][1] = static_cast<float>(row[r].y), m.m[r][2] = static_cast<float>(row[r].z), m.m[r][3] = 0.0f;
-        m.m[3][0] = static_cast<float>(o.x), m.m[3][1] = static_cast<float>(o.y), m.m[3][2] = static_cast<float>(o.z), m.m[3][3] = 1.0f;
-    }
-    // Root and Hips stay at the entity
-    for (unsigned j = 0; j < kFirstBone; ++j)
-        for (int r = 0; r < 4; ++r)
-            for (int c = 0; c < 4; ++c) out[j].m[r][c] = r == c ? 1.0f : 0.0f;
-    // the plain chain: unit axes of this joint in its parent's
-    double pr[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, pt[3] = {0, 0, 0};
-    for (unsigned j = 0; j < kJoints; ++j) {
-        const Mat& m = out[j];
-        double r[3][3], l[3][3];
-        for (int a = 0; a < 3; ++a) {
-            const double len = std::sqrt(static_cast<double>(m.m[a][0]) * m.m[a][0] + static_cast<double>(m.m[a][1]) * m.m[a][1] + static_cast<double>(m.m[a][2]) * m.m[a][2]);
-            for (int c = 0; c < 3; ++c) r[a][c] = m.m[a][c] / len;
-        }
-        for (int a = 0; a < 3; ++a) {
-            for (int c = 0; c < 3; ++c) l[a][c] = r[a][0] * pr[c][0] + r[a][1] * pr[c][1] + r[a][2] * pr[c][2];
-            loc[j].t[a] = static_cast<float>((m.m[3][0] - pt[0]) * pr[a][0] + (m.m[3][1] - pt[1]) * pr[a][1] + (m.m[3][2] - pt[2]) * pr[a][2]);
-        }
-        // the quaternion of a row matrix (row 0 = x axis: 1 - 2(yy + zz), 2(xy + zw), 2(xz - yw)), as the game builds its own
-        double w = 1 + l[0][0] + l[1][1] + l[2][2], qx, qy, qz;
+        const double scale = std::max(kGone, Len(d) / kBoneLen);
+        Local& l = out[kFirstBone + k];
+        const V o = (a - from) * (1.0 / before);
+        l.t[0] = static_cast<float>(Dot(o, px)), l.t[1] = static_cast<float>(Dot(o, py)), l.t[2] = static_cast<float>(Dot(o, pz));
+        l.s = static_cast<float>(scale / before);
+        // this bone's axes in the last one's, as rows, and their quaternion (row 0: 1 - 2(yy + zz), 2(xy + zw), 2(xz - yw))
+        const double m[3][3] = {{Dot(x, px), Dot(x, py), Dot(x, pz)}, {Dot(y, px), Dot(y, py), Dot(y, pz)}, {Dot(z, px), Dot(z, py), Dot(z, pz)}};
+        double w = 1 + m[0][0] + m[1][1] + m[2][2], qx, qy, qz;
         if (w > 1e-3) {
-            qx = l[1][2] - l[2][1], qy = l[2][0] - l[0][2], qz = l[0][1] - l[1][0];
-        } else if (l[0][0] >= l[1][1] && l[0][0] >= l[2][2]) {
-            w = l[1][2] - l[2][1], qx = 1 + l[0][0] - l[1][1] - l[2][2], qy = l[0][1] + l[1][0], qz = l[0][2] + l[2][0];
-        } else if (l[1][1] >= l[2][2]) {
-            w = l[2][0] - l[0][2], qx = l[0][1] + l[1][0], qy = 1 + l[1][1] - l[0][0] - l[2][2], qz = l[1][2] + l[2][1];
+            qx = m[1][2] - m[2][1], qy = m[2][0] - m[0][2], qz = m[0][1] - m[1][0];
+        } else if (m[0][0] >= m[1][1] && m[0][0] >= m[2][2]) {
+            w = m[1][2] - m[2][1], qx = 1 + m[0][0] - m[1][1] - m[2][2], qy = m[0][1] + m[1][0], qz = m[0][2] + m[2][0];
+        } else if (m[1][1] >= m[2][2]) {
+            w = m[2][0] - m[0][2], qx = m[0][1] + m[1][0], qy = 1 + m[1][1] - m[0][0] - m[2][2], qz = m[1][2] + m[2][1];
         } else {
-            w = l[0][1] - l[1][0], qx = l[0][2] + l[2][0], qy = l[1][2] + l[2][1], qz = 1 + l[2][2] - l[0][0] - l[1][1];
+            w = m[0][1] - m[1][0], qx = m[0][2] + m[2][0], qy = m[1][2] + m[2][1], qz = 1 + m[2][2] - m[0][0] - m[1][1];
         }
-        const double k = std::sqrt(w * w + qx * qx + qy * qy + qz * qz);
-        loc[j].q[0] = static_cast<float>(qx / k), loc[j].q[1] = static_cast<float>(qy / k), loc[j].q[2] = static_cast<float>(qz / k), loc[j].q[3] = static_cast<float>(w / k);
-        for (int a = 0; a < 3; ++a) {
-            pt[a] = m.m[3][a];
-            for (int c = 0; c < 3; ++c) pr[a][c] = r[a][c];
-        }
+        const double r = std::sqrt(w * w + qx * qx + qy * qy + qz * qz);
+        l.q[0] = static_cast<float>(qx / r), l.q[1] = static_cast<float>(qy / r), l.q[2] = static_cast<float>(qz / r), l.q[3] = static_cast<float>(w / r);
+        px = x, py = y, pz = z, from = a, before = scale;
     }
     return true;
 }

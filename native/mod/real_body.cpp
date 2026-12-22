@@ -3114,7 +3114,7 @@ bool EnemyDetour(std::uintptr_t s) {
     return false;
 }
 
-// ---------------------------------------------------------------- the drawn ropes (rope_view.cpp owns them; real_body.hpp RopePose)
+// ---------------------------------------------------------------- the drawn ropes (rope_view.cpp owns them; real_body.hpp RopeLocal)
 struct RopeTarget {
     std::atomic<std::uintptr_t> sm{0};  // published last (release); 0 = off
     std::atomic<std::uintptr_t> e{0}, e_vt{0}, skel{0};  // written by the game thread while sm is 0 (ClearRope waits)
@@ -3134,15 +3134,7 @@ void RecountRopes() {
     for (const RopeTarget& x : g_rope) live += x.sm.load(std::memory_order_relaxed) != 0;
     g_rope_live.store(g_rope_faulted.load(std::memory_order_relaxed) ? 0u : live, std::memory_order_seq_cst);
 }
-bool CallRopeBounds(std::uintptr_t sm, std::uintptr_t pose) {
-    __try {
-        reinterpret_cast<BoundsFn>(g_fn_bounds)(reinterpret_cast<void*>(pose), reinterpret_cast<void*>(sm + kSmBoneBoxes), reinterpret_cast<void*>(sm + kSmAabb));
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-// As ApplyGearPose, with the finished matrices written over the ones the game's step makes of the chain.
+// As ApplyGearPose, for a whole skeleton at once.
 void ApplyRopePose(unsigned k, std::uintptr_t sm) {
     RopeTarget& t = g_rope[k];
     const std::uintptr_t te = t.e.load(std::memory_order_acquire), tvt = t.e_vt.load(std::memory_order_relaxed), tskel = t.skel.load(std::memory_order_relaxed);
@@ -3157,20 +3149,19 @@ void ApplyRopePose(unsigned k, std::uintptr_t sm) {
         return;
     }
     const std::uintptr_t lb = Field<std::uintptr_t>(hdr, kHdrLocal), le = Field<std::uintptr_t>(hdr, kHdrLocalEnd);
-    const std::uintptr_t mb = Field<std::uintptr_t>(hdr, kHdrModel), me = Field<std::uintptr_t>(hdr, kHdrModelEnd);
-    if (!lb || le - lb != kRopeJoints * sizeof(Joint) || !mb || me - mb != kRopeJoints * 0x40ull) {
+    if (!lb || le - lb != kRopeJoints * sizeof(Joint)) {
         t.rejects.fetch_add(1, std::memory_order_relaxed);
         return;
     }
-    static thread_local RopePose rp;
+    static thread_local RopeLocal rp[kRopeJoints];
     static thread_local Joint cur[kRopeJoints];
     if (!fill(k, w.p, w.r, rp)) {
         t.held.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     for (unsigned j = 0; j < kRopeJoints; ++j) {
-        std::memcpy(cur[j].q, rp.local[j].q, sizeof(cur[j].q));
-        for (int c = 0; c < 3; ++c) cur[j].t[c] = rp.local[j].t[c], cur[j].s[c] = 1.0f;
+        std::memcpy(cur[j].q, rp[j].q, sizeof(cur[j].q));
+        for (int c = 0; c < 3; ++c) cur[j].t[c] = rp[j].t[c], cur[j].s[c] = rp[j].s;
         cur[j].t[3] = cur[j].s[3] = 0.0f;
     }
     SIZE_T wrote = 0;
@@ -3180,10 +3171,7 @@ void ApplyRopePose(unsigned k, std::uintptr_t sm) {
     }
     std::int32_t bounds_on = 0;
     Rd(sm + kSmBoundsOn, bounds_on);
-    const bool built = CallPoseFns(sm, pose, false);
-    if (built && (!WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(mb), rp.model, sizeof(rp.model), &wrote) || wrote != sizeof(rp.model)))
-        t.wpm.fetch_add(1, std::memory_order_relaxed);
-    if (!built || (bounds_on && !CallRopeBounds(sm, pose))) {
+    if (!CallPoseFns(sm, pose, bounds_on != 0)) {
         g_rope_faulted.store(true, std::memory_order_seq_cst);  // never again this session (SetRope refuses)
         g_rope_live.store(0, std::memory_order_seq_cst);
         return;

@@ -45,7 +45,7 @@ using R::V;
 constexpr char kPath[] = "ds/entities/cinematics/demo_ship_rope_def";
 constexpr char kGuid[] = "86b09d53-dcd3-fa48-ac4c-11cd2e9b1ed7";
 constexpr unsigned kMaxRopes = realbody::kMaxRopes;
-static_assert(R::kJoints == realbody::kRopeJoints && sizeof(R::Mat) == 0x40 && sizeof(realbody::RopePose::model) == R::kJoints * sizeof(R::Mat));
+static_assert(R::kJoints == realbody::kRopeJoints && sizeof(R::Local) == sizeof(realbody::RopeLocal));
 constexpr unsigned kHips = 1, kSpine = 4, kLegR = 61, kLegL = 66;  // Sam's skeleton
 constexpr double kKeepHiddenMs = 15000.0;  // a hidden rope stays loaded this long (a cutscene, a short ride)
 constexpr double kOthersM = 80.0;          // a rope between two other players: only this near to us
@@ -122,7 +122,7 @@ bool ReadWaist(const Joints4& e, double up, R::Waist* w) noexcept {
     return R::MakeWaist(v(0), v(1), v(2), v(3), up, w);
 }
 
-bool Fill(unsigned k, const double (&p)[3], const float (&r)[3][3], realbody::RopePose& out) noexcept {
+bool Fill(unsigned k, const double (&p)[3], const float (&r)[3][3], realbody::RopeLocal (&out)[realbody::kRopeJoints]) noexcept {
     const double t0 = NowUs();
     static thread_local Pub u;
     if (k >= kMaxRopes || !g_mail[k].Read(u)) return false;
@@ -147,10 +147,7 @@ bool Fill(unsigned k, const double (&p)[3], const float (&r)[3][3], realbody::Ro
         }
     }
     R::MoveEnds(u.shape, w[0], w[1]);
-    R::Mat(&m)[R::kJoints] = *reinterpret_cast<R::Mat(*)[R::kJoints]>(&out.model);
-    static_assert(sizeof(R::Local) == sizeof(realbody::RopePose::Local));
-    R::Local(&l)[R::kJoints] = *reinterpret_cast<R::Local(*)[R::kJoints]>(&out.local);
-    const bool ok = R::Joints(u.shape, V{p[0], p[1], p[2]}, m, l);
+    const bool ok = R::Joints(u.shape, V{p[0], p[1], p[2]}, reinterpret_cast<R::Local(&)[R::kJoints]>(out));
     g_fills.fetch_add(1, std::memory_order_relaxed);
     g_fill_us_x10.fetch_add(static_cast<std::uint32_t>((NowUs() - t0) * 10.0), std::memory_order_relaxed);
     return ok;
@@ -609,7 +606,7 @@ void Tick(const fun::TickIn& in) noexcept {
         if (r.used && !wanted[Index(r)]) Drop(r, rule || g_test_len > 0 ? "the line of players changed" : "the rope is off");
         g_any = g_any || r.used;
     }
-    if (in.sam_ok) realbody::DriveRopes();
+    if (drawn && in.sam_ok) realbody::DriveRopes();
     if (line.count) {
         line.view = nametags::CameraViewObject(in.sam);
         line.show = line.view != 0;
@@ -650,6 +647,19 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
                 Log("[rope] status: p%u-p%u: %s%s; %.2f m of %.2f m, %u bones, reset %u time(s); end gap max %.3f m; %s", r.a, r.b,
                     r.visible ? "the model" : r.drawn ? "drawn" : "not drawn: ", r.visible || r.drawn ? "" : r.why ? r.why : "?", R::Length(r.sim), r.len, r.span,
                     r.sim.resets, std::max(g_m.gap[0], g_m.gap[1]), c);
+                if (!r.drawn) continue;
+                // how high it lies over the ground, node by node, in cm: as used now / as a new ray has it (-: nothing under it)
+                char h[600];
+                std::size_t at = 0;
+                for (int i = 0; i < R::kNodes && at < sizeof(h) - 24; ++i) {
+                    const V& q = r.sim.p[i];
+                    const double from[3] = {q.x, q.y, q.z + 1.0}, to[3] = {q.x, q.y, q.z - 3.0};
+                    double hit[3];
+                    const bool used_ok = r.sim.ground[i] > R::kNoGround, ray_ok = !g_ray_fault && ecombat::RawRay(from, to, hit, ecombat::kRayLayerStatic, &g_ray_fault) > 0;
+                    at += static_cast<std::size_t>(used_ok ? std::snprintf(h + at, sizeof(h) - at, " %.0f", (q.z - r.sim.ground[i]) * 100) : std::snprintf(h + at, sizeof(h) - at, " -"));
+                    at += static_cast<std::size_t>(ray_ok ? std::snprintf(h + at, sizeof(h) - at, "/%.0f", (q.z - hit[2]) * 100) : std::snprintf(h + at, sizeof(h) - at, "/-"));
+                }
+                Log("[rope] status: p%u-p%u: over the ground (cm, used/now):%s", r.a, r.b, h);
             }
             std::snprintf(msg, cap, "rope: %u rope(s), %u shown as the model%s%s", used, shown, g_model_off[0] ? "; model off: " : "", g_model_off);
             return true;
@@ -660,10 +670,10 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             std::snprintf(msg, cap, v[1] > 0 ? "rope: a test rope of %.1f m to the partner's body" : "rope: the test rope is off", v[1]);
             break;
         case 2: {
-            double* const f[] = {&g_look.side, &g_look.front, &g_look.up, &g_look.out, &g_look.thick, &g_look.knot, &g_look.bone};
-            const double low[] = {0.05, 0.05, -0.3, -0.1, 0.1, 0.002, 0.05}, high[] = {0.5, 0.5, 0.5, 0.3, 3, 0.1, 0.5};
+            double* const f[] = {&g_look.side, &g_look.front, &g_look.up, &g_look.out, &g_look.thick, &g_look.tail};
+            const double low[] = {0.05, 0.05, -0.3, -0.1, 0.3, 0}, high[] = {0.5, 0.5, 0.5, 0.3, 3, 0.4};
             const int n = static_cast<int>(v[1]);
-            if (n < 0 || n > 6 || !(v[2] >= low[n] && v[2] <= high[n])) return std::snprintf(msg, cap, "rope 2 <0..6> <value>: out of range"), false;
+            if (n < 0 || n > 5 || !(v[2] >= low[n] && v[2] <= high[n])) return std::snprintf(msg, cap, "rope 2 <0..5> <value>: out of range"), false;
             *f[n] = v[2];
             std::snprintf(msg, cap, "rope: look %d = %.3f", n, v[2]);
             break;
