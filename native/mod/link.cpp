@@ -297,7 +297,7 @@ bool LooksLikeDriveFrame(const std::uint8_t* d, std::size_t n) noexcept {
 }
 
 // The Fun modes' state frames (STF1, fun_rules.hpp) as they came, with the player they are from and that link session's
-// generation, for PopFun (game thread, which decodes them). Under g_fun_lock: taken inside g_tx or alone, nothing inside it.
+// generation (of a player whose frames the host relays: ExtraEpoch, which moves when she starts over), for PopFun (game thread, which decodes them). Under g_fun_lock: taken inside g_tx or alone, nothing inside it.
 // A full queue drops the oldest: the newest state counts, and an event is in every frame for 2 s.
 constexpr std::size_t kFunMax = 112;  // fun::kStfMax
 struct RxFun {
@@ -306,7 +306,7 @@ struct RxFun {
     std::uint8_t p;
     std::uint32_t generation;
 };
-constexpr unsigned kFunQueue = 32;
+constexpr unsigned kFunQueue = 64;  // seven players at 30 Hz: a hitch of 0.3 s loses nothing
 SRWLOCK g_fun_lock = SRWLOCK_INIT;
 RxFun g_fun_q[kFunQueue];
 unsigned g_fun_head = 0, g_fun_count = 0;
@@ -1159,6 +1159,20 @@ void ExtraRestartLocked(unsigned p) noexcept {
     g_extra_raw[p].head = g_extra_raw[p].count = 0;
 }
 
+// The epoch of player `p` whose frames come from session `src_gen`: for the frames that are not queued here (STF1). A new session
+// starts her over exactly as her next pose would.
+std::uint32_t ExtraEpoch(unsigned p, std::uint32_t src_gen) noexcept {
+    AcquireSRWLockExclusive(&g_relay_lock);
+    ExtraRx& x = g_extra[p];
+    if (!x.epoch || x.src_gen != src_gen) {
+        x.src_gen = src_gen;
+        ExtraRestartLocked(p);
+    }
+    const std::uint32_t e = x.epoch;
+    ReleaseSRWLockExclusive(&g_relay_lock);
+    return e;
+}
+
 // ---- More than two players: one presence frame of player `p` (a host: a further guest's own; a guest: a RELAYED one) into her
 // queues. `src_gen` is her link session on a host. On a guest it is the guest's own one (RELAYED names no session of the player
 // behind it): a seq far behind, or an old one after a quiet spell, is that player's new game or another player in the slot
@@ -1512,6 +1526,7 @@ void StarDatagram(unsigned k, const std::uint8_t* data, std::size_t size, const 
                     frames.Add(m.data, m.size);
                     InterlockedIncrement64(&g_star_rx[k]);
                     ExtraTake(k + 1, m.data, m.size, now, p.generation);  // her body on the host's own screen
+                    FunTake(m.data, m.size, k + 1, p.generation);         // her Fun modes' state
                     wire::NameFrame name;
                     if (m.data[2] == 'N' && wire::DecodeName(m.data, m.size, name)) {
                         p.name = name;
@@ -1857,6 +1872,8 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
                 if (lk::DecodeRelayed(m, rm)) {
                     InterlockedIncrement64(&g_relayed_rx[rm.origin]);
                     ExtraTake(rm.origin, rm.frame, rm.size, now, g_generation);  // that player's body on this guest's screen
+                    if (rm.origin >= 1 && rm.origin < lk::kMaxPlayers && LooksLikeFunFrame(rm.frame, rm.size))
+                        FunTake(rm.frame, rm.size, rm.origin, ExtraEpoch(rm.origin, g_generation));  // and her Fun modes' state
                     if (rm.size >= 4 && rm.frame[2] == 'N' && wire::DecodeName(rm.frame, rm.size, relay_name)) relay_name_origin = rm.origin;
                 }
             }

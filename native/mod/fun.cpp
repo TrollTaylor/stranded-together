@@ -352,8 +352,13 @@ void OnRule(const std::uint8_t* b, std::size_t n) noexcept {
 }
 
 void OnNewLink() noexcept {
-    for (PeerState& p : g_peer) p = PeerState{};
-    g_out.Clear();
+    if (g_side == Side::host && link::Slots() > 1) {
+        // more than two players: only the first guest started over. The others' states, and the events on their way to them, stay
+        g_peer[1] = PeerState{};
+    } else {
+        for (PeerState& p : g_peer) p = PeerState{};
+        g_out.Clear();
+    }
     g_sent = false;
     g_next_send = 0;
     if (g_side == Side::guest && g_rule.epoch) {

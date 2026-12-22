@@ -1159,7 +1159,9 @@ target_include_directories(st_fun_link_tests PRIVATE native/mod)
 target_compile_definitions(st_fun_link_tests PRIVATE "ST_BUILD_ID=\"${ST_BUILD_ID}\"" _CRT_SECURE_NO_WARNINGS)
 target_compile_options(st_fun_link_tests PRIVATE ${ST_WARNINGS})
 target_link_libraries(st_fun_link_tests PRIVATE st_net st_minhook)
-add_test(NAME st_fun_link_tests COMMAND st_fun_link_tests)
+add_test(NAME st_fun_link_tests_two COMMAND st_fun_link_tests 2)
+add_test(NAME st_fun_link_tests_three COMMAND st_fun_link_tests 3)
+set_tests_properties(st_fun_link_tests_two st_fun_link_tests_three PROPERTIES RESOURCE_LOCK st_fun_link_ports)
 
 # ---- st_link_star_tests: the real link.cpp as a host over loopback UDP, one run per number of players (one host per process)
 add_executable(st_link_star_tests tests/link_star_tests.cpp native/mod/link.cpp native/mod/steam_owner.cpp
