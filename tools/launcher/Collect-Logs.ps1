@@ -12,6 +12,7 @@
                          session.last.ini, link-status.json, session-record.json, package.json,
                          launcher-settings.json, join-request.txt, sandbox-*.txt, launcher.log, launcher.old.log
     instances\host\, instances\guest\   the same for the Local test's two games
+    instances\split-guest\              the same for split screen's player 2
     <folder>\crash\      the mod's minidump notes (crash-*.txt); the dumps only with -IncludeDumps
     game\                the game's error.txt and settings.cfg
     manifest.txt         installed mod files: size, SHA-256, package.json's value
@@ -152,7 +153,12 @@ function Get-Role {
             if ($t -gt $best) {
                 $best = $t
                 $role = ""
-                foreach ($line in [IO.File]::ReadAllLines($p)) { if ($line.Trim() -match '^role=(.*)$') { $role = $Matches[1].Trim() } }
+                $split = $false
+                foreach ($line in [IO.File]::ReadAllLines($p)) {
+                    if ($line.Trim() -match '^role=(.*)$') { $role = $Matches[1].Trim() }
+                    if ($line.Trim() -match '^split_player=') { $split = $true }
+                }
+                if ($split) { $role = "split" }
             }
         }
     }
@@ -164,7 +170,7 @@ function Get-Role {
         }
     }
     if ($local -gt $best) { return "local" }
-    if ($role -eq "host") { return "host" }
+    if ($role -eq "host" -or $role -eq "split") { return $role }
     if ($role -eq "guest" -or $role -eq "join") { return "guest" }
     if ($role -eq "echo" -or $role -eq "solo") { return "solo" }
     return "none"
@@ -210,7 +216,7 @@ function Add-File([string]$Name, [string]$Path, [long]$Max, [bool]$Expected) {
 
 try {
     $folders = @(@{ Name = "mod"; Dir = $Mod })
-    foreach ($who in @("host", "guest")) {
+    foreach ($who in @("host", "guest", "split-guest")) {
         $d = Join-Path $Mod "instances\$who"
         if (Test-Path -LiteralPath $d -PathType Container) { $folders += @{ Name = "instances/$who"; Dir = $d } }
     }
