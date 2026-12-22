@@ -84,7 +84,10 @@
 #include "enemy_l1_probe.hpp"
 #include "enemy_target.hpp"
 #include "enemy_phit.hpp"
+#include "extra_bodies.hpp"
+#include "extra_gear.hpp"
 #include "friendly_fire.hpp"
+#include "fun.hpp"
 #include "truck_v3.hpp"
 #include "odradek_sync.hpp"
 #include "enemy_sync.hpp"
@@ -2650,10 +2653,21 @@ static void TickBody() noexcept {
                            : nullptr;
         collision::Tick(g_local, g_local_active && g_local_valid, real, g_rx_in_vehicle, g_last_remote_ms > 0 ? now - g_last_remote_ms : 1e9,
                         now);
+        // The Fun modes (fun.hpp): the host's rule, the players' states, the rope and the rest. Nothing without a fun_ key on the host
+        fun::TickIn fin;
+        fin.sam = g_local;
+        fin.sam_ok = g_local_active && g_local_valid;
+        fin.pos[0] = g_local_wt.pos.x, fin.pos[1] = g_local_wt.pos.y, fin.pos[2] = g_local_wt.pos.z;
+        fin.partner = real;
+        fin.net = g_net;
+        fin.host = g_cfg.role == Role::host;
+        fin.now_ms = now;
+        ST_PERF("fun::Tick", fun::Tick(fin));
     }
 
     // Gear (partner_gear.hpp): our gear read, the partner's and the self view's props kept on their bodies.
     ST_PERF("gear::Tick", gear::Tick(g_local, g_local_active && g_local_valid, now));
+    extragear::Tick(now);  // more than two players: the further players' gear (extra_gear.hpp)
 
     // Round 48 (M14 G129, npc_double.hpp): a story NPC of the partner's character near the partner body (the porter body meanwhile;
     // FollowPeerCharacter respawns the body on the guard's change next tick)
@@ -3083,3 +3097,11 @@ bool PartnerNewestPose(double (&pos)[3], float* yaw, bool* riding, double* rx_ms
 }
 
 }  // namespace st::sync
+
+// The players past the first partner (extra_bodies.hpp).
+namespace st::extras {
+
+game::Entity* Body(unsigned) noexcept { return nullptr; }
+bool Place(unsigned, double (&)[3], double*) noexcept { return false; }
+
+}  // namespace st::extras

@@ -66,6 +66,7 @@
 #include "enemy_sync.hpp"
 #include "enemy_phit.hpp"
 #include "friendly_fire.hpp"
+#include "fun.hpp"
 #include "guest_state.hpp"
 #include "shot_wire.hpp"
 #include "story_catalogue.hpp"
@@ -821,6 +822,7 @@ void NewGeneration(std::uint32_t gen) {
     g_pc = PartnerCut{};
     moviefollow::OnNewLink();  // issue #2 extra D3 review fix: the host's flashback serials are per process
     ff::OnNewLink();           // friendly fire: off until the new link's CAPS3
+    fun::OnNewLink();          // Fun modes: the host sends his rule again, the guest waits for it
     g_stag.have_peer = false;   // Stage D: the new link's partner sends its own tag
     g_stag.sent_any = false;
     g_al.sent_any = false;      // Stage E: the host's AREA again at once
@@ -1082,6 +1084,8 @@ void Drain(double now) {
         } else if (h.type == R::kScnFhit) {  // friendly fire: the partner's strike on our Sam (friendly_fire.cpp gates and applies it)
             ++g_ln.rx_fhit;
             if (g_ln.peer_hello) ff::OnFhit(b, n);
+        } else if (h.type == R::kScnFun) {  // Fun modes: the host's rule (the guest)
+            if (g_ln.peer_hello && g_cfg.role == 2) fun::OnRule(b, n);
         } else if (h.type == R::kScnMovie) {  // GitHub issue #2 extra D3: the host's private-room flashback (the guest)
             moviefollow::MovieMsg m;
             if (!moviefollow::DecodeMovie(b, n, m)) {
@@ -4131,6 +4135,19 @@ bool SendFhit(const ffrules::FhitMsg& m, const char** why) noexcept {
         if (!n) w = "the message does not encode";
         else if (!Send(b, n)) w = "the link refused the send";
         else ++g_ln.tx_fhit;
+    }
+    if (why) *why = w;
+    return w == nullptr;
+}
+// Fun modes: FUN. No CAPS bit: two builds that differ never connect (HELLO's build check).
+bool PeerTakesFun() noexcept { return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_cfg.role == 1; }
+bool SendFunRule(const fun::Rule& r, const char** why) noexcept {
+    const char* w = !PeerTakesFun() ? "no guest on the link" : nullptr;
+    if (!w) {
+        std::uint8_t b[R::kScnFunSize];
+        const std::size_t n = fun::EncodeRule(g_ln.seq, r, b, sizeof(b));
+        if (!n) w = "the rule does not encode";
+        else if (!Send(b, n)) w = "the link refused the send";
     }
     if (why) *why = w;
     return w == nullptr;

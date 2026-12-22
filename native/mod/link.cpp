@@ -234,6 +234,37 @@ bool LooksLikeDriveFrame(const std::uint8_t* d, std::size_t n) noexcept {
     return d && (n == 124 || n == kDriveMax) && d[0] == 'S' && d[1] == 'T' && d[2] == 'D' && d[3] == '1';
 }
 
+// The Fun modes' state frames (STF1, fun_rules.hpp) as they came, with the player they are from and that link session's
+// generation, for PopFun (game thread, which decodes them). Under g_fun_lock: taken inside g_tx or alone, nothing inside it.
+// A full queue drops the oldest: the newest state counts, and an event is in every frame for 2 s.
+constexpr std::size_t kFunMax = 112;  // fun::kStfMax
+struct RxFun {
+    std::uint8_t bytes[kFunMax];
+    std::uint8_t size;
+    std::uint8_t p;
+    std::uint32_t generation;
+};
+constexpr unsigned kFunQueue = 32;
+SRWLOCK g_fun_lock = SRWLOCK_INIT;
+RxFun g_fun_q[kFunQueue];
+unsigned g_fun_head = 0, g_fun_count = 0;
+bool LooksLikeFunFrame(const std::uint8_t* d, std::size_t n) noexcept {
+    return d && n >= 48 && n <= kFunMax && d[0] == 'S' && d[1] == 'T' && d[2] == 'F' && d[3] == '1';
+}
+// Transport thread. `p`: the player the frame is from (0 the host, 1..7 the guests).
+void FunTake(const std::uint8_t* d, std::size_t n, unsigned p, std::uint32_t generation) noexcept {
+    if (!LooksLikeFunFrame(d, n) || p > lk::kMaxGuests) return;
+    AcquireSRWLockExclusive(&g_fun_lock);
+    RxFun& slot = g_fun_q[(g_fun_head + g_fun_count) % kFunQueue];
+    std::memcpy(slot.bytes, d, n);
+    slot.size = static_cast<std::uint8_t>(n);
+    slot.p = static_cast<std::uint8_t>(p);
+    slot.generation = generation;
+    if (g_fun_count < kFunQueue) ++g_fun_count;
+    else g_fun_head = (g_fun_head + 1) % kFunQueue;
+    ReleaseSRWLockExclusive(&g_fun_lock);
+}
+
 // The reliable ordered channel (docs/link-protocol.md "Reliable channel"; under g_tx with the session):
 // channel 2 (wire::kSpeechChannel) carries STS1. Reset on every new session.
 lk::ReliableSender g_rel_tx[lk::kReliableChannels];
@@ -1539,6 +1570,8 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
                     } else {
                         InterlockedIncrement64(&g_rx_drive_dropped);
                     }
+                } else if (LooksLikeFunFrame(m.data, m.size)) {  // Fun modes: from this link's other end (the host's first guest, or the host)
+                    FunTake(m.data, m.size, g_host ? 1u : 0u, g_generation + (new_session ? 1u : 0u));
                 } else if (const int ck = CombatKindOf(m.data, m.size); ck >= 0) {
                     if (combat_count < kMaxCombat) {
                         std::memcpy(combat[combat_count].bytes, m.data, m.size);
@@ -2673,6 +2706,25 @@ bool PopDrive(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32
         ok = true;
     }
     ReleaseSRWLockExclusive(&g_rx);
+    return ok;
+}
+
+bool SendFun(const std::uint8_t* bytes, std::size_t size) noexcept { return LooksLikeFunFrame(bytes, size) && SendFrameBytes(bytes, size); }
+
+bool PopFun(std::uint8_t* out, std::size_t cap, std::size_t* size, unsigned* p, std::uint32_t* generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_fun_lock);
+    if (g_fun_count && out && cap >= kFunMax) {
+        const RxFun& f = g_fun_q[g_fun_head];
+        std::memcpy(out, f.bytes, f.size);
+        if (size) *size = f.size;
+        if (p) *p = f.p;
+        if (generation) *generation = f.generation;
+        g_fun_head = (g_fun_head + 1) % kFunQueue;
+        --g_fun_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_fun_lock);
     return ok;
 }
 

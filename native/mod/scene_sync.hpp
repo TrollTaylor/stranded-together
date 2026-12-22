@@ -18,6 +18,7 @@
 
 #include "config.hpp"
 #include "ff_rules.hpp"
+#include "fun_rules.hpp"
 #include "game_api.hpp"
 #include "movie_follow_rules.hpp"
 #include "scene_rules.hpp"
@@ -292,6 +293,10 @@ bool SendMovie(const moviefollow::MovieMsg& m, const char** why) noexcept;
 // (SCN1 type 22: our Sam's strike on the partner body) to it. false: not sent (`why`).
 bool PeerTakesFhit() noexcept;
 bool SendFhit(const ffrules::FhitMsg& m, const char** why) noexcept;
+// Fun modes (game thread; fun.cpp): the first guest is on this link session (her HELLO came, ours went), and FUN (SCN1 type 23: the
+// host's rule) to every guest. false: not sent (`why`).
+bool PeerTakesFun() noexcept;
+bool SendFunRule(const fun::Rule& r, const char** why) noexcept;
 // Debug action "scene" (debug_actions.cpp; game thread): 0 the state once; 1 <1|0> the probe; hidden runs or dev_tools:
 // 2 [mode] open the cutscene pause (DemoPause, mode default 3), 3 close it (OnContinue), 4 skip (OnSkip, while it is open);
 // 5 / 6 pause / resume (Stage C); 7 the linear section state once (Stage E, any mode).

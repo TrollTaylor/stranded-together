@@ -356,6 +356,11 @@ enum class Action : std::uint8_t {
     // Round 18 (B1, cut_follow.hpp CutReqCommand; docs/debug-actions.md "Cut requests"): v[0] = op: 0 the game's Cutscene /
     // InGameCutscene request maps to the log (read only); 1 (hidden runs or dev tools) the dead-copy escape's act now
     cut_req,
+    // Fun modes (fun.hpp; docs/debug-actions.md "Fun"): v[0] = op: 0 the status; hidden runs or dev tools: 1 <bit> <0|1> a mode off or
+    // on now (the host, or a solo game), 2 <kind> <target> a test event
+    fun,
+    // REALLY STRANDED TOGETHER (tether.hpp; docs/debug-actions.md "Tether"): v[0] = op: 0 the status; the others: hidden runs or dev tools
+    tether,
     count
 
 };

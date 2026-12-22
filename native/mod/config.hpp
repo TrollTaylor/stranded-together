@@ -5,11 +5,13 @@
 // the game runs unmodded.
 #pragma once
 #include <cstdint>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "self_voice_setting.hpp"
+#include "split_rules.hpp"
 
 namespace st {
 
@@ -2298,6 +2300,17 @@ struct Config {
     // boss_buff_test_partner=1 (dev only: dev_tools=1 or a hidden run, and boss_buff_when=2): a partner counts as present, so a solo
     // hidden run can prove the scale. Default 0.
     bool boss_buff_test_partner = false;
+    // The Fun modes (fun_table.hpp; docs/coop-session.md "Fun modes"): fun_<id>=1 and fun_<id>_<option>=<integer>, only the host's
+    // count; each value clamped to the table's range. Empty (the default): nothing of it runs.
+    std::map<std::string, int> fun;
+    // fun_expected=<mode bits> (a guest; the launcher writes it for a guest it starts on this PC): the modes her host will have on,
+    // so what must be hooked at start-up is. Never turns a mode on.
+    int fun_expected = 0;
+    // fun_dev_tune=<name>:<value>[,...] (hidden runs or dev_tools=1 only): the rope's numbers (tether.hpp).
+    std::string fun_dev_tune;
+    // Split screen (split_rules.hpp; the launcher's Split screen writes them): split_player=1..4, split_rect, split_input, split_pad,
+    // split_volume, split_control, split_settings, checked together. split.player 0 (the default): every split branch is off.
+    split::SplitConfig split;
 };
 
 // Loads <dir>\session.ini. Never throws; unknown keys are logged and ignored.
