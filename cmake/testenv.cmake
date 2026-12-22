@@ -24,13 +24,16 @@ endif()
 set(_st_te "${CMAKE_CURRENT_SOURCE_DIR}/native/testenv")
 set(_st_te_defs UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS NOMINMAX)
 
-add_library(st_testenv_core STATIC ${_st_te}/testenv_core.cpp)
-target_include_directories(st_testenv_core PUBLIC ${_st_te} ${CMAKE_CURRENT_SOURCE_DIR}/native/mod)
+# tools/fakepeer/fake_rules.hpp: a scenario's fake guests are checked by the tool's own rules (its two sources from the mod).
+add_library(st_testenv_core STATIC ${_st_te}/testenv_core.cpp ${CMAKE_CURRENT_SOURCE_DIR}/native/mod/pose_wire.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/native/mod/body_table.cpp)
+target_include_directories(st_testenv_core PUBLIC ${_st_te} ${CMAKE_CURRENT_SOURCE_DIR}/native/mod ${CMAKE_CURRENT_SOURCE_DIR}/tools/fakepeer)
 target_compile_definitions(st_testenv_core PUBLIC ${_st_te_defs})
 target_compile_options(st_testenv_core PRIVATE ${ST_WARNINGS})
 target_link_libraries(st_testenv_core PUBLIC bcrypt)
 
 add_executable(st_testenv_supervisor WIN32 ${_st_te}/supervisor.cpp)
+add_dependencies(st_testenv_supervisor st_fakepeer)  # a scenario's fake guests: started from its own folder
 target_compile_options(st_testenv_supervisor PRIVATE ${ST_WARNINGS})
 target_link_libraries(st_testenv_supervisor PRIVATE st_testenv_core user32 shell32 pdh)
 
