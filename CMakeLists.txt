@@ -1107,14 +1107,23 @@ target_compile_options(st_textool PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_textool PRIVATE UNICODE _UNICODE)
 target_link_libraries(st_textool PRIVATE st_textures)
 
-# ---- st_fakepeer: console stand-in for the second player (UDP), + self-test
-add_executable(st_fakepeer tools/fakepeer/fakepeer.cpp native/mod/link.cpp native/mod/steam_owner.cpp
-               native/mod/log.cpp native/mod/pose_wire.cpp)
+# ---- st_fakepeer: console stand-ins for the other players (UDP). Self-tests: the mod's own link as a host against one fake guest
+# (the two-player path), three, and the seven an eight-player host takes.
+add_executable(st_fakepeer tools/fakepeer/fakepeer.cpp tools/fakepeer/fake_guest.cpp tools/fakepeer/fake_guest.hpp tools/fakepeer/fake_rules.hpp
+               native/mod/link.cpp native/mod/steam_owner.cpp native/mod/log.cpp native/mod/pose_wire.cpp native/mod/body_table.cpp
+               native/mod/save_xfer.cpp native/mod/world_wire.cpp native/mod/enemy_wire.cpp native/mod/shot_wire.cpp)
 target_include_directories(st_fakepeer PRIVATE native/mod)
 target_compile_definitions(st_fakepeer PRIVATE "ST_BUILD_ID=\"${ST_BUILD_ID}\"" _CRT_SECURE_NO_WARNINGS)
 target_compile_options(st_fakepeer PRIVATE ${ST_WARNINGS})
-target_link_libraries(st_fakepeer PRIVATE st_net st_minhook)
-add_test(NAME st_fakepeer_selftest COMMAND st_fakepeer --selftest)
+target_link_libraries(st_fakepeer PRIVATE st_net st_minhook bcrypt winmm ws2_32)
+foreach(_fakes 1 3 7)
+  add_test(NAME st_fakepeer_selftest_${_fakes} COMMAND st_fakepeer --selftest ${_fakes})
+endforeach()
+add_executable(st_fakepeer_tests tests/fakepeer_tests.cpp native/mod/pose_wire.cpp native/mod/body_table.cpp)
+target_include_directories(st_fakepeer_tests PRIVATE native/mod tools/fakepeer)
+target_compile_definitions(st_fakepeer_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+target_compile_options(st_fakepeer_tests PRIVATE ${ST_WARNINGS})
+add_test(NAME st_fakepeer_tests COMMAND st_fakepeer_tests)
 
 # ---- st_link_star_tests: the real link.cpp as a host over loopback UDP, one run per number of players (one host per process)
 add_executable(st_link_star_tests tests/link_star_tests.cpp native/mod/link.cpp native/mod/steam_owner.cpp
