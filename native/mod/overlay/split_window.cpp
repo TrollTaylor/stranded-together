@@ -42,7 +42,7 @@ bool g_block_logged = false, g_block_bad = false;
 Live g_last_cmd;               // the launcher's last word (a debug action in between stays until the next one)
 bool g_have_cmd = false;
 std::uint32_t g_seq = 0;
-int g_other_keyboard = -1;     // from the block: -1 not known
+bool g_other_keyboard = false;  // the launcher says so (that game may not be there yet); g_peer is the window that says it itself
 HANDLE g_launcher = nullptr;
 std::uint32_t g_launcher_pid = 0;
 HWND g_peer = nullptr;
@@ -134,7 +134,7 @@ void HandOver() noexcept {
 }
 
 void Reactivation() noexcept {
-    const bool never = split::NeverActivate(CurrentLive().input, g_other_keyboard >= 0 ? g_other_keyboard > 0 : g_peer != nullptr);
+    const bool never = split::NeverActivate(CurrentLive().input, g_other_keyboard || g_peer != nullptr);
     if (g_never.exchange(never) == never) return;
     Log("[split] window: %s", never ? "a click does not make this window the active one (the keyboard is the other player's)" : "a plain window: a click makes it the active one");
     Ask_(kActivation);
@@ -172,9 +172,9 @@ void PollCommands() noexcept {
     g_block_bad = false;
     if (g_have_cmd && seq == g_seq) return;
     g_seq = seq;
-    int other = 0;
+    bool other = false;
     for (std::uint32_t i = 0; i < players; ++i)
-        if (static_cast<int>(i) + 1 != g_cfg.player && cmd[i].input == 0) other = 1;
+        if (static_cast<int>(i) + 1 != g_cfg.player && cmd[i].input == 0) other = true;
     g_other_keyboard = other;
     const Live live = split::FromCmd(cmd[g_cfg.player - 1]);
     if (!g_have_cmd || !(live == g_last_cmd)) ApplyLive(live, "the launcher");

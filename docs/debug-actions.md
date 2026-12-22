@@ -2667,6 +2667,16 @@ in their logs).
 
 Tools tab. `0` the status of the rope (native/mod/tether.hpp).
 
+### Split (`split`; split screen, docs/sandbox-and-local-test.md "Split screen")
+
+Tools tab; refused in a game without `split_player`. `0` the status, three `[split] status:` lines: the controller (`pad <none|xinput:n|ps:n>,
+reader hooked|NOT hooked, answers|waits|no pad|never read; reads n, without a controller n, other slots n, kept from the game n; buttons
+0x..`), the window (`window x,y wxh in place|NOT in place, scaling stretch|NONE|not known, never the active one|plain, active 1|0|-1 ...`)
+and the sound (`sound hooked|NOT hooked|not yet hooked, volume n%, buffers n, scaled n, of an unknown format n, streams n`).
+`1 <kind 0|1|3> <index 0..3>` this game's controller from now on (0 none: keyboard and mouse, 1 PlayStation, 3 XInput), `2 <percent>
+<mute 0|1>` its volume, both exactly as if the launcher had asked (`[split] control: the debug action: ...`); the launcher's next change wins.
+Proven: `two-games-split`.
+
 ### Move fade (`move_fade`; GitHub issue #27, docs/coop-session.md "Fewer teleports (issue #27)")
 
 Tools tab. `0` the status line (any session): `move fade: move_fade=N, byte checks ok|FAILED, the fade object up|not up, its state

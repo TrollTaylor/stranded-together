@@ -138,8 +138,7 @@ area subtitles             : round 39 G48: the host's subtitle lines in the gues
 area new-game-together     : GitHub issue #3: the guest co-starts the host's New Game (STX1 NGT, the guest's own "start a new game?" dialog, the in-world prompts' birthday hold, the first-save join; gates two-games-newgame-together)
 area friendly-fire         : the host's friendly-fire rule (friendly_fire: the launcher's host-only friendly_fire=1, CAPS3 kCap3FriendlyFireRule / kCap3FriendlyFireOn, the guest follows the host; the partner's replayed bullets kept on our Sam by the rule; FHIT SCN1 type 22 from enemy_combat's OnHit catch on the partner body, ff_melee and its query lane on ephit's sphere / capsule detours; gates two-games-ff-shots, two-games-ff-off, two-games-ff-melee; two-games-ff-probe is select: probe)
 area fun                   : the Fun modes (fun_table, fun, fun_modes, tether, rope_view: the host's rule FUN SCN1 type 23, the state frames STF1, the gate, the modes; gates two-games-fun-rule, two-games-fun-off)
-# (no-run until split screen's own scenario exists: take the word away with the first '# covers: split')
-area split no-run          : split screen on one PC (split_window, split_pads, split_audio, the launcher's Split screen): the split_ keys
+area split                 : split screen on one PC (split_window, split_pads, split_audio, the launcher's Split screen): the split_ keys; gate two-games-split (the settings.cfg redirect of a real save is st_testenv_e2e's)
 
 # ---- no hidden run
 docs/*                                 none
