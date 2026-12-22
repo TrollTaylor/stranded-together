@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <set>
 #include <string>
 
@@ -21,6 +22,7 @@
 #include "core/core_paths.hpp"
 #include "core/core_sandbox.hpp"
 #include "core/core_session.hpp"
+#include "core/core_split.hpp"
 #include "core/core_text.hpp"
 #include "core/core_textures.hpp"
 #include "extract_plan.hpp"
@@ -32,6 +34,7 @@
 #include "launcher_ui_logic.hpp"
 #include "zip.hpp"
 #include "mod/sandbox.hpp"   // the mod's side of the coop-guest folder name
+#include "mod/fun_table.hpp"   // the Fun modes the launcher offers
 #include "mod/body_table.hpp"   // the character list's source (compiled into the launcher)
 
 using namespace st;
@@ -100,13 +103,20 @@ public:
         return true;
     }
     std::vector<ProcessRow> GameProcesses() override { return game_running ? std::vector<ProcessRow>{game} : std::vector<ProcessRow>{}; }
-    bool ProcessStartMs(std::uint32_t, std::int64_t&) override { return false; }
+    bool ProcessStartMs(std::uint32_t pid, std::int64_t& start) override {
+        const auto at = start_times.find(pid);
+        if (at == start_times.end() || !ProcessAlive(pid)) return false;
+        start = at->second;
+        return true;
+    }
+    std::map<std::uint32_t, std::int64_t> start_times;
     bool ProcessAlive(std::uint32_t pid) override {
         return (pid == 777 && owner_alive) || (pid == 555 && steam && steam_pid_alive) || (pid == 9 && game_running) || alive.count(pid) != 0;
     }
     // The local two-instance test starts ds.exe directly: recorded, pid 31, 32, ...
     bool StartProcess(const std::wstring& exe, const std::wstring& cwd, const std::vector<std::wstring>& env_add,
                       std::uint32_t& pid_out) override {
+        if (start_fails) return false;
         started.push_back(env_add);
         started_exe = exe;
         (void)cwd;
@@ -117,6 +127,47 @@ public:
     std::vector<std::vector<std::wstring>> started;
     std::wstring started_exe;
     std::set<std::uint32_t> alive;
+    bool start_fails = false;
+
+    // Split screen
+    std::vector<MonitorRow> Monitors() override { return monitors; }
+    std::vector<PadRow> Pads() override { return pads; }
+    MemoryRow Memory() override { return memory; }
+    bool UdpPortFree(int port) override { return port != busy_port; }
+    void* MapBlock(const std::string& name, std::size_t size, bool create) override {
+        if (no_mapping || (create && blocks.count(name)) || (!create && !blocks.count(name))) return nullptr;
+        if (create) blocks[name].assign(size / 8 + 1, 0);
+        ++mapped;
+        return blocks[name].data();
+    }
+    void UnmapBlock(void*) override { --mapped; }
+    std::vector<std::uint64_t>& last_block() { return blocks.rbegin()->second; }   // (the tests forget the old one before a new start)
+    st::split::SplitBlock* block() { return blocks.empty() ? nullptr : reinterpret_cast<st::split::SplitBlock*>(last_block().data()); }
+    void SplitBackdrop(const std::vector<MonitorRow>& screens) override { backdrop = screens; }
+    void SplitZOrder(const std::vector<std::uint32_t>& pids, bool release) override {
+        zorder = pids;
+        zorder_released = release;
+    }
+    bool PostCloseTo(std::uint32_t pid) override {
+        if (no_window.count(pid)) return false;
+        asked_to_close.push_back(pid);
+        return true;
+    }
+    bool EndProcess(std::uint32_t pid, std::int64_t start) override {
+        ended.push_back({pid, start});
+        alive.erase(pid);
+        return true;
+    }
+    void MinimiseSelf() override { ++minimised; }
+    std::vector<MonitorRow> monitors, backdrop;
+    std::vector<PadRow> pads;
+    MemoryRow memory;
+    int busy_port = 0, mapped = 0, minimised = 0;
+    bool no_mapping = false, zorder_released = false;
+    std::map<std::string, std::vector<std::uint64_t>> blocks;
+    std::vector<std::uint32_t> zorder, asked_to_close;
+    std::set<std::uint32_t> no_window;
+    std::vector<std::pair<std::uint32_t, std::int64_t>> ended;
     bool ProcessNameRunning(const std::wstring& exe) override { return steam_exe && exe == L"steam.exe"; }
     std::uint32_t CurrentPid() override { return 4242; }
     std::int64_t CurrentStartMs() override { return 0; }
@@ -2085,8 +2136,21 @@ void HostPlayersSettings() {
     CHECK(json::Dump(s).find("host_players") == std::string::npos);
     CHECK(json::Parse(json::Dump(s), sb) && DebugOptionsFromSettings(sb).host_players == 2);
     DebugOptions bad;
-    bad.host_players = 7;
-    CHECK(ClampDebugOptions(bad).host_players == 2);
+    // 2 to 8 are kept; 0, 1 and above what session.ini can carry fall back to 2
+    for (int n = 2; n <= kOfferedSessionPlayers; ++n) {
+        bad.host_players = n;
+        CHECK(ClampDebugOptions(bad).host_players == n);
+        DebugOptionsToSettings(bad, s);
+        CHECK(json::Parse(json::Dump(s), sb) && DebugOptionsFromSettings(sb).host_players == n);
+    }
+    for (int n : {-1, 0, 1, kMaxSessionPlayers + 1, 100}) {
+        bad.host_players = n;
+        CHECK(ClampDebugOptions(bad).host_players == 2);
+    }
+    // The notes: nothing for two, the upload from five on, and never more than one paragraph of the same
+    CHECK(ui::PlayersNote(2).empty() && ui::PlayersLabel(2) == "2 players" && ui::PlayersLabel(4) == "4 players");
+    CHECK(ui::PlayersNote(4).find("upload") == std::string::npos && ui::PlayersNote(5).find("Mbit/s") != std::string::npos &&
+          ui::PlayersLabel(5).find("experimental") != std::string::npos);
     SessionIni plain;
     ApplyDebugOptions(three, plain);
     CHECK(plain.max_players == 2);
@@ -2099,8 +2163,839 @@ void HostPlayersSettings() {
     SessionIni back;
     CHECK(MakeSessionIniText(ini, text, error) && text.find("max_players=3\n") != std::string::npos);
     CHECK(ParseSessionIniText(text, back, error) && back.max_players == 3);
+    for (int n = 4; n <= kMaxSessionPlayers; ++n) {
+        ini.max_players = n;
+        CHECK(MakeSessionIniText(ini, text, error) && text.find("max_players=" + std::to_string(n) + "\n") != std::string::npos);
+        CHECK(ParseSessionIniText(text, back, error) && back.max_players == n);
+    }
+    ini.max_players = kMaxSessionPlayers + 1;
+    CHECK(!MakeSessionIniText(ini, text, error) && error.find("max_players") != std::string::npos);
+    CHECK(!ParseSessionIniText("role=host\nmax_players=9\n", back, error));
+    ini.max_players = 1;
+    CHECK(!MakeSessionIniText(ini, text, error));
+    guest.max_players = 4;   // the host's rule: a guest's file never has it
+    CHECK(!MakeSessionIniText(guest, text, error));
     ini.max_players = 2;
     CHECK(MakeSessionIniText(ini, text, error) && text.find("max_players") == std::string::npos);
+}
+
+// The Fun modes (native/mod/fun_table.hpp): the fun_ lines of a host, fun_expected of a guest on the same PC, and the stored choices.
+void FunIniLines() {
+    LocalTestChoices ch;
+    ch.secret = "K7RD3WQ9MP2XVB6TZHN4";
+    SessionIni h, g, back;
+    std::string text, error, off;
+    MakeLocalTestInis(DebugOptions{}, ch, h, g);
+    CHECK(MakeSessionIniText(h, off, error) && off.find("fun_") == std::string::npos);
+    CHECK(MakeSessionIniText(g, text, error) && text.find("fun_") == std::string::npos && text.find("guest_stats") == std::string::npos);
+    // Options without their mode are choices for later: no line either.
+    ch.fun.values = {{"fun_tether_length", 9}};
+    MakeLocalTestInis(DebugOptions{}, ch, h, g);
+    CHECK(MakeSessionIniText(h, text, error) && text == off);
+    // The rope and moon boots: every option written, in the table's order, after everything else.
+    ch.fun.values = {{"fun_moon", 1}, {"fun_tether", 1}, {"fun_tether_length", 9}};
+    MakeLocalTestInis(DebugOptions{}, ch, h, g);
+    CHECK(MakeSessionIniText(h, text, error));
+    CHECK(text == off + "fun_tether=1\nfun_tether_length=9\nfun_tether_strength=1\nfun_tether_stumble=1\nfun_moon=1\nfun_moon_gravity=40\n");
+    CHECK(ParseSessionIniText(text, back, error) && back.fun == h.fun);
+    const int mask = static_cast<int>(st::fun::Mask(st::fun::kBitTether) | st::fun::Mask(st::fun::kBitMoon));
+    CHECK(FunMask(h.fun) == mask && g.fun.empty() && g.fun_expected == mask);
+    CHECK(MakeSessionIniText(g, text, error) && text.find("fun_expected=" + std::to_string(mask) + "\n") != std::string::npos && text.find("fun_tether") == std::string::npos);
+    CHECK(ParseSessionIniText(text, back, error) && back.fun_expected == mask);
+    // What the writer refuses
+    const auto refused = [&](SessionIni ini, const char* why) {
+        text = "x";
+        return !MakeSessionIniText(ini, text, error) && text.empty() && error.find(why) != std::string::npos;
+    };
+    SessionIni bad = g;
+    bad.fun = {{"fun_moon", 1}};
+    CHECK(refused(bad, "for a host only"));
+    bad = g;
+    bad.fun_expected = static_cast<int>(st::fun::kAllModes) + 1;
+    CHECK(refused(bad, "does not exist"));
+    bad = g;
+    bad.second_instance = false;
+    CHECK(refused(bad, "own PC"));
+    bad = h;
+    bad.fun_expected = 1;
+    CHECK(refused(bad, "own PC"));
+    bad = h;
+    bad.fun["fun_warp"] = 1;
+    CHECK(refused(bad, "not a fun_ key"));
+    bad = h;
+    bad.fun["fun_moon"] = 0;
+    CHECK(refused(bad, "outside its range"));
+    bad = h;
+    bad.fun["fun_moon_gravity"] = 43;   // between two steps
+    CHECK(refused(bad, "outside its range"));
+    bad = h;
+    bad.fun.erase("fun_moon");
+    CHECK(refused(bad, "needs fun_moon=1"));
+    bad = h;
+    bad.max_players = 3;   // the rope is for two
+    CHECK(refused(bad, "number of players"));
+    // The parser: a value outside the range is malformed, an unknown fun_ key belongs to a newer launcher and is skipped.
+    CHECK(!ParseSessionIniText(off + "fun_moon=2\n", back, error) && !ParseSessionIniText(off + "fun_moon=1\nfun_moon_gravity=81\n", back, error));
+    CHECK(ParseSessionIniText(off + "fun_warp=7\nfun_moon=0\n", back, error) && back.fun.empty());
+    // Every mode alone at every option's smallest and largest value is a file the writer takes and the parser gives back.
+    std::size_t count = 0;
+    const st::fun::Mode* modes = st::fun::Modes(&count);
+    for (std::size_t i = 0; i < count; ++i)
+        for (bool high : {false, true}) {
+            ch.fun.values = {{modes[i].key, 1}};
+            for (int k = 0; k < modes[i].option_count; ++k) ch.fun.values[modes[i].options[k].key] = high ? modes[i].options[k].max : modes[i].options[k].min;
+            MakeLocalTestInis(DebugOptions{}, ch, h, g);
+            CHECK(MakeSessionIniText(h, text, error) && ParseSessionIniText(text, back, error) && back.fun == ch.fun.values);
+        }
+}
+
+void FunSettingsStore() {
+    json::Value s = json::Value::Object(), sb;
+    CHECK(FunFromSettings(s) == FunSettings{});
+    FunSettings f;
+    f.values = {{"fun_tether", 1}, {"fun_tether_length", 6}, {"fun_speed_pace", 74}, {"fun_nonsense", 3}};
+    const FunSettings n = NormalizeFun(f);
+    // 6 m is the default (not stored), 74 % goes to its nearest step, a key nobody knows goes
+    CHECK(n.values == (std::map<std::string, int>{{"fun_tether", 1}, {"fun_speed_pace", 70}}));
+    CHECK(n.on("fun_tether") && !n.on("fun_speed") && n.option("fun_tether_length", 6) == 6 && n.option("fun_speed_pace", 130) == 70);
+    FunToSettings(f, s);
+    CHECK(json::Parse(json::Dump(s), sb) && FunFromSettings(sb) == n);
+    CHECK(json::Dump(s).find("\"tether\"") != std::string::npos);
+    FunToSettings(FunSettings{}, s);
+    CHECK(json::Dump(s) == json::Dump(json::Value::Object()));   // everything off and untouched: no "fun" at all
+    // A file edited by hand
+    CHECK(json::Parse("{\"fun\":{\"moon\":{\"on\":true,\"gravity\":1e99},\"pain\":7,\"tether\":{\"on\":\"yes\",\"length\":12}}}", sb));
+    CHECK(FunFromSettings(sb).values == (std::map<std::string, int>{{"fun_moon", 1}, {"fun_tether_length", 12}}));
+    CHECK(json::Parse("{\"fun\":3}", sb) && FunFromSettings(sb) == FunSettings{});
+    // What this many players can have: the rope drops out with three (it stays picked)
+    CHECK(FunIni(n, 2).count("fun_tether") == 1 && FunIni(n, 3).empty());
+    CHECK(FunTitles(n, 3, true).empty() && FunTitles(n, 3, false).size() == 1 && FunTitles(n, 2, true).size() == 1);
+    std::vector<std::string> off_titles;
+    CHECK(SwitchFun(n, "fun_moon", true, &off_titles).on("fun_moon") && off_titles.empty());
+    CHECK(!SwitchFun(n, "fun_tether", false).on("fun_tether") && SwitchFun(n, "fun_tether_length", true) == n && SwitchFun(n, "nothing", true) == n);
+}
+
+// ---- Split screen (core_split.hpp) ------------------------------------------------------------------
+std::vector<MonitorRow> OneScreen(int w, int h) { return {{"\\\\.\\DISPLAY1", 0, 0, w, h, true}}; }
+
+SplitIniParts SplitParts() {
+    SplitIniParts p;
+    p.options = SplitDefaults({{"xinput:0", false}}, {});
+    p.plan = PlanSplit(OneScreen(2560, 1440), SplitLayoutKind::side, "", SplitQuality::low);
+    p.name = "Sam Porter";
+    p.secret = "K7RD3WQ9MP2XVB6TZHN4";
+    p.control = "0123abcd";
+    return p;
+}
+
+void SplitIniFiles() {
+    SessionIni h, g, back;
+    std::string ht, gt, text, error;
+    MakeSplitInis(SplitParts(), h, g);
+    CHECK(MakeSessionIniText(h, ht, error) && MakeSessionIniText(g, gt, error));
+    // The last lines byte for byte
+    const auto ends = [](const std::string& t, const std::string& e) { return t.size() > e.size() && t.compare(t.size() - e.size(), e.size(), e) == 0; };
+    CHECK(ends(ht, "split_player=1\nsplit_rect=0,360,1280,720\nsplit_input=kbm\nsplit_pad=none\nsplit_volume=100\nsplit_control=0123abcd\nsplit_settings=1\n"));
+    CHECK(ends(gt, "guest_stats=0\nsplit_player=2\nsplit_rect=1280,360,1280,720\nsplit_input=pad\nsplit_pad=xinput:0\nsplit_volume=60\nsplit_control=0123abcd\n"));
+    // Player 1 on the real save: nothing of his is redirected but the settings file. Player 2 like the online Join, on her own folder.
+    for (const char* never : {"sandbox", "second_instance", "appdir_settings", "local_input", "local_window", "guest_stats", "max_players", "fun_"})
+        CHECK(ht.find(never) == std::string::npos);
+    for (const char* has : {"role=host\n", "host_save=1\n", "transport=udp\n", "udp_peer=127.0.0.1\nudp_port_local=27555\nudp_port_peer=27556\n", "name=Sam Porter\n",
+                            "my_character=sam\n", "mouse_lock=1\n", "one_shot=1\n"})
+        CHECK(ht.find(has) != std::string::npos);
+    for (const char* has : {"role=guest\n", "host_save=1\n", "sandbox_saves=split-guest\n", "sandbox_foreign_saves=1\n", "appdir_settings=1\n", "second_instance=1\n",
+                            "udp_port_local=27556\nudp_port_peer=27555\n", "name=Player 2\n", "my_character=fragile_suit\n"})
+        CHECK(gt.find(has) != std::string::npos);
+    CHECK(gt.find("split_settings") == std::string::npos && gt.find("mouse_lock=1") == std::string::npos && h.secret == g.secret);
+    // Round trip
+    CHECK(ParseSessionIniText(ht, back, error) && back.split_player == 1 && back.split_rect == h.split_rect && back.split_input == "kbm" && back.split_volume == 100 &&
+          back.split_control == "0123abcd" && back.split_settings && MakeSessionIniText(back, text, error) && text == ht);
+    CHECK(ParseSessionIniText(gt, back, error) && back.split_player == 2 && back.split_pad == "xinput:0" && !back.guest_stats && MakeSessionIniText(back, text, error) && text == gt);
+    // "Host holds the save" is an option of online play: here player 2 always plays the host's save.
+    SplitIniParts p = SplitParts();
+    p.debug.host_save = false;
+    p.debug.friendly_fire = true;
+    p.debug.host_players = 4;   // online too
+    p.fun.values = {{"fun_tether", 1}};
+    MakeSplitInis(p, h, g);
+    CHECK(h.host_save && g.host_save && h.max_players == 2 && h.friendly_fire && !g.friendly_fire && h.fun.count("fun_tether") && g.fun_expected == 1);
+    CHECK(MakeSessionIniText(h, ht, error) && MakeSessionIniText(g, gt, error));
+    // Player 1 on the controller, player 2 on the keyboard: the mouse goes along
+    p = SplitParts();
+    std::swap(p.options.player[0].device, p.options.player[1].device);
+    MakeSplitInis(p, h, g);
+    CHECK(h.split_input == "pad" && h.split_pad == "xinput:0" && !h.mouse_lock && g.split_input == "kbm" && g.split_pad == "none" && g.mouse_lock);
+    CHECK(MakeSessionIniText(h, ht, error) && MakeSessionIniText(g, gt, error));
+
+    // One refusal for each rule of the writer
+    MakeSplitInis(SplitParts(), h, g);
+    const auto refused = [&](const SessionIni& from, auto change) {
+        SessionIni ini = from;
+        change(ini);
+        text = "x";
+        return !MakeSessionIniText(ini, text, error) && text.empty() && !error.empty();
+    };
+    CHECK(refused(h, [](SessionIni& i) { i.split_player = 0; }));                  // the other keys without it
+    CHECK(refused(h, [](SessionIni& i) { i.split_player = 2; }));                  // the host is player 1
+    CHECK(refused(g, [](SessionIni& i) { i.split_player = 1; }));
+    CHECK(refused(h, [](SessionIni& i) { i.split_player = 3; }));
+    CHECK(refused(h, [](SessionIni& i) { i.split_rect = "0,0,1280"; }));
+    CHECK(refused(h, [](SessionIni& i) { i.split_rect.clear(); }));
+    CHECK(refused(h, [](SessionIni& i) { i.split_input = "mouse"; }));
+    CHECK(refused(h, [](SessionIni& i) { i.split_pad = "xinput:0"; }));            // the keyboard with a pad
+    CHECK(refused(g, [](SessionIni& i) { i.split_pad = "xinput:4"; }));
+    CHECK(refused(h, [](SessionIni& i) { i.split_volume = 101; }));
+    CHECK(refused(h, [](SessionIni& i) { i.split_control = "0123ABCD"; }));
+    CHECK(refused(h, [](SessionIni& i) { i.split_control.clear(); }));
+    CHECK(refused(h, [](SessionIni& i) { i.sandbox_saves = "test"; }));            // split_settings is for the real save only
+    CHECK(refused(g, [](SessionIni& i) { i.split_settings = true; }));
+    CHECK(refused(h, [](SessionIni& i) { i.udp_peer = "10.0.0.7"; }));
+    CHECK(refused(h, [](SessionIni& i) { i.host_save = false; }));
+    CHECK(refused(h, [](SessionIni& i) { i.local_window = "left"; }));
+    CHECK(refused(g, [](SessionIni& i) { i.second_instance = false; }));
+    CHECK(refused(g, [](SessionIni& i) { i.appdir_settings = false; }));
+    CHECK(refused(g, [](SessionIni& i) { i.sandbox_saves = "local-host"; }));
+    // The parser: malformed values are refused, an unknown split_ key is skipped
+    for (const char* line : {"split_player=5\n", "split_rect=1,2,3\n", "split_input=x\n", "split_pad=ps:9\n", "split_volume=-1\n", "split_control=xyz\n", "split_settings=2\n",
+                             "guest_stats=2\n"})
+        CHECK(!ParseSessionIniText(std::string("role=host\n") + line, back, error));
+    CHECK(ParseSessionIniText(ht + "split_future=1\n", back, error));
+}
+
+// Without split screen and Fun modes no file has a line of theirs.
+void SplitOffPath() {
+    const auto clean = [](const std::string& t) {
+        for (const char* key : {"split_", "fun_", "guest_stats", "max_players"})
+            if (t.find(key) != std::string::npos) return false;
+        return !t.empty();
+    };
+    std::string text, error, report;
+    const std::wstring dir = NewTempDir(L"st-launcher-off-");
+    CHECK(WriteAtomic(JoinPath2(dir, L"ds.exe"), std::string(), true, error));
+    for (const char* role : {"host", "solo", "echo", "join"}) {
+        WriteSessionRequest r;
+        r.role = role;
+        r.transport = "udp";
+        r.udp_peer = "127.0.0.1";
+        if (r.role == "join") r.code = FormatJoinCode("K7RD3WQ9MP2XVB6TZHN4", kSteamIdBase + 7919ull);
+        report.clear();
+        const int rc = RunWriteSession(dir, r, report);
+        if (rc == 0) CHECK(ReadTextShared(GetInstancePaths(dir).session_ini, text) && clean(text));
+        else CHECK(r.role != "host" && r.role != "solo" && r.role != "echo");
+        DeleteFileChecked(GetInstancePaths(dir).session_ini);
+    }
+    CHECK(RunWriteLocalTestIni(dir, JoinPath2(dir, L"out"), report) == 0);
+    CHECK(ReadTextShared(JoinPath2(dir, L"out\\host.ini"), text) && clean(text));
+    CHECK(ReadTextShared(JoinPath2(dir, L"out\\guest.ini"), text) && clean(text));
+    RemoveTree(dir);
+}
+
+// The value of a settings.cfg key, -99999 when it is not there.
+int CfgInt(const std::string& cfg, const std::string& key) {
+    const std::size_t at = cfg.find("\"" + key + "\" \"");
+    return at == std::string::npos ? -99999 : std::atoi(cfg.c_str() + at + key.size() + 4);
+}
+
+void SplitLayouts() {
+    const auto is = [](const split::Rect& r, int x, int y, int w, int h) { return r == split::Rect{x, y, w, h}; };
+    const auto pane = [&](int w, int h, SplitLayoutKind k, int i, SplitQuality q = SplitQuality::low) {
+        const SplitPlan p = PlanSplit(OneScreen(w, h), k, "", q);
+        return p.ok() ? p.pane[static_cast<std::size_t>(i)] : SplitPane{};
+    };
+    using L = SplitLayoutKind;
+    // 1920 x 1080: each picture is smaller than what the game draws, so the file names a larger window than the pane
+    SplitPane p = pane(1920, 1080, L::side, 0);
+    CHECK(is(p.rect, 0, 270, 960, 540) && p.render == (split::Size{1280, 720}) && p.window.w == 1280 && p.window.h == 720);
+    CHECK(is(pane(1920, 1080, L::side, 1).rect, 960, 270, 960, 540));
+    p = pane(1920, 1080, L::stacked, 0);
+    CHECK(is(p.rect, 330, 0, 1260, 540) && p.render == (split::Size{1680, 720}));
+    CHECK(is(pane(1920, 1080, L::stacked, 1).rect, 330, 540, 1260, 540));
+    CHECK(is(pane(2560, 1440, L::side, 0).rect, 0, 360, 1280, 720) && pane(2560, 1440, L::side, 0).render == (split::Size{1280, 720}));
+    CHECK(pane(3440, 1440, L::side, 0).rect.w == 1720 && pane(3440, 1440, L::side, 0).render.h == 720);
+    CHECK(is(pane(3840, 2160, L::side, 1).rect, 1920, 540, 1920, 1080));
+    CHECK(pane(3840, 2160, L::side, 0, SplitQuality::own).render == (split::Size{1920, 1080}));
+    CHECK(pane(1920, 1080, L::side, 0, SplitQuality::own).render == (split::Size{1280, 720}));
+    // Nothing fits on a screen of the game's smallest picture (its own check refuses a picture as large as the desktop)
+    CHECK(!PlanSplit(OneScreen(1280, 720), L::side, "", SplitQuality::low).ok() && !PlanSplit(OneScreen(1280, 720), L::side, "", SplitQuality::low).error.empty());
+    CHECK(!PlanSplit({}, L::side, "", SplitQuality::low).ok());
+    // Two monitors: player 1 on the chosen one, player 2 on the other; without a second one a reason
+    CHECK(PlanSplit(OneScreen(1920, 1080), L::two_monitors, "", SplitQuality::low).error.find("second screen") != std::string::npos);
+    const std::vector<MonitorRow> two = {{"A", 0, 0, 2560, 1440, true}, {"B", -1920, 200, 1920, 1080, false}};
+    SplitPlan t = PlanSplit(two, L::two_monitors, "", SplitQuality::low);
+    CHECK(t.ok() && is(t.pane[0].rect, 0, 0, 2560, 1440) && is(t.pane[1].rect, -1920, 200, 1920, 1080) && t.screens.size() == 2);
+    t = PlanSplit(two, L::two_monitors, "B", SplitQuality::low);
+    CHECK(t.ok() && is(t.pane[0].rect, -1920, 200, 1920, 1080) && is(t.pane[1].rect, 0, 0, 2560, 1440));
+    t = PlanSplit(two, L::side, "B", SplitQuality::low);
+    CHECK(t.ok() && is(t.pane[0].rect, -1920, 470, 960, 540) && is(t.pane[1].rect, -960, 470, 960, 540) && t.screens.size() == 1 && t.screens[0].id == "B");
+    CHECK(PlanSplit(two, L::side, "gone", SplitQuality::low).screens[0].id == "A");   // that screen is unplugged: the main one
+
+    // Every plan passes the game's whole boot check, lies on its screen, and the two pictures never overlap.
+    const std::vector<std::vector<MonitorRow>> desks = {
+        OneScreen(1366, 768), OneScreen(1600, 900), OneScreen(1680, 1050), OneScreen(1920, 1080), OneScreen(1920, 1200), OneScreen(1919, 1079), OneScreen(2560, 1080),
+        OneScreen(2560, 1440), OneScreen(2560, 1600), OneScreen(3440, 1440), OneScreen(3840, 1600), OneScreen(3840, 2160), OneScreen(5120, 1440), OneScreen(7680, 4320),
+        two,
+        {{"A", 0, 0, 1920, 1080, true}, {"P", 1920, -400, 1080, 1920, false}},   // a portrait screen beside it
+        {{"A", 0, 0, 3840, 2160, true}, {"B", 3840, 0, 1280, 720, false}, {"C", -1280, -1024, 1280, 1024, false}},
+        {{"A", 0, 0, 1080, 1920, true}}};
+    int planned = 0;
+    for (const auto& desk : desks)
+        for (L k : {L::side, L::stacked, L::two_monitors})
+            for (SplitQuality q : {SplitQuality::low, SplitQuality::own})
+                for (const MonitorRow& on : desk) {
+                    const SplitPlan plan = PlanSplit(desk, k, on.id, q);
+                    if (!plan.ok()) {
+                        CHECK(!plan.error.empty());
+                        continue;
+                    }
+                    ++planned;
+                    const split::Rect d = VirtualDesktop(desk);
+                    CHECK(plan.pane.size() == 2);
+                    for (const SplitPane& x : plan.pane) {
+                        CHECK(split::BootAccepts(x.render, x.window, {d.w, d.h}));
+                        CHECK(split::RectOk(x.rect) && x.window.w == x.render.w && x.window.h == x.render.h);
+                        bool inside = false;
+                        for (const MonitorRow& m : plan.screens)
+                            inside = inside || (x.rect.x >= m.x && x.rect.y >= m.y && x.rect.x + x.rect.w <= m.x + m.w && x.rect.y + x.rect.h <= m.y + m.h);
+                        CHECK(inside);
+                        // the picture is not bent: its shape is the window's, to one percent
+                        CHECK(std::abs(static_cast<double>(x.rect.w) / x.rect.h / (static_cast<double>(x.render.w) / x.render.h) - 1.0) < 0.01);
+                        // ... and the file says the same
+                        const std::string cfg = SplitSettingsCfg("", x, q, 60);
+                        const split::Rect w = {CfgInt(cfg, "window_left"), CfgInt(cfg, "window_top"), CfgInt(cfg, "window_right") - CfgInt(cfg, "window_left"),
+                                               CfgInt(cfg, "window_bottom") - CfgInt(cfg, "window_top")};
+                        CHECK(split::BootAccepts({CfgInt(cfg, "rendering_width"), CfgInt(cfg, "rendering_height")}, w, {d.w, d.h}) && CfgInt(cfg, "window_mode") == 1);
+                    }
+                    const split::Rect a = plan.pane[0].rect, b = plan.pane[1].rect;
+                    CHECK(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
+                    const SplitPlan again = PlanFromRects(desk, a, b, q);   // a launcher that comes back
+                    CHECK(again.ok() && again.pane[0].render == plan.pane[0].render && again.pane[1].render == plan.pane[1].render && again.screens.size() == plan.screens.size());
+                }
+    CHECK(planned > 80);
+    for (const auto& desk : desks)
+        if (desk[0].w >= 1920 && desk[0].h >= 1080) CHECK(PlanSplit(desk, L::side, "", SplitQuality::low).ok() && PlanSplit(desk, L::stacked, "", SplitQuality::own).ok());
+    CHECK(SplitScreens(two).size() == 2 && SplitScreens(two)[0].label == "Screen 1 (2560 x 1440, main)" && SplitScreens(two)[1].label == "Screen 2 (1920 x 1080)");
+}
+
+void SplitGraphics() {
+    const SplitPane pane = PlanSplit(OneScreen(2560, 1440), SplitLayoutKind::side, "", SplitQuality::low).pane[1];
+    const std::string base = st::sandbox::LowGraphicsSettingsCfg();
+    std::vector<std::string> keys;
+    for (const std::string& l : SplitLines(base)) {
+        const std::size_t q = l.find('"'), e = q == std::string::npos ? q : l.find('"', q + 1);
+        if (e != std::string::npos) keys.push_back(l.substr(q + 1, e - q - 1));
+    }
+    CHECK(keys.size() > 20);
+    const std::string own = "\"texture_quality\" \"3\"\r\n\"window_mode\" \"2\"\r\n\"rendering_width\" \"3840\"\r\n\"hdr\" \"1\"\r\n\"fps\" \"144\"\r\n";   // half a file
+    for (SplitQuality q : {SplitQuality::low, SplitQuality::own})
+        for (const std::string& from : {std::string(), own}) {
+            const std::string cfg = SplitSettingsCfg(from, pane, q, 30);
+            for (const std::string& k : keys) CHECK(CfgInt(cfg, k) != -99999);   // one key missing and the game resets them all, to fullscreen
+            CHECK(CfgInt(cfg, "rendering_width") == 1280 && CfgInt(cfg, "rendering_height") == 720 && CfgInt(cfg, "window_mode") == 1 && CfgInt(cfg, "hdr") == 0);
+            CHECK(CfgInt(cfg, "fps") == 30 && CfgInt(cfg, "limit_fps") == 30 && CfgInt(cfg, "window_left") == 1280 && CfgInt(cfg, "window_top") == 360 &&
+                  CfgInt(cfg, "window_right") == 2560 && CfgInt(cfg, "window_bottom") == 1080);
+            if (q == SplitQuality::low) CHECK(CfgInt(cfg, "streaming_memory_mb") == kSplitStreamingMb);
+        }
+    CHECK(CfgInt(SplitSettingsCfg(own, pane, SplitQuality::own, 60), "texture_quality") == 3);   // My settings: the player's own
+}
+
+void SplitChecks() {
+    SplitFacts good;
+    good.steam = true;
+    good.options = SplitDefaults({{"xinput:0", false}}, {});
+    good.devices = SplitDevices({{"xinput:0", false}}, good.options);
+    good.plan = PlanSplit(OneScreen(2560, 1440), SplitLayoutKind::side, "", SplitQuality::low);
+    good.memory = {32ull << 30, 20ull << 30, 16ull << 30};
+    good.disk_free = 100ull << 30;
+    CHECK(SplitPreflight(good).empty());
+    const auto one = [&](const char* id, bool blocking, auto change) {
+        SplitFacts f = good;
+        change(f);
+        const std::vector<SplitCheck> c = SplitPreflight(f);
+        return c.size() == 1 && c[0].id == id && c[0].blocking == blocking && !c[0].text.empty() && blocking == (c[0].tone == SplitCheck::Tone::bad);
+    };
+    CHECK(one("ready", true, [](SplitFacts& f) { f.not_ready = "Not now."; }));
+    CHECK(one("game", true, [](SplitFacts& f) { f.game_running = true; f.busy_port = kSplitPortHost; }));   // the game has the port: one sentence, not two
+    CHECK(one("steam", true, [](SplitFacts& f) { f.steam = false; }));
+    CHECK(one("ports", true, [](SplitFacts& f) { f.busy_port = kSplitPortGuest; }));
+    CHECK(one("save", true, [](SplitFacts& f) { f.save_found = false; }));
+    CHECK(one("screen", true, [](SplitFacts& f) { f.plan = PlanSplit(OneScreen(1280, 720), SplitLayoutKind::side, "", SplitQuality::low); }));
+    CHECK(one("same", true, [](SplitFacts& f) { f.options.player[1].device = "kbm"; }));
+    CHECK(one("device", false, [](SplitFacts& f) { f.devices = SplitDevices({}, f.options); }));
+    CHECK(one("ram", false, [](SplitFacts& f) { f.memory.ram_free = 6ull << 30; }));
+    CHECK(one("ram", false, [](SplitFacts& f) { f.memory.ram_total = 8ull << 30; }));
+    CHECK(one("vram", false, [](SplitFacts& f) { f.memory.vram = 8ull << 30; }));
+    CHECK(one("vram", false, [](SplitFacts& f) { f.memory.vram = 10ull << 30; }));
+    CHECK(one("small", false, [](SplitFacts& f) { f.plan = PlanSplit(OneScreen(1600, 900), SplitLayoutKind::side, "", SplitQuality::low); }));
+    CHECK(one("disk", false, [](SplitFacts& f) { f.disk_free = 1ull << 30; }));
+    CHECK(one("test_save", false, [](SplitFacts& f) { f.test_save_on = true; }));
+    SplitFacts unknown = good;   // what Windows did not say is no reason for a warning
+    unknown.memory = {};
+    unknown.disk_free = 0;
+    CHECK(SplitPreflight(unknown).empty());
+}
+
+void SplitSettingsStore() {
+    const SplitOptions d = SplitDefaults({{"ps:1", false}, {"xinput:0", false}}, {0, 0, 24ull << 30});
+    CHECK(d.player[0].device == "kbm" && d.player[1].device == "ps:1" && d.fps == 60 && d.quality == SplitQuality::low && d.player[0].character == "sam" &&
+          d.player[1].character == "fragile_suit");
+    CHECK(SplitDefaults({}, {0, 0, 8ull << 30}).fps == 30 && SplitDefaults({}, {}).player[1].device == "xinput:0" && SplitDefaults({}, {}).fps == 60);
+    json::Value s = json::Value::Object(), sb;
+    CHECK(SplitOptionsFromSettings(s, d) == d);
+    SplitOptions o = d;
+    o.layout = SplitLayoutKind::stacked;
+    o.monitor = "\\\\.\\DISPLAY2";
+    o.quality = SplitQuality::own;
+    o.fps = 30;
+    o.player[0] = {"cliff", "xinput:2", 80};
+    o.player[1] = {"sam", "kbm", 0};
+    SplitOptionsToSettings(o, d, s);
+    CHECK(json::Parse(json::Dump(s), sb) && SplitOptionsFromSettings(sb, d) == o);
+    SplitOptionsToSettings(d, d, s);
+    CHECK(json::Dump(s) == json::Dump(json::Value::Object()));   // the defaults: nothing stored
+    // Hand-edited: every field on its own
+    CHECK(json::Parse("{\"split\":{\"layout\":\"round\",\"fps\":59,\"quality\":4,\"players\":[{\"character\":\"nobody\",\"device\":\"joystick\",\"volume\":1e30},{\"device\":\"kbm\"}]}}", sb));
+    o = SplitOptionsFromSettings(sb, d);
+    CHECK(o.layout == d.layout && o.fps == 60 && o.quality == d.quality && o.player[0] == d.player[0] && o.player[1].device == "ps:1");   // never one device twice
+    // Taking the other player's controller gives him mine
+    SplitOptions want = d;
+    want.player[0].device = "ps:1";
+    o = ChangeSplitOptions(d, want);
+    CHECK(o.player[0].device == "ps:1" && o.player[1].device == "kbm");
+    want = d;
+    want.player[1].device = "kbm";
+    o = ChangeSplitOptions(d, want);
+    CHECK(o.player[0].device == "ps:1" && o.player[1].device == "kbm");
+    const std::vector<SplitDevice> list = SplitDevices({{"xinput:1", true}}, d);
+    CHECK(list.size() == 3 && list[0].id == "kbm" && list[1].active && list[1].label == "Xbox controller 2" && !list[2].connected &&
+          list[2].label == "PlayStation controller 2 (not connected)");
+    const split::SplitPlayerCmd cmd[2] = {SplitCmd(d.player[0]), SplitCmd(d.player[1])};
+    CHECK(split::CmdsOk(cmd, 2) && cmd[0].input == 0 && cmd[1].input == 1 && cmd[1].pad_kind == 1 && cmd[1].pad_index == 1 && cmd[1].volume == 60);
+    // The record
+    SplitRecord r;
+    r.session_id = "20261222-1";
+    r.control = "00ff00ff";
+    r.started_ms = 5;
+    r.host_pid = 4000000000u;
+    r.host_start_ms = 6;
+    SplitRecord back;
+    CHECK(ParseSplitRecord(SplitRecordText(r), back) && back.session_id == r.session_id && back.control == r.control && back.host_pid == r.host_pid && back.host_start_ms == 6 &&
+          back.guest_pid == 0);
+    CHECK(!ParseSplitRecord("", back) && !ParseSplitRecord("{}", back) && !ParseSplitRecord("[1]", back));
+}
+
+void SplitSteps() {
+    using State = SplitView::State;
+    SplitRun r;
+    SplitNow n;
+    std::int64_t t = 1000;
+    r.started_ms = t;
+    const auto step = [&](std::int64_t dt) { return SplitAdvance(r, n, t += dt); };
+    CHECK(step(60000) == SplitAct::none && r.state == State::starting_host);   // Steam takes its time
+    n.host_alive = true;
+    CHECK(step(100) == SplitAct::none && step(kSplitGuestAfterMs - 1000) == SplitAct::none);
+    CHECK(step(1000) == SplitAct::start_guest);
+    SplitDid(r, SplitAct::start_guest, true, t);
+    n.guest_alive = true;
+    CHECK(step(100) == SplitAct::none && r.state == State::starting_guest);
+    n.host_placed = n.guest_placed = true;
+    CHECK(step(100) == SplitAct::show);
+    SplitDid(r, SplitAct::show, true, t);
+    CHECK(step(100) == SplitAct::none);   // once
+    n.linked = true;
+    CHECK(step(100) == SplitAct::none && r.state == State::playing);
+    n.linked = false;
+    CHECK(step(100) == SplitAct::none && r.state == State::playing);
+    // Player 2's game crashes and comes back
+    n.guest_alive = false;
+    CHECK(step(100) == SplitAct::none && r.state == State::guest_lost && SplitCanRestartGuest(r, n) && !SplitCanEndGuest(r, n, t));
+    SplitDid(r, SplitAct::start_guest, true, t);
+    n.guest_alive = true;
+    CHECK(step(100) == SplitAct::none && r.state == State::starting_guest && !SplitCanRestartGuest(r, n));
+    // Player 1 quits: player 2 is asked to close after a while, once; she does not: she can be ended
+    n.host_alive = false;
+    CHECK(step(100) == SplitAct::none && step(kSplitHostSettleMs) == SplitAct::none && r.state == State::host_lost);
+    CHECK(step(kSplitGuestAloneMs) == SplitAct::close_guest);
+    SplitDid(r, SplitAct::close_guest, false, t);   // no window yet
+    CHECK(step(500) == SplitAct::none && step(600) == SplitAct::close_guest);
+    SplitDid(r, SplitAct::close_guest, true, t);
+    CHECK(step(100) == SplitAct::none && !SplitCanEndGuest(r, n, t) && step(kSplitStuckMs) == SplitAct::none && SplitCanEndGuest(r, n, t));
+    n.guest_alive = false;
+    CHECK(step(100) == SplitAct::none && step(kSplitGoneMs) == SplitAct::finish && r.state == State::ended && step(100) == SplitAct::none);
+
+    // Close both games: player 2 first; player 1 is asked too and never ended
+    r = SplitRun{};
+    r.started_ms = t;
+    n = SplitNow{};
+    n.host_alive = n.guest_alive = true;
+    r.guest_started_ms = t;
+    CHECK(step(100) == SplitAct::none);
+    r.closing = true;
+    CHECK(step(100) == SplitAct::close_guest);
+    SplitDid(r, SplitAct::close_guest, true, t);
+    CHECK(step(100) == SplitAct::close_host);
+    SplitDid(r, SplitAct::close_host, true, t);
+    CHECK(step(100) == SplitAct::none && r.state == State::closing);
+    n.guest_alive = false;
+    CHECK(step(60000) == SplitAct::none && !SplitCanEndGuest(r, n, t));   // player 1 may still save: we wait
+    n.host_alive = false;
+    SplitAct a = SplitAct::none;
+    for (int i = 0; i < 100 && a == SplitAct::none; ++i) a = step(100);
+    CHECK(a == SplitAct::finish);
+
+    // Steam never started the game: Close both games, or the helper gave up
+    for (bool helper : {false, true}) {
+        r = SplitRun{};
+        r.started_ms = t;
+        n = SplitNow{};
+        CHECK(step(1000) == SplitAct::none);
+        if (helper) n.session_over = true;
+        else r.closing = true;
+        CHECK(step(100) == SplitAct::finish);
+    }
+    // Player 1's game starts itself again (its process changes): nothing is given up in between
+    r = SplitRun{};
+    n = SplitNow{};
+    n.host_alive = true;
+    step(100);
+    n.host_alive = false;
+    CHECK(step(2000) == SplitAct::none && r.state == State::starting_host);
+    n.host_alive = true;
+    CHECK(step(100) == SplitAct::none && r.host_gone_ms == 0);
+}
+
+// The whole session on a fake PC: start, both games, a crash, a restart, a swap of the controllers, a launcher that is closed and
+// opened again, the end. The real save tree and the player's settings.cfg are only read.
+void SplitSessionModel() {
+    wchar_t root[1024]{};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", root, 1024);   // (WithFakeSaveRoot)
+    const std::wstring real = JoinPath2(root, L"KojimaProductions"), acct = JoinPath2(real, L"DeathStrandingDC\\104729");
+    const std::wstring dir = NewTempDir(L"st-launcher-split-");
+    std::string error, text;
+    CHECK(WriteAtomic(JoinPath2(dir, L"ds.exe"), std::string(), true, error));
+    const InstancePaths paths = GetInstancePaths(dir);
+    CHECK(WriteAtomic(paths.mod_dll, FakeOurDll(), true, error));
+    const std::string own_cfg = "\"texture_quality\" \"3\"\r\n\"window_mode\" \"2\"\r\n";
+    WriteFile(JoinPath2(dir, L"settings.cfg"), own_cfg);
+    auto env = std::make_shared<FakeEnv>();
+    env->steam = true;
+    env->monitors = OneScreen(2560, 1440);
+    env->pads = {{"xinput:0", false}};
+    env->memory = {32ull << 30, 20ull << 30, 16ull << 30};
+    env->game.pid = 9;
+    env->game.path = JoinPath2(dir, L"ds.exe");
+    const std::uint32_t kHost = 9;
+    const std::wstring record = JoinPath2(paths.mod, L"split\\record.json"), guest_dir = JoinPath2(paths.mod, L"instances\\split-guest");
+    const std::wstring guest_ini = JoinPath2(guest_dir, L"session.ini"), guest_last = JoinPath2(guest_dir, L"session.last.ini");
+    using State = SplitView::State;
+
+    auto m = MakeRealModelWithEnv(dir, env);
+    CHECK(m->phase() == Phase::ready && !m->split_running() && m->split().state == State::idle);
+    // No save yet: refused, and nothing is written
+    CHECK(!m->split().can_start && !m->start_split(error) && error.find("save") != std::string::npos && !IsFile(paths.session_ini) && env->last_url.empty());
+    WriteFile(JoinPath2(acct, L"profile\\profile.dat"), "own profile");
+    WriteFile(JoinPath2(acct, L"profile\\game_settings.cfg"), "\"GameDifficulty\" \"4\"\r\n");
+    WriteFile(JoinPath2(acct, L"autosave0\\checkpoint.dat"), "own slot 0");
+    const std::string real_before = SaveTreeManifest(real);
+    env->now += 2000;
+    CHECK(m->split().can_start && m->split().panes.size() == 2 && m->split().areas.size() == 1 && m->split().backup);
+    for (const SplitCheck& c : m->split().checks) CHECK(c.id == "disk");   // (this PC's own drive may be nearly full)
+
+    FunSettings fun;
+    fun.values = {{"fun_moon", 1}};
+    m->set_fun_settings(fun);
+    CHECK(m->start_split(error));
+    CHECK(m->split_running() && m->split().state == State::starting_host && env->last_url == L"steam://rungameid/1850570" && env->started.empty() && env->mapped == 1);
+    CHECK(m->phase() == Phase::ready);   // the other tabs' session is another thing
+    // Player 1's file, his graphics, the backup, the record; player 2's file is ready
+    SessionIni h, g;
+    CHECK(ReadTextShared(paths.session_ini, text) && ParseSessionIniText(text, h, error) && h.split_player == 1 && h.split_settings && h.host_save && h.sandbox_saves.empty() &&
+          h.fun.count("fun_moon"));
+    CHECK(ReadTextShared(guest_ini, text) && ParseSessionIniText(text, g, error) && g.split_player == 2 && g.secret == h.secret && g.split_control == h.split_control &&
+          g.sandbox_saves == "split-guest" && g.fun_expected == FunMask(h.fun));
+    CHECK(ReadTextShared(JoinPath2(paths.mod, L"split\\host-settings.cfg"), text) && CfgInt(text, "window_mode") == 1 && CfgInt(text, "window_right") == 1280);
+    CHECK(ReadTextShared(GetSandboxPaths(paths, "split-guest").settings, text) && CfgInt(text, "window_left") == 1280);
+    CHECK(IsFile(record) && m->save_backups().size() == 1);
+    CHECK(st::split::BlockOk(env->block()) && env->block()->players == 2 && env->block()->cmd[1].pad_kind == 3);
+    // Nothing else starts now
+    std::string code;
+    CHECK(!m->host(code, error) && error.find("Split screen") != std::string::npos && !m->start_split(error) && !m->start_local_test(error) && !m->set_mod_enabled(false, error));
+
+    const auto tick = [&](std::int64_t ms) {
+        for (std::int64_t left = ms; left > 0; left -= 100) {
+            env->now += 100;
+            m->tick();
+        }
+    };
+    const auto report = [&](int player, std::uint32_t pid, std::uint32_t state) {
+        st::split::SplitReport r{};
+        r.pid = pid;
+        r.beat_ms = static_cast<std::uint32_t>(env->now);
+        r.state = state;
+        r.ps_active = 0;
+        st::split::WriteReport(env->block(), player, r);
+    };
+    const auto linked = [&](const std::wstring& file, std::uint32_t pid) {
+        WriteFile(file, "{\"v\":1,\"pid\":" + std::to_string(pid) + ",\"state\":\"connected\",\"connected\":true}");
+    };
+    tick(5000);
+    CHECK(m->split().state == State::starting_host && env->started.empty());
+    // Steam starts player 1's game; player 2's follows as soon as his window is at its place
+    env->game_running = true;
+    env->start_times[kHost] = env->now;
+    // (a game reads its session.ini and renames it)
+    CHECK(MoveFileExW(paths.session_ini.c_str(), paths.session_last_ini.c_str(), MOVEFILE_REPLACE_EXISTING) != 0);
+    tick(1000);
+    CHECK(m->split().game[0].pid == kHost && env->started.empty());
+    report(1, kHost, st::split::kRepPlaced);
+    tick(200);
+    CHECK(env->started.size() == 1 && m->split().state == State::starting_guest);
+    std::uint32_t guest = 31;
+    {
+        bool instance = false, app = false;
+        for (const std::wstring& e : env->started[0]) {
+            instance = instance || (e.rfind(L"ST_INSTANCE_DIR=", 0) == 0 && e.find(L"split-guest") != std::wstring::npos);
+            app = app || e == L"SteamAppId=1850570";
+        }
+        CHECK(instance && app && env->backdrop.empty() && env->minimised == 0);
+    }
+    CHECK(MoveFileExW(guest_ini.c_str(), guest_last.c_str(), MOVEFILE_REPLACE_EXISTING) != 0);
+    report(2, guest, st::split::kRepPlaced);
+    tick(200);
+    CHECK(env->backdrop.size() == 1 && env->minimised == 1 && env->zorder == (std::vector<std::uint32_t>{kHost, guest}) && !env->zorder_released);
+    linked(paths.link_status, kHost);
+    linked(JoinPath2(guest_dir, L"link-status.json"), guest);
+    tick(1000);
+    CHECK(m->split().state == State::playing && m->split().live && m->split().game[1].state == "linked" && env->minimised == 1);
+
+    // The controllers change hands while both play
+    SplitOptions o = m->split_options();
+    o.player[0].device = "xinput:0";
+    o.player[0].volume = 30;
+    m->set_split_options(o);
+    CHECK(m->split_options().player[1].device == "kbm");
+    CHECK(env->block()->cmd[0].input == 1 && env->block()->cmd[0].volume == 30 && env->block()->cmd[1].input == 0 && env->block()->cmd[1].pad_kind == 0);
+
+    // Player 2's game crashes: player 1 plays on; Restart player 2 keeps the session and what she has in her hands
+    env->alive.erase(guest);
+    tick(1000);
+    CHECK(m->split().state == State::guest_lost && m->split().can_restart_guest && !m->split().can_end_guest && env->asked_to_close.empty());
+    WriteFile(JoinPath2(acct, L"profile\\profile.dat"), "player 1 plays on");   // his game writes it now: her copy is not made again
+    CHECK(m->restart_split_guest(error) && env->started.size() == 2);
+    guest = 32;
+    SessionIni again;
+    CHECK(ReadTextShared(guest_ini, text) && ParseSessionIniText(text, again, error) && again.secret == h.secret && again.split_control == h.split_control &&
+          again.split_input == "kbm" && again.split_pad == "none");
+    CHECK(ReadTextShared(JoinPath2(GetSandboxPaths(paths, "split-guest").saves, L"DeathStrandingDC\\104729\\profile\\profile.dat"), text) ? text == "own profile" : true);
+    CHECK(!m->restart_split_guest(error));
+    WriteFile(JoinPath2(acct, L"profile\\profile.dat"), "own profile");
+    CHECK(MoveFileExW(guest_ini.c_str(), guest_last.c_str(), MOVEFILE_REPLACE_EXISTING) != 0);
+    linked(JoinPath2(guest_dir, L"link-status.json"), guest);
+    report(2, guest, st::split::kRepPlaced);
+    tick(1000);
+    CHECK(m->split().state == State::playing);
+
+    // The launcher is closed and opened again: the session goes on, and is no online session
+    m.reset();
+    CHECK(env->mapped == 0 && env->backdrop.empty() && env->zorder_released && IsFile(record));
+    m = MakeRealModelWithEnv(dir, env);
+    CHECK(m->split_running() && m->phase() == Phase::ready && m->split().game[0].pid == kHost && m->split().game[1].pid == guest && env->mapped == 1);
+    CHECK(env->backdrop.size() == 1 && env->minimised == 1);   // the player has just opened this window: it stays
+    tick(1000);
+    CHECK(m->split().state == State::playing && m->split().panes[1].x == 1280);
+    env->alive.erase(guest);
+    tick(1000);
+    CHECK(m->split().can_restart_guest && m->restart_split_guest(error) && env->started.size() == 3);
+    guest = 33;
+    CHECK(ReadTextShared(guest_ini, text) && ParseSessionIniText(text, again, error) && again.secret == h.secret && again.split_player == 2);
+    tick(500);
+
+    // The end: player 1 quits, player 2's window is asked to close and does not
+    env->game_running = false;
+    tick(kSplitHostSettleMs + 1000);
+    CHECK(m->split().state == State::host_lost && env->asked_to_close.empty());
+    tick(kSplitGuestAloneMs);
+    CHECK(env->asked_to_close == std::vector<std::uint32_t>{guest} && !m->end_split_guest(error) && env->ended.empty());
+    tick(kSplitStuckMs);
+    CHECK(m->split().can_end_guest && m->end_split_guest(error) && env->ended.size() == 1 && env->ended[0].first == guest);
+    tick(kSplitGoneMs + 1000);
+    CHECK(!m->split_running() && m->split().state == State::ended && m->split().tone == SplitView::Tone::neutral);
+    CHECK(!IsFile(record) && !IsFile(paths.session_ini) && !IsFile(guest_ini) && env->mapped == 0 && env->backdrop.empty() && env->zorder_released);
+    CHECK(ReadTextShared(JoinPath2(dir, L"settings.cfg"), text) && text == own_cfg && SaveTreeManifest(real) == real_before);
+
+    // Close both games: both windows are asked, player 2 first; player 1's process is never ended
+    env->blocks.clear();
+    env->asked_to_close.clear();
+    CHECK(m->start_split(error));
+    env->game_running = true;
+    tick(kSplitGuestAfterMs + 1000);
+    CHECK(env->started.size() == 4);
+    guest = 34;
+    m->close_split();
+    tick(300);
+    CHECK(env->asked_to_close == (std::vector<std::uint32_t>{guest, kHost}) && m->split().state == State::closing);
+    env->alive.erase(guest);
+    tick(kSplitStuckMs + 1000);
+    CHECK(m->split().headline.find("still closing") != std::string::npos && !m->split().can_end_guest && !m->end_split_guest(error));
+    env->game_running = false;
+    tick(kSplitHostSettleMs + kSplitGoneMs + 1000);
+    CHECK(!m->split_running());
+
+    // The mod refused to start player 1's game: the reason is shown
+    env->blocks.clear();
+    CHECK(m->start_split(error));
+    env->game_running = true;
+    tick(1000);
+    WriteFile(JoinPath2(paths.mod, L"sandbox-refused.txt"), "reason=the settings file could not be redirected\r\n");
+    env->game_running = false;
+    tick(kSplitHostSettleMs + kSplitGoneMs + 1000);
+    CHECK(!m->split_running() && m->split().tone == SplitView::Tone::bad && m->split().detail.find("could not be redirected") != std::string::npos);
+
+    // Player 2's game cannot be started, and there is no control block: player 1 plays on
+    env->blocks.clear();
+    env->no_mapping = env->start_fails = true;
+    CHECK(m->start_split(error));
+    env->game_running = true;
+    tick(kSplitGuestAfterMs + 1000);
+    CHECK(m->split().state == State::guest_lost && m->split().can_restart_guest && !m->split().live && m->split().detail.find("could not start") != std::string::npos);
+    CHECK(!m->restart_split_guest(error) && !error.empty());
+    env->start_fails = false;
+    CHECK(m->restart_split_guest(error) && m->split_running());
+    m->close_split();
+    tick(500);
+    env->alive.clear();
+    env->game_running = false;
+    tick(kSplitHostSettleMs + kSplitGoneMs + 1000);
+    CHECK(!m->split_running());
+    env->no_mapping = false;
+
+    // Closed while Steam was still starting the game: the next window waits on; then it is given up
+    env->blocks.clear();
+    CHECK(m->start_split(error));
+    m.reset();
+    m = MakeRealModelWithEnv(dir, env);
+    CHECK(m->split_running() == false || m->split().state == State::starting_host);
+    if (m->split_running()) {
+        m->close_split();
+        tick(1000);
+    }
+    CHECK(!m->split_running() && !IsFile(record));
+    // A record of games that are long gone
+    SplitRecord stale;
+    stale.session_id = "x";
+    stale.control = "00000000";
+    stale.host_pid = 777777;
+    CHECK(WriteAtomic(record, SplitRecordText(stale), true, error));
+    m = MakeRealModelWithEnv(dir, env);
+    CHECK(!m->split_running() && !IsFile(record));
+    for (const auto& e : env->ended) CHECK(e.first != kHost);
+    CHECK(SaveTreeManifest(real) == real_before);
+    m.reset();
+    RemoveTree(dir);
+}
+
+// The Windows side as far as it can be tried without a game, a second screen or a window on the user's desktop.
+void SplitWindowsCalls() {
+    SplitWin w;
+    const std::vector<MonitorRow> screens = w.Monitors();
+    int main_screens = 0;
+    for (const MonitorRow& m : screens) {
+        CHECK(!m.id.empty() && m.w > 0 && m.h > 0);
+        main_screens += m.primary ? 1 : 0;
+    }
+    CHECK(screens.empty() || main_screens == 1);
+    for (const PadRow& p : w.Pads()) CHECK(IsSplitDevice(p.id));
+    const MemoryRow memory = w.Memory();
+    CHECK(memory.ram_total > 0 && memory.ram_free <= memory.ram_total);
+    // The control block, as the launcher and a game see it
+    const std::string name = st::split::ControlName(RandomHex(4));
+    CHECK(!w.MapBlock(name, sizeof(st::split::SplitBlock), false));
+    void* a = w.MapBlock(name, sizeof(st::split::SplitBlock), true);
+    CHECK(a && !w.MapBlock(name, sizeof(st::split::SplitBlock), true));   // a name that is there belongs to another session
+    SplitWin game;
+    void* b = game.MapBlock(name, sizeof(st::split::SplitBlock), false);
+    CHECK(b && !st::split::BlockOk(static_cast<st::split::SplitBlock*>(b)));
+    if (a && b) {
+        const SplitOptions o = SplitDefaults({}, {});
+        const st::split::SplitPlayerCmd cmd[2] = {SplitCmd(o.player[0]), SplitCmd(o.player[1])};
+        st::split::InitBlock(static_cast<st::split::SplitBlock*>(a), 1, 2, nullptr, cmd);
+        CHECK(st::split::BlockOk(static_cast<st::split::SplitBlock*>(b)) && static_cast<st::split::SplitBlock*>(b)->cmd[1].volume == 60);
+    }
+    game.UnmapBlock(b);
+    w.UnmapBlock(a);
+    CHECK(!w.MapBlock(name, sizeof(st::split::SplitBlock), false));
+    // Ending a process: only the one that was started then. Our own child, without a window.
+    wchar_t line[] = L"ping.exe -n 60 127.0.0.1";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, line, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        auto env = MakeWin32Env();
+        std::int64_t start = 0;
+        CHECK(env->ProcessStartMs(pi.dwProcessId, start) && start > 0);
+        CHECK(!w.PostCloseTo(pi.dwProcessId));   // it has no window
+        CHECK(!w.EndProcess(pi.dwProcessId, 0) && !w.EndProcess(pi.dwProcessId, start - 60000) && WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT);
+        CHECK(w.EndProcess(pi.dwProcessId, start) && WaitForSingleObject(pi.hProcess, 5000) == WAIT_OBJECT_0);
+        if (WaitForSingleObject(pi.hProcess, 0) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    CHECK(!w.EndProcess(GetCurrentProcessId(), 1) && !w.PostCloseTo(0));
+}
+
+void SplitUi() {
+    CHECK(ui::ParseCommandLine({L"--write-session", L"split", L"--out", L"C:\\x"}).error.empty());
+    CHECK(!ui::ParseCommandLine({L"--write-session", L"split"}).error.empty());
+    CHECK(!ui::ParseCommandLine({L"--write-session", L"split", L"--out", L"C:\\x", L"--second-guest"}).error.empty());
+    CHECK(ui::IdleWaitMs(Phase::ready, false, false, false) == 1000 && ui::IdleWaitMs(Phase::ready, true, false, false) == 16 && ui::IdleWaitMs(Phase::ready, true, true, false) == 250);
+    for (bool hidden : {false, true}) CHECK(ui::IdleWaitMs(Phase::ready, false, hidden, true) == 100);
+    CHECK(ui::IdleWaitMs(Phase::ready, true, false, true) == 16);
+    // The mock's session
+    MockModel m(MockOptions{});
+    m.use_manual_clock(0.0);
+    std::string error;
+    using State = SplitView::State;
+    CHECK(m.split().can_start && !m.split_running() && m.split().panes.size() == 2 && m.start_split(error) && m.split().state == State::starting_host);
+    m.advance(12.0);
+    CHECK(m.split().state == State::starting_guest && !m.split().headline.empty());
+    m.advance(10.0);
+    CHECK(m.split().state == State::playing && m.split().live);
+    m.close_split();
+    m.advance(4.0);
+    m.tick();
+    CHECK(!m.split_running() && m.split().state == State::ended);
+    for (State s : {State::starting_host, State::starting_guest, State::playing, State::guest_lost, State::host_lost, State::closing}) {
+        m.set_split_state(s);
+        CHECK(m.split_running() && m.split().state == s && !m.split().headline.empty() && !m.split().detail.empty());
+    }
+    m.set_split_state(State::guest_lost);
+    CHECK(m.restart_split_guest(error) && m.split().state != State::guest_lost);
+    m.set_split_state(State::idle, true);
+    CHECK(m.split().can_start && m.split().checks.size() >= 3);
+    FunSettings f;
+    f.values = {{"fun_moon", 1}, {"fun_moon_gravity", 999}};
+    m.set_fun_settings(f);
+    CHECK(m.fun_settings().option("fun_moon_gravity", 40) == 80);
+}
+
+// --write-session split: the files Play > Split screen writes, into a folder of their own.
+void SplitWriteFiles() {
+    const std::wstring dir = NewTempDir(L"st-launcher-wsplit-"), out = JoinPath2(dir, L"out");
+    WriteFile(JoinPath2(dir, L"settings.cfg"), "\"window_mode\" \"2\"\r\n");
+    std::string report, text, error;
+    CHECK(RunWriteSplitIni(dir, L"", report) != 0);
+    report.clear();
+    const int rc = RunWriteSplitIni(dir, out, report);   // (this PC's own screens)
+    if (rc == 0) {
+        SessionIni h, g;
+        CHECK(ReadTextShared(JoinPath2(out, L"host.ini"), text) && ParseSessionIniText(text, h, error) && h.split_player == 1);
+        CHECK(ReadTextShared(JoinPath2(out, L"guest.ini"), text) && ParseSessionIniText(text, g, error) && g.split_player == 2 && g.split_control == h.split_control);
+        for (const wchar_t* cfg : {L"host-settings.cfg", L"guest-settings.cfg"}) CHECK(ReadTextShared(JoinPath2(out, cfg), text) && CfgInt(text, "window_mode") == 1);
+        CHECK(report.find("result=ok") != std::string::npos);
+    } else {
+        CHECK(report.find("error=") != std::string::npos);
+    }
+    CHECK(!IsFile(GetInstancePaths(dir).session_ini) && ReadTextShared(JoinPath2(dir, L"settings.cfg"), text) && text == "\"window_mode\" \"2\"\r\n");
+    RemoveTree(dir);
 }
 
 // Friendly visits (docs/coop-session.md "Friendly visits"): nothing written while off (the two-player files stay byte for
@@ -3912,6 +4807,19 @@ int main() {
     MouseLockSettings();
     FriendlyFireSettings();
     HostPlayersSettings();
+    FunIniLines();
+    FunSettingsStore();
+    SplitIniFiles();
+    SplitOffPath();
+    SplitLayouts();
+    SplitGraphics();
+    SplitChecks();
+    SplitSettingsStore();
+    SplitSteps();
+    SplitWindowsCalls();
+    SplitUi();
+    SplitWriteFiles();
+    WithFakeSaveRoot(&SplitSessionModel);
     VisitSettings();
     VisitEpisodePick();
     TexturesSettings();
