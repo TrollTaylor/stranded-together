@@ -1683,6 +1683,7 @@ fakes stop
 ```
 
 * The real games are `players` minus `fakes`: 1 (the host alone, the cheapest way to look at several bodies), 2, or 3 with `@guest2`.
+  With the host alone fake 1 is guest 1, his ordinary partner: wait for `[sync] partner body: real 'sam'`, not for a `[players]` line.
 * With no `fakes start` line they start right after the `start` line. `fakes start` first waits until every real guest is linked: a
   host gives his places in the order guests come, and the real guest must be guest 1. Fake 1 is then guest 2 (player 2), and so on.
 * `@fakes waitlog` / `waitnew` / `nolog` read `<run>\fakes.log`, what they print: a line a second for each (where it is, what it
@@ -1703,7 +1704,8 @@ about 14 minutes. `players-fakes-4` proves the tools themselves with two fakes. 
 Proof: `20261222-172612-players-fakes-4` (two real games and two fakes, seed `complete-100`): both fakes took the host's save and were in his
 world 14 s after they started; Fake 1's body live on both screens, 0 torn / rejected / failed writes; hide, leave and join, a new
 character, the way behind him; the Fun state of both on both games. The host's tick 1.5 ms (p99 5.3) without fakes, 1.6 (6.2) with two; his upload
-187 KB/s for four players. Not run yet: `players-load-8`, which needs a body for every player.
+187 KB/s for four players. `20261222-173235-steps` (the inline options, the host alone and two fakes that walk): both bodies live; it counts
+as failed for its own wait line (fake 1 is guest 1 there). Not run yet: `players-load-8`, which needs a body for every player.
 
 ## Fragile's textures: the extraction check (`Test-TextureExtract.ps1`, round 6)
 
