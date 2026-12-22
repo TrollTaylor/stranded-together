@@ -29,20 +29,22 @@ def phases_of(log):
     for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
         m = PHASE.search(line)
         if m:
-            out.append((int(m[1]), {"spread": [], "tx": [], "bodies": {}, "bad": 0, "lost": 0}))
+            out.append((int(m[1]), {"spread": [], "tx": [], "bodies": {}, "bad": 0, "lost": 0, "lost_now": 0}))
             continue
         if not out:
             continue
         p = out[-1][1]
         if m := SPREAD.search(line):
             p["spread"].append([float(x) for x in m.groups()])
+            p["lost"] += p["lost_now"]
+            p["lost_now"] = 0
         elif m := STATS.search(line):
             p["tx"].append(float(m[1]))
         elif m := BODY.search(line):
             p["bodies"].setdefault(m[1], []).append((m[2], m[3] == "live"))
             p["bad"] += sum(int(x) for x in m.groups()[3:])
         elif LOST.search(line):
-            p["lost"] += 1
+            p["lost_now"] += 1  # counts when another minute ends after it: what the scenario does after the phase is no loss
     return out
 
 

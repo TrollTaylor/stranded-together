@@ -4,14 +4,14 @@
 # A. The host's game takes them for players: linked as guests 2 and 3, by name, in his world; the first one's body on both real
 #    screens. One minute of cost without them and one with them (players-load.py reads this run too).
 # B. Their actions: one hides and comes back, one leaves and joins again, one changes its character, one walks behind him.
-# C. The Fun rule: with the tether on, both send their state (STF1) to both real games.
+# C. The Fun rule: with big heads on (the rope is for two players), both send their state (STF1) to both real games.
 # covers: players3 testenv
 role host
 graphics low 240
 timeout 720
 launcherini local-test
 players 4
-fakes 2 --path stand --radius 5
+fakes 2 --path stand --offset -1.5,4 --gap 3
 start control 200
 waitlog 10 \[config\] max_players=4
 waitlog 120 \[link\] CONNECTED
@@ -22,8 +22,10 @@ waitlog 120 \[sync\] partner body: real '
 # No frame cap: a cap would hide the cost (the launcher's file says 60, and the preset's own limit is 240 here).
 @both action smooth 2 0
 wait 10000
+# A step before every minute: a Sam left alone sits down and falls asleep, and a sleeping one is hidden on the others' screens.
 screenshot 00-host-0-fakes
 @both log LOAD PHASE 0 fakes
+@both pad none 400 ly=16000
 @both action perf 2
 waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
 @guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
@@ -37,6 +39,7 @@ wait 10000
 screenshot 02-host-2-fakes
 @guest screenshot 02-guest-2-fakes
 @both log LOAD PHASE 2 fakes
+@both pad none 400 ly=16000
 @both action perf 2
 waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
 @guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
@@ -63,18 +66,18 @@ pad none 4000 ly=32767
 wait 2000
 screenshot 04-host-followed
 @guest screenshot 04-guest-followed
-# ---- C. the rope's state
+# ---- C. the Fun modes' state
 @fakes fun walk
-action fun 1 0 1
-@fakes waitlog 20 fake 1\] the host's Fun rule: modes 0x1
-@fakes waitlog 20 fake 2\] the host's Fun rule: modes 0x1
+action fun 1 1 1
+@fakes waitlog 20 fake 1\] the host's Fun rule: modes 0x2
+@fakes waitlog 20 fake 2\] the host's Fun rule: modes 0x2
 wait 5000
 @both action fun 0
 waitlog 5 \[fun\] status p2: fresh
 waitlog 5 \[fun\] status p3: fresh
 @guest waitlog 5 \[fun\] status p2: fresh
 @guest waitlog 5 \[fun\] status p3: fresh
-action fun 1 0 0
+action fun 1 1 0
 nolog \[fun\] a state frame dropped
 @guest nolog \[fun\] a state frame dropped
 nolog \[players\] .* body (failed|lost|not started)
