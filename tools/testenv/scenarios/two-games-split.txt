@@ -16,13 +16,11 @@ ini split_player=1
 ini split_rect=0,0,960,540
 ini split_input=kbm
 ini split_volume=80
-ini split_control=1a2b3c4d
 @guest ini split_player=2
 @guest ini split_rect=960,0,960,540
 @guest ini split_input=pad
 @guest ini split_pad=xinput:0
 @guest ini split_volume=60
-@guest ini split_control=1a2b3c4d
 start control 200
 # ---- A. the windows
 waitlog 5 \[config\] split player=1 rect=0,0,960,540 input=kbm pad=none volume=80
@@ -69,7 +67,8 @@ waitlog 5 \[split\] pads: this game takes xinput:1 from now on \(xinput:0 before
 waitlog 5 \[split\] pads: xinput:1 is not connected
 wait 1000
 pad none 1000 ly=32720
-waitlog 5 ly=32720 -> ok: .*the game read the pad 0 times; player moved 0\.[0-9]+ m
+# "keys_down=0 (": no slot listed, so the game itself has no pad left (it reads an index nobody ever had as a pad at rest)
+waitlog 5 ly=32720 -> ok: .*the game read the pad 0 times; player moved 0\.[0-9]+ m .*keys_down=0 \(
 # ---- C. the sound
 waitlog 5 \[split\] sound: this game's volume is 80%
 @guest waitlog 5 \[split\] sound: this game's volume is 60%

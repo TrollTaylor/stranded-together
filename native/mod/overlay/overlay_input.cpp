@@ -963,8 +963,13 @@ DWORD AnswerXInput(XInputGetStateFn orig, DWORD index, XINPUT_STATE* state) {
     return r;
 }
 
-DWORD WINAPI HookXInputGetState(DWORD index, XINPUT_STATE* state) { return AnswerXInput(g_orig_xinput, index, state); }
-DWORD WINAPI HookXInput14GetState(DWORD index, XINPUT_STATE* state) { return AnswerXInput(g_orig_xinput14, index, state); }
+std::atomic<DWORD> g_split_xinput_last[4] = {ERROR_SUCCESS, ERROR_SUCCESS, ERROR_SUCCESS, ERROR_SUCCESS};  // split screen: the game's last answer
+DWORD NoteXInput(DWORD index, DWORD answer) noexcept {
+    if (index < 4 && g_split_pad.load(std::memory_order_relaxed)) g_split_xinput_last[index].store(answer, std::memory_order_relaxed);
+    return answer;
+}
+DWORD WINAPI HookXInputGetState(DWORD index, XINPUT_STATE* state) { return NoteXInput(index, AnswerXInput(g_orig_xinput, index, state)); }
+DWORD WINAPI HookXInput14GetState(DWORD index, XINPUT_STATE* state) { return NoteXInput(index, AnswerXInput(g_orig_xinput14, index, state)); }
 
 // Automation: ds.exe also GetProcAddress'es XInputSetState (pointer at +0x16820, called by
 // its vibration routine 0x1419B24F0 with the pad index it reads). The hidden game's pad 0
@@ -1632,6 +1637,10 @@ splitpads::PadVerdict SplitPadSeen(int index, std::uint16_t buttons) noexcept {
 }
 // The unhooked functions, or the system's own before our hooks are there.
 static HMODULE XInputDll() noexcept { return GetModuleHandleW(L"xinput1_4.dll"); }
+bool XInputSaidNoPad(int index) noexcept {
+    return index >= 0 && index < 4 && g_split_xinput_last[index].load(std::memory_order_relaxed) == ERROR_DEVICE_NOT_CONNECTED;
+}
+
 bool RealXInputConnected(int index) noexcept {
     if (g_automation.load(std::memory_order_relaxed) || !g_orig_xinput14 || index < 0 || index > 3) return false;
     XINPUT_STATE s{};

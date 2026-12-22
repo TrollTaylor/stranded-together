@@ -151,7 +151,6 @@ std::uint8_t HookReader(void* ctrl, void* state, std::uint64_t last, std::uint64
     std::memcpy(c + kCtlDevice, &device, sizeof(device));
     c[kCtlOthers] = 0;
     if (!use) {
-        std::memset(s, 0, kPadStateSize);  // what the reader itself answers without a pad
         if (own) {
             g_none.fetch_add(1, std::memory_order_relaxed);
             g_read.store(0, std::memory_order_relaxed);
@@ -160,13 +159,17 @@ std::uint8_t HookReader(void* ctrl, void* state, std::uint64_t last, std::uint64
         } else {
             g_others.fetch_add(1, std::memory_order_relaxed);
         }
-        return 1;
+        return SayNoPad(s);
     }
     std::memcpy(c + kCtlIndex, &index, sizeof(index));
-    const std::uint8_t r = o_reader(ctrl, state, last, stamp);
-    const std::int32_t read = PadRead(s);
-    std::uint16_t buttons = 0;
-    if (read == 1) {
+    std::uint8_t r = o_reader(ctrl, state, last, stamp);
+    // The game's XInput reader 0x1419B1D30 takes the answer of the packet before when the packet number did not change: an index that
+    // never had a pad reads as a pad with nothing new (its history is all zeros). XInput's own answer decides.
+    if (pad.kind == split::PadKind::xinput && input::XInputSaidNoPad(pad.index)) r = SayNoPad(s);
+    // Nothing new: the reader left the rest of the state unwritten, and the game keeps the one it has.
+    const std::int32_t read = r ? PadRead(s) : g_read.load(std::memory_order_relaxed);
+    std::uint16_t buttons = r ? std::uint16_t{0} : g_buttons.load(std::memory_order_relaxed);
+    if (r && read == 1) {
         buttons = PadButtonsOf(s);
         const PadVerdict v = input::SplitPadSeen(pad.index, buttons);
         if (v.keep != PadKeep::all) g_masked.fetch_add(1, std::memory_order_relaxed);

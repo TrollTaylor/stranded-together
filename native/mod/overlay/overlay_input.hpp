@@ -132,6 +132,7 @@ PadState VirtualPad() noexcept;
 void SetSplitPad(bool active, bool kind_xinput, int index, bool reader_hooked) noexcept;
 // The game read its controller: publishes the buttons (RidePadButtons, under this index) and says what the game may have of them.
 splitpads::PadVerdict SplitPadSeen(int index, std::uint16_t buttons) noexcept;
+bool XInputSaidNoPad(int index) noexcept;       // split screen: the last answer the game got for this index was "not connected"
 bool RealXInputConnected(int index) noexcept;  // the system's answer, whoever the pad belongs to (false in a hidden run)
 void StopRumble(int index) noexcept;           // a real XInput pad's motors off (nothing in a hidden run)
 // The window that really is in front, whatever the game is told.

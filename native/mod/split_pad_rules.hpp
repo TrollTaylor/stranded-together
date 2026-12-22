@@ -33,6 +33,12 @@ inline std::int32_t PadRead(const std::uint8_t* s) noexcept {
     std::memcpy(&v, s + kPsRead, sizeof(v));
     return v;
 }
+// "No pad here", as the reader itself says it: everything clear and 1 ("take this state"). With 0 ("nothing new") the game would keep
+// the slot's last state, a held stick for instance (its slot reader 0x1426240E0).
+inline std::uint8_t SayNoPad(std::uint8_t* s) noexcept {
+    std::memset(s, 0, kPadStateSize);
+    return 1;
+}
 inline std::uint16_t PadButtonsOf(const std::uint8_t* s) noexcept {
     std::uint16_t b = 0;
     for (const PadButton& p : kPadButtons)

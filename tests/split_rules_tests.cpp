@@ -269,6 +269,10 @@ void TestPadState() {
         all = static_cast<std::uint16_t>(all | b.bit);
     }
     CHECK(all == 0xF3FF);  // all of XInput's buttons
+    // no pad: nothing left of what was read, and "take this state" (0 would leave a held stick in the game)
+    std::memset(s, 0x5A, sizeof(s));
+    CHECK(SayNoPad(s) == 1);
+    CHECK(PadRead(s) == 0 && PadButtonsOf(s) == 0 && s[0] == 0 && s[kPadStateSize - 1] == 0);
     s[kPsLT] = 200;        // the triggers are travel, not buttons
     std::memset(s, 0, sizeof(s));
     s[kPsLT] = s[kPsRT] = 200;
