@@ -7011,6 +7011,29 @@ no hook and no log line.
   host)`, `[fun] rule sent to the guest`. Debug action `fun` (docs/debug-actions.md "Fun"). Code: `fun_rules.hpp` (pure),
   `fun.cpp` (the rule, the frames, the gate), `fun_modes.cpp`, `tether.cpp`, `rope_view.cpp`.
 
+#### The drawn rope (`rope_view.cpp`, `rope_rules.hpp`)
+
+A picture only, each game's own: nothing collides with it, nothing of it is sent, and what the players feel comes from `tether.cpp`.
+
+* **The model** is the game's own ship rope `ds/entities/cinematics/demo_ship_rope_def` (143 joints: Root, Hips and 141 bones, each a
+  stiff piece of rope 25 cm long and 2.8 cm thick), spawned by path while a rope is wanted, without collision, one for each pair of
+  neighbours in the line of players. Its pose is replaced in its own model update (`real_body.cpp`, the detour's rope part): 9 bones
+  round the first waist, 2 for the loose tail of the knot, the span, the same again on the other waist, the rest scaled to nothing.
+* **The pose is the local joints.** The game makes the finished matrices again from them for the picture, so matrices written over the
+  finished ones are never seen (run `20261222-161920-rope-tmp`), and a bone's scale is one number for all three axes. The bones are
+  therefore laid from point to point, equally far apart, and scaled to reach the next one: no gaps, one thickness (2.4 cm).
+* **The curve**: 40 points, moved by a small rope simulation in the tick (gravity, length, stiffness, the two bodies), lying on the
+  static ground (8 rays a tick). The tick hands it over; the model's update moves its ends on to where the bodies will be when the
+  frame is drawn. The prop is moved by a hair every frame: the game draws a new pose only for a prop that moved.
+* **When it is there**: the rule is on, both players are in the world and seen. Not on a vehicle, in a load, in a cutscene, in a
+  private room, or more than 10 m further apart than the rope is long (again from 8 m): `[rope] p0-p1: not drawn: <why>`, then
+  `drawn, 6.0 m long, 3.0 m between them`. Hidden for 15 s it is removed, and loaded again when it is needed.
+* **Without the model** (three failed loads, a refused prop, collision that comes back, a pose step that faulted) it is a plain line in
+  the overlay for the rest of the game run: `[rope] the rope's model is not used any more in this game run: <why>; a plain line instead`.
+* Evidence every 10 s: `[rope] 10s: p0-p1: end gap max .. m (...), .. us per tick (max ..), pose .. us x n; ..`. Unit tests
+  `st_rope_rules_tests`; hidden runs `rope-view-solo` and `two-games-rope-view`; debug action `rope`. Three or more players: the code
+  draws one rope for each pair of neighbours, but no run has shown it (the mode's row allows two).
+
 ### Friendly fire (the host's launcher toggle)
 
 The host decides once, in the launcher: **Friendly fire** on Play > Host and on the Local test card, default off. Ticked, the
