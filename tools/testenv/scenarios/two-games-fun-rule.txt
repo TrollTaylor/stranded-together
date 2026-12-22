@@ -31,7 +31,7 @@ waitlog 5 \[fun\] status p1: fresh, .* body 1, place known
 waitlog 10 \[fun\] event #1 kind 1 from p1: a \(100, 0, 0, 0\) arg 0: not taken
 action fun 1 2 1
 @guest waitlog 10 \[fun\] rule #2: bonk, moon gravity 20 
-@guest waitnew 15 \[fun\] gate: bonk acts, moon acts
+@guest waitlog 15 \[fun\] gate: bonk acts, moon acts
 wait 2500
 @guest action fun 2 1 0
 waitlog 10 \[fun\] event #2 kind 1 from p1: a \(100, 0, 0, 0\) arg 0: taken
