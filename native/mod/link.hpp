@@ -15,6 +15,9 @@
 
 namespace st::link {
 
+// More than two players: a host's further guests at most, and the players with him. (link_protocol.hpp's numbers; link.cpp checks.)
+inline constexpr unsigned kMaxGuests = 7, kMaxPlayers = kMaxGuests + 1;
+
 struct Info {
     const char* state = "off";     // LinkStateName or "off"/"error"
     const char* transport = "";    // "steam" | "udp"
@@ -61,9 +64,9 @@ struct Info {
     const char* steam_send_config = "";
     // More than two players, stage 0 (max_players, docs/coop-session.md "More than two players"). players: this game's
     // max_players (a host's; 2 on a guest and in every two-player session). A host's guest slots: [0] is the partner above
-    // (guest 1, the one every other module talks to), [1] the second guest; per slot its own state, rtt, frames and names
+    // (guest 1, the one every other module talks to), [1] and up the further guests; per slot its own state, rtt, frames and names
     // received, presence frames relayed from it to the other guests and to it from them. A guest: the RELAYED frames it got
-    // per origin player (0 the host never relays, 1..2 a guest slot) and the newest name of each.
+    // per origin player (0 the host never relays, 1..7 a guest slot + 1) and the newest name of each.
     struct PeerInfo {
         const char* state = "off";
         bool connected = false;
@@ -73,9 +76,9 @@ struct Info {
         std::uint64_t rx_frames = 0, relayed_from = 0, relayed_to = 0;
     };
     unsigned players = 2;
-    PeerInfo peers[2] = {};
-    std::uint64_t relayed_rx[3] = {};
-    char relayed_name[3][32] = {};
+    PeerInfo peers[kMaxGuests] = {};
+    std::uint64_t relayed_rx[kMaxPlayers] = {};
+    char relayed_name[kMaxPlayers][32] = {};
 };
 
 bool Start(const Config& config) noexcept;  // game thread, once
@@ -112,11 +115,11 @@ bool PeerName(char* out, std::size_t cap, std::uint32_t* generation, bool* from_
 // visit's FilterText job only).
 void SetShownName(bool on, const char* shown) noexcept;
 bool PeerNameRaw(char* out, std::size_t cap, std::uint32_t* generation) noexcept;
-// More than two players, stage 0: the name of player `slot`. A host: its guest slot (0 = PeerName above, 1 the second
+// More than two players, stage 0: the name of player `slot`. A host: its guest slot (0 = PeerName above, 1 and up a further
 // guest's newest STN1 of its current session). A guest: the origin player of RELAYED frames (0 = PeerName above, the host;
-// 1..2 a guest slot's name the host forwarded). False when none arrived.
+// 1..7 a guest slot's name the host forwarded). False when none arrived.
 bool PeerName(unsigned slot, char* out, std::size_t cap, std::uint32_t* generation = nullptr) noexcept;
-// A host's max_players (2 unless session.ini max_players=3 on a host; a guest always 2).
+// A host's max_players (2 unless session.ini max_players says more on a host; a guest always 2).
 unsigned Players() noexcept;
 // ---- More than two players, stage 1 (docs/coop-session.md "More than two players"). Every guest gets the host's save: a
 // host's guest `slot` (0 = guest 1, the calls above; 1 = guest 2) has its own channel 4 (sealed with its own session's keys in
@@ -126,22 +129,58 @@ unsigned SaveQueuedTo(unsigned slot) noexcept;
 bool PopSaveFrom(unsigned slot, std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
 // A host's guest slot is connected now; *generation = that slot's link session counter (bumped by each new handshake).
 bool GuestSlotConnected(unsigned slot, std::uint32_t* generation = nullptr) noexcept;
-// The second partner's presence (partner index 1, extra_partner.cpp): a host's guest 2, a guest's other guest (the frames the
-// host relays). Poses and joint frames, oldest first (queues of 32 / 4, newer-seq filters); `generation` = an epoch bumped by
-// every new source (another session of that guest, another origin), so the caller resets its state.
-bool PopExtraPose(wire::Pose& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept;
-bool PopExtraJoints(wire::JointFrame& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept;
+// The presence of the players past the first partner, by player number `p` (0 the host, 1..7 a guest slot + 1): a host's further
+// guests are 2 and up, a guest's others whatever number the host relays them under. Poses and joint frames, oldest first (queues
+// of 32 / 4, newer-seq filters); `generation` = an epoch that moves when that player starts over (another link session, her new
+// game), different for every player, so the caller resets its state.
+bool PopExtraPose(unsigned p, wire::Pose& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept;
+bool PopExtraJoints(unsigned p, wire::JointFrame& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept;
+// Her gear frames as they came (STC1 layout, STR1 resource, STV1 look), oldest first (a queue of 12, the oldest dropped when full:
+// all of them come again), with the same generation. `out` needs 1200 bytes; a larger frame than `cap` is dropped.
+bool PopExtraRaw(unsigned p, std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
+// The player to draw while only one body past the first partner is drawn: the lowest number whose frames come (the last 10 s), kept
+// until they stop and another player's come. 0: none yet.
+unsigned FirstExtra() noexcept;
 struct ExtraInfo {
-    int origin = -1;              // -1: no second partner seen yet; a host: 1; a guest: the RELAYED origin (1..2)
+    int origin = -1;              // p, or -1: no frame of that player yet
     std::uint32_t epoch = 0;
     std::uint64_t last_ms = 0;    // NowMs() of the newest frame
     std::uint64_t poses = 0, joints = 0;
+    double joint_period_ms = 0;   // how far apart her joint frames are (more when the host thins the relay); 0 unknown
     bool have_name = false;
     char name[48] = {};           // its newest STN1 name (sanitized)
     std::uint64_t scene_sent = 0;               // a host: scene messages (SCN1) queued for the further guests
-    std::uint64_t save_sent = 0, save_received = 0;  // a host: guest 2's channel 4 messages
+    std::uint64_t save_sent = 0, save_received = 0;  // a host: this guest's channel 4 messages
 };
-ExtraInfo GetExtraInfo() noexcept;
+ExtraInfo GetExtraInfo(unsigned p) noexcept;
+// ---- More than two players: whose message it is, and sending to one guest. All of it is the two-player link when there is no
+// further guest: Slots() is 1, RxSlot() 0, and slot 0's calls are the ones without a slot.
+// Which guests a message kind may pass to and from: players_rules.hpp (AcceptFromLater, Broadcast, MaskForLater).
+unsigned Slots() noexcept;                              // a host's guest slots (max_players - 1); 1 on a guest
+bool SlotUp(unsigned slot) noexcept;                    // connected now
+// The guest slot of the message this thread's last PopWorldEvent / PopVehicleEvent / PopCombat / PopScene / PopLedger / PopDrive /
+// PopCombatFrame returned: those give the first guest's messages first, then the further guests' in turn.
+unsigned RxSlot() noexcept;
+std::uint32_t SlotGeneration(unsigned slot) noexcept;   // that slot's link session counter (slot 0: Generation())
+// `generation` (as that Pop* gave it) is still the sender's current link session. In place of `generation == Generation()`.
+bool RxCurrent(std::uint32_t generation) noexcept;
+// Moves when this guest needs everything again: a new link session, or she fell so far behind that messages to every guest passed
+// her by. A module that keeps "what she has" per slot sends her its whole state when it moved. Nobody else is sent anything.
+std::uint32_t ResyncEpoch(unsigned slot) noexcept;
+// One guest's own message on channel 1 / 3 / 6 (any thread), and a combat frame. Slot 0 as SendWorldEvent / SendVehicleEvent; and
+// SendCombatTo(0) is SendCombat for the first guest alone. A further guest has 256 messages of room behind the channel's window.
+// False: not connected, or no room: keep the message and try again later.
+bool SendWorldTo(unsigned slot, const void* bytes, std::size_t size) noexcept;
+bool SendVehicleTo(unsigned slot, const void* bytes, std::size_t size) noexcept;
+bool SendCombatTo(unsigned slot, const void* bytes, std::size_t size) noexcept;
+bool SendCombatFrameTo(unsigned slot, const std::uint8_t* bytes, std::size_t size) noexcept;
+// Queued for her and not yet acknowledged (0..288; 288 for a slot that is not there): the sender's flow control.
+unsigned WorldQueuedTo(unsigned slot) noexcept;
+unsigned VehicleQueuedTo(unsigned slot) noexcept;
+unsigned CombatQueuedTo(unsigned slot) noexcept;
+// Unit tests only (tests/link_star_tests.cpp): every part of players_rules.hpp's tables open, whatever kOpen says. Before the first
+// guest joins.
+void TestOpenStar() noexcept;
 // Round 48 (M14 G124): our STN1 frame alone in a datagram of its own (the title screen, loads, menus: no pose datagrams
 // carry it then), so the partner's title knows our name before any pose. False when not sending a name or not connected.
 bool SendNameAlone() noexcept;
@@ -234,6 +273,8 @@ void WorldEventCounts(std::uint64_t* sent, std::uint64_t* received) noexcept;
 // ---- Combat (docs/enemy-sync.md): the reliable ordered channel 6 (SCB1, the enemy rounds), the same contract as the world
 // events (append only, 1..1024 bytes, a receive queue of 64, cleared by a new link session). Nothing may be queued on it before
 // the partner's SEH1 beacon says it has the part (an older lab-mode peer drops channel 6 unacknowledged).
+// More than two players: what players_rules.hpp Broadcast lists goes to every further guest too, when the first guest took it or is
+// not there (then true means a further one took it).
 bool SendCombat(const void* bytes, std::size_t size) noexcept;
 unsigned CombatQueued() noexcept;
 bool PopCombat(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;

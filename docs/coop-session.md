@@ -7098,10 +7098,10 @@ The user's choices: at most three players, presence first, the host as the hub (
 players may play the same character. Stage 0 is the link only.
 
 * **The star.** A host with `max_players=3` (session.ini, host only, default 2; `config.hpp`) runs
-  `stcoop::link::SessionSet`: one `link::Session` per guest slot (`kMaxGuests = 2`), each with its own handshake, keys,
+  `stcoop::link::SessionSet`: one `link::Session` per guest slot (`max_players` - 1 of them), each with its own handshake, keys,
   replay windows, reliable channel, RTT and stats. A datagram goes to its slot by endpoint (HELLO: the slot that owns or
   is pending for that endpoint, else a never-used free slot, else a lost one) or by session id (CONFIRM / DATA). With
-  `pin_guest=1` (default) the host keeps the first two accounts: a third is refused (REJECT pinned), a pinned guest
+  `pin_guest=1` (default) the host keeps the first accounts, one per slot: one more is refused (REJECT pinned), a pinned guest
   that drops gets her own slot back. The Steam accept policy holds the peer set (`SteamAcceptPolicy::SetPeerSlot`). A
   guest keeps one session to the host. With `max_players=2` none of this runs: `g_session` is slot 0 of the set and
   the two-player path is the same code as before.
@@ -7109,12 +7109,14 @@ players may play the same character. Stage 0 is the link only.
 * **Presence relayed.** Frames the host receives from a guest whose magic is a presence frame (`pose_wire.hpp`
   `IsPresenceFrame`: pose STP1, joints STJ1, name STN1, gear STC1 / STR1 / STV1 / STK1, sound STA1, ride STM1; not the
   STS1 talk yet) go to every other guest as a RELAYED
-  message (`link_protocol.hpp` `MsgType::relayed = 6`: an origin byte, 0 host / 1..2 guests, then the frame). The host's
+  message (`link_protocol.hpp` `MsgType::relayed = 6`: an origin byte, 0 host / 1..7 guests, then the frame). The host's
   own presence frames go to every guest; drive and combat frames (STD1 and the rest) only to guest 1. A guest counts
   what arrives by origin and keeps the name.
 * **Logs.** Host: `[link] max_players=3: this host takes up to 2 guests ...`, `[link] guest 2 CONNECTED ... (the star:
   guest slot 2 of 2)`, every 10 s `[link] star 10s: players=3 guests 2/2 connected | g1 ... | g2 connected rx=N
-  relayed_from=N relayed_to=N name='...' | further guests' reliable messages dropped=N`. Guest: `[link] relayed 10s:
+  relayed_from=N relayed_to=N name='...'`, then `[link] star 10s: further guests: g2 save sent=N received=N, messages=N
+  waiting=N missed=N overflows=N | scene to further guests=N | not relayed (far away)=N | Steam send ring full=N | their
+  messages dropped=N SCN1 N ...` (what was dropped, by kind). Guest: `[link] relayed 10s:
   frames from g1=N g2=N names g1='...' g2='...'`. `link::GetInfo()` carries `players`, `peers[]` and the relayed counts;
   `link::PeerName(slot)`.
 * **What stage 0 does not do.** The second guest gets no save (her native waiting screen says "No reply from
@@ -7126,6 +7128,42 @@ players may play the same character. Stage 0 is the link only.
   guests linked, the host relayed 2004 frames from guest 1 to guest 2 and 40 from guest 2 to guest 1 in 90 s; saves
   unchanged, no game-server write; peak 11.3 GB working set and 9.1 GB dedicated GPU memory for the three games at low
   settings).
+
+### More than two players: the link for up to eight (v1.5.0)
+
+The link, its tables and its tests take a host and seven guests (`link_protocol.hpp` `kMaxGuests`, `kMaxPlayers`; the launcher's
+choice and session.ini's range follow `kOfferedPlayers` once the game modules are ready). A player's number is 0 for the host and
+the guest slot + 1 for a guest, on every screen. At `max_players=2` none of this runs: `st_link_star_tests two` compares the
+ordered messages of every channel, both ways, with a transcript recorded from v1.0.18's link.
+
+* **Whose message it is.** Every further guest has a receive queue of her own (`star_queue.hpp` `InFifo`). `PopWorldEvent`,
+  `PopVehicleEvent`, `PopCombat`, `PopScene`, `PopLedger`, `PopDrive` and `PopCombatFrame` give the first guest's messages first and then
+  the others' in turn; `link::RxSlot()` says whose the last one was and `link::RxCurrent(gen)` whether her link session is still the
+  same. A new session of one guest clears her messages only. A full queue leaves the messages in the channel, which slows her
+  sender; a kind on channel 6 that no module reads gives way after 10 s (SCB1 never).
+* **What may pass** is in three tables (`players_rules.hpp`): `AcceptFromLater` (a further guest to the host), `Broadcast` (the host
+  to every guest) and `MaskForLater` (what his HELLO, CAPS, CAPS3, SETS, BT hello and enemy beacon say to a further guest). Anything not
+  named is refused. `kOpen` switches the parts on as their modules learn to use `RxSlot`; all four are off now, so the story,
+  section and cutscene follow is what goes out and nothing comes in, as before. New with it: a further guest no longer sees the
+  caps of parts the host does not do with her. Above all `kCap2CutRelay`: with it her own cutscenes waited for an answer that never came.
+* **Sending.** A message for everybody goes to the further guests when the first one took it, or when he is not there; then
+  `SendCombat` is true when any of them took it. (Before, a full window of the first guest gave the others a copy per tick.) Behind each
+  window of 32 a further guest has 256 messages of room. Past that, messages to everybody skip her until she caught up; then the
+  kept ones go to her again and `link::ResyncEpoch(slot)` moves: only she gets the whole state again. `SendWorldTo`, `SendVehicleTo`,
+  `SendCombatTo` and `SendCombatFrameTo` reach one guest.
+* **Presence.** One queue per player (`PopExtraPose(p)`, `PopExtraJoints(p)`, `PopExtraRaw(p)` for the gear frames, `GetExtraInfo(p)`).
+  While only one further body is drawn, `FirstExtra()` names the player.
+* **Thinned relay** (`relay_thin`, default 1; five or more players): guests more than 60 m apart get every 4th of each other's joint
+  frames, past 250 m every 16th, and no gear frames past 100 m. Poses always go. The body then plays 1.5 joint periods late instead of
+  `interp_delay_ms`, reached at a quarter of real time, so it does not stop and jump.
+* **Slots.** The first slot is given to a new guest again once its guest is gone for 2 minutes; `SessionSet::Reserve` keeps a slot for
+  one guest.
+* **Steam.** The send ring holds 512 datagrams and drains while a received batch is forwarded. A send to a further guest that finds
+  it full is counted.
+* **Proof.** `st_net_tests` (seven guests, the eighth refused, nobody gets her own frames, `Reserve`), `st_players_rules_tests` (every message
+  kind against the tables, the masks, the thinning, the queues), `st_link_star_tests` `two` / `three` / `open` / `eight` (the real
+  `link.cpp` over loopback UDP), `st_steam_transport_tests` (768 forwarded datagrams out of one pass). Not proven: more than three real
+  games, and more than two players over Steam.
 
 ### More than two players (stage 1: presence, 2026-12-10)
 
@@ -7160,7 +7198,7 @@ with a host's `max_players=3`; at the default 2 no line of it runs (the two-play
   second partner '<name>': shown`, `[players] second partner body: real '<body>' is live for '<name>'`, every 10 s
   `[players] second partner 10s: '<name>' body '<body>' live at (x, y, z), N m from its newest pose, N m from our Sam |
   poses +N joints +N | applies +N updates +N forced +N | torn +0 rejects +0 aba +0 wpm +0 faults 0`, `[tags] second
-  partner label`; the host's `[link] star 10s` line adds `g2 save sent=N received=N | scene to further guests=N`.
+  partner label`; the host's second `[link] star 10s` line carries `g2 save sent=N received=N` and `scene to further guests=N`.
 * **What stage 1 does not do** (said on the Host tab's "3 players" note): the second partner's voice, sounds, gear
   props, look, outfit, suit colour, textures and collision capsule are not drawn, and no NPC-double guard runs for it;
   enemies, BTs, vehicles, deliveries, handing over, world cargo, orders, subtitles, pings, Hey, likes and the ledger stay

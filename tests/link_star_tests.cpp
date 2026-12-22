@@ -3,7 +3,8 @@
 //   two    max_players 2: the two-player path. The ordered application messages of every channel, both ways, are compared with
 //          a transcript recorded from the link before the further guests got queues of their own (v1.0.18): the messages, not
 //          the datagrams, because acknowledgement timing and retransmissions change those from run to run.
-//   three  max_players 3, eight  max_players 8: the further guests.
+//   three  max_players 3, the further guests as this version ships them; open  max_players 4, every part of players_rules.hpp's
+//          tables open; eight  max_players 8, everybody to everybody and the thinned relay.
 // No game.
 #include <winsock2.h>
 #include <windows.h>
@@ -560,6 +561,317 @@ int RunTwo(bool print) {
     CHECK(i == rows.size());
     return g_fail;
 }
+
+// ---------------------------------------------------------------- more than two players
+// Guests join one after the other, so guest i has slot i.
+bool Join(Guest& g, unsigned slot) {
+    return g.Start() && WaitFor([&] { return g.Up() && L::SlotUp(slot); }, 6000);
+}
+Bytes Capped(std::uint8_t scn_type, std::uint32_t caps) {  // HELLO (0), CAPS (11) or CAPS3 (17) with these bits at byte 8
+    Bytes b = Scn(scn_type, 0, scn_type == 0 ? 12 : 16);
+    for (int i = 0; i < (scn_type == 0 ? 2 : 4); ++i) b[8 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(caps >> (8 * i));
+    if (scn_type == 0) b[10] = 1;  // the host's role
+    return b;
+}
+std::uint32_t CapsOf(const Bytes& b) {
+    std::uint32_t c = 0;
+    if (b.size() >= 12) std::memcpy(&c, b.data() + 8, b[5] == 0 ? 2 : 4);
+    return c;
+}
+bool SendC(const Bytes& b) { return L::SendCombat(b.data(), b.size()); }
+std::vector<Bytes> Take(Guest& g, unsigned ch, const char* magic) {
+    std::vector<Bytes> out;
+    for (const Got& m : g.Take())
+        if (m.ch == ch && Is(m.b, magic)) out.push_back(m.b);
+    return out;
+}
+// Pops until n came (or 3 s); each with the slot it is from.
+struct Tagged {
+    Bytes b;
+    std::uint32_t gen;
+    unsigned slot;
+    bool current;
+};
+std::vector<Tagged> PopN(PopFn pop, std::size_t want, unsigned ms = 3000) {
+    std::vector<Tagged> out;
+    WaitFor([&] {
+        std::uint8_t buf[1200];
+        std::size_t n = 0;
+        std::uint32_t gen = 0;
+        while (pop(buf, sizeof(buf), n, gen)) out.push_back({Bytes(buf, buf + n), gen, L::RxSlot(), L::RxCurrent(gen)});
+        return out.size() >= want;
+    }, ms);
+    return out;
+}
+
+// Closed (as shipped): nothing of a further guest reaches the modules; the host's follow does reach her, masked.
+int RunThree() {
+    const std::uint16_t port = StartHost(3);
+    CHECK(L::Players() == 3 && L::Slots() == 2 && !L::AnyUp() && L::FreeSlot() && !L::SlotUp(0) && !L::SlotUp(1) && !L::SlotUp(2));
+    CHECK(SendC(Capped(0, 0xFFFF)) == false);  // nobody there
+    const auto pa = std::make_unique<Guest>(port), pb = std::make_unique<Guest>(port);  // too large for the stack
+    Guest &a = *pa, &b = *pb;
+    CHECK(Join(a, 0));
+    CHECK(L::AnyUp() && L::FreeSlot());
+    // What the host says before the second guest comes is kept for her: HELLO, CAPS, CAPS3 in their newest version, masked.
+    CHECK(SendC(Capped(0, 0xFFFF)) && SendC(Capped(11, 0xFFFFFFFFu)) && SendC(Capped(17, 1)) && SendC(Capped(17, 0xFFFFFFFFu)) && SendC(Scn(9, 77)));
+    CHECK(Join(b, 1));
+    CHECK(!L::FreeSlot() && L::SlotGeneration(1) == 1 && L::SlotGeneration(0) == L::Generation());
+    CHECK(SendC(Scn(9, 78)));   // NODE: every guest
+    CHECK(SendC(Scn(16, 79)));  // CUTANS: the first guest only
+    CHECK(SendC(Msg("ORD1", 1, 1, 80)) && SendC(Msg("SCB1", 6, 1, 81)) && SendC(Msg("BTS1", 1, 1, 82)));  // closed
+    CHECK(WaitFor([&] { return a.Count(6) == 10 && b.Count(6) == 4; }, 3000));
+    Sleep(100);
+    {
+        const std::vector<Bytes> got = Take(b, 6, "SCN1");
+        CHECK(got.size() == 4);
+        if (got.size() == 4) {
+            CHECK(got[0][5] == 0 && CapsOf(got[0]) == st::players::LaterCaps(st::players::kOpen));
+            CHECK(got[1][5] == 11 && CapsOf(got[1]) == 0x20000000u);  // Settings only: not CutRelay (he drops her question)
+            CHECK(got[2][5] == 17 && CapsOf(got[2]) == (0x7FFFu & ~0x30u));
+            CHECK(got[3][5] == 9 && Serial(got[3]) == 78);
+        }
+        unsigned full = 0;
+        for (const Bytes& m : Take(a, 6, "SCN1")) full += m[5] == 0 && CapsOf(m) == 0xFFFF ? 1u : m[5] == 11 && CapsOf(m) == 0xFFFFFFFFu ? 1u : 0u;
+        CHECK(full == 2);  // the first guest's are whole
+    }
+    // The second guest's messages are taken off the line and dropped; the first guest's arrive, from slot 0.
+    for (unsigned i = 0; i < 100; ++i) {
+        CHECK(WaitFor([&] { return b.SendReliable(6, Scn(1, i)); }, 3000));
+        CHECK(WaitFor([&] { return b.SendReliable(1, Msg("SWS1", 8, 1, i)); }, 3000));
+    }
+    CHECK(WaitFor([&] { return !b.Unacked(6) && !b.Unacked(1); }, 5000));
+    CHECK(a.SendReliable(6, Scn(1, 500)) && a.SendReliable(1, Msg("SWS1", 8, 1, 501)));
+    {
+        const std::vector<Tagged> s = PopN(&L::PopScene, 1), w = PopN(&L::PopWorldEvent, 1);
+        CHECK(s.size() == 1 && Serial(s[0].b) == 500 && s[0].slot == 0 && s[0].current);
+        CHECK(w.size() == 1 && Serial(w[0].b) == 501 && w[0].slot == 0);
+    }
+    // Presence: hers on the host (player 2) and at the first guest (RELAYED, origin 2), his at hers (origin 1), nobody her own.
+    CHECK(L::FirstExtra() == 0 && L::GetExtraInfo(2).origin == -1);
+    for (unsigned i = 1; i <= 5; ++i) {
+        CHECK(b.SendPose(i, i, 0, 0) && a.SendPose(i, 0, i, 0));
+        Sleep(15);
+    }
+    CHECK(b.SendFrame(Msg("STC1", 1, 1, 42, 300)));
+    CHECK(WaitFor([&] { return a.Count(kRelayedCh + 2) == 6 && b.Count(kRelayedCh + 1) == 5 && L::GetExtraInfo(2).poses == 5; }, 3000));
+    CHECK(a.Count(kRelayedCh + 1) == 0 && b.Count(kRelayedCh + 2) == 0);
+    CHECK(L::FirstExtra() == 2 && L::GetExtraInfo(2).origin == 2 && L::GetExtraInfo(1).origin == -1 && L::GetExtraInfo(3).origin == -1);
+    std::uint32_t epoch = 0;
+    {
+        W::Pose p;
+        std::uint64_t ms = 0;
+        std::uint32_t gen = 0;
+        unsigned n = 0;
+        while (L::PopExtraPose(2, p, ms, gen)) CHECK(p.seq == ++n && p.x == n && gen == L::GetExtraInfo(2).epoch);
+        CHECK(n == 5 && !L::PopExtraPose(1, p, ms, gen) && !L::PopExtraPose(9, p, ms, gen));
+        epoch = gen;
+        std::uint8_t raw[1200];
+        std::size_t size = 0;
+        CHECK(WaitFor([&] { return L::PopExtraRaw(2, raw, sizeof(raw), size, gen); }, 2000) && size == 300 && gen == epoch);
+        CHECK(!L::PopExtraRaw(2, raw, sizeof(raw), size, gen));
+    }
+    // The first guest's window full: the caller calls again every tick; the second guest gets the message once.
+    a.Hold(true);
+    (void)b.Take();
+    unsigned ok = 0;
+    for (unsigned i = 0; i < 40; ++i) ok += SendC(Scn(9, 1000 + i)) ? 1u : 0u;
+    CHECK(ok == lk::kReliableWindow);
+    Sleep(150);
+    CHECK(b.Count(6, "SCN1") == ok);
+    a.Hold(false);
+    CHECK(WaitFor([&] { return SendC(Scn(9, 1040)); }, 5000));
+    CHECK(WaitFor([&] { return b.Count(6, "SCN1") == ok + 1; }, 3000));
+    // The first guest leaves: his follow still goes to the second one, and says so.
+    a.Leave();
+    CHECK(WaitFor([] { return !L::SlotUp(0); }, 3000));
+    CHECK(L::AnyUp() && L::SlotUp(1) && L::FreeSlot());
+    (void)b.Take();
+    for (unsigned i = 0; i < 20; ++i) CHECK(SendC(Scn(9, 2000 + i)));
+    CHECK(!SendC(Scn(16, 2100)));  // for the first guest only: nobody took it
+    CHECK(WaitFor([&] { return b.Count(6, "SCN1") == 20; }, 3000));
+    // The second guest's new game: a new session of hers, a new epoch of her presence, everything again.
+    const std::uint32_t resync = L::ResyncEpoch(1);
+    b.Leave();
+    CHECK(WaitFor([] { return !L::AnyUp(); }, 3000));
+    Sleep(2100);  // a slot takes one new session in 2 s
+    CHECK(Join(b, 1));
+    CHECK(L::SlotGeneration(1) == 2 && L::ResyncEpoch(1) == resync + 1 && L::Generation() == 1);
+    CHECK(b.SendPose(1, 0, 0, 0));
+    CHECK(WaitFor([&] { return L::GetExtraInfo(2).poses == 6; }, 2000) && L::GetExtraInfo(2).epoch != epoch);
+    return g_fail;
+}
+
+// Every part open (as the later milestones leave it): whose message, her own queues, sending to one guest, falling behind.
+int RunOpen() {
+    const std::uint16_t port = StartHost(4);
+    L::TestOpenStar();
+    const auto pa = std::make_unique<Guest>(port), pb = std::make_unique<Guest>(port), pc = std::make_unique<Guest>(port);
+    Guest &a = *pa, &b = *pb, &c = *pc;
+    CHECK(Join(a, 0) && Join(b, 1));
+    // A BT hello and weather: the hello comes first for whoever joins later.
+    Bytes bt = Msg("BTS1", 1, 1, 0, 20);
+    bt[14] = bt[15] = 0xFF, bt[16] = 7;
+    CHECK(SendC(bt) && SendC(Capped(0, 0xFFFF)));
+    CHECK(Join(c, 2));
+    CHECK(SendC(Msg("BTS1", 9, 1, 5)));
+    CHECK(WaitFor([&] { return c.Count(6, "BTS1") == 2 && b.Count(6, "BTS1") == 2; }, 3000));
+    {
+        const std::vector<Bytes> m = Take(c, 6, "BTS1");
+        CHECK(m.size() == 2 && m[0][4] == 1 && m[0][14] == 0 && m[0][15] == 3 && m[0][16] == 0 && m[1][4] == 9);
+        (void)b.Take();
+    }
+    // Messages of all three: each with its slot; the first guest's first, each guest's own order kept.
+    for (unsigned i = 0; i < 10; ++i) {
+        CHECK(a.SendReliable(1, Msg("SWS1", 8, 1, 100 + i)) && b.SendReliable(1, Msg("SWS1", 8, 1, 200 + i)) && c.SendReliable(1, Msg("SWS1", 8, 1, 300 + i)));
+        CHECK(b.SendReliable(6, Msg("LDG1", 1, 1, 400 + i)) && b.SendReliable(6, Msg("SCB1", 4, 1, 500 + i)));
+    }
+    CHECK(b.SendReliable(1, Msg("SWS1", 7, 1, 999)) && b.SendReliable(6, Msg("BAG1", 1, 1, 999)));  // what only a host sends; what only the first guest may
+    CHECK(WaitFor([&] { return !a.Unacked(1) && !b.Unacked(1) && !c.Unacked(1) && !b.Unacked(6); }, 5000));
+    Sleep(50);
+    {
+        const std::vector<Tagged> w = PopN(&L::PopWorldEvent, 30);
+        CHECK(w.size() == 30);
+        unsigned next[3] = {};
+        for (std::size_t i = 0; i < w.size(); ++i) {
+            CHECK(w[i].slot < 3 && w[i].current && Serial(w[i].b) == 100 * (w[i].slot + 1) + next[w[i].slot % 3]++);
+            CHECK((i < 10) == (w[i].slot == 0));
+            if (i > 10) CHECK(w[i].slot != w[i - 1].slot);  // in turn
+        }
+        const std::vector<Tagged> l = PopN(&L::PopLedger, 10), s = PopN(&L::PopCombat, 10);
+        CHECK(l.size() == 10 && l.front().slot == 1 && Serial(l.front().b) == 400 && Serial(l.back().b) == 409);
+        CHECK(s.size() == 10 && s.front().slot == 1 && Serial(s.front().b) == 500 && Serial(s.back().b) == 509);
+        CHECK(PopAll(&L::PopWorldCargo).empty());
+    }
+    // A beacon of hers.
+    CHECK(b.SendFrame(Msg("SEH1", 1, 0xFF, 7, 24)));
+    std::vector<Popped> beacon;
+    CHECK(WaitFor([&] { beacon = PopFrames(L::CombatFrame::beacon); return !beacon.empty(); }, 2000) && beacon.size() == 1 && L::RxSlot() == 0);
+    // The first guest's connection drops while the others' messages wait: they are still there afterwards, his are gone.
+    CHECK(a.SendReliable(1, Msg("SWS1", 8, 1, 1)) && b.SendReliable(1, Msg("SWS1", 8, 1, 2)) && c.SendReliable(6, Msg("LDG1", 1, 1, 3)));
+    CHECK(WaitFor([&] { return !a.Unacked(1) && !b.Unacked(1) && !c.Unacked(6); }, 3000));
+    a.Leave();
+    Sleep(2100);
+    CHECK(Join(a, 0) && L::Generation() == 2);
+    {
+        const std::vector<Tagged> w = PopN(&L::PopWorldEvent, 1), l = PopN(&L::PopLedger, 1);
+        CHECK(w.size() == 1 && w[0].slot == 1 && Serial(w[0].b) == 2 && w[0].current);
+        CHECK(l.size() == 1 && l[0].slot == 2 && Serial(l[0].b) == 3);
+    }
+    // Hers go with her: a new session of slot 1 clears slot 1 only.
+    CHECK(b.SendReliable(1, Msg("SWS1", 8, 1, 4)) && c.SendReliable(1, Msg("SWS1", 8, 1, 5)));
+    CHECK(WaitFor([&] { return !b.Unacked(1) && !c.Unacked(1); }, 3000));
+    b.Leave();
+    Sleep(2100);
+    CHECK(Join(b, 1) && L::SlotGeneration(1) == 2);
+    {
+        const std::vector<Tagged> w = PopN(&L::PopWorldEvent, 1);
+        CHECK(w.size() == 1 && w[0].slot == 2 && Serial(w[0].b) == 5);
+    }
+    // Nobody pops: her messages wait in the channel, none is lost.
+    std::uint32_t sent = 0;
+    while (sent < 200 && WaitFor([&] { return b.SendReliable(1, Msg("SWS1", 8, 1, 10000 + sent)); }, 300)) ++sent;
+    CHECK(sent >= 48 + lk::kReliableWindow && sent < 200);
+    {
+        const std::vector<Tagged> w = PopN(&L::PopWorldEvent, sent, 5000);
+        CHECK(w.size() == sent);
+        for (std::size_t i = 0; i < w.size(); ++i) CHECK(Serial(w[i].b) == 10000 + i && w[i].slot == 1);
+    }
+    // To one guest.
+    (void)a.Take(), (void)b.Take(), (void)c.Take();
+    const Bytes one = Msg("SWS1", 7, 1, 61), two = Msg("SVM1", 2, 1, 62), three = Msg("LDG1", 2, 1, 63), four = Msg("SEH1", 1, 0xFF, 64, 24);
+    CHECK(L::SendWorldTo(2, one.data(), one.size()) && L::SendVehicleTo(2, two.data(), two.size()) && L::SendCombatTo(2, three.data(), three.size()) &&
+          L::SendCombatFrameTo(2, four.data(), four.size()));
+    CHECK(L::SendCombatTo(0, Scn(9, 65).data(), 32));  // a follow message to the first guest alone
+    CHECK(WaitFor([&] { return c.Count(1) == 1 && c.Count(3) == 1 && c.Count(6) == 1 && c.Count(0, "SEH1") == 1 && a.Count(6) == 1; }, 3000));
+    Sleep(60);
+    CHECK(b.Count(1) + b.Count(3) + b.Count(6) == 0 && a.Count(1) + a.Count(3) == 0 && c.Count(6) == 1);
+    for (const Got& m : c.Take())
+        if (m.ch == 0 && Is(m.b, "SEH1")) CHECK(m.b[5] == (0xFF & ~(8 | 32 | 128)));  // her beacon is masked
+    CHECK(!L::SendWorldTo(3, one.data(), one.size()) && !L::SendWorldTo(9, one.data(), one.size()) && L::WorldQueuedTo(3) >= lk::kReliableWindow);
+    // Falling behind: a guest who takes nothing while the host talks to everybody. 32 + 256 wait for her, the rest is missed; the others
+    // get all of it; when she is back she gets what waited, then the kept messages, and only her resync epoch moves.
+    (void)a.Take(), (void)b.Take(), (void)c.Take();
+    const std::uint32_t rb = L::ResyncEpoch(1), rc = L::ResyncEpoch(2);
+    c.Hold(true);
+    constexpr unsigned kMany = 400, kWaits = lk::kReliableWindow + 256;
+    for (unsigned i = 0; i < kMany; ++i) CHECK(WaitFor([&] { return SendC(Scn(9, 20000 + i)); }, 3000));
+    CHECK(WaitFor([&] { return a.Count(6) == kMany && b.Count(6) == kMany; }, 8000));
+    CHECK(L::CombatQueuedTo(2) == kWaits && L::ResyncEpoch(2) == rc);
+    CHECK(!L::SendCombatTo(2, three.data(), three.size()));  // the caller keeps it
+    c.Hold(false);
+    CHECK(WaitFor([&] { return L::ResyncEpoch(2) == rc + 1; }, 10000));
+    CHECK(WaitFor([&] { return L::CombatQueuedTo(2) == 0; }, 5000));
+    CHECK(SendC(Scn(9, 30000)));
+    CHECK(WaitFor([&] { return c.Count(6) >= kWaits + 3; }, 5000));
+    {
+        std::vector<Bytes> m;
+        for (const Got& g : c.Take())
+            if (g.ch == 6) m.push_back(g.b);
+        CHECK(m.size() == kWaits + 3);
+        for (std::size_t i = 0; i < kWaits && i < m.size(); ++i) CHECK(Serial(m[i]) == 20000 + i);
+        if (m.size() == kWaits + 3) CHECK(m[kWaits][5] == 0 && Is(m[kWaits + 1], "BTS1") && Serial(m[kWaits + 2]) == 30000);
+    }
+    CHECK(L::ResyncEpoch(1) == rb && L::ResyncEpoch(0) == L::Generation());
+    return g_fail;
+}
+
+// The host and seven guests: everybody sees everybody else; far away players get fewer joint frames.
+int RunEight() {
+    const std::uint16_t port = StartHost(8);
+    CHECK(L::Players() == 8 && L::Slots() == 7);
+    std::vector<std::unique_ptr<Guest>> g;
+    for (unsigned i = 0; i < 7; ++i) {
+        g.push_back(std::make_unique<Guest>(port));
+        CHECK(L::FreeSlot() && Join(*g[i], i));
+    }
+    CHECK(!L::FreeSlot() && L::GetInfo().peers[6].connected);
+    const auto pe = std::make_unique<Guest>(port);
+    Guest& extra = *pe;
+    CHECK(extra.Start() && WaitFor([&] { return extra.Rejected() == lk::RejectReason::busy; }, 4000));
+    CHECK(SendC(Scn(9, 5)));
+    CHECK(WaitFor([&] { for (auto& x : g) if (x->Count(6) != 1) return false; return true; }, 3000));
+    // Everybody at the same place but guest 7, who is 200 m away, and guest 6, 1 km. A small joint frame each time.
+    W::JointFrame jf;
+    jf.joint_count = 1;
+    std::uint8_t jb[W::kMaxJointFrameSize];
+    constexpr unsigned kRounds = 64;
+    for (auto& x : g) (void)x->Take();
+    for (unsigned r = 0; r <= kRounds; ++r) {
+        for (unsigned i = 0; i < 7; ++i) {
+            CHECK(g[i]->SendPose(r + 1, i == 6 ? 200 : i == 5 ? 1000 : 0, 0, 0));
+            if (!r) continue;  // the first round only tells where everybody is
+            jf.seq = r;
+            jf.sender_ms = r * 33;
+            const std::size_t n = W::EncodeJoints(jf, jb, sizeof(jb));
+            CHECK(n && g[i]->SendFrame(Bytes(jb, jb + n)));
+        }
+        Sleep(r ? 5 : 100);
+    }
+    Sleep(300);
+    for (unsigned i = 0; i < 7; ++i) {
+        unsigned poses[8] = {}, joints[8] = {};
+        for (const Got& m : g[i]->Take())
+            if (m.ch >= kRelayedCh && m.ch < kRelayedCh + 8) ++(Is(m.b, "STJ1") ? joints : poses)[m.ch - kRelayedCh];
+        for (unsigned o = 0; o < 8; ++o) {
+            if (o == 0 || o == i + 1) {
+                CHECK(poses[o] == 0 && joints[o] == 0);
+                continue;
+            }
+            CHECK(poses[o] == kRounds + 1);  // poses always
+            const unsigned from = o - 1;
+            const unsigned want = i == 5 || from == 5 ? kRounds / 16 : i == 6 || from == 6 ? kRounds / 4 : kRounds;
+            CHECK(joints[o] == want);
+        }
+    }
+    for (unsigned p = 2; p < 8; ++p) CHECK(L::GetExtraInfo(p).poses == kRounds + 1 && L::GetExtraInfo(p).joints == kRounds && L::GetExtraInfo(p).joint_period_ms == 33);
+    CHECK(L::FirstExtra() == 2);
+    // A guest in the middle leaves: her place is free, nobody else notices.
+    g[3]->Leave();
+    CHECK(WaitFor([] { return !L::SlotUp(3) && L::FreeSlot(); }, 3000));
+    for (unsigned s = 0; s < 7; ++s) CHECK(L::SlotUp(s) == (s != 3));
+    return g_fail;
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -567,6 +879,9 @@ int main(int argc, char** argv) {
     const bool print = argc > 2 && std::strcmp(argv[2], "--print") == 0;
     if (argc > 2 && std::strcmp(argv[2], "--log") == 0) st::LogToStdout(true);
     if (mode == "two") RunTwo(print);
+    else if (mode == "three") RunThree();
+    else if (mode == "open") RunOpen();
+    else if (mode == "eight") RunEight();
     else return 2;
     L::Shutdown();
     Sleep(50);

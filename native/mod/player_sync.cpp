@@ -1373,10 +1373,11 @@ void LocalCutUpdate(double now, bool own_not_sam, bool partner_not_sam) {
 }
 
 // Tear the body down whenever the world it lives in may be going away.
-Partner g_x;  // the second partner (stage 1)
+Partner g_x;  // the second partner (stage 1): the player link::FirstExtra names
+double g_x_delay = 0, g_x_tick_ms = 0;  // its playback delay (players::ExtraDelayMs) and when it was last moved
 
 const char* ExtraName(char (&out)[48]) {
-    const link::ExtraInfo xi = link::GetExtraInfo();
+    const link::ExtraInfo xi = link::GetExtraInfo(link::FirstExtra());
     std::snprintf(out, sizeof(out), "%s", xi.have_name ? xi.name : "");
     return out;
 }
@@ -1390,6 +1391,8 @@ void ExtraRemove(const char* why) {
 // Every tick (host and guest), after the first partner: the second partner's poses and joint frames, its body and its tag.
 void ExtraTick(double now) {
     if (!g_net) return;
+    const unsigned who = link::FirstExtra();
+    if (!who) return;
     wire::Pose p;
     std::uint64_t recv = 0;
     std::uint32_t gen = 0;
@@ -1399,11 +1402,12 @@ void ExtraTick(double now) {
         g_x.ring.Reset();
         g_x.hidden = false;
         g_x.body_id = bodies::StableId();
+        g_x_delay = 0;
         realbody::ResetExtraFrames();
         ExtraRemove("a new link session of the second partner");
         Log("[players] second partner: a new source (#%u): its pose ring starts over", g);
     };
-    while (link::PopExtraPose(p, recv, gen)) {
+    while (link::PopExtraPose(who, p, recv, gen)) {
         source(gen);
         const double r = static_cast<double>(recv);
         g_x.last_any_ms = r;
@@ -1423,7 +1427,7 @@ void ExtraTick(double now) {
         if (g_x.ring.Push(p.sender_ms, r, p.x, p.y, p.z, p.rot)) g_x.last_live_ms = r;
     }
     static wire::JointFrame jf;
-    while (link::PopExtraJoints(jf, recv, gen)) {
+    while (link::PopExtraJoints(who, jf, recv, gen)) {
         source(gen);
         if (!realbody::PushExtraFrame(jf, g_x.ring.Unwrapped(jf.sender_ms))) continue;
         const bool first = !g_x.body_id.Known();
@@ -1465,7 +1469,11 @@ void ExtraTick(double now) {
         nametags::SetExtra(nullptr, false);
         return;
     }
-    const double delay = static_cast<double>(g_cfg.interp_delay_ms);
+    // interp_delay_ms, unless the host sends us fewer of its joint frames (five or more players, far away): then later
+    g_x_delay = players::SlewDelay(g_x_delay, players::ExtraDelayMs(static_cast<double>(g_cfg.interp_delay_ms), link::GetExtraInfo(who).joint_period_ms),
+                                   g_x_tick_ms > 0 ? now - g_x_tick_ms : 0);
+    g_x_tick_ms = now;
+    const double delay = g_x_delay;
     double pos[3] = {};
     wire::Quat q;
     if (!g_x.ring.Sample(now, delay, pos, q)) {
@@ -1537,7 +1545,7 @@ void ExtraTick(double now) {
         g_x.next_status_ms = now + 10000;
         realbody::ExtraStats st;
         realbody::ExtraCounters(&st);
-        const link::ExtraInfo xi = link::GetExtraInfo();
+        const link::ExtraInfo xi = link::GetExtraInfo(who);
         WorldTransform bwt{}, lwt{};
         const bool have_b = body && game::TryGetTransform(body, &bwt);
         const bool have_l = g_local && game::TryGetTransform(g_local, &lwt);

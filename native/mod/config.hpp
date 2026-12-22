@@ -788,6 +788,9 @@ struct Config {
     // runs story-follow / cutscene-mirror / body-load-time passed at 2 after it. So the launcher offers 3 (Play > Host,
     // "Players"); the ini default stays 2 and the launcher's choice defaults to 2.
     int max_players = 2;
+    // relay_thin (a host of five or more players, players_rules.hpp RelayThin): guests far from each other get fewer of each other's
+    // joint and gear frames, which saves the host's upload. 0: every frame goes to everybody.
+    bool relay_thin = true;
     // Friendly visits (docs/coop-session.md "Friendly visits"; visit.cpp, visit_rules.hpp, steam_lobby.cpp). Opt-in keys the
     // launcher writes (they stay 0 by default by design: a player ticks them):
     //   visits=1 (a host): "Allow friendly visitors": while in the open world, safe (the follow save's safety test) and with no
