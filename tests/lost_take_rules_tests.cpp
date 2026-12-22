@@ -146,6 +146,73 @@ void TestMenuGroundHold() {
     CHECK(StepOf(x, Her::missing, W::Where::ground, 50000 + kDropGraceMs, kDropGraceMs) == Step::show);
 }
 
+// r20 (B1, cargo_hold_menu): no hold ends under his cargo menu; `away` (no entity) keeps it; another carrier's slot is his only
+// when this menu put it there.
+void TestHoldMenuSteps() {
+    using P = W::Where;
+    const P all[] = {P::unknown, P::ground, P::on_sam, P::shared_vehicle, P::other, P::away};
+    const Her hers[] = {Her::held, Her::dropped, Her::missing, Her::unknown};
+    MenuNow up;
+    up.on = true, up.up = true;
+    for (const P w : all)
+        for (const Her h : hers) {
+            Hold x;
+            x.used = true, x.hide_ms = 5000, x.missing_ms = 1;
+            CHECK(StepOf(x, h, w, 1000, kGoneGraceMs, up) == Step::none);
+            CHECK(x.missing_ms < 0);  // her missing time does not count under a menu
+            CHECK(StepOf(x, h, w, 5000 + 10 * kDropGraceMs, kGoneGraceMs, up) == Step::hide);
+        }
+    // r20 review fix: a hold something else ended under the menu: never shown while it is up; then shown where it lies (also with no
+    // entity yet, and with the link down whatever his piece is), but a piece the menu took is the hold's own step's (`took`)
+    for (const P w : all)
+        for (const bool peer : {false, true}) {
+            CHECK(ReleaseStep(up, peer, w) == ReleaseDo::wait);
+            MenuNow closed;
+            closed.on = true;
+            const bool lies = w == P::ground || w == P::away;
+            CHECK(ReleaseStep(closed, peer, w) == (peer && !lies ? ReleaseDo::step : ReleaseDo::show));
+        }
+    // away: with or without a menu seen, whatever hers says: hidden on, never shown, moved or taken
+    MenuNow down;
+    down.on = true;
+    for (const Her h : hers) {
+        Hold x;
+        x.used = true, x.hide_ms = 5000;
+        CHECK(StepOf(x, h, P::away, 1000, kGoneGraceMs, down) == Step::none);
+        CHECK(StepOf(x, h, P::away, 1e9, kGoneGraceMs, down) == Step::hide);
+    }
+    // the close, settled: on the ground the hold goes on; on his Sam or in his vehicle: took
+    Hold x;
+    x.used = true, x.hide_ms = 1e18;
+    CHECK(StepOf(x, Her::held, P::ground, 1000, kGoneGraceMs, down) == Step::none);
+    CHECK(StepOf(x, Her::held, P::on_sam, 1000, kGoneGraceMs, down) == Step::took);
+    CHECK(StepOf(x, Her::held, P::shared_vehicle, 1000, kGoneGraceMs, down) == Step::took);
+    CHECK(StepOf(x, Her::held, P::unknown, 1000, kGoneGraceMs, down) == Step::show);
+    CHECK(StepOf(x, Her::dropped, P::ground, 1000, kGoneGraceMs, down) == Step::move);
+    // another carrier's slot: only the one this menu put it in, and only when TAKE can go
+    CHECK(MenuTookSlot(true, 0x10, 0x10, true));
+    CHECK(!MenuTookSlot(false, 0x10, 0x10, true));  // it did not lie there when the menu opened
+    CHECK(!MenuTookSlot(true, 0, 0x10, true));      // reached after the close: a MULE, a delivery
+    CHECK(!MenuTookSlot(true, 0x10, 0x20, true));   // moved on since
+    CHECK(!MenuTookSlot(true, 0x10, 0x10, false));  // cargo_give off: no TAKE
+    CHECK(StepOf(x, Her::held, P::other, 1000, kGoneGraceMs, down) == Step::show);  // a MULE's or a delivery's slot: as before
+    MenuNow slot = down;
+    slot.took_slot = true;
+    CHECK(StepOf(x, Her::held, P::other, 1000, kGoneGraceMs, slot) == Step::took);
+    CHECK(StepOf(x, Her::held, P::ground, 1000, kGoneGraceMs, slot) == Step::none);
+    x.job = true;  // the job pin comes first
+    CHECK(StepOf(x, Her::held, P::other, 1000, kGoneGraceMs, slot) == Step::none);
+    x.job = false;
+    slot.on = false;  // the key off: v1.0.15
+    CHECK(StepOf(x, Her::held, P::other, 1000, kGoneGraceMs, slot) == Step::show);
+    // her pick-up of a piece with no entity: held (never "his first")
+    In in = Ok();
+    in.his = P::away;
+    CHECK(Decide(in) == Why::ok);
+    in.his = P::other;
+    CHECK(Decide(in) == Why::his_held);
+}
+
 // r16 (B3, delivery_lost=3): the hold of a piece his game's lost job delivers is pinned (C4): her CARRY no longer lists her
 // delivered copy, but the hold never shows or moves his piece while the job waits; only his own pick-up ends it.
 void TestJobPin() {
@@ -538,6 +605,7 @@ int main() {
     TestHolds();
     TestSteps();
     TestMenuGroundHold();
+    TestHoldMenuSteps();
     TestJobPin();
     TestListHasHeld();
     TestPickedWire();

@@ -11,8 +11,8 @@
 #    reads their attack and relays them (kind 3); the host applies them once each.
 # D. her test hits of 25 (catcher_link 2 25 4) take his paired Quad down; the one that ends it leaves it at 0.01 and the host hands
 #    the game's own hematic hit to it (attack 0x168): "FINISHED by the game's own apply"; the game's own DEFEAT (0x4C8F5A9D) follows
-#    on the host and reaches her as the partner catcher's DEFEAT edge; her pair ends (hers follows his life to 0: "hers is gone",
-#    or a retreat when his goes first).
+#    on the host and reaches her as the partner catcher's DEFEAT edge. Release round 20 (catcher_end=1, the default): her paired one
+#    ends within 2 s of his by the game's own hit and has its own DEFEAT, never an ANNIHILATE (before, it stood on at 1 %).
 # Pass: every step; no FAULT / FAILED lines; no OTGC write; the run's own checks (host saves unchanged, 0 game-server writes, steam
 # stats guard).
 # covers: bt-catlink bt-catcher
@@ -68,7 +68,11 @@ waitlog 10 \[bt\] catlink: host: his Quad [0-9A-F]{5} FINISHED by the game's own
 screenshot 02-host-finished
 waitlog 20 \[bt\] catcher: (DEFEAT key [0-9A-F]{8} Quad|notify id [0-9A-F]{8} hash 0x4C8F5A9D)
 @guest waitlog 20 \[bt\] partner catcher: Quad \(lion\) DEFEAT
-@guest waitlog 20 \[bt\] catlink: guest: (her catcher [0-9A-F]{5} told to retreat \(the host's catcher is gone\)|unpaired Quad host [0-9A-F]{5} <-> hers [0-9A-F]{5} \(hers is gone\))
+@guest waitlog 5 \[bt\] catlink: guest: the host's Quad [0-9A-F]{5} ended \(its life at 0\): her Quad [0-9A-F]{5} ends too
+@guest waitlog 5 \[bt\] catlink: guest: her Quad [0-9A-F]{5} ENDED with the host's \(life -?0\.00 after [1-3] game hit
+@guest waitlog 20 \[bt\] catcher: DEFEAT key [0-9A-F]{8} Quad
+nolog \[bt\] catcher: ANNIHILATE key
+@guest nolog \[bt\] catcher: ANNIHILATE key
 @guest screenshot 02-guest-after
 action catcher_link 0
 waitnew 5 \[bt\] catlink: finishes \(action\): boss_hits_lethal=1; started 1, done 1, gone 0, spent 0; game hits [1-3] \(not delivered 0\)

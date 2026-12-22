@@ -51,6 +51,7 @@
 #include "bt_wx.hpp"
 #include "config.hpp"
 #include "coop_session.hpp"
+#include "enemy_combat.hpp"
 #include "enemy_sync.hpp"
 #include "game_actions.hpp"
 #include "game_api.hpp"
@@ -1039,6 +1040,15 @@ void OnHp(double now_ms, const std::uint8_t* b, std::size_t n);  // round 49 (r1
 void HpTick(double now_ms);
 void HpStatus(const char* why);
 extern int g_hp_level;
+// round 20 (bt_damage): BTDM, a gazer's damage from both players
+void OnDmg(double now_ms, const std::uint8_t* b, std::size_t n);
+void DmStatus(const char* why);
+void DmForgetField(std::uint32_t field);
+void DmMirror(std::uint32_t loc, bool armed);
+bool DmOwnRecent(std::uint32_t loc, double now_ms);
+void DmNoteKill(std::uint32_t loc, std::uint32_t field, double now_ms);
+void DmTellKill(std::uint32_t loc, std::uint32_t field, const char* why, double now_ms);
+extern int g_dm_level, g_kill_near;
 void InstallKillHook(const char* why);
 void S12Session();
 void S12Tick(double now_ms);
@@ -1574,6 +1584,7 @@ void SyncDrain(double now_ms) {
             case R::kBtsGzst: OnGzst(now_ms, buf, n); break;
             case R::kBtsKill: OnKill(now_ms, buf, n); break;
             case R::kBtsHp: OnHp(now_ms, buf, n); break;  // round 49 (r12-health)
+            case R::kBtsDmg: OnDmg(now_ms, buf, n); break;  // round 20 (bt_damage)
             case R::kBtsWxRow:  // round 31: types 9..16 go to their feature modules
             case R::kBtsWxBeat:
             case R::kBtsHunt:
@@ -1583,7 +1594,13 @@ void SyncDrain(double now_ms) {
             case R::kBtsReward:
             case R::kBtsRespawn:
             case R::kBtsHgz:  // round 46 (M12 G103 / G104): bt_sense
-            case R::kBtsClock: FeatureMsg(h.type, buf, n, now_ms); break;  // round 48 (M14 G115): bt_clock
+            case R::kBtsClock:  // round 48 (M14 G115): bt_clock
+                if (h.type == R::kBtsRespawn) {  // round 20: a kill remembered for that field is not sent again
+                    R::BtsRespawn r;
+                    if (R::DecodeRespawn(buf, n, r)) DmForgetField(r.field);
+                }
+                FeatureMsg(h.type, buf, n, now_ms);
+                break;
             default: ++g_s.bad; break;
         }
     }
@@ -1619,6 +1636,7 @@ void SyncStatus(const char* why) {
         g_s.resets_here, g_void_calls.load(), g_void_lost.load(), g_s.bad, g_s.stale, g_s.unsent, g_s2.tx_trouble, g_s2.rx_trouble, g_s2.tx_gzst,
         g_s2.rx_gzst, g_s2.tx_kill, g_s2.unsent_kill, g_s2.rx_kill, g_s2.kill_applied, g_s2.kill_refused, PendingKills(), g_s2.events_lost);
     HpStatus(why);              // round 49 (r12-health)
+    DmStatus(why);              // round 20 (bt_damage)
     FeatureStatus(why, false);  // round 31: the feature modules' lines
 }
 
@@ -2212,6 +2230,7 @@ struct PendKill {
     double rx_ms = 0, arm_ms = 0, done_ms = 0, dist = -1;
     const char* last_why = nullptr;
     bool armed = false, done = false;
+    bool from_dm = false;  // round 20: not a KILL: both players' damage together ended it (BTDM); told to the partner once applied
     int result = btworld::kNotArmed;
     std::uintptr_t actor = 0, scene = 0;
     std::uint32_t id = 0, field_here = 0;
@@ -2446,7 +2465,11 @@ void KillEvent(double now_ms, const btworld::Event& e) {
     if (e.applied != btworld::kNotArmed) {  // an armed kill's outcome
         if (e.tag == R::kTagMirror)
             for (PendKill& p : g_pk)
-                if (p.armed && !p.done && p.actor == e.actor) p.done = true, p.done_ms = now_ms, p.result = e.applied;
+                if (p.armed && !p.done && p.actor == e.actor) {
+                    p.done = true, p.done_ms = now_ms, p.result = e.applied;
+                    if (e.applied != R::kKillOk) DmMirror(p.k.loc, false);
+                    else if (p.from_dm) DmTellKill(p.k.loc, p.k.field, "both players' damage together ended it here", now_ms);  // round 20
+                }
         if (e.tag == R::kTagTest && g_tk.on && !g_tk.done && e.actor == g_tk.actor) g_tk.done = true, g_tk.done_ms = now_ms, g_tk.result = e.applied;
     }
     if (!e.edge || !g_sync || g_sync_dead.load()) return;
@@ -2469,7 +2492,7 @@ void KillEvent(double now_ms, const btworld::Event& e) {
     const bool pid_ok = btworld::PlayerId(&pid);
     std::uint8_t cause = 0;
     const double since_reset = g_reset_ms > -1e17 ? now_ms - g_reset_ms : -1.0;
-    const char* why = R::KillRelay(e.reason, e.killer, pid_ok, pid, e.tag, g_echo.Has(loc, now_ms), since_reset, &cause);
+    const char* why = R::KillRelay(e.reason, e.killer, pid_ok, pid, e.tag, g_echo.Has(loc, now_ms), since_reset, &cause, DmOwnRecent(loc, now_ms));
     if (!why && !loc) why = "its locator is unknown (not in the census)";
     if (!why && g_kill_level < 1) why = "bt_kill=0 here";
     if (!why && !g_s_peer) why = "no partner hello";
@@ -2498,6 +2521,7 @@ void KillEvent(double now_ms, const btworld::Event& e) {
     ++g_s2.tx_kill;
     Log("[bt] KILL sent%s: loc %08X (field %08X %s, reason %08X, cause %s, world %08X%s) (seq %u)", e.tag == R::kTagTest ? " (test)" : "", loc, field,
         R::FieldName(field), e.reason, R::CauseName(cause), k.world, (k.flags & R::kKfSandboxed) ? ", sandboxed" : ", real save", seq);
+    DmNoteKill(loc, field, now_ms);  // round 20: remembered: a BTDM for it later means the partner's copy lives on
 }
 
 void WorldEvents(double now_ms) {
@@ -2551,6 +2575,7 @@ bool ArmedStep(double now_ms, PendKill& p) {
     if (p.done) {
         if (now_ms - p.done_ms < 2000.0) return false;  // the kill list and the field record after the death processing
         if (p.result != R::kKillOk) {
+            DmMirror(p.k.loc, false);
             ++g_s2.kill_refused;
             Log("[bt] partner kill loc %08X: not applied: refused in the update: %s", p.k.loc, ApplyText(p.result));
             return true;
@@ -2567,6 +2592,7 @@ bool ArmedStep(double now_ms, PendKill& p) {
         return true;
     }
     if (now_ms - p.arm_ms > 10000.0 && btworld::Disarm(p.actor)) {
+        DmMirror(p.k.loc, false);
         ++g_s2.kill_refused;
         Log("[bt] partner kill loc %08X: not applied: the gazer did not update in 10 s", p.k.loc);
         return true;
@@ -2638,6 +2664,7 @@ void ProcessKills(double now_ms) {
                 in.streamed = false;  // unreadable now: held as not streamed
         }
         in.dist_m = dist;
+        in.near_ok = g_kill_near >= 1 && extra::KillLookOn();  // round 20 (bt_kill_near): the partner's kill beside this player counts at once
         R::KillVerdict v = R::KillApplyGate(in);
         if (v.call == R::KillCall::apply && !KillApplyHere()) v = {R::KillCall::refuse, "the kill byte checks failed here"};
         if (v.call == R::KillCall::apply) {
@@ -2649,6 +2676,7 @@ void ProcessKills(double now_ms) {
             const std::uint32_t look = extra::KillLookReason();  // round 31: 0 = the rain-gone reason (the kill look off)
             if (btworld::ArmKill(actor, id, R::kTagMirror, look, 0, look != 0)) {  // a realized copy only with the kill look on
                 p.armed = true, p.actor = actor, p.id = id, p.arm_ms = now_ms, p.scene = scene, p.dist = dist, p.field_here = field_here;
+                DmMirror(p.k.loc, true);  // round 20: its drop to 0 is not our player's damage
                 Log("[bt] partner kill loc %08X: armed (id %05X, field %08X %s; %.0f m from you, +0x3A8 0x%llX %s, after %.1f s)", p.k.loc, id, field_here,
                     R::FieldName(field_here), dist, static_cast<unsigned long long>(scene),
                     !scene ? "(unread or 0)" : scene == loc_scene ? "(the locator's scene)" : "(NOT the locator's scene: logged only)", in.age_ms / 1000.0);
@@ -2907,12 +2935,17 @@ bool HpSend(double now_ms, std::uint32_t loc, std::uint32_t field, float health,
     (void)now_ms;
     return true;
 }
+bool DmTick(double now_ms, bool on);  // round 20 (below)
+void RealHitTick(double now_ms);
+void TimedHurtTick();
+extern bool g_dm_on;
 void OnHp(double now_ms, const std::uint8_t* b, std::size_t n) {
     R::BtsHp m;
     if (!R::DecodeHp(b, n, m)) {
         ++g_s.bad;
         return;
     }
+    if (g_dm_on) return;  // round 20: from before the partner saw that we take BTDM; its next BTDM carries that health
     ++g_hp.rx;
     if (g_hp.rx <= 20 || g_hp.rx % 20 == 0)
         Log("[bt] BTHP received #%u: loc %08X (field %08X %s) health %.3f of %.3f%s%s, world %08X, from the %s", g_hp.rx, m.loc, m.field, R::FieldName(m.field),
@@ -2975,6 +3008,9 @@ void HpTick(double now_ms) {
                                                          : "off (the partner's CAPS3 lack kCap3BtHealth: its bt_hp=0, an older build, or the link is down)");
         if (!on) g_hp_track.clear(), g_hp_pend.clear();
     }
+    RealHitTick(now_ms);
+    TimedHurtTick();
+    if (DmTick(now_ms, on)) return;  // round 20: both games take BTDM: it carries the health, and no BTHP goes
     if (!on || now_ms < g_hp_next_ms) return;
     g_hp_next_ms = now_ms + 200.0;
     if (g_hp_rb.on && now_ms >= g_hp_rb.at_ms) {
@@ -3013,13 +3049,475 @@ void HpStatus(const char* why) {
     Log("[bt] hp status (%s): bt_hp %d (%s); sent %u (not sent %u), got %u (written %u, refused %u, faults %u, pending %zu), tracked %zu, tests %u", why, g_hp_level,
         g_hp_on_prev ? "on" : "off", g_hp.tx, g_hp.unsent, g_hp.rx, g_hp.applied, g_hp.refused, g_hp.faults, g_hp_pend.size(), g_hp_track.size(), g_hp.test);
 }
-// bt_sync 14 <hi16> <lo16> (hidden runs, a sandboxed save): that gazer here lowered to half its health; the scan sends it.
-bool OpTestHp(const double (&v)[3], char* msg, std::size_t cap) {
+// ---------------------------------------------------------------- round 20 (bt_damage): BTDM, a gazer's damage from both players
+// docs/enemy-sync.md "Round 20: both players' damage". With both games' bt_damage on (CAPS3 kCap3BtDamage) BTDM replaces BTHP: every
+// 0.2 s each game looks at its own copies (btrules::DmObserve: what its own player did), sends new damage and, every 5 s, the state of
+// every hurt one; the partner takes what it has not taken yet (btrules::DmDecide), so hits of both players at the same moment add
+// up, and a copy that is fresh after a load comes down again. When the sum ends it, it is killed the way a partner's KILL is
+// (ProcessKills), and that kill is told once. Never raised, never written to 0.
+int g_dm_level = 0;   // bt_damage (on top of bt_hp and bt_kill 2)
+int g_kill_near = 0;  // bt_kill_near
+bool g_dm_on = false;  // both games take it: BTDM in use, no BTHP
+double g_dm_next_ms = 0, g_dm_reset_ms = -1e18;
+R::DmEpochs g_dm_ep;  // never started again (an old epoch never comes back)
+std::map<std::uint32_t, R::DmTrack> g_dm_track;  // locator -> this game's copy
+struct DmPend {
+    R::BtsDmg m;
+    double rx_ms = 0;
+    const char* last_why = nullptr;
+};
+std::map<std::uint32_t, DmPend> g_dm_pend;  // locator -> the partner's newest BTDM not in our copy yet
+std::map<std::uint32_t, R::DmKilled> g_dm_killed;  // locator -> a kill of our player's (or of both together) told to the partner
+constexpr std::size_t kDmMax = 256;
+constexpr double kDmHoldMs = 10000.0;
+struct DmCounts {
+    unsigned tx = 0, unsent = 0, rx = 0, same = 0, written = 0, kills = 0, told = 0, resent = 0, refused = 0, expired = 0, old = 0, faults = 0, retry = 0;
+    unsigned hits = 0, hit_lines = 0, fulls = 0, rises = 0;
+} g_dm;
+int g_dm_lvl = -1;        // the level byte now (FUN_142E1EF10), -1 unknown
+unsigned g_dm_lvls = 0;   // the levels seen since the last load (bit n)
+double g_dm_lvl_ms = -1e18;
+bool g_dm_lvl_dead = false;  // its call faulted: off for the run
+
+// The full health's own sites: the reset FUN_14299E800 (health = [[actor+0x388]+0x6C] x the level's factor) and the level it asks for.
+constexpr std::uintptr_t kDmLevelFn = 0x142E1EF10;
+constexpr std::uintptr_t kParFullHealth = 0x6C, kParLevels = 0x48, kLevelsTable = 0x50, kLevelsElse = 0x60, kLevelFactor = 0x24;
+constexpr std::uintptr_t kActReason = 0xCC, kActKiller = 0xD0;
+bool DmSites() {
+    static int ok = -1;  // game thread
+    if (ok < 0) {
+        const bool a = mem::Base() && mem::CodeMatches(A(0x14299E87D), "48 8D 9F 88 03 00 00 48 8B 03 48 8B 70 48 C5 F8 77 E8 7D 06 48 00 0F B6 C8 48 8B 44 CE 50 48 85 C0 75 09 48 8B "
+                                                                       "46 60 48 85 C0 74 05 C5 FA 10 70 24 48 8B 0B");
+        const bool b = a && mem::CodeMatches(A(0x14299E8C8), "C5 CA 59 41 6C C5 FA 11 87 80 01 00 00");
+        const bool c = a && mem::RipTarget(A(0x14299E88E), 1, 5) == A(kDmLevelFn) && mem::CodeMatches(A(kDmLevelFn), "48 83 EC 28 48 8B 05");
+        ok = a && b && c ? 1 : 0;
+        if (!ok) Log("[bt] byte check FAILED: the gazer's full health (FUN_14299E800 %d %d, its level %d): bt_damage off, BTHP as before", a ? 1 : 0, b ? 1 : 0, c ? 1 : 0);
+    }
+    return ok == 1;
+}
+bool DmTakesHere() { return g_dm_level >= 1 && HpTakesHere() && !g_dm_lvl_dead && DmSites(); }
+int SehLevel(std::uintptr_t fn) noexcept {
+    __try {
+        return reinterpret_cast<std::uint8_t (*)()>(fn)();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+// 1 written, 0 the health moved since it was read (nothing written), -1 a fault.
+int SehCasGzHealth(std::uintptr_t actor, float was, float to) noexcept {
+    long a = 0, b = 0;
+    std::memcpy(&a, &was, 4), std::memcpy(&b, &to, 4);
+    __try {
+        return InterlockedCompareExchange(reinterpret_cast<volatile long*>(actor + kGzHealth), b, a) == a ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+void DmClear(const char* why) {
+    if (!g_dm_track.empty() || !g_dm_pend.empty() || !g_dm_killed.empty())
+        Log("[bt] BTDM: %zu tracked, %zu pending, %zu remembered kills cleared (%s)", g_dm_track.size(), g_dm_pend.size(), g_dm_killed.size(), why);
+    g_dm_track.clear(), g_dm_pend.clear(), g_dm_killed.clear();
+}
+void DmForgetField(std::uint32_t field) {
+    for (auto it = g_dm_killed.begin(); it != g_dm_killed.end();) it = it->second.field == field ? g_dm_killed.erase(it) : std::next(it);
+}
+void DmMirror(std::uint32_t loc, bool armed) {
+    const auto it = g_dm_track.find(loc);
+    if (it != g_dm_track.end()) it->second.mirror = armed;
+}
+bool DmOwnRecent(std::uint32_t loc, double now_ms) {
+    const auto it = g_dm_track.find(loc);
+    return g_dm_on && loc && it != g_dm_track.end() && now_ms - it->second.own_ms <= R::kDmOwnRecentMs;
+}
+void DmNoteKill(std::uint32_t loc, std::uint32_t field, double now_ms) {
+    if (!g_dm_on || !loc || (g_dm_killed.size() >= kDmMax && !g_dm_killed.count(loc))) return;
+    R::DmKilled k;
+    k.field = field, k.kill_ms = k.last_ms = now_ms;
+    const auto it = g_dm_track.find(loc);
+    if (it != g_dm_track.end()) k.their_epoch = it->second.seen_epoch;
+    g_dm_killed[loc] = k;
+}
+// One KILL for a gazer that ended here by a player's hand (not a death edge of its own: KillEvent sends those).
+bool DmSendKill(std::uint32_t loc, std::uint32_t field, const char* why) {
+    if (!g_s_peer || !(g_s_peer_caps & R::kCapKill) || !(g_s_peer_caps & R::kCapKillApply)) return false;
+    R::BtsKill k;
+    k.field = field, k.loc = loc, k.reason = R::kKillStatsA, k.world = esync::Gate().guids, k.cause = R::kCausePlayer;
+    k.flags = static_cast<std::uint8_t>(SandboxedHere() ? R::kKfSandboxed : 0);
+    const auto it = g_s_locs.find(loc);
+    if (it != g_s_locs.end() && it->second.pos_ok)
+        for (int i = 0; i < 3; ++i) k.pos[i] = static_cast<float>(it->second.pos[i]);
+    k.sender_ms = static_cast<std::uint32_t>(link::NowMs());
+    const std::uint32_t seq = g_s_seq;
+    std::uint8_t b[R::kBtsKillSize];
+    if (!Send(b, R::EncodeKill(seq, k, b, sizeof(b)))) return false;
+    ++g_s2.tx_kill;
+    Log("[bt] KILL sent (BTDM): loc %08X (field %08X %s): %s (seq %u)", loc, field, R::FieldName(field), why, seq);
+    return true;
+}
+void DmTellKill(std::uint32_t loc, std::uint32_t field, const char* why, double now_ms) {
+    if (DmSendKill(loc, field, why)) ++g_dm.told;
+    DmNoteKill(loc, field, now_ms);
+}
+
+// One look at this game's own copy: its track (observed now) and what was read; nullptr: not here, unreadable or its full unknown.
+struct DmLook {
+    std::uintptr_t actor = 0;
+    std::uint32_t id = 0, field = 0, flags = 0;
+    std::int32_t state = -1;
+    float h = 0, prev = 0;
+    bool streamed = false;
+    R::DmSee see = R::DmSee::none;
+};
+R::DmTrack* DmScan(std::uint32_t loc, double now_ms, DmLook& k) {
+    k = DmLook{};
+    const auto it = g_s_locs.find(loc);
+    if (it == g_s_locs.end()) return nullptr;
+    k.id = it->second.id, k.field = it->second.field;
+    k.actor = Resolve(k.id);
+    k.streamed = k.actor && HpRead(k.actor, &k.state, &k.h, &k.prev, &k.flags);
+    if (!k.streamed || !std::isfinite(k.h)) return nullptr;
+    float param = 0;
+    const std::uintptr_t cfg = mem::Q(k.actor + kActParams);
+    if (!cfg || !mem::Rd(cfg + kParFullHealth, param) || !std::isfinite(param) || !(param > 0)) return nullptr;
+    R::DmTrack& t = g_dm_track[loc];
+    if (t.epoch && (t.actor != k.id || t.param != param)) t = R::DmTrack{};  // another actor there, or other parameters: another life
+    t.actor = k.id, t.param = param;
+    const float h = (k.flags & 8u) ? 0.0f : k.h;
+    if (!(t.full > 0) || h > t.full * 1.001f || (t.dead && h > 0)) {
+        const std::uintptr_t lv = mem::Q(cfg + kParLevels);
+        float f[5] = {};
+        bool ok = lv != 0;
+        for (int l = 0; ok && l < 5; ++l) {
+            std::uintptr_t x = 0;
+            ok = mem::Rd(lv + kLevelsTable + static_cast<std::uintptr_t>(l) * 8, x) && (x || mem::Rd(lv + kLevelsElse, x));
+            f[l] = 1.0f;
+            if (ok && x) ok = mem::Rd(x + kLevelFactor, f[l]);
+        }
+        const float full = ok ? R::DmFull(h > 0 ? h : 0.0f, param, f, g_dm_lvl, g_dm_lvls) : 0.0f;
+        if (!(full > 0)) {
+            if (!t.epoch) g_dm_track.erase(loc);
+            return nullptr;
+        }
+        t.full = full;
+        if (++g_dm.fulls <= 6 || (h > 0 && h < full * 0.995f && g_dm.fulls <= 40))
+            Log("[bt] gazer full health: loc %08X health %.3f of full %.3f (%.0f %%; parameter %.3f, factors %.3f %.3f %.3f %.3f %.3f, level %d, levels seen 0x%X)",
+                loc, static_cast<double>(k.h), static_cast<double>(full), 100.0 * static_cast<double>(h / full), static_cast<double>(param), static_cast<double>(f[0]),
+                static_cast<double>(f[1]), static_cast<double>(f[2]), static_cast<double>(f[3]), static_cast<double>(f[4]), g_dm_lvl, g_dm_lvls);
+    }
+    const float was = t.base, own = t.own;
+    k.see = R::DmObserve(t, h / t.full, now_ms, g_dm_ep);
+    if (k.see == R::DmSee::rise) {  // another life of it here: nothing kept of the last one
+        g_dm_pend.erase(loc), g_dm_killed.erase(loc);
+        if (++g_dm.rises <= 20 || g_dm.rises % 20 == 0)
+            Log("[bt] gazer loc %08X: health %.3f -> %.3f here: another life of it (a respawn or a reset), epoch %u", loc, static_cast<double>(was), static_cast<double>(t.base), t.epoch);
+    } else if (h > 0) {
+        g_dm_killed.erase(loc);
+    }
+    if (k.see == R::DmSee::hurt) {
+        ++g_dm.hits;
+        if (++g_dm.hit_lines <= 60 || g_dm.hit_lines % 20 == 0)
+            Log("[bt] gazer loc %08X hurt here: health %.3f -> %.3f (our damage %.3f -> %.3f, epoch %u; %.1f of %.1f)", loc, static_cast<double>(was), static_cast<double>(t.base),
+                static_cast<double>(own), static_cast<double>(t.own), t.epoch, static_cast<double>(h), static_cast<double>(t.full));
+    }
+    return &t;
+}
+bool DmSend(double now_ms, std::uint32_t loc, std::uint32_t field, R::DmTrack& t) {
+    R::BtsDmg m;
+    m.field = field, m.loc = loc, m.world = esync::Gate().guids, m.epoch = t.epoch, m.seen_epoch = t.seen_epoch;
+    m.health = t.base, m.own = t.own, m.seen_own = t.seen_epoch ? t.seen_own : 0.0f;
+    m.flags = static_cast<std::uint8_t>(SandboxedHere() ? R::kKfSandboxed : 0);
+    m.sender_ms = static_cast<std::uint32_t>(link::NowMs());
+    const bool repeat = t.own - t.sent_own < R::kDmStep;
+    std::uint8_t b[R::kBtsDmgSize];
+    const std::uint32_t seq = g_s_seq;
+    if (!Send(b, R::EncodeDmg(seq, m, b, sizeof(b)))) {
+        ++g_dm.unsent;
+        return false;
+    }
+    R::DmNoteSent(t, now_ms);
+    ++g_dm.tx;
+    if (g_dm.tx <= 60 || g_dm.tx % 50 == 0)
+        Log("[bt] BTDM sent #%u%s: loc %08X (field %08X %s) health %.3f, our damage %.3f (epoch %u), theirs in it %.3f (epoch %u) (seq %u)", g_dm.tx, repeat ? " (the state)" : "", loc,
+            field, R::FieldName(field), static_cast<double>(m.health), static_cast<double>(m.own), m.epoch, static_cast<double>(m.seen_own), m.seen_epoch, seq);
+    return true;
+}
+void OnDmg(double now_ms, const std::uint8_t* b, std::size_t n) {
+    R::BtsDmg m;
+    if (!R::DecodeDmg(b, n, m)) {
+        ++g_s.bad;
+        return;
+    }
+    ++g_dm.rx;
+    if (!DmTakesHere() || (g_dm_pend.size() >= kDmMax && !g_dm_pend.count(m.loc))) return;
+    DmPend& p = g_dm_pend[m.loc];
+    p.m = m, p.rx_ms = now_ms;
+}
+// One pending BTDM: true when finished (in our copy, or refused for good).
+bool DmApplyOne(double now_ms, DmPend& p, const char* not_playing, std::uint32_t world) {
+    const std::uint32_t loc = p.m.loc;
+    DmLook k;
+    R::DmTrack* t = DmScan(loc, now_ms, k);
+    // our copy is dead and we told its kill, but the partner's lives on: that KILL again
+    if (k.streamed && ((k.flags & 8u) || !(k.h > 0))) {
+        const auto it = g_dm_killed.find(loc);
+        if (it != g_dm_killed.end() && R::DmResendKill(it->second, p.m.epoch, true, now_ms) && DmSendKill(loc, k.field, "again: the partner's copy lives on")) {
+            ++it->second.sent, it->second.last_ms = now_ms;
+            ++g_dm.resent;
+        }
+    }
+    R::DmGateIn in;
+    in.bt_damage = DmTakesHere() ? 1 : 0, in.role = g_role, in.sandboxed = SandboxedHere(), in.sender_sandboxed = (p.m.flags & R::kKfSandboxed) != 0;
+    in.world_known = world && p.m.world, in.world_equal = in.world_known && world == p.m.world;
+    in.records_known = g_s_have_here && g_s_have_there, in.records_equal = in.records_known && R::CompareFields(g_s_here, g_s_there).records;
+    in.reset_quiet = g_reset_ms > -1e17 && now_ms - g_reset_ms < R::kKillResetQuietMs;
+    in.not_playing = not_playing;
+    in.streamed = k.streamed && (t || (k.flags & 8u) || !(k.h > 0));
+    if (k.streamed) in.guard = R::KillGuard(k.state, k.h, k.prev, k.flags, extra::KillLookOn());
+    for (const PendKill& q : g_pk)
+        if (q.k.loc == loc) in.kill_pending = true;
+    if (g_pk.size() >= kPendKills) in.kill_pending = true;
+    const R::KillVerdict g = R::DmGate(in);
+    if (g.call == R::KillCall::hold) {
+        if (now_ms - p.rx_ms < kDmHoldMs) return false;
+        ++g_dm.expired;
+        if (g_dm.expired <= 10 || g_dm.expired % 50 == 0) Log("[bt] partner BTDM loc %08X: held 10 s, dropped (its state comes again every 5 s): %s", loc, g.why);
+        return true;
+    }
+    if (g.call == R::KillCall::refuse || !t) {
+        ++g_dm.refused;
+        if (g_dm.refused <= 10 || g_dm.refused % 50 == 0) Log("[bt] partner BTDM loc %08X: not taken: %s", loc, g.why ? g.why : "no track");
+        return true;
+    }
+    for (int tries = 0; tries < 3; ++tries) {
+        const R::DmVerdict v = R::DmDecide(*t, p.m);
+        if (v.call == R::DmCall::old) {
+            ++g_dm.old;
+            return true;
+        }
+        const float before = t->base;
+        if (v.call != R::DmCall::none) {
+            // a kill: our copy goes to a last bit of health (never to 0) and the update's own kill ends it (ProcessKills)
+            const float to = (v.call == R::DmCall::kill ? R::kDmFloor : v.want) * t->full;
+            const int r = to < k.h ? SehCasGzHealth(k.actor, k.h, to) : 1;
+            if (r < 0) {
+                ++g_dm.faults;
+                Log("[bt] partner BTDM loc %08X: the write FAULTED (actor %p)", loc, reinterpret_cast<void*>(k.actor));
+                return true;
+            }
+            if (r == 0) {  // a hit of our player's landed in between: look again, so it counts
+                ++g_dm.retry;
+                t = DmScan(loc, now_ms, k);
+                if (!t || t->dead) return true;
+                continue;
+            }
+        }
+        R::DmTaken(*t, p.m, v);
+        if (v.call == R::DmCall::kill) {
+            ++g_dm.kills;
+            Log("[bt] partner BTDM loc %08X: health %.3f here, the partner's damage +%.3f, its copy %.3f: both players' damage together ends it: the kill is armed next", loc,
+                static_cast<double>(before), static_cast<double>(v.theirs), static_cast<double>(p.m.health));
+            PendKill q;
+            q.k.field = k.field, q.k.loc = loc, q.k.reason = R::kKillStatsA, q.k.world = p.m.world, q.k.cause = R::kCausePlayer, q.k.flags = p.m.flags;
+            q.rx_ms = now_ms, q.from_dm = true;
+            g_pk.push_back(q);
+            g_pk_next_ms = 0;
+            return true;
+        }
+        const bool equal = std::fabs(t->base - p.m.health) <= 0.01f;
+        if (v.call == R::DmCall::write) {
+            ++g_dm.written;
+            if (g_dm.written <= 60 || g_dm.written % 20 == 0)
+                Log("[bt] partner BTDM applied loc %08X (id %05X): health %.3f -> %.3f (the %s's damage +%.3f to %.3f, epoch %u; its copy %.3f: %s)", loc, k.id, static_cast<double>(before),
+                    static_cast<double>(t->base), RoleText(g_s_peer_role), static_cast<double>(v.theirs), static_cast<double>(p.m.own), p.m.epoch, static_cast<double>(p.m.health),
+                    equal ? "equal" : "it has not taken all of ours yet");
+        } else {
+            ++g_dm.same;
+            if (g_dm.same <= 60 || g_dm.same % 50 == 0)
+                Log("[bt] partner BTDM loc %08X: nothing to write: health %.3f here, %.3f there: %s", loc, static_cast<double>(t->base), static_cast<double>(p.m.health),
+                    equal ? "equal" : "it has not taken all of ours yet");
+        }
+        return true;
+    }
+    return false;  // three misses: again at the next look
+}
+// Every tick, from HpTick (on: the gazer health sync is on with this partner). True: BTDM is in use, no BTHP.
+bool DmTick(double now_ms, bool on) {
+    if (g_dm_level < 1) return false;
+    const bool dm = on && DmTakesHere() && scene::PeerCaps3(scenerules::kCap3BtDamage);
+    if (dm != g_dm_on) {
+        g_dm_on = dm;
+        Log("[bt] gazer damage %s", dm ? "on: both players' damage to a gazer adds up in both games (BTDM; no BTHP)"
+                                       : !on             ? "off (the gazer health sync is off)"
+                                       : !DmTakesHere()  ? "off (byte checks): BTHP as before"
+                                                         : "off (the partner's CAPS3 lack kCap3BtDamage): BTHP as before");
+        DmClear(dm ? "on" : "off");
+        g_hp_track.clear(), g_hp_pend.clear();
+        g_dm_next_ms = 0;
+    }
+    if (now_ms < g_dm_next_ms) return dm;
+    g_dm_next_ms = now_ms + 200.0;
+    if (!DmTakesHere()) return dm;
+    if (LoadingNow()) {  // a load frees the gazers
+        if (g_dm_lvls || !g_dm_track.empty()) DmClear("a load");
+        g_dm_lvls = 0, g_dm_lvl = -1, g_dm_lvl_ms = -1e18;
+        return dm;
+    }
+    if (now_ms - g_dm_lvl_ms >= 1000.0) {  // the level now (also without a partner: a change made before the link counts)
+        g_dm_lvl_ms = now_ms;
+        const int l = SehLevel(A(kDmLevelFn));
+        if (l < 0) {
+            g_dm_lvl_dead = true;
+            Log("[bt] BTDM: the level's call FAULTED: bt_damage off for this run");
+            return dm;
+        }
+        if (l != g_dm_lvl && g_dm_lvl >= 0) Log("[bt] BTDM: the level changed: %d -> %d (a gazer keeps the health it was made with)", g_dm_lvl, l);
+        g_dm_lvl = l <= 4 ? l : -1;
+        if (l <= 4) g_dm_lvls |= 1u << l;
+    }
+    if (!dm) return false;
+    if (g_reset_ms != g_dm_reset_ms) {
+        g_dm_reset_ms = g_reset_ms;
+        DmClear("a reset");
+    }
+    for (auto it = g_dm_track.begin(); it != g_dm_track.end();) it = g_s_locs.count(it->first) ? std::next(it) : g_dm_track.erase(it);
+    // the partner's first: DmApplyOne looks at that gazer itself, so our player's newest hit counts
+    if (!g_dm_pend.empty()) {
+        const char* not_playing = PlayingWhy();
+        const std::uint32_t world = esync::Gate().guids;
+        std::vector<std::uint32_t> locs;
+        for (const auto& kv : g_dm_pend) locs.push_back(kv.first);
+        for (const std::uint32_t loc : locs) {
+            const auto it = g_dm_pend.find(loc);
+            if (it == g_dm_pend.end()) continue;
+            DmPend p = it->second;  // DmScan may drop the entry (another life of that gazer): then this one is dropped too
+            const bool done = DmApplyOne(now_ms, p, not_playing, world);
+            const auto at = g_dm_pend.find(loc);
+            if (done && at != g_dm_pend.end()) g_dm_pend.erase(at);
+        }
+    }
+    const bool quiet = g_reset_ms > -1e17 && now_ms - g_reset_ms < R::kKillResetQuietMs;
+    for (const auto& kv : g_s_locs) {
+        DmLook k;
+        R::DmTrack* t = DmScan(kv.first, now_ms, k);
+        if (t && !quiet && R::DmSendDue(*t, now_ms)) DmSend(now_ms, kv.first, kv.second.field, *t);
+    }
+    return true;
+}
+void DmStatus(const char* why) {
+    if (g_dm_level < 1) return;
+    Log("[bt] damage status (%s): bt_damage %d (%s), bt_kill_near %d; sent %u (not sent %u), got %u: written %u, same %u, kills %u, old %u, refused %u, expired %u, faults %u, retries %u; "
+        "own hits %u, kills told %u, sent again %u; tracked %zu, pending %zu, level %d, other lives %u",
+        why, g_dm_level, g_dm_on ? "on" : "off", g_kill_near, g_dm.tx, g_dm.unsent, g_dm.rx, g_dm.written, g_dm.same, g_dm.kills, g_dm.old, g_dm.refused, g_dm.expired, g_dm.faults,
+        g_dm.retry, g_dm.hits, g_dm.told, g_dm.resent, g_dm_track.size(), g_dm_pend.size(), g_dm_lvl, g_dm.rises);
+}
+
+// bt_sync 15 <hi16> <lo16> (hidden runs, a sandboxed save): ONE REAL HIT (a DamageInfo of the hematic grenade 0x168 through the game's
+// OnHit, ecombat::TestHitEntity: no owner, no player credit) on that realized gazer, 0 0 = the nearest realized one; its health, state
+// and the death's reason / killer are logged for 3 s.
+struct RealHitWatch {
+    std::uintptr_t actor = 0;
+    std::uint32_t loc = 0, id = 0;
+    float last = 0;
+    double end_ms = 0;
+} g_rh;
+void RealHitTick(double now_ms) {
+    if (!g_rh.actor) return;
+    float h = 0, prev = 0;
+    std::int32_t st = -1;
+    std::uint32_t fl = 0, id = 0, reason = 0, killer = 0;
+    const bool ok = !LoadingNow() && mem::Rd(g_rh.actor + kActId, id) && id == g_rh.id && HpRead(g_rh.actor, &st, &h, &prev, &fl) &&
+                    mem::Rd(g_rh.actor + kActReason, reason) && mem::Rd(g_rh.actor + kActKiller, killer);
+    if (ok && h != g_rh.last) {
+        Log("[bt] real hit: gazer loc %08X health %.3f -> %.3f (state %d, flags 0x%X%s)", g_rh.loc, static_cast<double>(g_rh.last), static_cast<double>(h), st, fl,
+            h > 0 ? "" : ", DEAD");
+        if (!(h > 0)) Log("[bt] real hit: gazer loc %08X death: reason %08X, killer %05X", g_rh.loc, reason, killer);
+        g_rh.last = h;
+    }
+    if (!ok || now_ms >= g_rh.end_ms) {
+        Log("[bt] real hit: gazer loc %08X watch ends: %s health %.3f, state %d, flags 0x%X", g_rh.loc, ok ? "readable," : "gone,", static_cast<double>(h), st, fl);
+        g_rh.actor = 0;
+    }
+}
+bool OpRealHit(const double (&v)[3], char* msg, std::size_t cap, std::uint16_t attack = 0x168) {
+    if (!automation::Enabled()) return Put(msg, cap, "bt sync: the real hit is for hidden runs only"), false;
+    if (!automation::SavesRedirected()) return Put(msg, cap, "bt sync: the real hit only on a sandboxed save"), false;
+    std::uint32_t loc = 0;
+    if (!R::LocArg(v[1], v[2], &loc)) return Put(msg, cap, "bt sync: 15 <locator hi16> <lo16> (0 0 = the nearest realized gazer)"), false;
+    double me[3];
+    if (LoadingNow() || !LocalPos(me)) return Put(msg, cap, "bt sync: no local player (not in a world)"), false;
+    Census c;
+    TakeCensus(g_now_ms, c);
+    const Gazer* z = nullptr;
+    double best = -1;
+    int realized = 0;
+    for (const Gazer& g : c.g) {
+        if (!g.actor || g.state != 2 || !g.pos_ok || !g.located || (g.flags & 8u)) continue;
+        ++realized;
+        if (loc && g.loc_hash != loc) continue;
+        const double d = R::Dist3(g.pos, me);
+        if (!z || d < best) z = &g, best = d;
+    }
+    if (!z) return Put(msg, cap, "bt sync: no realized gazer %s (%d realized here)", loc ? "with that locator" : "here", realized), false;
+    std::uintptr_t ref = 0;
+    float h = 0;
+    if (!mem::Rd(z->actor + kActEntRef, ref) || ref <= 0x20 || !mem::Rd(z->actor + kGzHealth, h)) return Put(msg, cap, "bt sync: that gazer has no entity"), false;
+    if (DmTakesHere()) {
+        DmLook k;
+        DmScan(z->loc_hash, g_now_ms, k);  // the baseline before the hit
+    }
+    char why[160] = "";
+    // 0x2A = a blood bullet: the first of the hematic bullets and liquids whose attack resource this world has loaded
+    static constexpr std::uint16_t kBullets[] = {0x2A, 0x2B, 0x2C, 0x05, 0x06, 0x07, 0x08, 0x42, 0x43, 0x44, 0x45, 0x23, 0x24, 0x25, 0x4B, 0x4C, 0x4D, 0x30, 0x31, 0x108, 0x3A, 0x167, 0x0E};
+    int r = 0;
+    if (attack != 0x2A) {
+        r = ecombat::TestHitEntity(ref - 0x20, attack, 100.0f, z->pos, why, sizeof(why));
+    } else {
+        for (const std::uint16_t a : kBullets) {
+            attack = a;
+            r = ecombat::TestHitEntity(ref - 0x20, a, 100.0f, z->pos, why, sizeof(why));
+            if (r) break;
+        }
+    }
+    g_rh = RealHitWatch{z->actor, z->loc_hash, z->id, h, g_now_ms + 3000.0};
+    Log("[bt] real hit (attack 0x%X): gazer loc %08X (field %08X %s), %.1f m from me, %d realized here: %s%s%s; health before %.3f", attack, z->loc_hash, z->field, R::FieldName(z->field), best, realized,
+        r > 0 ? "delivered" : r < 0 ? "FAULT" : "NOT delivered", why[0] ? ": " : "", why, static_cast<double>(h));
+    return Put(msg, cap, "bt sync: real hit on loc %08X: %s", z->loc_hash, r > 0 ? "delivered" : why), r > 0;
+}
+// bt_sync 18 <hi16> <lo16> (hidden runs): bt_sync 16 at the next 4 s mark of this PC's clock, so both games of a run do it at once.
+bool OpTestHp(const double (&v)[3], char* msg, std::size_t cap, bool part = false);
+struct TimedHurt {
+    bool on = false;
+    double v[3] = {};
+    std::uint64_t due = 0;  // 100 ns, the system time
+};
+TimedHurt g_timed_hurt;
+std::uint64_t SysTime100ns() {
+    FILETIME t;
+    GetSystemTimeAsFileTime(&t);
+    return (static_cast<std::uint64_t>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+}
+bool OpTimedHurt(const double (&v)[3], char* msg, std::size_t cap) {
+    if (!automation::Enabled() || !automation::SavesRedirected()) return Put(msg, cap, "bt sync: the test hurt is for hidden runs only"), false;
+    constexpr std::uint64_t kMark = 40000000;
+    g_timed_hurt.on = true, std::memcpy(g_timed_hurt.v, v, sizeof(g_timed_hurt.v));
+    g_timed_hurt.due = (SysTime100ns() / kMark + 1) * kMark;
+    return Put(msg, cap, "bt sync: a test hurt at the next 4 s mark"), true;
+}
+void TimedHurtTick() {
+    if (!g_timed_hurt.on || SysTime100ns() < g_timed_hurt.due) return;
+    g_timed_hurt.on = false;
+    char msg[160] = "";
+    if (!OpTestHp(g_timed_hurt.v, msg, sizeof(msg), true)) Log("[bt] timed %s", msg);
+}
+// bt_sync 14 <hi16> <lo16> (hidden runs, a sandboxed save): that gazer here lowered to half its health; the scan sends it. Round 20:
+// 16 the same, lowered by 30 % of its full health.
+bool OpTestHp(const double (&v)[3], char* msg, std::size_t cap, bool part) {
     if (!automation::Enabled()) return Put(msg, cap, "bt sync: the test hurt is for hidden runs only"), false;
     if (!automation::SavesRedirected()) return Put(msg, cap, "bt sync: the test hurt only on a sandboxed save"), false;
-    if (!g_hp_on_prev) return Put(msg, cap, "bt sync: gazer health is off here (log: \"[bt] gazer health\")"), false;
+    // round 20: also while the partner is gone (bt_damage on here): what was done then is brought over once it is back
+    if (!g_hp_on_prev && !DmTakesHere()) return Put(msg, cap, "bt sync: gazer health is off here (log: \"[bt] gazer health\")"), false;
     std::uint32_t loc = 0;
-    if (!R::LocArg(v[1], v[2], &loc)) return Put(msg, cap, "bt sync: 14 <locator hi16> <lo16> (0 0 = the nearest live gazer)"), false;
+    if (!R::LocArg(v[1], v[2], &loc)) return Put(msg, cap, "bt sync: %d <locator hi16> <lo16> (0 0 = the nearest live gazer)", part ? 16 : 14), false;
     double me[3];
     if (!LocalPos(me)) return Put(msg, cap, "bt sync: no local player (not in a world)"), false;
     Census c;
@@ -3031,16 +3529,24 @@ bool OpTestHp(const double (&v)[3], char* msg, std::size_t cap) {
     float h = 0, prev = 0;
     std::uint32_t flags = 0;
     if (!HpRead(z->actor, &state, &h, &prev, &flags)) return Put(msg, cap, "bt sync: the gazer is unreadable"), false;
-    const int g = R::KillGuard(state, h, prev, flags);
+    const int g = R::KillGuard(state, h, prev, flags, true);  // round 20: a realized one too (the write is a plain lower health)
     if (g != R::kKillOk) return Put(msg, cap, "bt sync: test hurt refused: %s", R::KillGuardText(g)), false;
-    R::HpTrack& t = g_hp_track[z->loc_hash];
-    if (!t.have) R::HpObserve(t, h, g_now_ms);  // the baseline before the write
-    const float to = h * 0.5f;
+    float full = h;
+    if (DmTakesHere()) {  // round 20: the baseline before the write
+        DmLook k;
+        if (R::DmTrack* t = DmScan(z->loc_hash, g_now_ms, k)) full = t->full;
+    }
+    if (!g_dm_on) {
+        R::HpTrack& t = g_hp_track[z->loc_hash];
+        if (!t.have) R::HpObserve(t, h, g_now_ms);  // the baseline before the write
+    }
+    const float to = part ? h - full * 0.3f : h * 0.5f;
     if (!(to > 0) || SehWriteGzHealth(z->actor, to) < 0) return Put(msg, cap, "bt sync: test hurt not written"), false;
     ++g_hp.test;
     g_hp_next_ms = 0;
-    Log("[bt] test hurt loc %08X (id %05X, field %08X %s): health %.3f -> %.3f here, %.1f m from me (the scan sends it as BTHP)", z->loc_hash, z->id, z->field,
-        R::FieldName(z->field), static_cast<double>(h), static_cast<double>(to), z->pos_ok ? R::Dist3(z->pos, me) : -1.0);
+    Log("[bt] test hurt loc %08X (id %05X, field %08X %s): health %.3f -> %.3f here, %.1f m from me (the scan sends it as %s)", z->loc_hash, z->id, z->field,
+        R::FieldName(z->field), static_cast<double>(h), static_cast<double>(to), z->pos_ok ? R::Dist3(z->pos, me) : -1.0,
+        g_dm_on ? "BTDM" : g_hp_on_prev ? "BTHP" : "nothing yet: no partner");
     return Put(msg, cap, "bt sync: test hurt loc %08X %.3f -> %.3f (log)", z->loc_hash, static_cast<double>(h), static_cast<double>(to)), true;
 }
 
@@ -3350,6 +3856,8 @@ void Install(const Config& config) noexcept {
             g_trouble_on = config.bt_trouble;
             g_kill_level = std::min(R::SyncLevel(static_cast<double>(config.bt_kill)), g_sync);
             g_hp_level = config.bt_hp >= 1 ? 1 : 0;  // round 49 (r12-health)
+            g_dm_level = config.bt_damage >= 1 ? 1 : 0;      // round 20
+            g_kill_near = config.bt_kill_near >= 1 ? 1 : 0;  // round 20
             btmarks::Init(config);
             Log("[bt] sync: TROUBLE / GZST %s; KILL %s%s", g_trouble_on ? "on (the partner's trouble as markers here)" : "off (bt_trouble=0)",
                 g_kill_level >= 2 ? "on (partner kills applied here)" : g_kill_level == 1 ? "relayed, not applied (bt_kill=1 or bt_sync=1)" : "off (bt_kill=0)",
@@ -3484,12 +3992,17 @@ bool SyncCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     if (op == 6) return OpTestGzst(msg, cap);
     if (op == 7) return OpTestKill(v, msg, cap);
     if (op == 14) return OpTestHp(v, msg, cap);  // round 49 (r12-health)
+    if (op == 15) return OpRealHit(v, msg, cap);       // round 20
+    if (op == 16) return OpTestHp(v, msg, cap, true);  // round 20
+    if (op == 17) return OpRealHit(v, msg, cap, 0x2A);  // round 20: HandGunBloodBullet, a part of its health
+    if (op == 18) return OpTimedHurt(v, msg, cap);  // round 20
     return Put(msg, cap, "bt sync: v[0] 0 status, 1 FIELD now, 3 test VOID, 4 test NOTICED, 5 test TROUBLE, 6 test GZST, 7 <hi16> <lo16> a kill here, "
-                         "8 test HUNT, 9 test voidout, 10 test catcher, 11 test RESPAWN, 14 <hi16> <lo16> a test hurt"),
+                         "8 test HUNT, 9 test voidout, 10 test catcher, 11 test RESPAWN, 14 <hi16> <lo16> a test hurt (half), 15 <hi16> <lo16> one real hit, 16 <hi16> <lo16> a test hurt (30 %), 17 <hi16> <lo16> one real hit of a blood bullet, 18 <hi16> <lo16> 16 at the next 4 s mark"),
            false;
 }
 
 bool HpTakes() noexcept { return HpTakesHere(); }
+bool DmTakes() noexcept { return DmTakesHere(); }
 
 int HunterAreaUp() noexcept {
     if (!(Check() & kHunter)) return -1;

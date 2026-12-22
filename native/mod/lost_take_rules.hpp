@@ -86,7 +86,7 @@ inline Why Decide(const In& in) noexcept {
     if (!Holdable(in.kase, in.contents)) return Why::hazard;  // r15: only story cargo (was: every case but 0)
     if (in.already) return Why::already;
     if (!in.found) return Why::not_found;
-    if (in.his != W::Where::ground) return Why::his_held;
+    if (!W::LiesThere(in.his)) return Why::his_held;  // r20: `away` (no entity now) lies there too
     if (in.host_owns) return Why::owned;
     if (in.holds >= kHoldMax) return Why::full;
     return Why::ok;
@@ -112,6 +112,13 @@ struct Hold {
     // own terminal's lists, typically). StepOf then gives only `took` (he picked it up anyway) or the re-hide.
     bool job = false;
     std::uint8_t her_life = 0xFF;  // r16 (B3): her copy's contents condition from her newest CARRY that listed it (0xFF unknown)
+    // r20 (cargo_hold_menu): his cargo menu and this piece: it lay loose when the menu opened (or the hold began in it), and the
+    // holder slot it sat in when that menu closed (0 none)
+    bool menu_lay = false;
+    std::uintptr_t menu_slot = 0;
+    // r20 review fix: something other than StepOf ended this hold while his cargo menu was up (a lost job that did not deliver,
+    // an older partner's link or world change): his piece is shown once the menu closed (ReleaseWaits), never under it
+    bool release = false;
 };
 struct Holds {
     Hold h[kHoldMax];
@@ -185,14 +192,35 @@ inline Her HerFrom(const CarryView& c, bool census_fresh, bool census_ground) no
     if (c.listed) return Her::held;
     return c.complete ? Her::missing : Her::unknown;
 }
+// r20 (cargo_hold_menu): his cargo menu, as the hold's step sees it. No hold ends while a menu is up (its previews move pieces and
+// put them back) or within kMenuSettleMs after it closed; then the piece is read once more.
+inline constexpr double kMenuSettleMs = 500;
+struct MenuNow {
+    bool on = false;         // cargo_hold_menu=1 (false: every step as v1.0.15)
+    bool up = false;         // a cargo menu is up, or closed less than kMenuSettleMs ago
+    bool took_slot = false;  // MenuTookSlot: this menu put the piece into another carrier's slot
+};
+// In another readable carrier's slot (a postbox, a locker, a shelf) after a menu: he took it ONLY when it lay loose as this menu
+// opened and is still in the slot it had when the menu closed. A slot reached any other way (a MULE, a delivery, a job) is not
+// his pick-up: `took` sends TAKE, which deletes her copy. `can_take` cargo_give is on (else TAKE cannot be sent).
+inline constexpr bool MenuTookSlot(bool lay_at_open, std::uintptr_t slot_at_close, std::uintptr_t slot_now, bool can_take) noexcept {
+    return lay_at_open && can_take && slot_at_close != 0 && slot_now == slot_at_close;
+}
 // One hold's step (`missing_ms` is kept by the caller: the first time her piece was missing, < 0 not missing).
 // r15 (B2): `grace_ms` is kGoneGraceMs, or kDropGraceMs with a guest whose CAPS3 say kCap3CargoDrop (her DROP / GONE decide; a
 // missing piece waits for them, so a throw that settles in 3 s never shows his piece at the old place first).
 inline constexpr double kDropGraceMs = 20000;
-inline Step StepOf(Hold& x, Her her, W::Where his, double now, double grace_ms = kGoneGraceMs) noexcept {
+// r20: with cargo_hold_menu nothing ends while a menu is up; a piece with no entity keeps its hold (never shown, moved or taken).
+inline Step StepOf(Hold& x, Her her, W::Where his, double now, double grace_ms = kGoneGraceMs, const MenuNow& m = {}) noexcept {
+    if (m.on && m.up) {
+        x.missing_ms = -1;  // her missing time does not count under his menu
+        return now >= x.hide_ms ? Step::hide : Step::none;
+    }
     if (his == W::Where::on_sam || his == W::Where::shared_vehicle) return Step::took;
     if (now < x.menu_wait_ms) return now >= x.hide_ms ? Step::hide : Step::none;  // r16 (B2): her DROP's move waits: pinned
     if (x.job) return now >= x.hide_ms ? Step::hide : Step::none;                 // r16 (B3): his game's lost job: pinned (C4)
+    if (his == W::Where::away) return now >= x.hide_ms ? Step::hide : Step::none;  // r20: loose, its entity not back yet
+    if (m.on && his == W::Where::other && m.took_slot) return Step::took;            // r20: his menu put it into another carrier
     if (his != W::Where::ground) return Step::show;  // not readable / elsewhere: nothing more to hold
     if (her == Her::dropped) return Step::move;
     if (her == Her::missing) {
@@ -202,6 +230,14 @@ inline Step StepOf(Hold& x, Her her, W::Where his, double now, double grace_ms =
         x.missing_ms = -1;
     }
     return now >= x.hide_ms ? Step::hide : Step::none;
+}
+
+// r20 review fix: may a hold ended under his cargo menu be shown now (its `release` set)? Not while a menu is up; and with the link
+// up, a piece the menu took off the ground is left to StepOf (`took` sends TAKE).
+enum class ReleaseDo : std::uint8_t { wait = 0, show, step };
+inline constexpr ReleaseDo ReleaseStep(const MenuNow& m, bool peer, W::Where his) noexcept {
+    if (m.on && m.up) return ReleaseDo::wait;
+    return peer && his != W::Where::ground && his != W::Where::away ? ReleaseDo::step : ReleaseDo::show;
 }
 
 // The can-move detour's test: is any piece of the game's move list one held for her (by its address)? `list` the pieces'

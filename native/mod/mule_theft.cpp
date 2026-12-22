@@ -361,6 +361,9 @@ bool WriteReason(std::uint32_t v) noexcept {
     return WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(A(kReason)), &v, sizeof(v), &done) && done == sizeof(v);
 }
 std::uint64_t H_Core(void* list, void* dst, void* extra) {
+    // r20 (B1, cargo_hold_menu): under the game's force flag, or for a piece an open cargo menu took out of its slot, no refusal of
+    // ours: it would leave the menu's row without a slot (the host's crash at ds.exe+0x3124365). Before the story lock: it counts.
+    if (list && dst && !wcargo::CanMoveMayRefuse(list, dst)) return o_core(list, dst, extra);
     if (const CanMovePre pre = g_pre.load(std::memory_order_relaxed)) {
         if (list && dst && pre(list, dst)) {
             WriteReason(R::kMoverRefused);

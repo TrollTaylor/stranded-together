@@ -744,6 +744,277 @@ void TestBtHp() {
     CHECK(HpApplyGate(y) != nullptr);
 }
 
+// Round 20: BTDM, the damage of both players (bt_damage).
+struct DmGame {  // one game's copy of one gazer and what it sends / takes
+    DmTrack t;
+    float h = 1;
+    bool dead = false;
+    DmEpochs* ep = nullptr;
+    DmSee Look(double now) { return DmObserve(t, dead ? 0.0f : h, now, *ep); }
+    void Hit(float d) { h = h - d > 0 ? h - d : 0, dead = !(h > 0); }
+    BtsDmg Msg() const {
+        BtsDmg m;
+        m.loc = 1, m.epoch = t.epoch, m.seen_epoch = t.seen_epoch, m.health = t.base, m.own = t.own, m.seen_own = t.seen_epoch ? t.seen_own : 0.0f;
+        return m;
+    }
+    DmCall Take(const BtsDmg& m, double now) {
+        Look(now);
+        const DmVerdict v = DmDecide(t, m);
+        DmTaken(t, m, v);
+        if (v.call == DmCall::write) h = v.want;
+        if (v.call == DmCall::kill) h = 0, dead = true, t.mirror = true;
+        return v.call;
+    }
+    void Fresh() { t = DmTrack{}, h = 1, dead = false; }  // a load
+};
+bool Near(float a, float b, float e = 0.001f) { return std::fabs(a - b) <= e; }
+
+void TestBtDamage() {
+    // the message
+    BtsDmg m;
+    m.field = 0x390B7DE4u, m.loc = 0x40AB1A93u, m.world = 0x55AD7620u, m.epoch = 7, m.seen_epoch = 3, m.health = 0.75f, m.own = 0.25f, m.seen_own = 0.125f;
+    m.flags = kKfSandboxed, m.sender_ms = 99;
+    std::uint8_t b[kBtsDmgSize + 4];
+    const std::size_t n = EncodeDmg(5, m, b, sizeof(b));
+    BtsDmg o;
+    CHECK(n == 48 && b[4] == 20 && DecodeDmg(b, n, o));
+    CHECK(o.field == m.field && o.loc == m.loc && o.world == m.world && o.epoch == 7 && o.seen_epoch == 3 && o.health == 0.75f && o.own == 0.25f && o.seen_own == 0.125f &&
+          o.flags == kKfSandboxed && o.sender_ms == 99);
+    BtsHp hp;
+    BtsKill kk;
+    CHECK(!DecodeDmg(b, n - 1, o) && !DecodeDmg(b, n + 1, o) && !DecodeHp(b, n, hp) && !DecodeKill(b, n, kk));
+    for (const int pad : {41, 42, 43}) {
+        b[pad] = 1;
+        CHECK(!DecodeDmg(b, n, o));
+        b[pad] = 0;
+    }
+    CHECK(DecodeDmg(b, n, o));
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    auto bad = [&](auto edit) {
+        BtsDmg x = m;
+        edit(x);
+        std::uint8_t q[kBtsDmgSize];
+        if (EncodeDmg(1, x, q, sizeof(q)) != 0) return false;
+        // the same bytes by hand: the decoder refuses them too
+        EncodeDmg(1, m, q, sizeof(q));
+        std::memcpy(q + 16, &x.loc, 4), std::memcpy(q + 24, &x.epoch, 2), std::memcpy(q + 26, &x.seen_epoch, 2);
+        std::memcpy(q + 28, &x.health, 4), std::memcpy(q + 32, &x.own, 4), std::memcpy(q + 36, &x.seen_own, 4), q[40] = x.flags;
+        BtsDmg y;
+        return !DecodeDmg(q, sizeof(q), y);
+    };
+    CHECK(bad([&](BtsDmg& x) { x.loc = 0; }) && bad([&](BtsDmg& x) { x.epoch = 0; }));
+    CHECK(bad([&](BtsDmg& x) { x.health = 0; }) && bad([&](BtsDmg& x) { x.health = 1.01f; }) && bad([&](BtsDmg& x) { x.health = nan; }) && bad([&](BtsDmg& x) { x.health = -1; }));
+    CHECK(bad([&](BtsDmg& x) { x.own = -0.1f; }) && bad([&](BtsDmg& x) { x.own = inf; }) && bad([&](BtsDmg& x) { x.own = 2; }));
+    CHECK(bad([&](BtsDmg& x) { x.seen_own = nan; }) && bad([&](BtsDmg& x) { x.seen_own = -1; }) && bad([&](BtsDmg& x) { x.seen_epoch = 0; }));
+    CHECK(bad([&](BtsDmg& x) { x.flags = 2; }));
+    CHECK(EncodeDmg(5, m, b, kBtsDmgSize - 1) == 0);
+
+    DmEpochs ea, eb;
+    auto pair = [&](DmGame& a, DmGame& g) {
+        a = DmGame{}, g = DmGame{}, a.ep = &ea, g.ep = &eb;
+        CHECK(a.Look(0) == DmSee::first && g.Look(0) == DmSee::first);
+    };
+    DmGame a, g;
+    // both hit 25 % at the same moment: 50 % in both; the repeats change nothing
+    pair(a, g);
+    a.Hit(0.25f), g.Hit(0.25f);
+    CHECK(a.Look(100) == DmSee::hurt && g.Look(100) == DmSee::hurt);
+    BtsDmg ma = a.Msg(), mg = g.Msg();
+    CHECK(a.Take(mg, 150) == DmCall::write && g.Take(ma, 150) == DmCall::write && Near(a.h, 0.5f) && Near(g.h, 0.5f));
+    CHECK(a.Take(mg, 160) == DmCall::none && g.Take(ma, 160) == DmCall::none);  // the same message again
+    for (int i = 0; i < 4; ++i) {
+        ma = a.Msg(), mg = g.Msg();
+        CHECK(a.Take(mg, 200) == DmCall::none && g.Take(ma, 200) == DmCall::none && Near(a.h, 0.5f) && Near(g.h, 0.5f));
+    }
+    CHECK(Near(a.t.own, 0.25f) && Near(g.t.own, 0.25f));  // a write is never the reader's own damage
+    // our damage not sent yet is kept over an apply
+    a.Hit(0.1f);
+    g.Hit(0.1f), g.Look(300);
+    CHECK(a.Take(g.Msg(), 300) == DmCall::write && Near(a.h, 0.3f) && Near(a.t.own, 0.35f));
+    CHECK(g.Take(a.Msg(), 310) == DmCall::write && Near(g.h, 0.3f));
+    // an older message of the same life: ignored
+    CHECK(DmDecide(a.t, mg).call == DmCall::old);
+    // one hit only
+    pair(a, g);
+    a.Hit(0.3f), a.Look(10);
+    CHECK(g.Take(a.Msg(), 20) == DmCall::write && Near(g.h, 0.7f) && g.t.own == 0);
+    CHECK(a.Take(g.Msg(), 30) == DmCall::none && Near(a.h, 0.7f));
+    // a load on one side: the fresh copy comes down; a hit just after that load counts too
+    g.Fresh();
+    CHECK(g.Look(40) == DmSee::first && g.Take(a.Msg(), 50) == DmCall::write && Near(g.h, 0.7f));
+    g.Fresh(), g.Look(60);
+    g.Hit(0.2f), g.Look(70);
+    mg = g.Msg(), ma = a.Msg();
+    CHECK(a.Take(mg, 80) == DmCall::write && Near(a.h, 0.5f));
+    CHECK(g.Take(ma, 80) == DmCall::write && Near(g.h, 0.5f));
+    CHECK(a.Take(g.Msg(), 90) == DmCall::none && g.Take(a.Msg(), 90) == DmCall::none && Near(a.h, 0.5f) && Near(g.h, 0.5f));
+    // a track started on a hurt gazer (the partner joined late, or the link was down): no own damage, but its health says it
+    pair(a, g);
+    a.t = DmTrack{}, a.h = 0.4f;
+    CHECK(a.Look(0) == DmSee::first && a.t.own == 0 && DmSendDue(a.t, 0));
+    CHECK(g.Take(a.Msg(), 10) == DmCall::write && Near(g.h, 0.4f));
+    // the host's side of the link was down for a moment (3 s of silence; hers never noticed): his track is cleared, his gazer keeps
+    // the damage of hers it had taken. His state must not make her take her own damage off a second time (r20 review: 60 % of hers
+    // gave a kill nobody made, 25 % a second 25 %)
+    for (const float d : {0.6f, 0.25f, 0.45f}) {
+        pair(a, g);
+        g.Hit(d), g.Look(10);
+        CHECK(a.Take(g.Msg(), 20) == DmCall::write && Near(a.h, 1 - d));
+        a.t = DmTrack{}, a.Look(30);
+        ma = a.Msg();
+        CHECK(ma.seen_epoch == 0 && ma.own == 0 && DmSendDue(a.t, 30));
+        CHECK(g.Take(ma, 40) == DmCall::none && Near(g.h, 1 - d));
+        CHECK(a.Take(g.Msg(), 50) == DmCall::none && Near(a.h, 1 - d));
+        // the same with new hits of both before either heard of the other: only those count
+        pair(a, g);
+        g.Hit(d), g.Look(10), a.Take(g.Msg(), 20);
+        a.t = DmTrack{}, a.Look(30);
+        a.Hit(0.1f), a.Look(40), g.Hit(0.05f), g.Look(40);
+        ma = a.Msg(), mg = g.Msg();
+        CHECK(Near(ma.own, 0.1f) && ma.seen_epoch == 0);
+        CHECK(g.Take(ma, 50) == DmCall::write && Near(g.h, 1 - d - 0.15f));
+        CHECK(a.Take(mg, 50) == DmCall::write && Near(a.h, 1 - d - 0.15f));
+    }
+    // his copy had taken only the first part of hers when his track was cleared: the rest still comes off
+    pair(a, g);
+    g.Hit(0.2f), g.Look(10), a.Take(g.Msg(), 20);
+    g.Hit(0.4f), g.Look(30), a.t = DmTrack{}, a.Look(30);
+    CHECK(g.Take(a.Msg(), 40) == DmCall::none && Near(g.h, 0.4f) && a.Take(g.Msg(), 40) == DmCall::write && Near(a.h, 0.4f));
+    // together they end it: 30 % left, 20 % each: both copies die, neither is written to 0
+    pair(a, g);
+    a.h = 0.3f, g.h = 0.3f, a.t = DmTrack{}, g.t = DmTrack{}, a.Look(0), g.Look(0);
+    a.Take(g.Msg(), 0), g.Take(a.Msg(), 0);
+    a.Hit(0.2f), g.Hit(0.2f), a.Look(10), g.Look(10);
+    ma = a.Msg(), mg = g.Msg();
+    const DmVerdict kv = DmDecide(a.t, mg);
+    CHECK(kv.call == DmCall::kill && !(kv.want > 0) && kDmFloor > 0);
+    CHECK(a.Take(mg, 20) == DmCall::kill && g.Take(ma, 20) == DmCall::kill);
+    CHECK(a.Look(30) == DmSee::died && a.t.dead && Near(a.t.own, 0.2f));  // the armed kill's drop to 0 is not our player's
+    CHECK(!DmSendDue(a.t, 1e9) && DmDecide(a.t, mg).call == DmCall::none);
+    // both overkill in the same moment: each game's own death, nothing more
+    pair(a, g);
+    a.Hit(2), g.Hit(2);
+    CHECK(a.Look(1) == DmSee::died && g.Look(1) == DmSee::died && !DmSendDue(a.t, 1e9) && a.Look(2) == DmSee::none);
+    // a respawn: another epoch, nothing seen or done in it; also when it died at full health in one blow
+    const std::uint16_t e0 = a.t.epoch;
+    a.h = 1, a.dead = false;
+    CHECK(a.Look(3) == DmSee::rise && a.t.epoch != e0 && a.t.own == 0 && a.t.seen_epoch == 0 && !DmSendDue(a.t, 1e9));
+    // a rise of more than the step is another life; a smaller one only moves the baseline
+    pair(a, g);
+    a.Hit(0.5f), a.Look(1), a.h = 0.51f;
+    const std::uint16_t e1 = a.t.epoch;
+    CHECK(a.Look(2) == DmSee::same && a.t.epoch == e1 && Near(a.t.base, 0.51f));
+    a.h = 1;
+    CHECK(a.Look(3) == DmSee::rise && a.t.epoch != e1);
+    CHECK(a.Look(4) == DmSee::same && DmObserve(a.t, nan, 5, ea) == DmSee::none);
+    // epochs: one counter, never 0
+    DmEpochs w;
+    w.last = 0xFFFE;
+    CHECK(w.Next() == 0xFFFF && w.Next() == 1);
+    // the sends
+    DmTrack t;
+    DmEpochs e;
+    DmObserve(t, 1.0f, 0, e);
+    CHECK(!DmSendDue(t, 1e6));  // unhurt: never
+    DmObserve(t, 0.99f, 1000, e);
+    CHECK(DmSendDue(t, 1000));  // hurt: its state at once, then every 5 s
+    DmNoteSent(t, 1000);
+    CHECK(!DmSendDue(t, 5999) && DmSendDue(t, 6000));
+    DmObserve(t, 0.9f, 1100, e);
+    CHECK(!DmSendDue(t, 1100) && DmSendDue(t, 1200));  // new damage: at most every 200 ms
+    CHECK(Near(t.own, 0.1f) && t.own_ms == 1100);
+    // the full health: another maximum in each game is only a scale (all of the above is in fractions)
+    const float fac[5] = {0.5f, 0.75f, 1.0f, 1.25f, 1.5f};
+    CHECK(DmFull(2000, 2000, fac, 2, 4) == 2000 && DmFull(1000, 2000, fac, 2, 4) == 1000 * 2);  // hurt: the real maximum, not the most seen
+    CHECK(DmFull(1000, 2000, fac, 2, 0x5) == 1000);   // made at level 0, the level is 2 now: unhurt
+    CHECK(DmFull(1200, 2000, fac, 2, 0x5) == 2000);   // neither: hurt
+    CHECK(DmFull(3000, 2000, fac, 2, 4) == 3000);     // more than now's full: its health
+    CHECK(DmFull(1000, 2000, fac, -1, 0) == 0 && DmFull(1000, 0, fac, 2, 4) == 0 && DmFull(nan, 2000, fac, 2, 4) == 0 && DmFull(1, nan, fac, 2, 4) == 0);  // unknown
+    // the gate
+    DmGateIn in;
+    in.bt_damage = 1, in.role = 1, in.sender_sandboxed = true, in.world_known = in.world_equal = in.records_known = in.records_equal = in.streamed = true;
+    CHECK(DmGate(in).call == KillCall::apply);
+    auto gate = [&](auto edit) {
+        DmGateIn x = in;
+        edit(x);
+        return DmGate(x).call;
+    };
+    CHECK(gate([](DmGateIn& x) { x.bt_damage = 0; }) == KillCall::refuse && gate([](DmGateIn& x) { x.role = 0; }) == KillCall::refuse);
+    CHECK(gate([](DmGateIn& x) { x.sender_sandboxed = false; }) == KillCall::refuse && gate([](DmGateIn& x) { x.world_equal = false; }) == KillCall::refuse);
+    CHECK(gate([](DmGateIn& x) { x.world_known = false; }) == KillCall::hold && gate([](DmGateIn& x) { x.records_known = false; }) == KillCall::hold);
+    CHECK(gate([](DmGateIn& x) { x.records_equal = false; }) == KillCall::hold && gate([](DmGateIn& x) { x.not_playing = "a load"; }) == KillCall::hold);
+    CHECK(gate([](DmGateIn& x) { x.streamed = false; }) == KillCall::hold && gate([](DmGateIn& x) { x.kill_pending = true; }) == KillCall::hold);
+    CHECK(gate([](DmGateIn& x) { x.reset_quiet = true; }) == KillCall::refuse && gate([](DmGateIn& x) { x.guard = kKillFlags; }) == KillCall::refuse);
+    CHECK(gate([](DmGateIn& x) { x.guard = kKillState; }) == KillCall::hold);
+    CHECK(gate([](DmGateIn& x) { x.role = 2, x.sandboxed = false; }) == KillCall::refuse);  // the guest on her own real save
+    CHECK(gate([](DmGateIn& x) { x.role = 2, x.sandboxed = true, x.sender_sandboxed = false, x.world_known = false; }) == KillCall::apply);
+    // the KILL again: only for the life of the partner's copy we knew, 10 s apart, 3 times
+    DmKilled k;
+    k.their_epoch = 5, k.kill_ms = k.last_ms = 1000;
+    CHECK(!DmResendKill(k, 5, true, 5000) && DmResendKill(k, 5, true, 11000) && !DmResendKill(k, 5, false, 11000));
+    CHECK(!DmResendKill(k, 6, true, 11000));  // a respawned one there: never killed by it
+    k.sent = 3;
+    CHECK(!DmResendKill(k, 5, true, 1e6));
+    k = DmKilled{}, k.kill_ms = k.last_ms = 1000;
+    CHECK(DmResendKill(k, 9, true, 12000) && !DmResendKill(k, 9, true, 31001));  // no epoch known: only soon after the kill
+    // random fights, each way of the link in order but late. kind 0: only that; 1: also, at quiet moments, a load of one game, or a
+    // link drop that one side or both sides noticed (the track cleared, the gazer's health kept): both copies end equal at 1 - all
+    // the damage. 2: the same at ANY moment, with the messages on their way lost or not: damage nobody was told of may be lost
+    // (docs: the lower health), but both copies end equal and never lower than the damage really done (no phantom hit)
+    std::uint32_t rnd = 12345;
+    auto roll = [&](std::uint32_t mod) { return (rnd = rnd * 1664525u + 1013904223u, (rnd >> 8) % mod); };
+    unsigned disturbed = 0;
+    for (int run = 0; run < 1500; ++run) {
+        const int kind = run % 3;
+        pair(a, g);
+        std::vector<BtsDmg> to_a, to_g;  // each way in order (channel 6 is reliable)
+        float sum = 0;
+        double now = 1000;
+        auto step = [&](DmGame& s, std::vector<BtsDmg>& out) {
+            s.Look(now);
+            if (DmSendDue(s.t, now)) out.push_back(s.Msg()), DmNoteSent(s.t, now);
+        };
+        auto drain = [&](DmGame& s, std::vector<BtsDmg>& q, std::size_t max) {
+            for (std::size_t i = 0; i < max && !q.empty(); ++i) s.Take(q.front(), now), q.erase(q.begin());
+        };
+        auto settle = [&] {
+            for (int i = 0; i < 60; ++i) {
+                now += 1000;
+                step(a, to_g), step(g, to_a);
+                drain(a, to_a, 99), drain(g, to_g, 99);
+            }
+        };
+        auto disturb = [&](bool lose) {
+            ++disturbed;
+            const bool on_a = roll(2) != 0;
+            DmGame& s = on_a ? a : g;
+            std::vector<BtsDmg>& in_s = on_a ? to_a : to_g;
+            switch (roll(3)) {
+                case 0: s.Fresh(), in_s.clear(); break;             // a load of one game
+                case 1: s.t = DmTrack{}, in_s.clear(); break;       // one side saw the link go
+                default: a.t = DmTrack{}, g.t = DmTrack{}, to_a.clear(), to_g.clear(); break;  // both did
+            }
+            if (lose) (on_a ? to_g : to_a).clear();
+            s.Look(now);
+        };
+        for (int i = 0; i < 40; ++i) {
+            now += 200;
+            if (kind == 1 && roll(12) == 0) settle(), disturb(false);
+            if (kind == 2 && roll(12) == 0) disturb(roll(2) != 0);
+            const float d = static_cast<float>(roll(4)) * 0.01f;
+            if (roll(3) == 0 && sum + d < 0.9f) (roll(2) ? a : g).Hit(d), sum += d;
+            step(a, to_g), step(g, to_a);
+            drain(a, to_a, roll(3)), drain(g, to_g, roll(3));
+        }
+        const float low = a.h < g.h ? a.h : g.h;
+        settle();
+        CHECK(!a.dead && !g.dead && Near(a.h, g.h, 0.006f));
+        CHECK(a.h > 1 - sum - 0.006f && g.h > 1 - sum - 0.006f && a.h <= low + 0.001f && g.h <= low + 0.001f);
+        if (kind < 2) CHECK(Near(a.h, 1 - sum, 0.006f) && Near(g.h, 1 - sum, 0.006f));
+    }
+    CHECK(disturbed > 1000);
+}
+
 void TestKillRules() {
     std::uint8_t cause = 9;
     // the relay rule
@@ -756,6 +1027,11 @@ void TestKillRules() {
     CHECK(KillRelay(kKillCrater, 0, true, 0x20005, kTagNone, false, 1e9, &cause) != nullptr);
     // the player id 0 (round 31 stage 0): killer 0 is not a player kill; the stats reasons still relay with killer 0
     CHECK(KillRelay(0x1234, 0, true, 0, kTagNone, false, 1e9, &cause) != nullptr && cause == 0);
+    // round 20: our player hurt it in the last 3 s: the player's kill; never the rain's, a crater's, an echo's, a reset's, a mirror's
+    CHECK(KillRelay(0x1234, 0, true, 0, kTagNone, false, 1e9, &cause, true) == nullptr && cause == kCausePlayer);
+    CHECK(KillRelay(kKillRainGone, 0, true, 0, kTagNone, false, 1e9, &cause, true) != nullptr && KillRelay(kKillCrater, 0, true, 0, kTagNone, false, 1e9, &cause, true) != nullptr);
+    CHECK(KillRelay(0x1234, 0, true, 0, kTagNone, true, 1e9, &cause, true) != nullptr && KillRelay(0x1234, 0, true, 0, kTagNone, false, 4999, &cause, true) != nullptr);
+    CHECK(KillRelay(0x1234, 0, true, 0, kTagMirror, false, 1e9, &cause, true) != nullptr);
     CHECK(KillRelay(kKillRainGone, 0, true, 0, kTagNone, false, 1e9, &cause) != nullptr);
     CHECK(KillRelay(kKillStatsB, 0, true, 0, kTagNone, false, 1e9, &cause) == nullptr && cause == kCauseStats);
     CHECK(KillRelay(kKillStatsA, 0, true, 1, kTagNone, false, 4999, &cause) != nullptr);  // after a reset
@@ -799,6 +1075,12 @@ void TestKillRules() {
     CHECK(KillApplyGate(x).call == KillCall::hold);
     x = in, x.dist_m = 14.9;
     CHECK(KillApplyGate(x).call == KillCall::hold);
+    x.near_ok = true;  // round 20 (bt_kill_near): at once; every other rule stays
+    CHECK(KillApplyGate(x).call == KillCall::apply);
+    x.carried = true;
+    CHECK(KillApplyGate(x).call == KillCall::hold);
+    x.carried = false, x.dist_m = -1;
+    CHECK(KillApplyGate(x).call == KillCall::hold);
     x = in, x.dist_m = 15;
     CHECK(KillApplyGate(x).call == KillCall::apply);
     x = in, x.dist_m = -1;
@@ -820,7 +1102,7 @@ void TestKillRules() {
     for (unsigned i = 0; i < 16; ++i) er.Add(100 + i, 2000);
     CHECK(!er.Has(0x40AB1A93, 2000));  // pushed out
     // the op and the test sequence
-    CHECK(SyncOp(0) == 0 && SyncOp(1) == 1 && SyncOp(2) == -1 && SyncOp(5) == 5 && SyncOp(7) == 7 && SyncOp(8) == 8 && SyncOp(11) == 11 && SyncOp(12) == 12 && SyncOp(13) == 13 && SyncOp(14) == 14 && SyncOp(15) == -1 && SyncOp(1.5) == -1 &&
+    CHECK(SyncOp(0) == 0 && SyncOp(1) == 1 && SyncOp(2) == -1 && SyncOp(5) == 5 && SyncOp(7) == 7 && SyncOp(8) == 8 && SyncOp(11) == 11 && SyncOp(12) == 12 && SyncOp(13) == 13 && SyncOp(14) == 14 && SyncOp(15) == 15 && SyncOp(16) == 16 && SyncOp(18) == 18 && SyncOp(19) == -1 && SyncOp(1.5) == -1 &&
           SyncOp(-1) == -1 && SyncOp(std::numeric_limits<double>::quiet_NaN()) == -1);
     CHECK(TestStepAt(-1) == -1 && TestStepAt(0) == 0 && TestStepAt(1499) == 0 && TestStepAt(1500) == 1 && TestStepAt(4600) == 3 &&
           TestStepAt(9000) == 4);
@@ -1910,6 +2192,7 @@ int main() {
     TestMarkers();
     TestKillRules();
     TestBtHp();
+    TestBtDamage();
     TestR31Forecast();
     TestR31Schedule();
     TestR31WxRow();

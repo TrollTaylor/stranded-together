@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 #include "boss_share_rules.hpp"
 #include "bt_catlink_rules.hpp"
@@ -234,6 +235,25 @@ void TestHost() {
 }
 
 // Round 47 (M13 D2): her relayed hit may finish his catcher (boss_hits_lethal=1), through the game's own hit.
+// Round 20: hers ends with his (catcher_end).
+void TestHisEnd() {
+    HisLife s;
+    CHECK(!HisEnded(s, 0.0f, 0, false, 0) && s.zero_ms < 0);  // never seen alive: not an end
+    CHECK(!HisEnded(s, 60.0f, 0, false, 100) && s.alive);
+    CHECK(!HisEnded(s, 0.01f, 0, false, 200) && !HisEnded(s, 0.01f, 0, false, 5000));   // waiting for the finish: not an end
+    CHECK(!HisEnded(s, 0.00001f, 0, false, 5100) && !HisEnded(s, -1.0f, 0, false, 5200) && s.zero_ms < 0);
+    CHECK(!HisEnded(s, 0.0f, 0, false, 6000) && !HisEnded(s, 0.0f, 100, false, 6499) && HisEnded(s, 0.0f, 100, false, 6500));
+    CHECK(!HisEnded(s, 5.0f, 0, false, 6600) && s.zero_ms < 0);  // up again: from the start
+    CHECK(!HisEnded(s, 0.0f, 0, false, 7000) && !HisEnded(s, 0.0f, kEndFreshMs + 1, false, 9000) && s.zero_ms < 0);  // a stale record proves nothing
+    CHECK(!HisEnded(s, 0.0f, -1, false, 9100) && !HisEnded(s, std::numeric_limits<float>::quiet_NaN(), 0, false, 9200));
+    HisLife d;
+    CHECK(HisEnded(d, -1.0f, 0, true, 0) && HisEnded(d, 0.01f, 9999, true, 0));  // his DEFEAT: at once
+    // her side of it: 0x168, then the hematic grenade; a life of kEndLife is not over yet
+    CHECK(FinishAttackOf(0, 0) == 0x168 && FinishAttackOf(0, 1) == 0x0E && kEndLife > 0);
+    FinishIn f;
+    f.present = f.active = true, f.life = kEndLife;
+    CHECK(FinishNext(f) == FinishAct::deliver);
+}
 void TestFinish() {
     // the plan: boss_hits_lethal=0 never finishes (floor 1); =1 finishes at 0.01 or below
     HostPlan p = HostPlanOf(100, 25, false);
@@ -373,9 +393,12 @@ void TestTypes() {
     }
     CHECK(TypeOf(0) == nullptr && TypeOf(6) == nullptr && TypeOf(255) == nullptr);
     CHECK(TypeBit(0) == 0 && TypeBit(9) == 0 && TypeBit(2) == 4);
-    // the default: the Quad only (the one two-game pair run that passed)
-    CHECK(kTypesDefault == TypeBit(kClass1Quad));
-    CHECK(Linkable(kClass1Quad, kTypesDefault) && !Linkable(kClass1Octopus, kTypesDefault) && !Linkable(kClass1Whale, kTypesDefault));
+    // the default: the Quad and, since round 20, the Octopus (the two whose two-game pair runs passed)
+    CHECK(kTypesDefault == (TypeBit(kClass1Quad) | TypeBit(kClass1Octopus)) && kTypesDefault == 0x6u);
+    // an Octopus only with a host that takes hits on one (kCap3OctopusLink); the Quad as before
+    CHECK(PairType(kClass1Octopus, kTypesDefault, true) && !PairType(kClass1Octopus, kTypesDefault, false) && PairType(kClass1Quad, kTypesDefault, false));
+    CHECK(!PairType(kClass1Octopus, TypeBit(kClass1Quad), true) && !PairType(kClass1Whale, kTypesDefault, true));
+    CHECK(Linkable(kClass1Quad, kTypesDefault) && Linkable(kClass1Octopus, kTypesDefault) && !Linkable(kClass1Whale, kTypesDefault));
     CHECK(!Linkable(kClass1Titan, kTypesAll) && Linkable(kClass1Ghost, kTypesAll) && Linkable(kClass1Whale, kTypesAll));
     CHECK(PuppetType(kClass1Quad, kTypesDefault) && !PuppetType(kClass1Titan, kTypesDefault) && PuppetType(kClass1Titan, kTypesAll));
     CHECK(!PuppetType(kClass1Whale, kTypesAll) && !PuppetType(kClass1Ghost, kTypesAll));
@@ -493,8 +516,9 @@ void TestPuppets() {
     // the Octopus too once its type is in the mask (two bodies at most; nearest first)
     n = PickPuppets(host, 4, nullptr, 0, nullptr, 0, nullptr, 0, me, true, kTypesAll, out, 4);
     CHECK(n == 2 && out[0] == 0 && out[1] == 3);
-    // out of the default mask: no body
-    n = PickPuppets(host + 3, 1, nullptr, 0, nullptr, 0, nullptr, 0, me, true, kTypesDefault, out, 4);
+    // the default draws no Octopus (its body was never seen in a run: catcher_puppet=2), though it is linked
+    CHECK(PuppetMask(kTypesDefault, 1) == TypeBit(kClass1Quad) && PuppetMask(kTypesDefault, 2) == kTypesDefault && PuppetMask(kTypesAll, 0) == 0);
+    n = PickPuppets(host + 3, 1, nullptr, 0, nullptr, 0, nullptr, 0, me, true, PuppetMask(kTypesDefault, 1), out, 4);
     CHECK(n == 0);
     // her Sam too far (300 m), unless it is already up (350 m)
     const double far[3] = {177 + 320, 0, 0};
@@ -613,6 +637,7 @@ int main() {
     TestMeasure();
     TestHost();
     TestFinish();
+    TestHisEnd();
     TestRings();
     TestRetreat();
     TestTarget();

@@ -1,6 +1,24 @@
-# Open work after v1.0.15
+# Open work after v1.0.16
 
-What v1.0.15 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+What v1.0.16 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(round 20 / r20, B1: a tester's host crashed twice at ds.exe+0x3124365 in a cargo menu at a MULE postbox while a piece was held for
+the guest; docs/coop-session.md "Cargo menus and held pieces (r20)", docs/hidden-testing.md "r20: B1". Fixed: `cargo_hold_menu=1`
+(default since run 20261221-210404-two-games-hold-menu on the launcher ini; reproduced with 0). Open from B1:
+the MULE postbox and delivery terminal menus were not driven (the START menu's cargo screen was); the menu's direct take of a held
+piece under a real menu (its refusal ran in menudrop's H5 only, with the menu closed), a piece taken into another carrier's slot by
+the menu, a MULE or a delivery taking a held piece, the guest's side (her keep's twin; story cargo under the force flag, logged
+only) and the row guard's hiding (it scanned 24 rows in the run and had nothing to hide) are unit-tested or code-read only.
+From the review: her GONE of a held piece waits for his menu too (run, leg M8). Unit-tested or code-read only: more than a few of
+her messages waiting (room for 64 of each kind, 16 before), a GONE overtaken by her next pick-up of that slot, and a lost job's
+fallback, the five-minute link loss and her world's re-check under an open menu.
+**Three older gaps the first real-menu run showed, not fixed:** (1) while his cargo menu is up his census is empty, so her copies of
+pieces he carried in and dropped are deleted from her world and made again after it, with new session ids; sending the last census
+again while `MenuIsUp()` looks right, but it changes the table's merge, so it needs its own run; (2) her pick-up of a piece his open
+menu lists finds no piece of his (its place is in the menu's space): "hers only", two pieces; keep that PICK until the menu closes,
+as her DROP is; (3) a lost package near any open cargo menu of his gets the game's own lost-cargo order, and her later pick-up of it
+goes to the hand-over's claim, which refuses it: she keeps hers, his stays, two pieces. Probably common: he only has to open the
+menu beside it once. (4) The guest's MULE suppression (`mule_guard`) is off in every guest log since r15: ShareCanMove hooks
+0x142CD2390 first, then the guard's byte check fails on the patched bytes; turning it on changes guest behaviour: its own round.)
 (round 19 / r19, B1: the same tester's guest crashed at ds.exe+0x319A0C0 when a story-follow load of the host's terminal-entry
 autosave put her back inside his terminal and the after-load strip deleted her copy of his order cargo under the hand-over
 screen; docs/coop-session.md "The baggage-edit gate (r19)", docs/hidden-testing.md "r19: B1". Fixed: `bag_edit_gate=1`
@@ -436,14 +454,31 @@ delivery.cpp. Open:
 
 - **Fixed in round 12:**
   - MULE health, stamina and sleep are mirrored by the game that runs the MULE (`enemy_vitals=1`, default).
-  - A hurt gazer is lowered in the other game (`bt_hp=1`, default).
+  - A hurt gazer is lowered in the other game (`bt_hp=1`, default). Release round 20 adds both players' damage up (below).
   - Details in docs/enemy-sync.md section 41. Runs `20261211-205606` / `-210503` (MULEs) and `20261211-205812` /
     `-210653` (BTs); final regressions `20261211-220516-two-games-enemy-vitals`, `20261211-220705-two-games-bt-hp`,
     `20261211-221349-two-games-enemy-hit` (enemy_vitals=0 pinned) and `20261211-221055-two-games-bt-kill`, all PASS.
 - Not seen by a person in a real two-PC fight.
-- Not tested with real weapons: the runs use test hits and test writes, not a rifle burst, a blood grenade or a hematic round.
+- MULEs: not tested with real weapons (test hits and test writes, not a rifle burst). BTs: see release round 20 below.
 - WW1 soldiers: their vitals are read only and never written.
 - A guest on her own real save gets no gazer health, the same as kills.
+- **Release round 20 (r20, B2), "BTs health isnt synced between players":** both players' damage to a gazer adds up in both games
+  (`bt_damage=1`), a partner's kill counts next to you (`bt_kill_near=1`), the Octopus is linked like the Quad and her catcher ends
+  with his (`catcher_end=1`). docs/enemy-sync.md 41.4, docs/coop-session.md "Catcher fights after a capture", docs/hidden-testing.md
+  "r20: B2". Open:
+  - **A catcher only one player has: the user must decide.** Sharing it means making a catcher in the partner's world; on the host that is
+    his real world. Today only the guest sees a body for his Quad (no fight).
+  - Whale and Ghost catchers: never seen live, no body on her screen, their life field only assumed. Not in the default types.
+  - The Titan stays opt-in (the user's decision), and no seed reaches one.
+  - Hunters (the tar figures): the mod has no shared life for them.
+  - The Octopus body on her screen when only he has one (`catcher_puppet=2`) was never seen in a run.
+  - Both players hurting the same gazer while the connection is down: both copies end at the lower health, not the sum.
+  - No gun was fired in the runs and no person has watched a shared fight. Real calls of the game's damage function: each player's
+    blood bullet and the guest's blood grenade on a gazer, and the guest's two blood grenades on each catcher. Test writes: the hits
+    that crossed on the link, the combined kill of a gazer, the host's own damage to a catcher and the hits that brought the
+    catchers down. So not run: a real host hit on a catcher reaching the guest, and a combined kill by real hits.
+  - A link drop only one side notices (the review's phantom kill, fixed in `btrules::DmDecide`) is unit-tested only.
+  - A second guest: no BTDM and no catcher link, as for all BT and enemy sync.
 
 ## GitHub #30 follow-ups (guest melee)
 

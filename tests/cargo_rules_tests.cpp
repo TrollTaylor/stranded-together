@@ -485,6 +485,72 @@ void TestMenuGround() {
     static_assert(kCarGround == 0xC, "the ground carrier type");
 }
 
+// r20 (B1, cargo_hold_menu): the host's crash at ds.exe+0x3124365 (a cargo menu's snapshot restore stopped by the mod's refusal).
+void TestHoldMenu() {
+    // A: the whole truth table: never under the force flag, never for a piece an open menu took out of its slot
+    CHECK(MayRefuse(false, false, false));
+    CHECK(MayRefuse(false, false, true));   // on foot a loose piece has no slot either: his pick-up is refused as before
+    CHECK(MayRefuse(false, true, false));   // the menu's direct take asks before it detaches: refused as before
+    CHECK(!MayRefuse(false, true, true));
+    CHECK(!MayRefuse(true, false, false) && !MayRefuse(true, false, true) && !MayRefuse(true, true, false) && !MayRefuse(true, true, true));
+    CHECK(Detached(true, 0, false) && Detached(true, 0xC, false));
+    CHECK(!Detached(true, 0xC, true) && !Detached(true, 1, false) && !Detached(true, 1, true));
+    CHECK(Detached(false, 1, true));  // not read: as taken out (a menu's move is left to the game)
+    // C: the menu's two signals
+    MenuSignals s;
+    s.ctx_ok = true, s.flags_read = true, s.gs_read = true;
+    CHECK(!MenuUp(s) && MenuClear(s) && !MenuUpNarrow(s));
+    s.flags = 0x02;  // the old "open" bit: set only as the menu ends
+    CHECK(!MenuUp(s) && MenuClear(s));
+    s.flags = 0xA2;  // the tester's log at the menu's end
+    CHECK(MenuUp(s) && !MenuClear(s) && MenuUpNarrow(s));
+    s.flags = 0x24;
+    CHECK(!MenuUp(s) && MenuClear(s));
+    for (int b = 0; b < 64; ++b) {
+        s.gs = 1ull << b;
+        const bool list = b == 0 || b == 1 || b == 2 || b == 4 || b == 5 || b == 21;
+        CHECK(MenuUp(s) == list && MenuClear(s) == !list);
+        CHECK(MenuUpNarrow(s) == (b == 4 || b == 21));  // the pause menu, the cuff device and the terminal change nothing on foot
+    }
+    s.gs = 0, s.flags_read = false;  // the context should read and does not: up, never released
+    CHECK(MenuUp(s) && !MenuClear(s) && MenuUpNarrow(s));
+    s.ctx_ok = false;  // its byte checks failed: the game state alone; never released
+    CHECK(!MenuUp(s) && !MenuClear(s) && !MenuUpNarrow(s));
+    s.gs = 1ull << 4;
+    CHECK(MenuUp(s) && MenuUpNarrow(s));
+    s.gs_read = false;
+    CHECK(!MenuUp(s) && !MenuClear(s));
+    s.ctx_ok = s.flags_read = true, s.flags = 0;
+    CHECK(!MenuClear(s));  // the game state not read: never released
+    // the release: only with both signals clear for the whole 60 s
+    CHECK(MenuWaitStep(true, true, 0, 1e6, false, 0, -1, kMenuWaitClosedMs - 1) == MenuWait::wait);
+    CHECK(MenuWaitStep(true, true, 0, 1e6, false, 0, -1, kMenuWaitClosedMs) == MenuWait::release);
+    CHECK(MenuWaitStep(true, true, 0, 1e6, true, 0, -1, 1e6) == MenuWait::wait);
+    CHECK(MenuWaitStep(true, true, 0, kMenuWaitClosedMs - 1, false, 0, -1, 1e6) == MenuWait::wait);
+    CHECK(MenuWaitStep(true, false, 0, 1e6, false, 0, -1, 0) == MenuWait::go);
+    // B: the adoption's list without the held pieces
+    std::uintptr_t in[kMenuListMax + 1], out[kMenuListMax];
+    for (unsigned i = 0; i <= kMenuListMax; ++i) in[i] = 0x1000 + i;
+    unsigned sk = 9;
+    const int cap = static_cast<int>(kMenuListMax);
+    CHECK(MenuListFilter(in, 4, out, cap, &sk, [](std::uintptr_t) { return false; }) == 4 && sk == 0 && out[3] == 0x1003);
+    CHECK(MenuListFilter(in, 4, out, cap, &sk, [](std::uintptr_t p) { return p == 0x1001; }) == 3 && sk == 1 && out[0] == 0x1000 && out[1] == 0x1002 && out[2] == 0x1003);
+    CHECK(MenuListFilter(in, 4, out, cap, &sk, [](std::uintptr_t) { return true; }) == 0 && sk == 4);
+    CHECK(MenuListFilter(in, cap, out, cap, &sk, [](std::uintptr_t) { return false; }) == cap);
+    CHECK(MenuListFilter(in, cap + 1, out, cap, &sk, [](std::uintptr_t) { return true; }) == -1 && sk == 0);  // too long: the game's own list
+    CHECK(MenuListFilter(nullptr, 1, out, cap, &sk, [](std::uintptr_t) { return true; }) == -1);
+    CHECK(MenuListFilter(in, 0, out, cap, &sk, [](std::uintptr_t) { return true; }) == 0);
+    in[1] = 0;  // an empty entry is passed on as it is
+    CHECK(MenuListFilter(in, 2, out, cap, &sk, [](std::uintptr_t) { return true; }) == 1 && out[0] == 0 && sk == 1);
+    static_assert(kMenuKindKeep == 5, "the piece the caller stored as adopted");
+    // F: only a baggage row whose piece has no slot
+    CHECK(MenuRowStranded(2, 0x1000, true, 0));
+    CHECK(!MenuRowStranded(2, 0x1000, true, 0x2000) && !MenuRowStranded(2, 0, true, 0) && !MenuRowStranded(1, 0x1000, true, 0) && !MenuRowStranded(0, 0x1000, true, 0));
+    CHECK(!MenuRowStranded(2, 0x1000, false, 0));  // not read: the call as it is
+    CHECK(MenuRowsOk(true, 1) && MenuRowsOk(true, kMenuRowsMax));
+    CHECK(!MenuRowsOk(true, 0) && !MenuRowsOk(true, -1) && !MenuRowsOk(true, kMenuRowsMax + 1) && !MenuRowsOk(false, 5));
+}
+
 // Round 19 (B1, bag_edit_gate): no mod DeleteBaggage under a screen that lists cargo slots (the guest's crash at
 // ds.exe+0x319A0C0: the hand-over menu read a slot the after-load strip cleared under it).
 void TestBagEdit() {
@@ -619,6 +685,7 @@ int main() {
     TestBagEdit();
     TestDefer();
     TestMenuGround();
+    TestHoldMenu();
     TestModels();
     TestSend();
     TestReceive();

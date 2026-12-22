@@ -205,6 +205,9 @@ int BossApply(const BossApplyIn& in, BossApplyOut* out, char* why, std::size_t c
 // from its owner's place, FUN_14298C7E0, so an owner far away would make it 0). Only in a hidden run or with the dev tools on a
 // sandboxed save (else refused). 1 delivered, 0 refused (`why`), -1 a fault (the boss / test apply stops).
 int TestHitEntity(std::uintptr_t entity, std::uint16_t attack, float amount, const double (&point)[3], char* why, std::size_t cap) noexcept;
+// Release round 20 (r20): the same hit for ONE purpose outside the hidden runs: bt_catlink ends the guest's paired catcher once the
+// host's has ended (its life at 0.01 by then). Only the guest, only on a sandboxed save. No owner, no credit, amount 100.
+int GuestFinishHit(std::uintptr_t entity, std::uint16_t attack, const double (&point)[3], char* why, std::size_t cap) noexcept;
 // Friendly visits (hidden runs, the visitor: visit.cpp Command op 2): a forged lethal HIT queued to the host, as a modified visitor
 // would send it; the host must refuse it (visit_rules.hpp Rule::lethal).
 bool VisitProbeLethal(char* msg, std::size_t cap) noexcept;

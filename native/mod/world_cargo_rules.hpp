@@ -811,7 +811,10 @@ struct AnsweredIds {
 // vehicle" lags his unload onto his Sam by up to a second). DSBaggage2 +0x80 held, +0x90 its holder slot (+0 the carrier type,
 // +0x28 the carrier), +0xD8 its entity index. Sam's carrier wins: a piece whose holder is on Sam's carrier is on his Sam whatever
 // the census said.
-enum class Where : std::uint8_t { unknown = 0, ground, on_sam, shared_vehicle, other };
+// r20 (cargo_hold_menu): `away` is a piece that lies loose with no entity: every cargo menu takes the loose pieces' entities about
+// 1 s after it opens (even 100 m from Sam), and a piece far from him streams out. It is where it was: nobody took it. Never
+// `ground` (that would mark a far made piece as seen lying, and the next read would send a TAKE that deletes her cargo).
+enum class Where : std::uint8_t { unknown = 0, ground, on_sam, shared_vehicle, other, away };
 inline constexpr std::uint8_t kCarrierSam = 1;  // EDSBaggage2CarrierType: the player's own carrier (vehicle_cargo's kCarSam)
 struct WhereIn {
     bool read = false;            // the piece read now: in use with the expected NameCode
@@ -826,6 +829,8 @@ struct WhereIn {
                                   // the driver's own backpack while he drives, so the piece counts as on his Sam (no grant from it)
     bool menu_ground = false;     // r16 (B2, cargo_menu_ground=1): in the cargo menu's ground carrier (+0x80 0xC, its slot's +0 0xC;
                                   // cargorules::MenuGround): it lies on the ground (opening the menu adopts the loose pieces near Sam)
+    bool away_on = false;         // r20 (cargo_hold_menu=1): a loose piece with no entity reads `away` (0: `other`, as v1.0.15)
+    bool delivered = false;       // r20: +0x204 bit 0x80: a delivery took it (never `away`)
 };
 inline Where WhereOf(const WhereIn& in) noexcept {
     if (!in.read || !in.valid_state) return Where::unknown;
@@ -837,8 +842,13 @@ inline Where WhereOf(const WhereIn& in) noexcept {
         return Where::other;
     }
     if (in.held == 1) return Where::on_sam;  // held with no holder (not seen): treated as his
-    return in.has_entity ? Where::ground : Where::other;
+    if (in.has_entity) return Where::ground;
+    return in.away_on && !in.delivered ? Where::away : Where::other;
 }
+// r20: where it lies untouched (a pick-up of hers holds it, a drop of hers moves it).
+inline constexpr bool LiesThere(Where w) noexcept { return w == Where::ground || w == Where::away; }
+// r20: the answer other files get (the hand-over, the vehicles): `away` is v1.0.15's `other` for them.
+inline constexpr Where WhereOut(Where w) noexcept { return w == Where::away ? Where::other : w; }
 inline const char* WhereText(Where w) noexcept {
     switch (w) {
         case Where::unknown: return "not readable";
@@ -846,6 +856,7 @@ inline const char* WhereText(Where w) noexcept {
         case Where::on_sam: return "on his Sam";
         case Where::shared_vehicle: return "in his shared vehicle";
         case Where::other: return "elsewhere in his world";
+        case Where::away: return "loose with no entity (far away, or a cargo menu is up)";
     }
     return "?";
 }
@@ -1217,7 +1228,7 @@ inline GiveDo GiveDecide(const GiveIn& in, GiveWhy* why) noexcept {
     else if (in.fails >= kGiveFailMax) w = GiveWhy::failed;
     else if (in.bound) {
         if (in.his == Where::ground) d = GiveDo::move;
-        else w = in.his == Where::unknown ? GiveWhy::his_unknown : GiveWhy::his_held;
+        else w = in.his == Where::unknown || in.his == Where::away ? GiveWhy::his_unknown : GiveWhy::his_held;  // r20: away: asked again
     } else if (in.names_his) w = GiveWhy::his_named;  // a session id proves his counterpart: never made (review fix)
     else if (in.flags & kOrder) w = GiveWhy::order;
     else if (!in.gear) w = GiveWhy::not_gear;          // a piece of the save: his world may still have it elsewhere (review fix)
@@ -1295,12 +1306,13 @@ inline const char* GiveStepText(GiveStep s) noexcept {
 // decides): a piece on his Sam is taken even when her census says she took hers too (her game deletes it from her Sam).
 // Review fix (round 12): a piece that lay on his ground and is now anywhere else his game controls (another carrier, a floating
 // carrier, no entity) is taken too: her piece goes, his stays (never two). Before it was read lying once, `other` waits (a made
-// piece can be in the array before its entity is).
+// piece can be in the array before its entity is). r20 (cargo_hold_menu): `away` (loose, no entity) is nobody's pick-up: none.
 inline GiveStep GiveHostStep(const Give& g, Where his, HerSide her) noexcept {
     if (!g.used || g.st != GiveSt::lying) return GiveStep::none;
     if (his == Where::on_sam || his == Where::shared_vehicle) return GiveStep::take;
     if (his == Where::other) return g.seen_ground ? GiveStep::take : GiveStep::none;
     if (his == Where::unknown) return GiveStep::end;
+    if (his == Where::away) return GiveStep::none;
     if (her == HerSide::taken || her == HerSide::gone) return g.made ? GiveStep::unmake : GiveStep::leave;
     if (her == HerSide::moved) return GiveStep::again;
     return GiveStep::none;

@@ -80,6 +80,9 @@ int HunterAreaUp() noexcept;
 // Round 49 (r12-health; docs/enemy-sync.md "Round 49: gazer health"): this game takes BTHP (BTS1 type 19): bt_hp=1 with bt_sync and
 // bt_kill 2 (its scene CAPS3 say kCap3BtHealth). Read from the config (any thread).
 bool HpTakes() noexcept;
+// Round 20: this game takes BTDM (BTS1 type 20: each player's own damage to a gazer): bt_damage=1 on top of HpTakes, its byte checks passed
+// (its scene CAPS3 say kCap3BtDamage). Game thread.
+bool DmTakes() noexcept;
 
 // Any thread (dllmain's emergency stop): the voidout detour passes straight through, nothing more is sent or applied (round 30:
 // the gazer update probe passes straight through too, an armed kill is dropped, no more guarded craters).

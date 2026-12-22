@@ -1,0 +1,105 @@
+# Round 20 (r20): both players' damage to a gazer adds up in both games (bt_damage=1, BTS1 type 20 BTDM; bt_kill_near=1), on the ini
+# the launcher writes (no bt_* line here: the defaults), hidden:
+#   pwsh -NoProfile -File tools/testenv/Run-Batch.ps1 -Scenarios two-games-bt-damage -SeedSaves complete-100 -GuestSeed profile-only -Id r20 -Title "gazer damage from both players"
+# Both start far from gazer 40AB1A93 in the rain and then walk up to about 22 m (inside its 20 m trigger at the arrival it never
+# wakes), so it is realized (state 2) in both games: only a realized gazer takes the game's own damage.
+#   D1   one real blood bullet (bt_sync 17: a DamageInfo through the game's OnHit) by the guest: the host's copy follows (<= 1 s)
+#   D2   one real blood bullet by both at once: both copies end at start - 3 bullets, equal
+#   K    a real blood grenade by the guest while the host stands within 10 m: his REALIZED copy dies at once (bt_kill_near), no echo
+#   D3   an unrealized gazer (36E20D2B), a test hurt of 30 % by both at once: 40 % left in both
+#   D3b  the guest hurts another one (EDABB69D) while the link is down: the host's copy comes down once it is back
+#   D4   the guest goes to Lake Knot City and back (her gazers streamed out: fresh copies): 36E20D2B comes down to 40 % again
+#   D5   30 % by both at once on the 40 % left: together it is dead in BOTH, though neither player's own damage kills it (bt_sync 18:
+#        both at the same mark of this PC's clock, before either has the other's message)
+# covers: bt-hp bt-sync
+role host
+graphics low
+timeout 600
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] bt_damage=1 bt_kill_near=1
+@guest waitlog 5 \[config\] bt_damage=1 bt_kill_near=1
+waitlog 60 \[bt\] gazer damage on: both players' damage to a gazer adds up in both games \(BTDM; no BTHP\)
+@guest waitlog 60 \[bt\] gazer damage on: both players' damage to a gazer adds up in both games \(BTDM; no BTHP\)
+waitlog 60 \[enemy\] hits installed
+@guest waitlog 60 \[enemy\] hits installed
+@both action dev_god 2
+@both action dev_weather 1
+wait 3000
+goto -1026 40 0
+@guest goto -1090 40 0
+wait 14000
+goto -970 52 0
+@guest goto -968 48 0
+until 40 2000 \[bt\] gz dump loc 40AB1A93 \([0-9]+ m\): .* state 2 .* entity 0x[1-9A-F][0-9A-F]* => action bt_probe 20
+@guest until 40 2000 \[bt\] gz dump loc 40AB1A93 \([0-9]+ m\): .* state 2 .* entity 0x[1-9A-F][0-9A-F]* => action bt_probe 20
+waitlog 20 \[bt\] field compare #[0-9]+: records equal .*bt211_01
+log D1: HER REAL BULLET
+@guest action bt_sync 17 0x40AB 0x1A93
+@guest waitlog 5 \[bt\] real hit: gazer loc 40AB1A93 health 2000\.000 -> 1850\.000 \(state 2
+@guest waitlog 5 \[bt\] BTDM sent #[0-9]+: loc 40AB1A93 .*health 0\.925, our damage 0\.075
+waitlog 5 \[bt\] partner BTDM applied loc 40AB1A93 .*health 1\.000 -> 0\.925 \(the guest's damage \+0\.000 to 0\.075, .*its copy 0\.925: equal\)
+log D2: BOTH FIRE AT ONCE
+@both action bt_sync 17 0x40AB 0x1A93
+waitlog 15 \[bt\] partner BTDM loc 40AB1A93: nothing to write: health 0\.775 here, 0\.775 there: equal
+@guest waitlog 15 \[bt\] partner BTDM loc 40AB1A93: nothing to write: health 0\.775 here, 0\.775 there: equal
+log K: HER BLOOD GRENADE, HE STANDS BESIDE IT
+goto -980 58 0
+wait 4000
+@guest until 40 2000 \[bt\] real hit: gazer loc 40AB1A93 death: reason 523D4DC0 => action bt_sync 15 0x40AB 0x1A93
+@guest waitlog 5 \[bt\] KILL sent: loc 40AB1A93
+waitlog 5 \[bt\] partner kill loc 40AB1A93: armed \(id [0-9A-F]+, field 390B7DE4 bt211_01; [0-9] m from you, .*after [0-2]\.[0-9] s\)
+waitlog 5 \[bt\] kill here: loc 40AB1A93 .*not sent: a partner kill applied here
+waitlog 10 \[bt\] partner kill applied loc 40AB1A93 .*death edge seen
+wait 1000
+screenshot 01-host-after
+@guest screenshot 01-guest-after
+# away from the gazers left (a hunt would drag them off and hold everything in a scripted scene)
+goto bt-field-mknot-s
+@guest goto -1046 36 0
+wait 5000
+log D3: AN UNREALIZED ONE, BOTH AT ONCE
+@both action bt_sync 16 0x36E2 0x0D2B
+waitlog 15 \[bt\] partner BTDM loc 36E20D2B: nothing to write: health 0\.400 here, 0\.400 there: equal
+@guest waitlog 15 \[bt\] partner BTDM loc 36E20D2B: nothing to write: health 0\.400 here, 0\.400 there: equal
+log D3b: HER DAMAGE WHILE THE LINK IS DOWN
+@both action coop_session 1 8000
+@guest waitlog 20 \[bt\] gazer damage off
+@guest action bt_sync 14 0xEDAB 0xB69D
+@guest waitlog 5 \[bt\] test hurt loc EDABB69D .*nothing yet: no partner
+waitlog 30 \[bt\] partner BTDM applied loc EDABB69D .*health 1\.000 -> 0\.500 .*its copy 0\.500: equal\)
+log D4: FRESH COPIES IN HER WORLD
+@guest goto lake-knot
+wait 12000
+@guest goto -1046 36 0
+@guest waitnew 60 \[bt\] partner BTDM applied loc 36E20D2B .*health 1\.000 -> 0\.400 \(the host's damage .*its copy 0\.400: equal\)
+wait 3000
+log D5: TOGETHER THEY END IT
+@both action bt_sync 18 0x36E2 0x0D2B
+waitlog 15 \[bt\] partner kill applied loc 36E20D2B .*death edge seen
+@guest waitlog 15 \[bt\] partner kill applied loc 36E20D2B .*death edge seen
+# whichever adds it up first ends it there and tells the other (KILL sent (BTDM)); no copy died of its own player's damage
+nolog \[bt\] KILL sent: loc 36E20D2B
+@guest nolog \[bt\] KILL sent: loc 36E20D2B
+# (a KILL is sent again only when the partner still shows that copy alive, 10 s apart: his is dead)
+wait 3000
+nolog \[bt\] KILL sent: loc 40AB1A93
+nolog \[bt\] KILL sent \(BTDM\): loc 40AB1A93
+@both action bt_sync 0
+waitlog 5 \[bt\] damage status \(action\): .*
+@guest waitlog 5 \[bt\] damage status \(action\): .*
+nolog \[bt\] (world )?byte check FAILED
+@guest nolog \[bt\] (world )?byte check FAILED
+nolog \[bt\] sync: a bad BTS1
+@guest nolog \[bt\] sync: a bad BTS1
+nolog \[bt\] BTHP sent
+@guest nolog \[bt\] BTHP sent
+nolog FAULT
+@guest nolog FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

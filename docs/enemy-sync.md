@@ -5144,7 +5144,7 @@ A failed site logs `[bt] extra: byte check FAILED: <site> (<part> off)` and turn
 * Sky: SetStartControlFlags FUN_142E1FED0 and its RIP to 0x147BF83B8, plus the bit's only reader at 0x142E1D6B3
   (`F6 87 18 65 00 00 01 74 07 C6 87 08 65 00 00 01`).
 
-**The kill look** (bt_kill_look, default 0).
+**The kill look** (bt_kill_look, built with 0; default 1 as shipped, see "As shipped").
 * bt_sync.cpp's partner-kill apply (ProcessKills) asks `extra::KillLookReason()` right before btworld::ArmKill.
 * The answer is 0x5414860D only when all of these hold: bt_kill_look=1, the stats checks passed, this is not a real-save game,
   and there was no EmergencyStop. Otherwise it is 0, which keeps 0x01322187.
@@ -5166,7 +5166,7 @@ A failed site logs `[bt] extra: byte check FAILED: <site> (<part> off)` and turn
   answer without arming its window), and bt_world's KillNow passes it only for a slot armed with `allow_realized` (review: keyed
   on that ArmKill flag, not on the reason 0x5414860D, which bt_probe 36 code 3 arms too): bt_sync's partner-kill arm passes it
   when KillLookReason() is not 0, every other caller (bt_probe 36 included) false. With
-  bt_kill_look=0 (the default) every kill keeps the state-0 rule. Whether the update's kill path gives a state-2 gazer its
+  bt_kill_look=0 every kill keeps the state-0 rule. Whether the update's kill path gives a state-2 gazer its
   death is unprobed: leg K is that test (FAULTED / FATAL-GUARD in its nologs).
 
 **RESPAWN** (bt_respawn, default 0; BTS1 type 16, 24 B: scene hash | field id | sender ms; cap kCapWorldApply 0x2000).
@@ -5229,7 +5229,8 @@ A failed site logs `[bt] extra: byte check FAILED: <site> (<part> off)` and turn
 With every key 0 it reads `extra: off (bt_kill_look=0 bt_respawn=0 bt_sky=0)`.
 
 **Config keys** (stranded_together.ini, [bt]):
-* `bt_kill_look=0`. It goes to 1 only if two-games-bt-kill-look shows the realized gazer's death.
+* `bt_kill_look`: built with 0, 1 since its gate passed. A partner's kill on a REALIZED gazer (state 2) first ran in release
+  round 20 (20261221-231631-two-games-bt-damage: "realized yes (state 2 ..), death edge yes").
 * `bt_respawn=0`. It goes to 1 after two-games-bt-kill-respawn passes and one natural respawn is logged on the host.
 * `bt_sky=0`. It goes to 1, together with kSkyRealSaveOk = true, only if bt-sky-sun passes. Otherwise SKY is DROPPED and its
   code is removed.
@@ -7272,9 +7273,65 @@ Seed complete-100, guest profile-only:
 **Open:**
 * Not seen by a person in a real two-PC fight.
 * The hidden runs use test hits (0x47) and the test writes, not a real rifle burst.
-* The gazer side is proven with `bt_sync 14`, not with a real blood grenade or hematic round.
+* The gazer side was proven with `bt_sync 14` only; release round 20 (41.4) ran real blood bullet and blood grenade hits.
 * Warrior (WW1) soldiers' vitals are read only and never written.
 * Gazer health is not shared with a guest on her own real save, as with kills.
+
+### 41.4 Release round 20 (r20, B2): both players' damage (BTDM, `bt_damage`, default 1) and `bt_kill_near` (default 1)
+
+The user: "BTs health isnt synced between players". BTHP (41.2) carried one game's health and the other took the lower value. So two
+players who each took 25 % at the same moment left both copies at 75 %, not 50 %; a copy made fresh by a load or a stream-in never
+learned the older damage; and damage done while the link was down was lost.
+
+* **The message.** BTS1 type 20 BTDM (48 B: field, loc, world, epoch, the partner's epoch seen, health, own, own seen, flags, sender
+  ms), only to a partner whose scene CAPS3 say `kCap3BtDamage` (0x1000000). Health and damage are fractions of that game's full
+  health, so two difficulties work. With such a partner no BTHP goes; with an older one, or `bt_damage=0` on either side, BTHP stays as
+  in 41.2.
+* **The sum.** Each game keeps, per gazer and per life of it (the epoch), the damage its OWN player did. The receiver takes the
+  partner's damage it has not seen yet off its own copy; it never adds its own back in and never takes the same damage twice. The
+  copy also comes down to the partner's health less our damage the partner has not seen, which covers a fresh copy, a late join
+  and a link that was down. Never raised, never written to 0 (`btrules::DmObserve`, `DmDecide`, `DmTaken`).
+  When only ONE side saw the link go (3 s of silence on the host, the guest never noticed), its track starts again on a copy that
+  still has the other's damage. A message that has taken nothing of ours yet therefore tells us what its copy had lost as the
+  track began (1 - health - own), and that counts as ours first (r20 review: before, a gazer hurt 60 % by one player could die in
+  both games with no shot fired).
+* **When.** 5 Hz scan; a step of 2 % or more at most every 200 ms per gazer; the state again every 5 s while it is hurt.
+* **Full health** is the game's own: parameter +0x6C times the level's factor ([[+0x48]+0x50 + level x 8]+0x24, level from
+  0x142E1EF10), as its reset 0x14299E800 computes it; not "the most seen". Byte checks at 0x14299E87D, 0x14299E8C8, 0x142E1EF10;
+  a failed one turns bt_damage off and BTHP stays.
+* **Together they end it.** When the sum reaches 0 the copy goes to a last bit of health and the partner-kill path ends it (the kill
+  look, `ArmKill`), then the partner is told by a KILL ("KILL sent (BTDM)"). A KILL is sent again, at most 3 times and 10 s apart,
+  only while the partner still reports the same life of that copy, so a respawned one is not killed by it. (When the partner's life number
+  was never heard: only within 30 s of the kill.)
+* **`bt_kill_near`.** The partner's kill counts here also when this player stands within 15 m (before, it waited until they walked
+  away). Needs the kill look. Every other rule of the kill stays (carried by a gazer, menus, loads, records, sandbox).
+* **The same rules as the kill:** a guest only on a sandboxed save; the host only from a sandboxed guest in the same world with equal
+  BT records. Held up to 10 s in a menu, cutscene or load, or while records differ.
+* **Who.** Host and first guest. A second guest gets neither BTDM nor the capability bit (`kCap3FirstGuestOnly`).
+* Actions: `bt_sync 14` / `16` / `18` (test hurts), `15` / `17` (one real hit), `0` prints `[bt] damage status`. Logs: `[bt] gazer
+  damage on|off`, `[bt] gazer full health`, `[bt] gazer loc .. hurt here`, `[bt] BTDM sent`, `[bt] partner BTDM applied`, `[bt] partner BTDM
+  loc ..: nothing to write`.
+
+**Proof:** `20261221-231631-two-games-bt-damage` PASS (the launcher's ini, no key set). Health in % of full, both games:
+
+| Leg | What | Host | Guest |
+|---|---|---|---|
+| D1 | one real blood bullet by the guest (attack 0x2B through the game's OnHit, a realized gazer) | 100 -> 92.5 | 100 -> 92.5 |
+| D2 | one real blood bullet by each, about 0.2 s apart (the host's had arrived before the guest's landed) | 77.5 | 77.5 |
+| K | the guest's real blood grenade, the host 4 m from it | his realized copy dies, no echo | dead |
+| D3 | a test hurt of 30 % by both at once (each before the other's message arrived), not realized | 40 | 40 |
+| D3b | the guest halves another one while the link is down | 100 -> 50 once it is back | 50 |
+| D4 | the guest leaves the region and comes back (fresh copies) | 40 | 100 -> 40 |
+| D5 | 30 % by both at once (messages crossing) on the 40 % left | dead | dead |
+
+A blood grenade's blast (0x168) takes a normal gazer from 100 % to dead in one hit at that save's level, so in play the shared number
+matters mostly for blood bullets. `20261221-233209-two-games-bt-hp` PASS: an older partner (`@guest ini bt_damage=0`) keeps BTHP both ways.
+`20261221-233419-two-games-bt-kill`, `20261221-233619-two-games-bt-kill-respawn` PASS.
+
+**Open:** no person has seen it in a real fight and no gun was fired. D1, D2 and K went through the game's own damage call; D3, D3b and
+D5 were test writes of the health, so no run has real hits of both players crossing on the link or ending a gazer together. If BOTH
+hurt the same gazer while the link is down, both copies end at the lower of the two, not the sum. "KILL again", another difficulty
+in each game and a level change are unit-tested only. A gazer killed in one game while the link is down follows the old field rules.
 
 ## 42. Round 17 (R3): the actor index and the alone gates
 

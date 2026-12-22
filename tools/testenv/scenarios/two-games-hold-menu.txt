@@ -1,0 +1,302 @@
+# r20 (B1, cargo_hold_menu; a tester's host log: "the game is now crashing when I'm trying to grab story cargo in mule's postbox";
+# docs/coop-session.md "Cargo menus and held pieces (r20)"): one of his pieces held for her (lost_take) lies within 4 m of him when
+# he opens a cargo menu. The menu took the hidden piece into its ground column; the first time it restored its snapshot (one press
+# of A on any piece) the mod refused the held piece's re-add, its row kept no slot, and his game crashed at ds.exe+0x3124365.
+# Reproduced with the fix off (ini cargo_hold_menu=0, legs M1 and M2 as below): run 20261221-201743-two-games-hold-menu-before
+# crashed there at the first press of A. The launcher's own Local test files, no ini lines (every key at its default):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-hold-menu -SeedSaves complete-100 -GuestSeed profile-only
+# M0. both games: cargo_hold_menu=1, every site check and detour in.
+# M1. two own pieces put down by him next to the lost NormalMiddle (0x07F1BC97 = 133282967 at (-1278.43, 343.01, 349.87)); she
+#     picks the NormalMiddle up: his is HELD (hidden) for her.
+# M2. his real cargo menu (START, A) beside it: the held piece stays out of the ground column, the two others are in it; A on his
+#     Oxygen Mask (where it crashed), Attach to Suit, a place: a pending change; B: the game asks "Changes will be undone"; then the
+#     menu's own snapshot saved and restored (world_cargo 17): no row without a slot, his game runs.
+# M3. she puts hers down (world_cargo 13) while his menu stays open 70 s: her DROP waits; no hold ends, nothing released.
+# M4. he answers OK to that question (the menu's own restore of the snapshot it took when it
+#     opened): her DROP carried out within 5 s; exactly one piece lies there in his world.
+# M5. she picks the lost NormalSmall up (0x1929C0AE = 422166702 at (-1290.43, 263.81, 364.25)): HELD; he opens and closes the
+#     menu about 190 m away (the menu takes the entity of every loose piece): still held.
+# M6. the can-move rule by itself: she picks the lost NormalMiddle 0x5F7E000E up (= 1602093070 at (-1272.12, 383.57, 361.97)):
+#     HELD; he opens the menu beside it and two own pieces: kept out; world_cargo 14 ... 1 puts it into the ground column past the
+#     filter. A, a destination, a cancel, world_cargo 17: the restore's re-add of
+#     it is left to the game, no row without a slot. He closes the menu: still held, still one piece.
+# M7. on foot he presses Y on his held piece: refused as before.
+# M8. (r20 review fix) his menu open beside that held piece, her copy is destroyed: her GONE waits 25 s (longer than the grace),
+#     the hold stays; he closes the menu: the GONE is decided, his piece shown again where it lay, exactly one.
+# Pass: every step; no fault, no failed byte check, no hold ended by a menu, no TAKE; the run's own checks.
+# covers: world-cargo
+role host
+graphics low
+timeout 800
+launcherini local-test
+start control 200
+waitlog 60 \[config\] cargo_hold_menu=1
+@guest waitlog 60 \[config\] cargo_hold_menu=1
+waitlog 30 \[wcargo\] host: hold menu \(.*cargo_hold_menu\): on \(refusals step aside under the game's force flag .*held pieces stay out of its ground column; .*a menu row without a slot is hidden from the panel\)
+@guest waitlog 30 \[wcargo\] guest: hold menu \(.*cargo_hold_menu\): on \(refusals step aside under the game's force flag .*held pieces stay out of its ground column; .*a menu row without a slot is hidden from the panel\)
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 30 \[wcargo\] host: the guest takes BAG1
+@guest waitlog 30 \[wcargo\] guest: the host takes BAG1
+waitlog 60 \[wcargo\] host: give: the guest's game takes TAKE \(her GIVE hello\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 60 \[wcargo\] guest: drop: her world is steady
+# ---- M1. she picks up the NormalMiddle: his piece is held
+log M1: HER PICK-UP
+@guest log M1: HER PICK-UP
+goto -1279.8 344.6
+@guest goto -1276.6 341.9
+wait 6000
+action dev_cargo 1 2
+waitnew 20 \[dev\] cargo .*: 1/1 arrived
+wait 1500
+action dev_cargo 2
+waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+action dev_cargo 1 4
+waitnew 20 \[dev\] cargo .*: 1/1 arrived
+wait 1500
+action dev_cargo 2
+waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest waitlog 30 \[wcargo\] guest: follow: her copy of the host's piece #[0-9]+ NameCode 0x2A49BC9E sid [1-9][0-9]* made in her world at his piece's place
+@guest waitlog 30 \[wcargo\] guest: follow: her copy of the host's piece #[0-9]+ NameCode 0x3A00B6A4 sid [1-9][0-9]* made in her world at his piece's place
+wait 2000
+@guest action dev_cargo 10 133282967 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 133282967 = 0x07F1BC97, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x07F1BC97, her slot #[0-9]+\): HIS piece #[0-9]+ at \(-127[0-9]\.[0-9]+, 34[0-9]\.[0-9]+, [-0-9.]+\) HELD for her
+wait 2000
+action world_cargo 16
+waitnew 5 \[wcargo\] host: menu dump \(now\): \+0x11B8 0x[0-9A-F]+ \(bit 0x80 clear\), .*the menu is closed; 0 piece\(s\) in its ground column, 1 held for her
+# ---- M2. his real cargo menu beside it
+log M2: HIS CARGO MENU
+@guest log M2: HIS CARGO MENU
+pad START 150
+wait 3000
+until 25 3000 \[menu\] subspace state 5 .*\(opens 1\) => pad A 150
+wait 2500
+action world_cargo 16
+waitnew 5 \[wcargo\] host: menu dump \(now\): \+0x11B8 0x[0-9A-F]+ \(bit 0x80 set\), .*the menu is UP
+waitlog 5 \[wcargo\] host: menu dump \(now\): \+0x11B8 .*the menu is UP; 2 piece\(s\) in its ground column, 1 held for her; .* 0 without a slot; .* [1-9][0-9]* piece\(s\) kept out
+waitlog 5 \[wcargo\] host: menu dump \(now\): piece #[0-9]+ NameCode 0x07F1BC97: not in the menu, held for her
+waitlog 5 \[wcargo\] host: hold menu: a piece held for her was kept out of the cargo menu's ground column \(NameCode 0x07F1BC97
+screenshot M2-1-menu
+action world_cargo 8 133282967 30
+wait 500
+pad DPAD_DOWN 120
+wait 1000
+pad A 150
+wait 1500
+screenshot M2-2-a
+action world_cargo 16
+waitnew 5 \[wcargo\] host: menu dump \(now\): \+0x11B8 .* [1-9][0-9]* baggage row\(s\), 0 without a slot; .* 0 row\(s\) hidden
+pad DPAD_RIGHT 120
+wait 1000
+screenshot M2-3-destination
+action world_cargo 16
+waitnew 5 \[wcargo\] host: menu dump \(now\): \+0x11B8 .* 0 without a slot; .* 0 row\(s\) hidden
+pad A 150
+wait 2000
+screenshot M2-4-place-list
+action world_cargo 16
+waitnew 5 \[wcargo\] host: menu dump \(now\): \+0x11B8 .* 0 without a slot; .* 0 row\(s\) hidden
+pad A 150
+wait 1500
+pad DPAD_RIGHT 120
+wait 1000
+screenshot M2-5-placed
+pad B 150
+wait 1500
+screenshot M2-6-undo-question
+action world_cargo 17
+waitnew 5 \[wcargo\] host: world cargo 17: the menu's snapshot saved \(0x142C6A000\) and restored \(0x142CA61C0\): called; pieces in the ground column ([0-9]+) -> \1, rows without a slot 0 -> 0
+wait 1000
+# ---- M3. she puts hers down while his menu stays open
+log M3: HER DROP UNDER HIS MENU
+@guest log M3: HER DROP UNDER HIS MENU
+@guest action world_cargo 13 133282967
+@guest waitnew 5 \[wcargo\] guest: menu ground: world cargo 13: piece #[0-9]+ NameCode 0x07F1BC97: detach ok, add ok
+@guest waitlog 15 \[wcargo\] guest: drop: her piece #[0-9]+ NameCode 0x07F1BC97 put down at .*: DROP #[0-9]+
+waitlog 15 \[wcargo\] host: hold menu: her DROP #[0-9]+ of her piece #[0-9]+ \(NameCode 0x07F1BC97\) waits: his cargo menu is up
+wait 70000
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 1 held now, 1 held, 0 far, 0 moved to her drop, 0 shown again, 0 taken by him.*menu ground \(r16\): on, menu open, .* 0 release\(s\) called
+@guest action world_cargo 15
+@guest waitnew 5 \[wcargo\] guest: menu ground: world cargo 15: the menu-close release 0x142C4FFE0 called
+# ---- M4. he closes it: her DROP is carried out
+log M4: HIS MENU CLOSES
+screenshot M4-1-undo-question
+pad DPAD_LEFT 120
+wait 1000
+pad A 150
+wait 3000
+screenshot M4-2-undone
+action world_cargo 16
+wait 500
+until 25 2500 \[menu\] subspace state 2 .*\(opens 1\) => pad B 150
+wait 1500
+pad START 150
+waitlog 15 \[wcargo\] host: hold menu: a cargo menu closed
+waitlog 5 \[wcargo\] host: drop: her DROP #[0-9]+ \([a-z ]+\) of her piece #[0-9]+ NameCode 0x07F1BC97 sid [0-9]+ at .*: his held piece #[0-9]+ \(sid [0-9]+\) moved there and shown
+@guest waitlog 10 \[wcargo\] guest: drop: the host's answer to her DROP #[0-9]+ \(NameCode 0x07F1BC97\): his piece moved there
+wait 3000
+action world_cargo 8 133282967 30
+waitnew 5 \[wcargo\] host: pieces of NameCode 0x07F1BC97 in this world: 0 held, 0 in a holder, 1 lying within 30 m of this Sam
+screenshot M4-host-after-menu
+# ---- M5. held; his menu far away
+log M5: HIS MENU FAR AWAY
+@guest log M5: HIS MENU FAR AWAY
+goto mknot
+# 2.5 m beside it: landing on it kicks it down the slope, away from his piece's place
+@guest goto -1287.9 264.3
+@guest wait 4000
+@guest action dev_cargo 10 422166702 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 422166702 = 0x1929C0AE, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitnew 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x1929C0AE, her slot #[0-9]+\): HIS piece #[0-9]+ at .* HELD for her
+waitworld 45 goto
+wait 2000
+pad START 150
+wait 3000
+until 25 3000 \[menu\] subspace state 5 .*\(opens 2\) => pad A 150
+wait 8000
+action world_cargo 16
+waitnew 5 \[wcargo\] host: menu dump \(now\): \+0x11B8 0x[0-9A-F]+ \(bit 0x80 set\), .*the menu is UP; .*, 1 held for her
+until 25 2500 \[menu\] subspace state 2 .*\(opens 2\) => pad B 150
+wait 1500
+pad START 150
+waitnew 15 \[wcargo\] host: hold menu: a cargo menu closed .* 1 piece\(s\) held for her
+wait 5000
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 1 held now, 2 held, 0 far, 1 moved to her drop, 0 shown again, 0 taken by him
+# ---- M6. held while his menu lists it
+log M6: HELD AND LISTED
+@guest log M6: HELD AND LISTED
+goto -1273.4 384.8
+@guest goto -1270.6 382.4
+waitworld 45 goto
+wait 5000
+action dev_cargo 1 2
+waitnew 20 \[dev\] cargo .*: 1/1 arrived
+wait 1500
+action dev_cargo 2
+waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+action dev_cargo 1 4
+waitnew 20 \[dev\] cargo .*: 1/1 arrived
+wait 1500
+action dev_cargo 2
+waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+wait 2000
+@guest action dev_cargo 10 1602093070 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 1602093070 = 0x5F7E000E, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitnew 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x5F7E000E, her slot #[0-9]+\): HIS piece #[0-9]+ at .* HELD for her
+wait 2000
+action world_cargo 8 1602093070 10
+waitnew 5 \[wcargo\] host: pieces of NameCode 0x5F7E000E in this world: 0 held, 0 in a holder, 1 lying within 10 m of this Sam
+pad START 150
+wait 3000
+until 25 3000 \[menu\] subspace state 5 .*\(opens 3\) => pad A 150
+wait 2500
+action world_cargo 16
+waitnew 5 \[wcargo\] host: menu dump \(now\): \+0x11B8 .*the menu is UP; 2 piece\(s\) in its ground column, 2 held for her; .* 0 without a slot
+action world_cargo 14 1602093070 1
+waitnew 5 \[wcargo\] host: menu ground: world cargo 14: his piece #[0-9]+ held for her goes into the ground column past cargo_hold_menu's filter
+wait 1000
+action world_cargo 16
+waitnew 5 \[wcargo\] host: menu dump \(now\): piece #[0-9]+ NameCode 0x5F7E000E: in the menu's ground column, held for her, \+0x80 0xC, \+0x90 set
+pad DPAD_DOWN 120
+wait 1000
+pad A 150
+wait 1500
+screenshot M6-1-a
+action world_cargo 16
+waitnew 5 \[wcargo\] host: menu dump \(now\): \+0x11B8 .* [1-9][0-9]* baggage row\(s\), 0 without a slot; .* 0 row\(s\) hidden
+waitlog 5 \[wcargo\] host: hold menu: the menu's own move of a piece the mod would refuse went to the game
+pad DPAD_RIGHT 120
+wait 1000
+pad B 150
+wait 1500
+screenshot M6-2-cancelled
+action world_cargo 17
+waitnew 5 \[wcargo\] host: world cargo 17: the menu's snapshot saved \(0x142C6A000\) and restored \(0x142CA61C0\): called; pieces in the ground column ([1-9][0-9]*) -> \1, rows without a slot 0 -> 0
+wait 1000
+action world_cargo 16
+waitnew 5 \[wcargo\] host: menu dump \(now\): piece #[0-9]+ NameCode 0x5F7E000E: in the menu's ground column, held for her, \+0x80 0xC, \+0x90 set
+until 25 2500 \[menu\] subspace state 2 .*\(opens 3\) => pad B 150
+wait 1500
+pad START 150
+waitnew 15 \[wcargo\] host: hold menu: a cargo menu closed .* 2 piece\(s\) held for her
+wait 5000
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 2 held now, 3 held, 0 far, 1 moved to her drop, 0 shown again, 0 taken by him
+waitlog 5 \[wcargo\] status: hold menu \(r20\): on; menu closed \(3 seen\); [1-9][0-9]* move\(s\) left to the game, .* 0 row\(s\) hidden
+action world_cargo 8 1602093070 10
+waitnew 5 \[wcargo\] host: pieces of NameCode 0x5F7E000E in this world: 0 held, 0 in a holder, 1 lying within 10 m of this Sam .*held for her \(hidden\)
+@guest action world_cargo 8 1602093070 10
+@guest waitnew 5 \[wcargo\] guest: pieces of NameCode 0x5F7E000E in this world: 1 held, 0 in a holder, 0 lying
+# ---- M7. on foot: his pick-up of a held piece is refused as before
+log M7: ON FOOT
+action world_cargo 7 1602093070
+waitnew 5 \[wcargo\] host: to his held piece \(slot #[0-9]+, sid [0-9]+\) NameCode 0x5F7E000E at .*pieces of that NameCode lying there now: 1:
+waitworld 45 goto
+wait 12000
+until 15 1500 \[wcargo\] host: lost take: (the game's can-move check refused [0-9]+ move\(s\) of a held piece \(NameCode 0x5F7E000E\)|piece sid [0-9]+: he picked up his held piece) => pad Y 400
+wait 2000
+screenshot M7-host-next-to-held-piece
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 2 held now, 3 held, 0 far, 1 moved to her drop, 0 shown again, 0 taken by him
+nolog \[wcargo\].*(FAULT|FAILED)
+nolog byte check FAILED
+nolog \[wcargo\] host: .*shown again where it lay
+nolog \[wcargo\] host: lost take: piece sid [0-9]+: he picked up his held piece
+nolog \[wcargo\] host: give: .*TAKE #
+nolog \[wcargo\] host: menu ground: .*the game's release of that carrier
+nolog \[wcargo\] host: hold menu: a menu row's piece has NO slot
+nolog \[wcargo\] host: menu dump .*WITHOUT A SLOT
+# ---- M8. her GONE while his menu is open
+log M8: HER GONE UNDER HIS MENU
+@guest log M8: HER GONE UNDER HIS MENU
+pad START 150
+wait 3000
+until 25 3000 \[menu\] subspace state 5 .*\(opens 4\) => pad A 150
+wait 2500
+action world_cargo 16
+waitnew 5 \[wcargo\] host: menu dump \(now\): \+0x11B8 .*the menu is UP; .*, 2 held for her
+@guest action dev_cargo 7 1
+@guest waitnew 5 \[dev\] cargo wear: piece #[0-9]+ \(.*\) to 1%
+@guest wait 1500
+@guest action dev_cargo 9
+@guest waitnew 5 \[dev\] cargo dispose: piece #[0-9]+ .* deleted with the game's DeleteBaggage
+@guest waitlog 15 \[wcargo\] guest: drop: her piece #[0-9]+ NameCode 0x5F7E000E \(sid [0-9]+\) left her holders without a drop: .*: GONE #[0-9]+
+waitlog 15 \[wcargo\] host: hold menu: her GONE #[0-9]+ of her piece #[0-9]+ \(NameCode 0x5F7E000E: .*\) waits: his cargo menu is up
+wait 25000
+nolog \[wcargo\] host: .*shown again where it lay
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 2 held now, 3 held, 0 far, 1 moved to her drop, 0 shown again, 0 taken by him
+until 25 2500 \[menu\] subspace state 2 .*\(opens 4\) => pad B 150
+wait 1500
+pad START 150
+waitnew 15 \[wcargo\] host: hold menu: a cargo menu closed .* 2 piece\(s\) held for her
+waitlog 10 \[wcargo\] host: drop: her GONE #[0-9]+ \(her piece #[0-9]+ NameCode 0x5F7E000E: .*\): his held piece #[0-9]+ shown again where it lay
+@guest waitlog 10 \[wcargo\] guest: drop: the host's answer to her GONE #[0-9]+ \(NameCode 0x5F7E000E\)
+wait 3000
+action world_cargo 0
+waitnew 5 \[wcargo\] status \(host: on; .*lost take: on \(his pick-up refused\), 1 held now, 3 held, 0 far, 1 moved to her drop, 1 shown again, 0 taken by him
+waitlog 5 \[wcargo\] status: hold menu \(r20\): on; menu closed \(4 seen\); .*, 1 DROP\(s\) waited, 1 GONE\(s\) waited
+action world_cargo 8 1602093070 10
+waitnew 5 \[wcargo\] host: pieces of NameCode 0x5F7E000E in this world: 0 held, 0 in a holder, 1 lying within 10 m of this Sam
+screenshot M8-host-after-menu
+nolog \[wcargo\].*(FAULT|FAILED)
+nolog \[wcargo\] host: hold menu: a menu row's piece has NO slot
+nolog \[wcargo\] host: give: .*TAKE #
+@guest nolog \[wcargo\].*(FAULT|FAILED)
+@guest nolog \[wcargo\] guest: give: the host's TAKE
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

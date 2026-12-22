@@ -447,6 +447,10 @@ constexpr std::size_t kBtsClockSize = 40;
 // kCap3BtHealth, 40 B: u32 field | u32 loc | u32 world | f32 health (+0x180, above 0) | f32 full (the most seen, 0 unknown) |
 // u8 flags (kKf*: sandboxed, test) | u8 0 | u16 0 | u32 sender ms.
 constexpr std::size_t kBtsHpSize = 40;
+// Round 20 (bt_damage, bt_sync.cpp "BTDM"): the damage a player did to one gazer, either direction, to a partner whose scene CAPS3 say
+// kCap3BtDamage, 48 B: u32 field | u32 loc | u32 world | u16 epoch | u16 seen_epoch | f32 health | f32 own | f32 seen_own | u8 flags
+// (kKf*: sandboxed, test) | u8 0 x 3 | u32 sender ms. The three floats are fractions of the sender's full health of that gazer.
+constexpr std::size_t kBtsDmgSize = 48;
 constexpr unsigned kBtsFieldMax = 6, kBtsGzstMax = 8, kBtsWxRowMax = 25, kBtsGzst2Max = 6, kBtsCatchMax = 4;
 // The biggest BTS1 message: a full GZST, 240 B (a full FIELD is 132 B, a full WXROW 236 B, a full GZST2 232 B); link.cpp's BTS1
 // slot (kBtMax) is 256 B.
@@ -459,6 +463,7 @@ static_assert(kBtsWxRowBase + kBtsWxRowMax * kBtsWxRowEntry <= kBtsMaxSize && kB
 static_assert(kBtsHgzBase + kBtsHgzMax * kBtsHgzEntry <= kBtsMaxSize, "round 46 HGZ size");
 static_assert(kBtsClockSize <= kBtsMaxSize, "round 48 WXCLK size");
 static_assert(kBtsHpSize <= kBtsMaxSize, "round 49 BTHP size");
+static_assert(kBtsDmgSize <= kBtsMaxSize, "round 20 BTDM size");
 enum BtsType : std::uint8_t {
     kBtsHello = 1, kBtsField = 2, kBtsReset = 3, kBtsNoticed = 4, kBtsVoid = 5, kBtsTrouble = 6, kBtsGzst = 7, kBtsKill = 8,
     kBtsWxRow = 9, kBtsWxBeat = 10, kBtsHunt = 11, kBtsGzst2 = 12, kBtsVoid2 = 13, kBtsCatch = 14, kBtsReward = 15, kBtsRespawn = 16,  // round 31
@@ -470,7 +475,10 @@ enum BtsType : std::uint8_t {
     kBtsClock = 18,
     // Round 49 (r12-health, bt_sync.cpp): BTHP, either direction, to a partner whose scene CAPS3 say kCap3BtHealth. An older
     // partner's DecodeBtsHeader refuses the type, so nothing is sent to it.
-    kBtsHp = 19
+    kBtsHp = 19,
+    // Round 20 (bt_sync.cpp): BTDM, either direction, to a partner whose scene CAPS3 say kCap3BtDamage; then no BTHP goes. An older
+    // partner's DecodeBtsHeader refuses the type, so nothing is sent to it (it gets BTHP as before).
+    kBtsDmg = 20
 };
 // Round 31 fills the u16: every bit is now taken. A later feature needs a HELLO v2 (DecodeHello refuses a non-zero pad, so the
 // caps cannot be widened in place).
@@ -607,6 +615,7 @@ inline bool DecodeBtsHeader(const std::uint8_t* d, std::size_t size, BtsHeader& 
         case kBtsHgz: return h.n <= kBtsHgzMax && size == kBtsHgzBase + h.n * kBtsHgzEntry;  // round 46
         case kBtsClock: return h.n == 0 && size == kBtsClockSize;  // round 48
         case kBtsHp: return h.n == 0 && size == kBtsHpSize;        // round 49
+        case kBtsDmg: return h.n == 0 && size == kBtsDmgSize;      // round 20
     }
     return false;
 }
@@ -1188,8 +1197,10 @@ constexpr double kKillResetQuietMs = 5000.0, kKillEchoMs = 10000.0, kKillHoldMs 
 // The relay rule: nullptr = send (cause in *cause), else why not. Only kills a player caused are sent: the killer (+0xD0) is this
 // game's player, or the reason is one of the two stats reasons; the rain-gone and crater kills stay in each world. Never a kill
 // applied from the partner, a probe's, an echo of the partner's (the same locator within 10 s) or one within 5 s of a reset.
+// Round 20: own_recent = this game's own player hurt that gazer in the last 3 s before the death (DmTrack::own_ms; the death itself is
+// no proof): with the player id 0 (below) a kill by another reason is then the player's too.
 inline const char* KillRelay(std::uint32_t reason, std::uint32_t killer, bool player_ok, std::uint32_t player_id, std::uint8_t tag, bool echo,
-                             double ms_since_reset, std::uint8_t* cause) {
+                             double ms_since_reset, std::uint8_t* cause, bool own_recent = false) {
     if (cause) *cause = 0;
     if (tag == kTagMirror) return "a partner kill applied here (never sent back)";
     if (tag == kTagProbe) return "the probe's kill (bt_probe 10)";
@@ -1207,7 +1218,7 @@ inline const char* KillRelay(std::uint32_t reason, std::uint32_t killer, bool pl
     }
     // Round 31 stage 0 (runs 20261127-21xx): this game's player id is 0 ("[enemy] hits: .. the registry's player id 0x0: equal"),
     // and +0xD0 also reads 0 on kills nobody caused, so killer 0 is no proof: with id 0 only the stats reasons above relay.
-    if (player_ok && player_id != 0 && killer == player_id) {
+    if ((player_ok && player_id != 0 && killer == player_id) || own_recent) {
         if (cause) *cause = kCausePlayer;
         return nullptr;
     }
@@ -1236,6 +1247,7 @@ struct KillApplyIn {
     bool scene_owner = false;         // +0x3A8: the locator's scene (FUN_142994B40), set for every placed gazer; logged only
     int guard = kKillOk;              // KillGuard on this game's copy
     double dist_m = -1;               // this game's copy to this game's player (-1 unknown)
+    bool near_ok = false;             // round 20: bt_kill_near=1 with the kill look on: no 15 m hold
 };
 inline KillVerdict KillApplyGate(const KillApplyIn& in) {
     auto refuse = [](const char* w) { return KillVerdict{KillCall::refuse, w}; };
@@ -1262,7 +1274,7 @@ inline KillVerdict KillApplyGate(const KillApplyIn& in) {
     if (in.guard == kKillState) return hold("the gazer is not active here (state not 0)");
     if (in.guard == kKillPrev) return hold("the gazer has not updated here yet (+0x2B0 not above 0)");
     if (!(in.dist_m >= 0)) return hold("its distance to this game's player is unknown");
-    if (in.dist_m < kKillMinDistM) return hold("within 15 m of this game's player");
+    if (in.dist_m < kKillMinDistM && !in.near_ok) return hold("within 15 m of this game's player");
     return KillVerdict{KillCall::apply, nullptr};
 }
 
@@ -1369,6 +1381,226 @@ inline const char* HpApplyGate(const HpApplyIn& in) {
     return nullptr;
 }
 
+// ---------------------------------------------------------------- round 20 (bt_damage): BTDM, a gazer's damage from both players
+// BTHP takes the lower of two healths, so two players' hits at the same time count once. BTDM carries what the sender's OWN player
+// did to that gazer (`own`, a total that only grows), so both games take every hit of both players. Every value is a fraction of the
+// gazer's full health in the game it is from (the two maxima differ with the difficulty).
+//   epoch       one life of one game's copy (a load, a stream-in, a respawn and a reset start another); never 0 and never used twice
+//               in a session (one counter for every gazer), so an old total is never taken for a new one
+//   seen_*      how much of the partner's total is already in this copy, and of which epoch of theirs
+struct BtsDmg {
+    std::uint32_t field = 0, loc = 0, world = 0;
+    std::uint16_t epoch = 0, seen_epoch = 0;
+    float health = 0, own = 0, seen_own = 0;
+    std::uint8_t flags = 0;
+    std::uint32_t sender_ms = 0;
+};
+constexpr float kDmMaxHealth = 1.001f, kDmMaxOwn = 1.5f;  // own: at most one life, with room for small rises
+inline bool DmSane(const BtsDmg& m) {
+    return m.loc != 0 && m.epoch != 0 && detail::FiniteF(m.health) && m.health > 0 && m.health <= kDmMaxHealth && detail::FiniteF(m.own) && m.own >= 0 &&
+           m.own <= kDmMaxOwn && detail::FiniteF(m.seen_own) && m.seen_own >= 0 && m.seen_own <= kDmMaxOwn && (m.seen_epoch != 0 || m.seen_own == 0) &&
+           (m.flags & ~0x81u) == 0;
+}
+inline std::size_t EncodeDmg(std::uint32_t seq, const BtsDmg& m, std::uint8_t* out, std::size_t cap) {
+    if (!out || cap < kBtsDmgSize || !DmSane(m)) return 0;
+    std::size_t at = detail::Head(out, kBtsDmg, 0, seq);
+    detail::P32(out, at, m.field);
+    detail::P32(out, at, m.loc);
+    detail::P32(out, at, m.world);
+    detail::P16(out, at, m.epoch);
+    detail::P16(out, at, m.seen_epoch);
+    detail::PF(out, at, m.health);
+    detail::PF(out, at, m.own);
+    detail::PF(out, at, m.seen_own);
+    detail::P8(out, at, m.flags);
+    for (int i = 0; i < 3; ++i) detail::P8(out, at, 0);
+    detail::P32(out, at, m.sender_ms);
+    return at;
+}
+inline bool DecodeDmg(const std::uint8_t* d, std::size_t size, BtsDmg& m) {
+    BtsHeader h;
+    if (!DecodeBtsHeader(d, size, h) || h.type != kBtsDmg) return false;
+    std::size_t at = kBtsHeader;
+    BtsDmg r;
+    r.field = detail::G32(d, at);
+    r.loc = detail::G32(d, at);
+    r.world = detail::G32(d, at);
+    r.epoch = static_cast<std::uint16_t>(detail::G16(d, at));
+    r.seen_epoch = static_cast<std::uint16_t>(detail::G16(d, at));
+    bool ok = detail::GF(d, at, r.health);
+    ok &= detail::GF(d, at, r.own);
+    ok &= detail::GF(d, at, r.seen_own);
+    r.flags = detail::G8(d, at);
+    for (int i = 0; i < 3; ++i) ok &= detail::G8(d, at) == 0;
+    r.sender_ms = detail::G32(d, at);
+    if (!ok || !DmSane(r)) return false;
+    m = r;
+    return true;
+}
+
+// The gazer's full health, as its reset FUN_14299E800 computes it: [cfg+0x6C] x the factor of a level (0..4). `level` is the level
+// now; `levels` the levels seen since the last load (bit n: level n). A gazer keeps the health it was made with, so after a change of
+// the level one that reads exactly another seen level's full is unhurt. Never below its health; 0 = unknown.
+inline float DmFull(float health, float base, const float (&factor)[5], int level, unsigned levels) {
+    auto of = [&](int l) {
+        const float f = l >= 0 && l < 5 ? base * factor[l] : 0.0f;
+        return std::isfinite(f) && f > 0 ? f : 0.0f;
+    };
+    const float now = of(level);
+    if (!(now > 0) || !std::isfinite(health)) return 0;
+    if (std::fabs(health - now) > now * 0.001f)
+        for (int l = 0; l < 5; ++l)
+            if (l != level && (levels & (1u << l)) && of(l) > 0 && std::fabs(health - of(l)) <= of(l) * 0.001f) return of(l);
+    return health > now ? health : now;
+}
+
+constexpr float kDmStep = 0.02f, kDmHurt = 0.995f, kDmFloor = 0.004f, kDmEps = 0.0005f;
+constexpr double kDmGapMs = 200.0, kDmRepeatMs = 5000.0, kDmOwnRecentMs = 3000.0;
+struct DmTrack {
+    std::uint16_t epoch = 0;       // 0: not seen yet
+    float full = 0, base = 0;      // full health (the game's units); the last known health (a fraction)
+    float own = 0;                 // this game's player's damage in this epoch
+    bool dead = false;             // the copy reads 0
+    bool mirror = false;           // a partner kill is armed on it: its drop to 0 is not our player's
+    std::uint16_t seen_epoch = 0;  // the partner's epoch and total already in this copy (0: none yet)
+    float seen_own = 0;
+    float sent_own = 0;
+    double sent_ms = -1e18, own_ms = -1e18;  // own_ms: the last time our player hurt it and it lived
+    std::uint32_t actor = 0;       // the actor id and the parameters' health it was made with: another one is another life
+    float param = 0;
+};
+struct DmEpochs {  // one counter for the whole session (every gazer, every link), never 0
+    std::uint16_t last = 0;
+    std::uint16_t Next() {
+        if (++last == 0) last = 1;
+        return last;
+    }
+};
+enum class DmSee : std::uint8_t { none, first, same, hurt, died, rise };
+// One look at this game's own copy (`health` a fraction of full). hurt: our player's (the partner's part moved base when written).
+inline DmSee DmObserve(DmTrack& t, float health, double now_ms, DmEpochs& ep) {
+    if (!std::isfinite(health)) return DmSee::none;
+    if (!(health > 0)) {
+        if (t.dead) return DmSee::none;
+        const bool first = t.epoch == 0;
+        if (first) t.epoch = ep.Next();
+        else if (!t.mirror) t.own += t.base;
+        t.base = 0, t.dead = true, t.mirror = false;
+        return first ? DmSee::first : DmSee::died;
+    }
+    if (t.epoch == 0 || t.dead || health > t.base + kDmStep) {
+        const bool first = t.epoch == 0;
+        DmTrack n;  // another life: nothing of the last one counts, on either side
+        n.epoch = ep.Next(), n.full = t.full, n.base = health, n.actor = t.actor, n.param = t.param;
+        t = n;
+        return first ? DmSee::first : DmSee::rise;
+    }
+    if (health >= t.base) {
+        t.base = health;
+        return DmSee::same;
+    }
+    t.own += t.base - health;
+    if (t.own > kDmMaxOwn) t.own = kDmMaxOwn;
+    t.base = health, t.own_ms = now_ms;
+    return DmSee::hurt;
+}
+// Send now? A new own damage of 2 % at most every 200 ms; and the whole state every 5 s while it is hurt and alive (that repeat is
+// what brings a fresh copy down after a load, a stream-in or a late join).
+inline bool DmSendDue(const DmTrack& t, double now_ms) {
+    if (t.epoch == 0 || t.dead) return false;
+    if (t.own - t.sent_own >= kDmStep && now_ms - t.sent_ms >= kDmGapMs) return true;
+    return t.base < kDmHurt && now_ms - t.sent_ms >= kDmRepeatMs;
+}
+inline void DmNoteSent(DmTrack& t, double now_ms) { t.sent_own = t.own, t.sent_ms = now_ms; }
+
+enum class DmCall : std::uint8_t { none, write, kill, old };
+struct DmVerdict {
+    DmCall call = DmCall::none;
+    float want = 0;    // write: the new health; kill: at or below 0 (the copy is written to kDmFloor, never to 0, and killed)
+    float theirs = 0;  // the partner's damage new in this copy
+};
+// One message against this copy (DmObserve ran in the same moment, so t.base is its health now and t.own is complete).
+//   m.health - unseen : the sender's copy with our damage it has not taken yet: brings a fresh copy down
+//     A sender whose track has taken nothing of ours yet (seen_epoch 0) may still have our damage in its copy: its track was cleared
+//     and its gazer kept its health (a link drop only that side saw). Its health plus its own damage is what the copy had as that
+//     track began, so what was missing then counts as ours first. Without this our damage counted twice (r20 review: 0.40 - 0.60: a
+//     kill nobody made). A copy that began at full health takes all of ours, as before.
+//   base - theirs     : our copy with its damage we have not taken yet: keeps damage done just after the other side's load
+inline DmVerdict DmDecide(const DmTrack& t, const BtsDmg& m) {
+    DmVerdict v;
+    if (t.epoch == 0 || t.dead) return v;
+    if (m.epoch == t.seen_epoch && m.own < t.seen_own - 1e-4f) {
+        v.call = DmCall::old;
+        return v;
+    }
+    const float gone = 1.0f - (m.health + m.own);  // missing from the sender's copy as its track began (used while it took nothing of ours)
+    const float seen = m.seen_epoch == t.epoch ? m.seen_own : m.seen_epoch == 0 && gone > 0 ? gone : 0.0f;
+    const float unseen = t.own > seen ? t.own - seen : 0.0f;
+    v.theirs = t.seen_epoch == 0 ? 0.0f : m.epoch == t.seen_epoch ? (m.own > t.seen_own ? m.own - t.seen_own : 0.0f) : m.own;
+    const float a = t.base - v.theirs, b = m.health - unseen;
+    v.want = a < b ? a : b;
+    v.call = v.want >= t.base - kDmEps ? DmCall::none : v.want > kDmEps ? DmCall::write : DmCall::kill;
+    return v;
+}
+// The message is in this copy now (written, or nothing to write). Not called while a message is only held.
+inline void DmTaken(DmTrack& t, const BtsDmg& m, const DmVerdict& v) {
+    if (v.call == DmCall::old) return;
+    if (v.call == DmCall::write) t.base = v.want;
+    if (v.call == DmCall::kill && t.base > kDmFloor) t.base = kDmFloor;
+    t.seen_epoch = m.epoch, t.seen_own = m.own;
+}
+// The gate before DmDecide: the kill's role / save / world / records rules (KillApplyGate); no distance rule. A world or records
+// not known yet, a load, a menu, a gazer not here: held (the caller keeps the newest message for 10 s).
+struct DmGateIn {
+    int bt_damage = 0, role = 0;
+    bool sandboxed = false, sender_sandboxed = false, world_known = false, world_equal = false, records_known = false, records_equal = false;
+    bool reset_quiet = false;          // within 5 s of a reset here
+    const char* not_playing = nullptr;
+    bool streamed = false;
+    int guard = kKillOk;
+    bool kill_pending = false;         // a partner kill of this gazer is already waiting here
+};
+inline KillVerdict DmGate(const DmGateIn& in) {
+    auto refuse = [](const char* w) { return KillVerdict{KillCall::refuse, w}; };
+    auto hold = [](const char* w) { return KillVerdict{KillCall::hold, w}; };
+    if (in.bt_damage < 1) return refuse("bt_damage is off here");
+    if (in.role == 2) {
+        if (!in.sandboxed) return refuse("this game plays on its own real save (host_save=0)");
+    } else if (in.role == 1) {
+        if (!in.sender_sandboxed) return refuse("the guest plays on her own real save: her BTs stay in her world");
+        if (!in.world_known) return hold("the world is not known yet");
+        if (!in.world_equal) return refuse("another world (the enemy GUID prints differ)");
+        if (!in.records_known) return hold("the BT records are not known yet");
+        if (!in.records_equal) return hold("the BT records differ (FIELD compare)");
+    } else {
+        return refuse("not a two-game role");
+    }
+    if (in.reset_quiet) return refuse("within 5 s of a reset");
+    if (in.not_playing) return hold(in.not_playing);
+    if (!in.streamed) return hold("the gazer is not streamed in here");
+    if (in.kill_pending) return hold("a partner kill of it is waiting here");
+    if (in.guard == kKillFlags || in.guard == kKillHealth) return refuse("it already ended here");
+    if (in.guard == kKillState) return hold("the gazer is not active here (state not 0)");
+    if (in.guard == kKillPrev) return hold("the gazer has not updated here yet (+0x2B0 not above 0)");
+    return KillVerdict{KillCall::apply, nullptr};
+}
+// A gazer a player's damage ended here, remembered: the partner's BTDM for it means its copy lives on (our KILL was held out or
+// refused there), so that KILL goes again: at most 3 times, 10 s apart, only while our copy still reads dead and only for the life
+// of the partner's copy we knew (its epoch then). With no epoch known then: only within 30 s of the kill. A respawned gazer there has
+// a new epoch, so it is never killed by this.
+constexpr double kDmResendGapMs = 10000.0, kDmResendBlindMs = 30000.0;
+constexpr unsigned kDmResendMax = 3;
+struct DmKilled {
+    std::uint32_t field = 0;
+    std::uint16_t their_epoch = 0;
+    double kill_ms = 0, last_ms = 0;
+    unsigned sent = 0;
+};
+inline bool DmResendKill(const DmKilled& k, std::uint16_t epoch, bool still_dead, double now_ms) {
+    if (!still_dead || k.sent >= kDmResendMax || now_ms - k.last_ms < kDmResendGapMs) return false;
+    return k.their_epoch ? k.their_epoch == epoch : now_ms - k.kill_ms <= kDmResendBlindMs;
+}
+
 // The receiver's echo ring: locators killed from the partner within kKillEchoMs (a death edge of the same gazer here is not sent).
 struct EchoRing {
     std::uint32_t loc[16] = {};
@@ -1391,9 +1623,11 @@ struct EchoRing {
 // 7 a real local kill (hi16 lo16, as bt_probe 10); round 31 (the feature modules): 8 test HUNT / PULLED (bt_hunt), 9 test voidout
 // (bt_void), 10 test catcher (bt_catcher), 11 bt_extra's test (RESPAWN, the sky, the real-save stand-in), 12 test tar HUNT
 // (bt_tar), 13 test mirror turn-only (bt_mirror); round 49 (r12-health): 14 <hi16> <lo16> a test hurt (that gazer here lowered to
-// half, its BTHP sent; 0 0 = the nearest). -1 anything else.
+// half, its BTHP / BTDM sent; 0 0 = the nearest); round 20: 15 <hi16> <lo16> ONE REAL HIT on that realized gazer (0 0 = the nearest
+// realized one), 16 <hi16> <lo16> a test hurt of 30 % of its full health, 17 as 15 with a blood bullet, 18 as 16 at the
+// next 4 s mark of the clock (both games of a run at once). -1 anything else.
 inline int SyncOp(double v) {
-    if (!std::isfinite(v) || v < 0 || v > 14 || v != std::floor(v)) return -1;
+    if (!std::isfinite(v) || v < 0 || v > 18 || v != std::floor(v)) return -1;
     const int op = static_cast<int>(v);
     return op == 2 ? -1 : op;
 }

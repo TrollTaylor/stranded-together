@@ -30,6 +30,10 @@ void Install(const Config& cfg) noexcept;
 bool Takes() noexcept;
 // r15 (B2, cargo_drop): her explicit PICK / DROP / GONE and the host's ledger on here (scene CAPS3 kCap3CargoDrop).
 bool DropOn() noexcept;
+// r20 (B1, cargo_hold_menu; any thread): may a mod detour of the game's can-move check 0x142CD2390 refuse this move at all? False
+// under the game's force flag or for a piece an open cargo menu has taken out of its slot (cargorules::MayRefuse). Asked before
+// the detour's own tests. True with cargo_hold_menu=0.
+bool CanMoveMayRefuse(const void* list, const void* dst) noexcept;
 // Round 50 (r14; any thread): lost_take=1 here and its sites checked: the CAPS3 say kCap3LostTake.
 bool LostTakeOn() noexcept;
 // r15 (B1; any thread): lost_take on here: the CAPS3 say kCap3CargoCarry (the guest sends CARRY, BAG1 17; the host decides her

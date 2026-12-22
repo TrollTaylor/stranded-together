@@ -503,10 +503,33 @@ struct MenuDefer {
     std::uint32_t code = 0;
     const char* op = "";
     double first_ms = -1, seen_ms = 0, try_ms = -1;
+    bool hm = false;      // r20: it waits for a menu's close or the piece's entity, never seen in the ground column
+    double away_ms = -1;  // r20: no menu up and the piece has no entity since then
     unsigned tries = 0;  // r16 fixer: the game's releases of the ground carrier called for it (menu closed 60 s)
 };
 MenuDefer g_menu_defer[32];
 unsigned g_menu_waits = 0, g_menu_went = 0, g_menu_gave_up = 0, g_menu_lines = 0, g_menu_ops = 0, g_menu_seen = 0, g_menu_released = 0, g_menu_other_car = 0;
+// r20 (B1, cargo_hold_menu, both games; cargo_rules.hpp "r20 (B1"; docs/coop-session.md "Cargo menus and held pieces (r20)"): a
+// piece held for her in his cargo menu crashed his game (ds.exe+0x3124365). The refusals step aside where the menu needs a yes
+// (A), held pieces stay out of the menu's ground column (B), the menu's real open state (C), `away` (D), no hold ends under a
+// menu (E), and a menu row whose piece has no slot is hidden from its two readers (F).
+bool g_hm_on = false;
+const char* g_hm_off_why = "off (cargo_hold_menu=0)";
+std::atomic<bool> g_hm_rule{false}, g_hm_force_ok{false}, g_hm_ctx{false}, g_hm_gs_ok{false};  // the can-move rule's, any thread
+std::atomic<std::uint64_t> g_hm_gs{0};
+std::atomic<unsigned> g_hm_left{0}, g_hm_list_out{0}, g_hm_one_out{0}, g_hm_list_skip{0}, g_hm_rows_hidden{0}, g_hm_row_calls{0}, g_hm_rows_last{0}, g_hm_rows_most{0}, g_hm_story_forced{0};
+std::atomic<std::uint32_t> g_hm_out_code{0}, g_hm_row_code{0}, g_hm_story_code{0};
+std::atomic<int> g_hm_row_idx{-1};
+std::atomic<bool> g_hm_row_held{false};
+bool g_hm_list_ok = false, g_hm_rows_ok = false;       // B's and F's detours are in
+bool g_hm_up = false, g_hm_settling = false;           // a menu is up now / closed less than kMenuSettleMs ago
+double g_hm_edge_ms = -1e18, g_hm_notclear_ms = -1e18;  // the newest open / close, the newest tick either signal was not clear
+unsigned g_hm_menus = 0, g_hm_drop_waits = 0, g_hm_gone_waits = 0, g_hm_lines = 0, g_hm_said_left = 0, g_hm_said_out = 0, g_hm_said_rows = 0, g_hm_said_story = 0;
+bool g_hm_told_left = false, g_hm_told_out = false, g_hm_told_rows = false, g_hm_told_story = false;  // one line each per menu
+std::uint32_t g_hm_drop_told[2 * D::kMenuWaitMax] = {};  // the ids of her waiting DROPs and GONEs logged already
+unsigned g_hm_drop_told_next = 0;
+// No hold ends and no decision about a piece of his is made now (a menu is up, or its close is not settled yet).
+bool HmHold() { return g_hm_on && (g_hm_up || g_hm_settling); }
 std::uintptr_t MenuGroundCar();  // the menu's ground carrier [[0x147BF5148] +0x90] (0: not known; below)
 void MenuLog(const char* fmt, ...);
 // The piece's holder is the cargo menu's ground carrier's slot (+0x80 0xC and the slot's +0 0xC; mem::Rd only). r16 fixer: and,
@@ -985,6 +1008,10 @@ R::Where LiveWhereAt(int idx, std::uint32_t code) {
     std::memcpy(&ent, b + kEntity, 4);
     in.menu_ground = MenuLyingAt(idx, b[kHeld], holder, ent);  // r16 (B2): adopted by an open cargo menu (or just released): on the ground
     in.has_entity = ent >= 0;
+    if (g_hm_on && !holder && ent < 0) {  // r20 (D): loose with no entity: `away`, but never a piece a delivery took
+        std::uint32_t bflags = 0;
+        in.away_on = true, in.delivered = !mem::Rd(bag + kBagFlags, bflags) || (bflags & kBagDelivered) != 0;
+    }
     if (holder && g_where_ok) {
         std::uintptr_t car = 0;
         in.holder_read = mem::Rd(holder + kSlotCarrierType, in.carrier_type) && mem::Rd(holder + kSlotCarrier, car) && car;
@@ -1052,6 +1079,18 @@ bool MenuOpenNow() {
     std::uint8_t f = 0;
     return c && mem::Rd(c + kMenuFlags, f) && (f & kMenuOpenBit) != 0;
 }
+// r20 (C): the menu's two signals now (the game thread).
+cargorules::MenuSignals MenuSignalsNow() {
+    cargorules::MenuSignals s;
+    s.ctx_ok = g_menu_ctx_ok;
+    const std::uintptr_t c = MenuCtx();
+    s.flags_read = c && mem::Rd(c + kMenuFlags, s.flags);
+    std::uint64_t cur = 0, req = 0;
+    s.gs_read = game::ReadGameState(&cur, &req);
+    s.gs = cur | req;
+    return s;
+}
+bool MenuIsUp() { return g_hm_on ? g_hm_up : MenuOpenNow(); }
 bool MenuGroundAt(int idx) {
     const std::uintptr_t bag = BagAt(idx);
     std::uint8_t held = 0;
@@ -1068,18 +1107,105 @@ void MenuLog(const char* fmt, ...) {
     va_end(ap);
     Log("[wcargo] %s: menu ground: %s", RoleName(), line);
 }
+// r20 (B1): the menu's edges for the holds (every frame in the world, the game thread), what the can-move rule reads from any
+// thread, and one line per menu for each part that did something in it.
+void HmLog(const char* fmt, ...) {
+    if (g_hm_lines >= 200) return;
+    ++g_hm_lines;
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    Log("[wcargo] %s: hold menu: %s", RoleName(), line);
+}
+void HmReset() {  // this game left its world: no menu of the old one counts
+    g_hm_up = g_hm_settling = false;
+    g_hm_gs.store(0, std::memory_order_relaxed);
+}
+void HmTick(double now) {
+    if (!g_hm_on) return;
+    const cargorules::MenuSignals s = MenuSignalsNow();
+    g_hm_gs.store(s.gs, std::memory_order_relaxed), g_hm_gs_ok.store(s.gs_read, std::memory_order_relaxed);
+    if (!cargorules::MenuClear(s)) g_hm_notclear_ms = now;
+    const bool up = cargorules::MenuUp(s);
+    if (up != g_hm_up) {
+        g_hm_up = up, g_hm_edge_ms = now, g_hm_settling = !up;
+        if (up) {
+            ++g_hm_menus;
+            g_hm_told_left = g_hm_told_out = g_hm_told_rows = g_hm_told_story = false;
+        }
+        for (L::Hold& h : g_holds.h) {
+            if (!h.used) continue;
+            const std::uintptr_t bag = BagAt(h.host_idx);
+            if (up) h.menu_lay = R::LiesThere(LiveWhereAt(h.host_idx, h.code)), h.menu_slot = 0;
+            else h.menu_slot = bag ? mem::Q(bag + kHolder) : 0;
+        }
+        if (g_holds.Count() || g_hm_menus <= 20)
+            HmLog("a cargo menu %s (+0x11B8 0x%02X, game state 0x%llX): %u piece(s) held for her%s", up ? "is up" : "closed", s.flags, static_cast<unsigned long long>(s.gs),
+                  g_holds.Count(), up ? ": none is shown or moved until it closes" : "");
+    }
+    if (g_hm_settling && now - g_hm_edge_ms >= L::kMenuSettleMs) {
+        g_hm_settling = false;
+        for (L::Hold& h : g_holds.h)
+            if (h.used) h.hide_ms = now;  // hidden again at once: the menu's close gives the pieces new entities
+    }
+    if (const unsigned n = g_hm_left.load(std::memory_order_relaxed); n != g_hm_said_left && !g_hm_told_left) {
+        g_hm_told_left = true, g_hm_said_left = n;
+        HmLog("the menu's own move of a piece the mod would refuse went to the game (%u in all): a refusal there would leave its row without a slot (the crash at "
+              "ds.exe+0x3124365)", n);
+    }
+    if (const unsigned n = g_hm_list_out.load(std::memory_order_relaxed) + g_hm_one_out.load(std::memory_order_relaxed); n != g_hm_said_out && !g_hm_told_out) {
+        g_hm_told_out = true, g_hm_said_out = n;
+        HmLog("a piece %s kept out of the cargo menu's ground column (NameCode 0x%08X; %u in all)", g_role == 1 ? "held for her was" : "hidden for her keep was",
+              g_hm_out_code.load(), n);
+    }
+    if (const unsigned n = g_hm_rows_hidden.load(std::memory_order_relaxed); n != g_hm_said_rows && !g_hm_told_rows) {
+        g_hm_told_rows = true, g_hm_said_rows = n;
+        HmLog("a menu row's piece has NO slot: slot #%d NameCode 0x%08X (%s; the newest refused move: NameCode 0x%08X): the row was hidden from the menu panel for that "
+              "call (%u in all); without it this is the crash at ds.exe+0x3124365", g_hm_row_idx.load(), g_hm_row_code.load(),
+              g_hm_row_held.load() ? "held for her" : "not held", g_lt_last_code.load(), n);
+    }
+    if (const unsigned n = g_hm_story_forced.load(std::memory_order_relaxed); n != g_hm_said_story && !g_hm_told_story) {
+        g_hm_told_story = true, g_hm_said_story = n;
+        HmLog("her cargo menu moved story cargo onto her Sam under the game's force flag (NameCode 0x%08X; %u in all): the story lock did not refuse it (it would leave the "
+              "row without a slot)", g_hm_story_code.load(), n);
+    }
+}
 // The mod's MOVE of piece idx (the baggage setter) waits while the piece sits in the cargo menu's ground carrier (true: wait,
 // the caller tries again on a later tick). Logged once per piece when the wait starts, when the piece is released (the move goes
 // ahead) and when the wait gives up (cargorules::MenuWaitStep: 10 min with the menu open, 60 s closed; the move then goes ahead).
 bool CallRelease(std::uintptr_t car) noexcept;
 bool MenuWaitMove(int idx, std::uint32_t code, const char* op, double now) {
-    if (!g_menu_on || idx < 0) return false;
+    if ((!g_menu_on && !g_hm_on) || idx < 0) return false;
     MenuDefer* d = nullptr;
     for (MenuDefer& x : g_menu_defer)
         if (x.used && x.idx == idx && x.code == code) d = &x;
-    const bool mg = MenuGroundAt(idx);
-    const bool open = MenuOpenNow();
-    const cargorules::MenuWait w = cargorules::MenuWaitStep(true, mg, d ? d->first_ms : -1, now, open, d ? d->tries : 0, d ? d->try_ms : -1);
+    const bool mg = g_menu_on && MenuGroundAt(idx);
+    // r20 (C): `open` = not both signals read and clear, and the release needs them clear for the whole 60 s
+    const bool open = g_hm_on ? !cargorules::MenuClear(MenuSignalsNow()) : MenuOpenNow();
+    const cargorules::MenuWait w = cargorules::MenuWaitStep(true, mg, d ? d->first_ms : -1, now, open, d ? d->tries : 0, d ? d->try_ms : -1,
+                                                            g_hm_on ? now - g_hm_notclear_ms : 1e18);
+    // r20 (E): not in the ground column, but a menu is up (it may list or move the piece any moment), or, for the host, the piece
+    // has no entity yet (a menu took it: back within a second or two of its close; far from his Sam: droprules::kAwayWaitMs)
+    if (w == cargorules::MenuWait::go && g_hm_on) {
+        const bool away = !HmHold() && g_role == 1 && LiveWhereAt(idx, code) == R::Where::away;
+        if (HmHold() || D::AwayWaits(away, d ? d->away_ms : -1, now)) {
+            if (!d) {
+                for (MenuDefer& x : g_menu_defer)
+                    if (!x.used && !d) d = &x;
+                if (!d) return true;  // every entry busy: asked again
+                *d = MenuDefer{};
+                d->used = true, d->hm = true, d->idx = idx, d->code = code, d->op = op, d->first_ms = now;
+                ++g_menu_waits;
+                MenuLog("piece #%d NameCode 0x%08X: %s: %s waits", idx, code, away ? "it has no entity now" : "a cargo menu is up in this game", op);
+            }
+            d->seen_ms = now;
+            if (away && d->away_ms < 0) d->away_ms = now;
+            if (!away) d->away_ms = -1;
+            return true;
+        }
+    }
     if (w == cargorules::MenuWait::go) {
         if (d && d->tries && now - d->try_ms < 5000) {  // the release frees a piece with no entity for a moment (run 115250): the move waits for it
             std::int32_t ent = -1;
@@ -1088,7 +1214,10 @@ bool MenuWaitMove(int idx, std::uint32_t code, const char* op, double now) {
         }
         if (d) {
             ++g_menu_went;
-            MenuLog("piece #%d NameCode 0x%08X left the cargo menu's ground column after %.1f s (%s): %s goes ahead now", idx, code, (now - d->first_ms) / 1000.0,
+            if (d->hm)
+                MenuLog("piece #%d NameCode 0x%08X: the wait is over after %.1f s: %s goes ahead now%s", idx, code, (now - d->first_ms) / 1000.0, d->op,
+                        LiveWhereAt(idx, code) == R::Where::away ? " (it still has no entity: only its place is written)" : "");
+            else MenuLog("piece #%d NameCode 0x%08X left the cargo menu's ground column after %.1f s (%s): %s goes ahead now", idx, code, (now - d->first_ms) / 1000.0,
                     d->tries ? "the game's release the mod called" : "the game released it", d->op);
             *d = MenuDefer{};
         }
@@ -1872,7 +2001,7 @@ bool GiveUnmake(R::Give& g, const char* why_ctx) {
     const char* why = nullptr;
     const R::Where w = LiveWhereAt(g.host_idx, g.code);
     bool ok = false;
-    if (w == R::Where::ground) {
+    if (R::LiesThere(w)) {  // r20: with or without an entity
         gate::ScopeMirroring m;
         ok = cargostrip::ProxyDelete(static_cast<std::uint32_t>(g.host_idx), g.code, &why);
     } else {
@@ -2129,7 +2258,7 @@ void OnTake(const R::Take& t) {
         const R::HerView h = HerRead(t.her_idx, t.code);
         const bool proxy = h.known && handover::IsProxy(t.her_idx, t.code);
         const R::Where w = h.known ? LiveWhereAt(t.her_idx, t.code) : R::Where::unknown;
-        r = R::TakeDecide(h.known, proxy, w == R::Where::on_sam, w == R::Where::ground, h.known ? R::Dist(h.pos, t.pos) : -1);
+        r = R::TakeDecide(h.known, proxy, w == R::Where::on_sam, R::LiesThere(w), h.known ? R::Dist(h.pos, t.pos) : -1);
         if (r == R::TakeResult::deleted) {
             gate::ScopeMirroring m;
             if (!cargostrip::ProxyDelete(t.her_idx, t.code, &why)) r = R::TakeResult::failed;
@@ -2392,14 +2521,50 @@ void LtWriteReason(std::uint32_t v) noexcept {
     SIZE_T done = 0;
     WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(B(kLtReason)), &v, sizeof(v), &done);
 }
+// r20 (A): cargorules::MayRefuse on this move, read now (any thread: mem::Rd and atomics only).
+constexpr std::uintptr_t kHmForceChk = 0x2CD2404, kHmForceFlag = 0x7BF4955;
+constexpr const char* kHmForceChkSig = "44 38 3D 4A 25 F2 04";
+bool HmMayRefuse(const void* list, bool* forced_out) noexcept {
+    if (forced_out) *forced_out = false;
+    if (!g_hm_rule.load(std::memory_order_relaxed)) return true;
+    std::uint8_t f = 0;
+    const bool f_ok = g_hm_force_ok.load(std::memory_order_relaxed) && mem::Rd(B(kHmForceFlag), f);
+    const bool forced = f_ok && f != 0;
+    if (forced_out) *forced_out = forced;
+    bool up = false, detached = false;
+    if (!forced) {
+        cargorules::MenuSignals s;
+        s.ctx_ok = g_hm_ctx.load(std::memory_order_relaxed);
+        const std::uintptr_t c = s.ctx_ok ? mem::Q(B(kMenuCtx)) : 0;
+        s.flags_read = c && mem::Rd(c + kMenuFlags, s.flags);
+        s.gs_read = g_hm_gs_ok.load(std::memory_order_relaxed), s.gs = g_hm_gs.load(std::memory_order_relaxed);
+        up = cargorules::MenuUpNarrow(s);
+        if (up) {
+            std::uintptr_t pcs[32];
+            unsigned n = 0;
+            detached = !f_ok || !LtReadList(list, pcs, 32, &n) || n == 32;  // the flag or the whole list not read: never refuse under a menu
+            for (unsigned i = 0; i < n && !detached; ++i) {
+                if (!pcs[i]) continue;
+                std::uint8_t held = 0;
+                std::uint64_t holder = 0;
+                const bool rd = mem::Rd(pcs[i] + kHeld, held) && mem::Rd(pcs[i] + kHolder, holder);
+                detached = cargorules::Detached(rd, held, holder != 0);
+            }
+        }
+    }
+    return cargorules::MayRefuse(forced, up, detached);
+}
 std::uint64_t H_LtCanMove(void* list, void* dst, void* extra) {
-    if (list && g_lt_n.load(std::memory_order_relaxed)) {
+    const bool rule = g_hm_rule.load(std::memory_order_relaxed);  // r20 (A): no slot asked: the game's own "no", as it always was
+    if (list && !(rule && !dst) && g_lt_n.load(std::memory_order_relaxed)) {
         std::uintptr_t held[L::kHoldMax];
         for (unsigned j = 0; j < L::kHoldMax; ++j) held[j] = g_lt_addr[j].load(std::memory_order_relaxed);
         std::uintptr_t pcs[32];
         unsigned n = 0;
         if (!LtReadList(list, pcs, 32, &n)) {
             g_lt_detour_faults.fetch_add(1, std::memory_order_relaxed);  // fail safe: the game's own check
+        } else if (L::ListHasHeld(pcs, n, held, L::kHoldMax) && rule && !HmMayRefuse(list, nullptr)) {
+            g_hm_left.fetch_add(1, std::memory_order_relaxed);
         } else if (L::ListHasHeld(pcs, n, held, L::kHoldMax)) {
             LtWriteReason(kLtRefused);
             for (unsigned i = 0; i < n; ++i)
@@ -2554,6 +2719,7 @@ bool LostTryHold(std::uint16_t sid, std::uint32_t code) {
     if (!h) return false;
     *h = L::Hold{};
     h->used = true, h->sid = sid, h->host_idx = idx, h->her_idx = her_idx, h->code = code, h->since_ms = now, h->hide_ms = now + L::kHideEveryMs;
+    h->menu_lay = g_hm_on && g_hm_up;  // r20: held while his menu lists it: it lay loose
     const std::uintptr_t bag = BagAt(idx);
     double p[3] = {};
     if (bag && mem::Read(bag + kPos, p, sizeof(p)))
@@ -2694,10 +2860,21 @@ void LostTick(double now) {
         } else {
             her = L::HerOf(fresh, q != nullptr, q && (q->flags & R::kHeld));
         }
-        const L::Step st = L::StepOf(h, her, his, now, DropPeer() ? L::kDropGraceMs : L::kGoneGraceMs);
+        L::MenuNow mn;  // r20 (E): his cargo menu
+        mn.on = g_hm_on, mn.up = HmHold();
+        if (mn.on && !mn.up) {
+            const std::uintptr_t bag = BagAt(h.host_idx);
+            const std::uintptr_t slot = bag ? mem::Q(bag + kHolder) : 0;
+            mn.took_slot = L::MenuTookSlot(h.menu_lay, h.menu_slot, slot, g_give_on);
+            if (his == R::Where::other && !g_give_on && L::MenuTookSlot(h.menu_lay, h.menu_slot, slot, true))
+                HmLog("piece sid %u: his menu put his held piece #%d into another carrier, but cargo_give is off (no TAKE): the hold ends as before", h.sid, h.host_idx);
+            if (his != R::Where::other) h.menu_lay = false, h.menu_slot = 0;  // a slot reached later is not this menu's
+        }
+        const L::Step st = L::StepOf(h, her, his, now, DropPeer() ? L::kDropGraceMs : L::kGoneGraceMs, mn);
         if (st == L::Step::none) continue;
         if (st == L::Step::hide) {
             h.hide_ms = now + L::kHideEveryMs;
+            if (g_hm_on && !BagEntity(h.host_idx)) h.hide_ms = now + kTickMs;  // r20: hidden as soon as its entity is back
             LtVisible(h.host_idx, false);
             continue;
         }
@@ -2705,9 +2882,28 @@ void LostTick(double now) {
         LtEnd(h, st, q, now);
     }
 }
+// r20 review fix: the holds something else ended while his cargo menu was up (`release`): shown once it closed, before LostTick
+// reads them (a piece his menu took is left to it: `took`).
+void LostReleaseWaits(double now) {
+    if (g_role != 1 || !g_hm_on) return;
+    L::MenuNow mn;
+    mn.on = true, mn.up = HmHold();
+    for (L::Hold& h : g_holds.h) {
+        if (!h.used || !h.release) continue;
+        const L::ReleaseDo d = L::ReleaseStep(mn, g_peer, LiveWhereAt(h.host_idx, h.code));
+        if (d == L::ReleaseDo::wait) continue;
+        h.release = false;
+        if (d == L::ReleaseDo::show) LtEnd(h, L::Step::show, nullptr, now);
+    }
+}
 // The link went / her world was loaded again: every hold ends, his pieces shown again where they lay.
 void LostReleaseAll(const char* why) {
     if (g_role != 1 || !g_holds.Count()) return;
+    if (HmHold()) {  // r20 review fix: never under his cargo menu
+        for (L::Hold& h : g_holds.h) h.release = h.used;
+        HmLog("%s: %u piece(s) held for her are shown again when his cargo menu closes", why, g_holds.Count());
+        return;
+    }
     unsigned n = 0;
     for (L::Hold& h : g_holds.h) {
         if (!h.used) continue;
@@ -2744,6 +2940,7 @@ void LostResolveRecheck(const L::Carry& c, bool serial_changed) {
     g_recheck_serial_set = false;
     bool used[L::kCarryMax] = {};
     unsigned kept = 0, shown = 0;
+    const bool menu = HmHold();
     for (L::Hold& h : g_holds.h) {
         if (!h.used || !h.recheck) continue;
         if (h.job) {  // r16 (B3): her copy was delivered in her sandbox; his game's lost job decides (C4): kept, never shown here
@@ -2759,6 +2956,7 @@ void LostResolveRecheck(const L::Carry& c, bool serial_changed) {
             ++kept;
             continue;
         }
+        if (menu) continue;  // r20 review fix: not shown under his cargo menu: re-checked by her next CARRY (every second)
         LtVisible(h.host_idx, true);
         if (R::Entry* x = g_table.Find(h.sid))
             if (x->owner == R::Owner::guest) x->owner = R::Owner::none, x->owner_req = 0;
@@ -2771,6 +2969,7 @@ void LostResolveRecheck(const L::Carry& c, bool serial_changed) {
     }
     g_lt_kept += kept;
     LtPublish();
+    if (menu && !kept) return;  // nothing decided yet
     if (shown)
         LtLog("%s: %u held piece(s) of his shown again where they lay (her first CARRY after it, serial %u epoch %u, no longer lists them held; nothing was "
               "deleted); %u hold(s) kept",
@@ -2851,7 +3050,7 @@ void LostLinkDownTick(double now) {
         g_lt_link_down_ms = -1;
         return;
     }
-    if (now - g_lt_link_down_ms >= kLinkKeepMs) {
+    if (now - g_lt_link_down_ms >= kLinkKeepMs && !HmHold()) {  // r20 review fix: after his cargo menu, not under it
         g_lt_link_down_ms = -1;
         LostReleaseAll("the link stayed down for 5 minutes");
         return;
@@ -3099,6 +3298,7 @@ bool HoldPiece(int idx, std::uint16_t sid, std::uint16_t her_idx, std::uint32_t 
     if (!h) return false;
     *h = L::Hold{};
     h->used = true, h->sid = sid, h->host_idx = idx, h->her_idx = her_idx, h->code = code, h->since_ms = now, h->hide_ms = now + L::kHideEveryMs;
+    h->menu_lay = g_hm_on && g_hm_up;  // r20: held while his menu lists it: it lay loose
     BagInfo b;
     if (ReadBag(idx, b)) std::memcpy(h->at, b.pos, sizeof(h->at));
     LtVisible(idx, false);
@@ -3181,7 +3381,7 @@ void OnPickMsg(const D::Pick& p, double now) {
     if (idx < 0 && g && g->host_idx >= 0) {
         idx = g->host_idx;
         if (g->st == R::GiveSt::taken) in.his = R::Where::on_sam;  // he picked it up: TAKE in flight
-        if (g->made && g->st == R::GiveSt::lying && LiveWhereAt(idx, p.code) == R::Where::ground) in.made_untouched = true;
+        if (g->made && g->st == R::GiveSt::lying && R::LiesThere(LiveWhereAt(idx, p.code))) in.made_untouched = true;
     }
     if (idx < 0 && sid)
         if (const R::Entry* x = g_table.Find(sid))
@@ -3216,6 +3416,7 @@ void OnPickMsg(const D::Pick& p, double now) {
     std::uint8_t why = 0;
     switch (d) {
         case D::PickDo::hold:
+            if (same) same->release = false;  // she holds it again
             if (same || HoldPiece(idx, sid, p.her_idx, p.code, far_find, now)) {
                 ++g_dr_held;
                 DrSendPicked(e, p.her_idx, sid, p.code, L::Picked::held, 0);
@@ -3286,54 +3487,57 @@ R::Piece PieceOfDrop(const D::Drop& m) {
 // r16 fixer (review): her DROP whose move waits for his open cargo menu is kept HERE and run again every second until the move
 // goes (answered then): her outbox drops a message after 180 s (kOutMaxAgeMs) and his menu may stay open longer, which ended the
 // pinned hold with 'shown again' (two pieces). A held piece's hold stays pinned by this re-run, not by her resends.
-struct DropPend {
-    bool used = false;
-    D::Drop m;
-    double first_ms = 0, next_ms = 0;
-};
-DropPend g_drop_pend[16];
-unsigned g_drop_pend_kept = 0, g_drop_pend_ran = 0;
-unsigned DropPendN() {
-    unsigned n = 0;
-    for (const DropPend& p : g_drop_pend) n += p.used ? 1u : 0u;
-    return n;
-}
+// r20 review fix: her GONE of a piece held for her waits the same way, and both lists have room for all of her outbox (16 before).
+D::MenuWaitList<D::Drop> g_drop_pend;
+D::MenuWaitList<D::GoneMsg> g_gone_pend;
+unsigned DropPendN() { return g_drop_pend.Count(); }
 void DropPendKeep(const D::Drop& m, double now) {
-    DropPend* slot = nullptr;
-    for (DropPend& p : g_drop_pend)
-        if (p.used && p.m.id == m.id) slot = &p;
-    if (slot) {
-        slot->m = m;
-        return;
-    }
-    for (DropPend& p : g_drop_pend)
-        if (!slot && !p.used) slot = &p;
-    if (!slot) return;  // 16 waiting already: her resends keep this one alive (as before the fix)
-    *slot = DropPend{};
-    slot->used = true, slot->m = m, slot->first_ms = now, slot->next_ms = now + 1000;
-    ++g_drop_pend_kept;
+    if (!g_drop_pend.Keep(m, now) && (g_drop_pend.full <= 5 || g_drop_pend.full % 100 == 0))
+        DrLog("her DROP #%u: %u are waiting for his cargo menu already: only her own resends keep this one", m.id, g_drop_pend.Count());
 }
 void DropPendClear(const char* why) {
-    const unsigned n = DropPendN();
-    for (DropPend& p : g_drop_pend) p = DropPend{};
-    if (n) DrLog("%u DROP(s) of hers waiting for his cargo menu forgotten: %s", n, why);
+    const unsigned n = g_drop_pend.Count(), k = g_gone_pend.Count();
+    g_drop_pend.Clear(), g_gone_pend.Clear();
+    if (n || k) DrLog("%u DROP(s) and %u GONE(s) of hers waiting for his cargo menu forgotten: %s", n, k, why);
+}
+// One line per message of hers that starts to wait (its re-runs every second are not logged).
+bool HmWaitTold(std::uint32_t id) {
+    for (const std::uint32_t t : g_hm_drop_told)
+        if (t == id) return true;
+    g_hm_drop_told[g_hm_drop_told_next++ % (sizeof(g_hm_drop_told) / sizeof(g_hm_drop_told[0]))] = id;
+    return false;
+}
+// The held piece is not where it lay any more: on his Sam, in a vehicle, in another carrier. The hold's own step (LostTick) reads
+// that first, then her message is decided without it.
+bool HeldIsHisNow(const L::Hold* h) {
+    if (!g_hm_on || !h) return false;
+    const R::Where w = LiveWhereAt(h->host_idx, h->code);
+    return w == R::Where::on_sam || w == R::Where::shared_vehicle || w == R::Where::other;
 }
 void OnDropMsg(const D::Drop& m, double now);
+void OnGoneMsg(const D::GoneMsg& m, double now, bool again);
 void DropPendTick(double now) {
     if (g_role != 1) return;
-    for (DropPend& p : g_drop_pend) {
+    for (auto& p : g_gone_pend.e) {
+        if (!p.used || now < p.next_ms) continue;
+        const D::GoneMsg m = p.m;
+        p = {};
+        ++g_gone_pend.ran;
+        OnGoneMsg(m, now, true);  // waits again or is decided and answered
+    }
+    for (auto& p : g_drop_pend.e) {
         if (!p.used || now < p.next_ms) continue;
         if (D::Entry* e0 = g_ledger.ById(p.m.id))
             if (e0->ans_type == D::kTypeDropped && e0->ans_verdict) {  // answered meanwhile (a resend of hers after the release)
-                p = DropPend{};
+                p = {};
                 continue;
             }
         const D::Drop m = p.m;
         const double first = p.first_ms;
-        p = DropPend{};
-        ++g_drop_pend_ran;
+        p = {};
+        ++g_drop_pend.ran;
         OnDropMsg(m, now);  // waits again (kept again below) or runs and answers
-        for (DropPend& q : g_drop_pend)
+        for (auto& q : g_drop_pend.e)
             if (q.used && q.m.id == m.id) q.first_ms = first;
     }
 }
@@ -3366,7 +3570,7 @@ void OnDropMsg(const D::Drop& m, double now) {
     L::Hold* h = HoldOfHer(m.her_idx, m.code, (m.flags & D::kDropBound) ? m.sid : 0);
     in.held = h != nullptr;
     R::Give* g = g_give_on ? g_gives.Find(m.her_idx, m.code) : nullptr;
-    in.lying_for_slot = g && g->st == R::GiveSt::lying && g->host_idx >= 0 && LiveWhereAt(g->host_idx, m.code) == R::Where::ground;
+    in.lying_for_slot = g && g->st == R::GiveSt::lying && g->host_idx >= 0 && R::LiesThere(LiveWhereAt(g->host_idx, m.code));
     const R::Entry* x = (m.flags & D::kDropBound) ? g_table.Find(m.sid) : nullptr;
     const int xidx = x && x->code == m.code ? x->idx[R::kHostW] : -1;
     in.bound = xidx >= 0 && !GiveSlotTaken(xidx) && !g_holds.BySlot(xidx);
@@ -3374,6 +3578,23 @@ void OnDropMsg(const D::Drop& m, double now) {
     in.her_order = !(m.flags & D::kDropBound) && cargorules::OrderIdOf(m.order) != 0;
     in.full = e == nullptr;
     in.can_make = g_give_on && mem::Q(B(kMgrGlobal)) != 0;
+    // r20 (E): nothing is decided about a piece of his while his cargo menu is up: kept here, run again every second. After it: a
+    // held piece he has now (his Sam, a vehicle, another carrier) is LostTick's to end first; the DROP is then decided without it
+    {
+        const bool give_lying = g && g->st == R::GiveSt::lying;
+        const bool menu = D::DropWaitsForMenu(HmHold(), h != nullptr, give_lying, in.bound);
+        const bool his_now = !menu && HeldIsHisNow(h);
+        if (menu || his_now) {
+            if (h) h->menu_wait_ms = menu ? now + 5000 : -1;
+            if (!HmWaitTold(m.id)) {
+                ++g_hm_drop_waits;
+                HmLog("her DROP #%u of her piece #%u (NameCode 0x%08X) waits: %s", m.id, m.her_idx, m.code,
+                      menu ? "his cargo menu is up" : "his held piece is not where it lay any more (the hold is read first)");
+            }
+            DropPendKeep(m, now);
+            return;
+        }
+    }
     D::DropWhy why = D::DropWhy::none;
     const D::DropDo d = D::DropDecide(in, &why);
     const double dist = g_have_sam ? R::Dist(m.pos, g_sam) : -1;
@@ -3555,12 +3776,33 @@ void DropMade(unsigned k, int idx, double now) {
     if (e) e->st = D::St::made, e->host_idx = idx, e->t_ms = now;
 }
 // Her GONE (the host).
-void OnGoneMsg(const D::GoneMsg& m, double now) {
-    ++g_dr_rx_gone;
+void OnGoneMsg(const D::GoneMsg& m, double now, bool again) {
+    if (!again) ++g_dr_rx_gone;
+    if (g_hm_on && D::GoneStale(g_ledger.Find(m.her_idx, m.code), m.id)) {  // it waited, and she has picked up / put down since
+        ++g_dr_stale;
+        DrLog("her GONE #%u (her piece #%u NameCode 0x%08X sid %u: %s) is older than the newest message for that slot: only noted, nothing done", m.id, m.her_idx, m.code,
+              m.sid, D::GoneText(m.reason));
+        g_gone_pend.Forget(m.id);
+        DrSendDropped(nullptr, m.id, m.sid, -1, m.code, D::Dropped::gone_noted, D::DropWhy::gone_kept);
+        return;
+    }
     L::Hold* h = HoldOfHer(m.her_idx, m.code, m.sid);
     BagInfo b;
     const bool rd = h && ReadBag(h->host_idx, b) && b.code == m.code;
     const D::GoneDo d = D::GoneDecide(m.reason, h != nullptr, g_gone_delete, rd && (b.f204 & kBagOnline), g_sandbox_lost, g_lost_job);
+    // r20 review fix: as her DROP: nothing is decided about a piece held for her while his cargo menu is up, nor before the hold's
+    // step has read a piece he has now. Kept here, run again every second; the hold stays hidden until then
+    if (D::GoneWaits(d, HmHold(), HeldIsHisNow(h))) {
+        if (!HmWaitTold(m.id)) {
+            ++g_hm_gone_waits;
+            HmLog("her GONE #%u of her piece #%u (NameCode 0x%08X: %s) waits: %s", m.id, m.her_idx, m.code, D::GoneText(m.reason),
+                  HmHold() ? "his cargo menu is up" : "his held piece is not where it lay any more (the hold is read first)");
+        }
+        if (!g_gone_pend.Keep(m, now) && (g_gone_pend.full <= 5 || g_gone_pend.full % 100 == 0))
+            DrLog("her GONE #%u: %u are waiting for his cargo menu already: only her own resends keep this one", m.id, g_gone_pend.Count());
+        return;
+    }
+    g_gone_pend.Forget(m.id);  // decided now: the kept copy never runs beside her resend
     D::DropWhy why = D::DropWhy::gone_kept;
     switch (d) {
         case D::GoneDo::nothing:
@@ -4283,7 +4525,7 @@ void Drain(double now) {
                     ++g_rx_bad;
                     break;
                 }
-                OnGoneMsg(m, now);
+                OnGoneMsg(m, now, false);
                 break;
             }
             case R::kTypeGiveHello: {
@@ -4949,6 +5191,227 @@ std::uint8_t MenuFlags() {
     std::uint8_t f = 0;
     return c && mem::Rd(c + kMenuFlags, f) ? f : 0xFF;
 }
+// ---- r20 (B1, cargo_hold_menu): B (held pieces stay out of the menu's ground column) and F (a row without a slot is hidden)
+//   0x142CF51A0 (menu set, list* {i32 count, i32 cap, piece** data}): the menu open's adoption of the loose pieces near Sam as a
+//     list (called at 0x14284BDF3): rcx = [set +0x90], r8d = 0, jmp 0x142C7E090. The callee reads the list only, stops when the
+//     column is full and skips pieces whose +0x21 is not 1, so a list without some of them is a normal one.
+//   0x142CF5130 (menu set, piece): one piece (floating-carrier items, pieces of another carrier; world_cargo 14).
+//   0x143123980 (ret*, u8, row*): the menu panel's weight sums (its row loop at 0x143124350 reads [[row +0x30] +0x90] +0x28 of
+//     every type-2 row: the crash). The rows' model is [[0x147C00128] +0x1B0]: +0x78 i32 count, +0x80 data, 0x48 bytes a row
+//     (+0 u8 type, +0x30 the piece).
+//   0x14316BA80 (model): the panel's selection step, the same read in its first loop (0x14316BAE1).
+constexpr std::uintptr_t kHmListAdopt = 0x2CF51A0, kHmListAdd = 0x2C7E090, kHmSums = 0x3123980, kHmSumsModel = 0x3123A14, kHmSumsLoop = 0x3124350, kHmSelect = 0x316BA80,
+                         kHmSelectLoop = 0x316BAE1, kHmUiGetter = 0x30125A0, kHmUiLoad = 0x30125B9, kHmUiGlobal = 0x7C00128;
+constexpr std::uintptr_t kHmModel = 0x1B0, kHmRowN = 0x78, kHmRowData = 0x80, kHmRowStride = 0x48, kHmRowBag = 0x30;
+// clang-format off
+constexpr Site kHmListSites[] = {
+    {kHmListAdopt, "48 8B 89 90 00 00 00 45 33 C0 E9 E1 8E F8 FF", "the menu open's list adoption 0x142CF51A0"},
+    {kHmListAdd, "40 57 48 83 EC 40 48 89 5C 24 50 48 8D B9 A0 00 00 00 48 89 6C 24 58 48 8B D9", "the carrier's list add 0x142C7E090"},
+};
+constexpr Site kHmRowSites[] = {
+    {kHmSums, "40 55 56 57 41 54 48 8D AC 24 F8 14 FE FF B8 08 EC 01 00 E8", "the menu panel's sums 0x143123980"},
+    {kHmSumsModel, "E8 87 EB EE FF 41 8B D4 45 8B CC 89 95 40 01 00 00 4C 8B B8 B0 01 00 00", "its rows' model ([0x147C00128] +0x1B0)"},
+    {kHmSumsLoop, "80 3E 02 75 6A 48 8B 5E 30 48 85 DB 74 61 48 8B 83 90 00 00 00 4C 8B 78 28", "its row loop 0x143124350 (the crash)"},
+    {kHmSelect, "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 41 54 41 56 48 83 EC 30 4C 89 7C 24 50 48 8B D9 E8", "the menu panel's selection step 0x14316BA80"},
+    {kHmSelectLoop, "80 3F 02 0F 85 B8 00 00 00 48 8B 47 30 48 85 C0 0F 84 AB 00 00 00 48 8B 80 90 00 00 00", "its row loop 0x14316BAE1"},
+};
+// clang-format on
+std::atomic<bool> g_hm_bypass{false};  // dev only: world_cargo 14's own adoption of a held piece (the can-move rule's test under a real menu)
+bool HmKeepOut(std::uintptr_t p) noexcept {
+    if (g_hm_bypass.load(std::memory_order_relaxed)) return false;
+    std::uint8_t kind = 0;
+    if (!p || !mem::Rd(p + 0x20, kind) || kind == cargorules::kMenuKindKeep) return false;
+    if (g_role == 1) {
+        for (unsigned j = 0; j < L::kHoldMax; ++j)
+            if (g_lt_addr[j].load(std::memory_order_relaxed) == p) return true;
+        return false;
+    }
+    for (unsigned r = 0; r < 8; ++r) {  // the guest: her keep's hidden twin only (never story cargo: its callers have detached it)
+        if (g_keep_refuse[r].load(std::memory_order_relaxed) != p) continue;
+        std::uint64_t cid = 0;
+        if (mem::Rd(p + kCargoId, cid) && cid == g_keep_refuse_cid[r].load(std::memory_order_relaxed)) return true;
+    }
+    return false;
+}
+bool HmAnyKept() noexcept { return g_role == 1 ? g_lt_n.load(std::memory_order_relaxed) != 0 : g_keep_refuse_n.load(std::memory_order_relaxed) != 0; }
+void HmNoteOut(std::uintptr_t p) noexcept {
+    std::uintptr_t li = 0;
+    std::uint32_t k = 0;
+    if (mem::Rd(p + kItem, li) && ListItemOk(li) && mem::Rd(li + kLiCode, k)) g_hm_out_code.store(k, std::memory_order_relaxed);
+}
+struct HmList {
+    std::int32_t n = 0, cap = 0;
+    std::uintptr_t* data = nullptr;
+};
+using FnHmListAdopt = std::uint64_t (*)(void*, void*);
+using FnHmAdopt = std::uint64_t (*)(void*, void*);
+using FnHmPanel = std::uint64_t (*)(void*, void*, void*, void*);
+FnHmListAdopt o_hm_list = nullptr;
+FnHmAdopt o_hm_one = nullptr;
+FnHmPanel o_hm_sums = nullptr, o_hm_select = nullptr;
+std::uint64_t H_HmListAdopt(void* ctx, void* list) {
+    if (list && HmAnyKept()) {
+        std::int32_t n = 0;
+        std::uintptr_t data = 0, in[cargorules::kMenuListMax], out[cargorules::kMenuListMax];
+        const std::uintptr_t a = reinterpret_cast<std::uintptr_t>(list);
+        if (mem::Rd(a, n) && mem::Rd(a + 8, data) && n > 0 && n <= static_cast<std::int32_t>(cargorules::kMenuListMax) && data &&
+            mem::Read(data, in, static_cast<std::size_t>(n) * sizeof(in[0]))) {
+            unsigned skipped = 0;
+            const int k = cargorules::MenuListFilter(in, n, out, static_cast<int>(cargorules::kMenuListMax), &skipped, [](std::uintptr_t p) {
+                const bool o = HmKeepOut(p);
+                if (o) HmNoteOut(p);
+                return o;
+            });
+            if (k >= 0 && skipped) {
+                g_hm_list_out.fetch_add(skipped, std::memory_order_relaxed);
+                HmList mine;
+                mine.n = k, mine.cap = static_cast<std::int32_t>(cargorules::kMenuListMax), mine.data = out;
+                return o_hm_list(ctx, &mine);
+            }
+        } else if (n > 0) {
+            g_hm_list_skip.fetch_add(1, std::memory_order_relaxed);  // too long or not read: the game's list as it is (the can-move rule covers it)
+        }
+    }
+    return o_hm_list(ctx, list);
+}
+std::uint64_t H_HmAdopt(void* ctx, void* piece) {
+    if (piece && HmAnyKept() && HmKeepOut(reinterpret_cast<std::uintptr_t>(piece))) {
+        HmNoteOut(reinterpret_cast<std::uintptr_t>(piece));
+        g_hm_one_out.fetch_add(1, std::memory_order_relaxed);
+        return 0;
+    }
+    return o_hm_one(ctx, piece);
+}
+// F: the rows of `model` whose piece has no slot get type 0 for one call of the game's (WriteProcessMemory: never a fault), then
+// their type back if the row is still that piece's. Any thread; anything unreadable: the call as it is.
+struct HmHidden {
+    std::uintptr_t row = 0, bag = 0;
+};
+std::uintptr_t HmModel() noexcept {
+    const std::uintptr_t ui = mem::Q(B(kHmUiGlobal));
+    return ui ? mem::Q(ui + kHmModel) : 0;
+}
+unsigned HmHideRows(std::uintptr_t model, HmHidden* out, unsigned cap, unsigned* n2, bool write) noexcept {
+    if (n2) *n2 = 0;
+    std::int32_t cnt = 0;
+    std::uintptr_t data = 0;
+    // the reads first, in their own statement: as an argument next to `cnt` they may run after `cnt` was copied (0 rows, always)
+    const bool got = model && mem::Rd(model + kHmRowN, cnt) && mem::Rd(model + kHmRowData, data) && data;
+    if (!cargorules::MenuRowsOk(got, cnt)) return 0;
+    constexpr int kChunk = 32;
+    std::uint8_t b[kChunk * kHmRowStride];
+    unsigned n = 0;
+    for (int at = 0; at < cnt; at += kChunk) {
+        const int k = cnt - at < kChunk ? cnt - at : kChunk;
+        if (!mem::Read(data + kHmRowStride * static_cast<unsigned>(at), b, kHmRowStride * static_cast<unsigned>(k))) return n;
+        for (int i = 0; i < k; ++i) {
+            const std::uint8_t* r = b + kHmRowStride * static_cast<unsigned>(i);
+            std::uintptr_t bag = 0, slot = 0;
+            std::memcpy(&bag, r + kHmRowBag, sizeof(bag));
+            if (r[0] != 2 || !bag) continue;
+            if (n2) ++*n2;
+            const bool rd = mem::Rd(bag + kHolder, slot);
+            if (!cargorules::MenuRowStranded(r[0], bag, rd, slot) || n >= cap) continue;
+            HmHidden& h = out[n++];
+            h.row = data + kHmRowStride * static_cast<unsigned>(at + i), h.bag = bag;
+            if (!write) continue;
+            const std::uint8_t zero = 0;
+            SIZE_T done = 0;
+            WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(h.row), &zero, 1, &done);
+            std::uintptr_t li = 0;
+            std::uint32_t code = 0;
+            if (mem::Rd(bag + kItem, li) && ListItemOk(li)) mem::Rd(li + kLiCode, code);
+            const std::uintptr_t mgr = mem::Q(B(kMgrGlobal));
+            bool held = false;
+            for (unsigned j = 0; j < L::kHoldMax; ++j) held = held || g_lt_addr[j].load(std::memory_order_relaxed) == bag;
+            g_hm_row_idx.store(mgr && bag > mgr ? static_cast<int>((bag - mgr - kArray) / kStride) : -1, std::memory_order_relaxed);
+            g_hm_row_code.store(code, std::memory_order_relaxed), g_hm_row_held.store(held, std::memory_order_relaxed);
+            g_hm_rows_hidden.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    return n;
+}
+constexpr unsigned kHmHideMax = 256;
+std::uint64_t HmPanelCall(FnHmPanel fn, std::uintptr_t model, void* a, void* b, void* c, void* d) {
+    HmHidden hid[kHmHideMax];
+    unsigned seen = 0;
+    const unsigned n = HmHideRows(model, hid, kHmHideMax, &seen, true);
+    g_hm_rows_last.store(seen, std::memory_order_relaxed);
+    if (seen > g_hm_rows_most.load(std::memory_order_relaxed)) g_hm_rows_most.store(seen, std::memory_order_relaxed);
+    g_hm_row_calls.fetch_add(1, std::memory_order_relaxed);
+    const std::uint64_t r = fn(a, b, c, d);
+    for (unsigned i = 0; i < n; ++i) {
+        std::uint8_t t = 0xFF;
+        std::uintptr_t bag = 0;
+        if (!mem::Rd(hid[i].row, t) || t != 0 || !mem::Rd(hid[i].row + kHmRowBag, bag) || bag != hid[i].bag) continue;  // the rows were made again meanwhile
+        const std::uint8_t two = 2;
+        SIZE_T done = 0;
+        WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(hid[i].row), &two, 1, &done);
+    }
+    return r;
+}
+std::uint64_t H_HmSums(void* a, void* b, void* c, void* d) { return HmPanelCall(o_hm_sums, HmModel(), a, b, c, d); }
+std::uint64_t H_HmSelect(void* a, void* b, void* c, void* d) { return HmPanelCall(o_hm_select, reinterpret_cast<std::uintptr_t>(a), a, b, c, d); }
+bool HmSites(const Site* s, unsigned n, const char* what) {
+    bool ok = true;
+    for (unsigned i = 0; i < n; ++i)
+        if (!mem::CodeMatches(mem::Base() + s[i].rva, s[i].sig)) {
+            Log("[wcargo] %s: hold menu: byte check FAILED: %s (%s off)", RoleName(), s[i].name, what);
+            ok = false;
+        }
+    return ok;
+}
+template <class Fn>
+bool HmHook(std::uintptr_t rva, void* detour, Fn* orig, const char* what) {
+    void* t = reinterpret_cast<void*>(B(rva));
+    MH_STATUS st = MH_CreateHook(t, detour, reinterpret_cast<void**>(orig));
+    if (st == MH_OK) st = MH_EnableHook(t);
+    if (st == MH_OK) return true;
+    if (st != MH_ERROR_ALREADY_CREATED) MH_RemoveHook(t);
+    Log("[wcargo] %s: hold menu: the detour on %s FAILED (%s)", RoleName(), what, MH_StatusToString(st));
+    return false;
+}
+// After CheckMenuSites (it byte-checks 0x142CF5130, which is detoured here).
+void InstallHoldMenu(bool want) {
+    g_hm_on = want && g_on;
+    g_hm_off_why = !want ? "off (cargo_hold_menu=0)" : !g_on ? "off (world cargo off)" : "";
+    if (!g_hm_on) {
+        Log("[wcargo] %s: hold menu (a cargo menu and the pieces held for her, cargo_hold_menu): %s", RoleName(), g_hm_off_why);
+        return;
+    }
+    const std::uintptr_t b = mem::Base();
+    const bool force = mem::CodeMatches(b + kHmForceChk, kHmForceChkSig) && mem::RipTarget(b + kHmForceChk, 3, 7) == b + kHmForceFlag;
+    if (!force) Log("[wcargo] %s: hold menu: byte check FAILED: the can-move check's force flag 0x142CD2404 ([0x147BF4955]): the mod never refuses a move while a cargo menu is up", RoleName());
+    g_hm_force_ok.store(force), g_hm_ctx.store(g_menu_ctx_ok);
+    g_hm_rule.store(true);
+    if (g_menu_sites_ok && HmSites(kHmListSites, 2, "keeping held pieces out of the menu")) {
+        if (mem::RipTarget(b + kHmListAdopt + 10, 1, 5) != b + kHmListAdd)
+            Log("[wcargo] %s: hold menu: byte check FAILED: the list adoption does not jump to 0x142C7E090", RoleName());
+        else
+            g_hm_list_ok = HmHook(kHmListAdopt, reinterpret_cast<void*>(&H_HmListAdopt), &o_hm_list, "the menu open's list adoption 0x142CF51A0") &&
+                           HmHook(kMenuAdopt, reinterpret_cast<void*>(&H_HmAdopt), &o_hm_one, "the menu-open adoption 0x142CF5130");
+    }
+    if (HmSites(kHmRowSites, 5, "the menu row guard")) {
+        if (mem::RipTarget(b + kHmSumsModel, 1, 5) != b + kHmUiGetter || mem::RipTarget(b + kHmUiLoad, 3, 7) != b + kHmUiGlobal)
+            Log("[wcargo] %s: hold menu: byte check FAILED: the menu panel's model getter 0x1430125A0 ([0x147C00128])", RoleName());
+        else {
+            const bool s = HmHook(kHmSums, reinterpret_cast<void*>(&H_HmSums), &o_hm_sums, "the menu panel's sums 0x143123980");
+            const bool c = HmHook(kHmSelect, reinterpret_cast<void*>(&H_HmSelect), &o_hm_select, "the menu panel's selection step 0x14316BA80");
+            g_hm_rows_ok = s && c;
+        }
+    }
+    Log("[wcargo] %s: hold menu (a cargo menu and the pieces held for her, cargo_hold_menu): on (refusals step aside %s; held pieces %s; the menu's open state from +0x11B8 bit "
+        "0x80 and the game state; no held piece is shown or moved while a menu is up; a menu row without a slot %s)",
+        RoleName(), force ? "under the game's force flag and for pieces the menu took out" : "while any cargo menu is up (the force flag is not read)",
+        g_hm_list_ok ? "stay out of its ground column" : "NOT kept out of its ground column", g_hm_rows_ok ? "is hidden from the panel" : "is NOT guarded");
+}
+const char* HoldMenuStatus(char* out, std::size_t cap) {
+    Put(out, cap, "hold menu (r20): %s; menu %s (%u seen%s); %u move(s) left to the game, %u piece(s) kept out (%u by the list, %u one by one, %u list(s) not filtered), %u row(s) "
+                  "hidden in %u panel call(s) (%u baggage row(s) in the last, %u at most), %u forced story move(s), %u DROP(s) waited, %u GONE(s) waited",
+        g_hm_on ? "on" : g_hm_off_why, MenuIsUp() ? "up" : "closed", g_hm_menus, g_hm_settling ? ", settling" : "", g_hm_left.load(), g_hm_list_out.load() + g_hm_one_out.load(),
+        g_hm_list_out.load(), g_hm_one_out.load(), g_hm_list_skip.load(), g_hm_rows_hidden.load(), g_hm_row_calls.load(), g_hm_rows_last.load(), g_hm_rows_most.load(), g_hm_story_forced.load(), g_hm_drop_waits, g_hm_gone_waits);
+    return out;
+}
 // One piece's menu-relevant fields in the log (all mem::Rd).
 void MenuStatus(int idx, const char* tag) {
     const std::uintptr_t bag = BagAt(idx);
@@ -5008,7 +5471,7 @@ void MenuRelLog(const char* how) {
 bool g_menu_was_open = false;
 void MenuWatchTick(double now) {
     if (!g_menu_on) return;
-    const bool open = MenuOpenNow();
+    const bool open = MenuIsUp();
     if (open != g_menu_was_open) {
         MenuRel tmp[16];
         const unsigned n = MenuPiecesNow(tmp, 16);
@@ -5110,6 +5573,84 @@ std::uint32_t CodeAt(int idx) {
     std::uint32_t code = 0;
     return bag && mem::Rd(bag + kItem, li) && ListItemOk(li) && mem::Rd(li + kLiCode, code) ? code : 0;
 }
+// ---- r20 (B1): world_cargo 16 (the menu, its ground column, its rows and the held pieces, read only) and 17 (the menu's own
+// snapshot save and restore under an own key: what a cancelled preview does)
+//   0x142C6A000 (manager, i32 key, list* of carriers {i32 count, i32 cap, carrier** data}, u8, void** extra): the snapshot save
+//     (an entry with the same key is replaced); the menu passes the set itself (+0 is its carrier array), +0xBC and [+0x1178]
+//   0x142CA61C0 (manager, i32 key, u8* out, void** out, u8): the restore (the menu's wrapper 0x142D10DE0 passes +0xBC, +0x1178, 0)
+constexpr std::uintptr_t kSnapSave = 0x2C6A000, kSnapRestore = 0x2CA61C0, kSnapWrap = 0x2D10DE0;
+constexpr const char* kSnapSaveSig = "48 8B C4 41 57 48 81 EC B0 00 00 00 4C 63 91 58 DE 46 00 45 33 DB 48 89 58 10 4D 8B F8";
+constexpr const char* kSnapRestoreSig = "40 55 48 8D AC 24 B0 16 FE FF B8 50 EA 01 00 E8 ?? ?? ?? ?? 48 2B E0 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 10 E9 01 00 44 8B 91 58 DE 46 00";
+constexpr std::int32_t kSnapKey = 0x53545231;
+unsigned MenuDump(const char* when, unsigned* col, unsigned* rows2) {
+    const cargorules::MenuSignals s = MenuSignalsNow();
+    unsigned n = 0;
+    for (int i = 0; i < static_cast<int>(kBagMax); ++i) {
+        const std::uintptr_t bag = BagAt(i);
+        std::uint8_t use = 0, held = 0;
+        std::uintptr_t slot = 0;
+        if (!bag || !mem::Rd(bag + kUse, use) || !use || !mem::Rd(bag + kHeld, held) || !mem::Rd(bag + kHolder, slot)) continue;
+        const L::Hold* h = g_role == 1 ? g_holds.BySlot(i) : nullptr;
+        const bool in = MenuGroundOf(held, slot);
+        if (!in && !h) continue;
+        n += in ? 1u : 0u;
+        Log("[wcargo] %s: menu dump (%s): piece #%d NameCode 0x%08X: %s%s, +0x80 0x%X, +0x90 %s", RoleName(), when, i, CodeAt(i), in ? "in the menu's ground column" : "not in the menu",
+            h ? ", held for her" : "", held, slot ? "set" : "0");
+    }
+    HmHidden bad[kHmHideMax];
+    unsigned r2 = 0;
+    const unsigned k = HmHideRows(HmModel(), bad, kHmHideMax, &r2, false);
+    const std::uintptr_t mgr = mem::Q(B(kMgrGlobal)), mdl = HmModel();
+    std::int32_t raw = -1;
+    std::uintptr_t rows = 0;
+    std::uint8_t ty[12] = {};
+    char tys[64] = "";
+    if (mdl) mem::Rd(mdl + kHmRowN, raw), mem::Rd(mdl + kHmRowData, rows);
+    for (int i = 0, at = 0; rows && i < raw && i < 12; ++i)
+        if (mem::Rd(rows + kHmRowStride * static_cast<unsigned>(i), ty[i])) at += std::snprintf(tys + at, sizeof(tys) - static_cast<std::size_t>(at), "%s%u", i ? " " : "", ty[i]);
+    Log("[wcargo] %s: menu dump (%s): the panel's row list: model %s, %d row(s), data %s, types %s", RoleName(), when, mdl ? "read" : "NOT READ", raw, rows ? "set" : "0", tys[0] ? tys : "-");
+    for (unsigned i = 0; i < k && i < 16; ++i) {
+        const int idx = mgr && bad[i].bag > mgr ? static_cast<int>((bad[i].bag - mgr - kArray) / kStride) : -1;
+        Log("[wcargo] %s: menu dump (%s): a row WITHOUT A SLOT: piece #%d NameCode 0x%08X%s", RoleName(), when, idx, CodeAt(idx),
+            g_role == 1 && g_holds.BySlot(idx) ? ", held for her" : "");
+    }
+    char st[700];
+    Log("[wcargo] %s: menu dump (%s): +0x11B8 0x%02X (%s), game state 0x%llX (%s): the menu is %s; %u piece(s) in its ground column, %u held for her; %u baggage row(s), %u "
+        "without a slot; %s",
+        RoleName(), when, s.flags, !s.flags_read ? "not read" : (s.flags & cargorules::kMenuUpBit) ? "bit 0x80 set" : "bit 0x80 clear", static_cast<unsigned long long>(s.gs),
+        !s.gs_read ? "not read" : (s.gs & cargorules::kBagMenuGs) ? "a cargo screen" : "no cargo screen", cargorules::MenuUp(s) ? "UP" : "closed", n, g_holds.Count(), r2, k,
+        HoldMenuStatus(st, sizeof(st)));
+    if (col) *col = n;
+    if (rows2) *rows2 = r2;
+    return k;
+}
+bool CallSnap(std::uintptr_t mgr, std::uintptr_t ctx) noexcept {
+    std::uint8_t b = 0;
+    void* x = nullptr;
+    if (!mem::Rd(ctx + 0xBC, b) || !mem::Rd(ctx + 0x1178, x)) return false;
+    __try {
+        reinterpret_cast<void (*)(std::uintptr_t, std::int32_t, std::uintptr_t, std::uint8_t, void**)>(B(kSnapSave))(mgr, kSnapKey, ctx, b, &x);
+        reinterpret_cast<void (*)(std::uintptr_t, std::int32_t, std::uintptr_t, std::uintptr_t, std::uint8_t)>(B(kSnapRestore))(mgr, kSnapKey, ctx + 0xBC, ctx + 0x1178, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+bool SnapCommand(char* msg, std::size_t cap) {
+    if (!dev::Enabled() || dev::RealSaveRefusal()) return Put(msg, cap, "world cargo 17: dev tools and redirected saves only"), false;
+    if (!coop::WorldReady(nullptr)) return Put(msg, cap, "world cargo 17: not in the world"), false;
+    const std::uintptr_t b = mem::Base(), ctx = MenuCtx(), mgr = mem::Q(B(kMgrGlobal));
+    if (!mem::CodeMatches(b + kSnapSave, kSnapSaveSig) || !mem::CodeMatches(b + kSnapRestore, kSnapRestoreSig) || !ctx || !mgr)
+        return Put(msg, cap, "world cargo 17: the snapshot save / restore is not byte-checked"), false;
+    if (!cargorules::MenuUp(MenuSignalsNow())) return Put(msg, cap, "world cargo 17: no cargo menu is up"), false;
+    unsigned c0 = 0, c1 = 0;
+    const unsigned bad0 = MenuDump("before the restore", &c0, nullptr);
+    const bool ok = CallSnap(mgr, ctx);
+    const unsigned bad1 = MenuDump("after the restore", &c1, nullptr);
+    Log("[wcargo] %s: world cargo 17: the menu's snapshot saved (0x142C6A000) and restored (0x142CA61C0): %s; pieces in the ground column %u -> %u, rows without a slot %u -> %u",
+        RoleName(), ok ? "called" : "FAULT", c0, c1, bad0, bad1);
+    return Put(msg, cap, "world cargo 17: ground column %u -> %u, rows without a slot %u -> %u", c0, c1, bad0, bad1), ok;
+}
 bool MenuCommand(int op, const double (&v)[3], char* msg, std::size_t cap) {
     if (!g_menu_sites_ok) return Put(msg, cap, "world cargo %d: the cargo menu's calls are not byte-checked (%s)", op, g_menu_on ? "see the log" : g_menu_off_why), false;
     if (!dev::Enabled() || dev::RealSaveRefusal()) return Put(msg, cap, "world cargo %d: dev tools and redirected saves only", op), false;
@@ -5143,10 +5684,17 @@ bool MenuCommand(int op, const double (&v)[3], char* msg, std::size_t cap) {
         if (idx < 0) return Put(msg, cap, "world cargo 14: no loose piece within 4 m"), false;
         const std::uintptr_t bag = BagAt(idx);
         MenuStatus(idx, "world cargo 14 (the menu-open adoption), before");
+        const bool past = v[2] == 1 && g_hm_list_ok && g_role == 1 && g_holds.BySlot(idx);
+        if (past) MenuLog("world cargo 14: his piece #%d held for her goes into the ground column past cargo_hold_menu's filter (a test of the can-move rule)", idx);
+        g_hm_bypass.store(past);
         const bool a = CallAdopt(ctx, bag);
+        g_hm_bypass.store(false);
         MenuStatus(idx, a ? "world cargo 14, after the adoption" : "world cargo 14, after a FAULT");
         const L::Hold* h = g_role == 1 ? g_holds.BySlot(idx) : nullptr;
-        if (h && MenuGroundAt(idx)) {  // H5: his open menu's take of his piece held for her
+        const bool out = g_hm_list_ok && h && !MenuGroundAt(idx);  // r20 (B): his held piece never enters the column
+        if (out)
+            MenuLog("world cargo 14: his piece #%d held for her (sid %u) was kept out of the cargo menu's ground column (cargo_hold_menu)", idx, h->sid);
+        if (h && MenuGroundAt(idx)) {  // only from the column: 0x142D1A590 reads the piece's slot (it faults on a loose piece). H5: his open menu's take of his piece held for her
             std::uint64_t res = 0;
             bool moved = false;
             const char* why = "";
@@ -5154,6 +5702,7 @@ bool MenuCommand(int op, const double (&v)[3], char* msg, std::size_t cap) {
             MenuLog("world cargo 14: his piece #%d held for her (sid %u): the cargo menu's take onto his backpack (0x142D1A590): %s, reason %llu (%s), the piece %s", idx,
                     h->sid, c ? "called" : why, static_cast<unsigned long long>(res), res == 3 ? "refused" : res == 0 ? "moved" : "other", moved ? "MOVED" : "stayed");
         }
+        if (out) return Put(msg, cap, "world cargo 14: piece #%d held for her: kept out of the menu", idx), a;
         return Put(msg, cap, "world cargo 14: piece #%d %s", idx, a && MenuGroundAt(idx) ? "adopted into the menu's ground column" : "FAILED"), a && MenuGroundAt(idx);
     }
     // 15: the menu-close release (15 1: the game's own close path on its next frame)
@@ -5208,7 +5757,7 @@ const char* StatusLine(char* out, std::size_t cap) {
         (g_role == 1 ? g_carry_rx.complete : g_carry_tx.complete) ? "complete" : "not complete", g_role == 1 ? g_carry_rx.serial : g_carry_tx.serial,
         g_role == 1 ? g_carry_rx.epoch : g_carry_tx.epoch, (link::NowMsPrecise() - (g_role == 1 ? g_carry_rx_ms : g_carry_tx_ms)) / 1000.0, g_lt_rechecks, g_lt_kept,
         g_epoch.epoch, g_role == 1 ? "the guest's" : g_keep_want ? "on" : g_keep_off_why, g_keep_loads, g_keep_taken, g_keep_given, g_keep_failed, KeepPendingN(),
-        g_menu_on ? "on" : g_menu_off_why, !g_menu_ctx_ok ? "unread" : MenuOpenNow() ? "open" : "closed", g_menu_seen, g_menu_waits, g_menu_went, g_menu_gave_up, g_menu_released,
+        g_menu_on ? "on" : g_menu_off_why, !g_menu_ctx_ok ? "unread" : MenuIsUp() ? "open" : "closed", g_menu_seen, g_menu_waits, g_menu_went, g_menu_gave_up, g_menu_released,
         g_menu_other_car, g_menu_ops, DropPendN());
     return out;
 }
@@ -5295,6 +5844,7 @@ void Install(const Config& cfg) noexcept {
         "cargo_menu_ground): %s%s",
         RoleName(), g_menu_on ? "on (the mod's moves of such a piece wait until the game releases it)" : g_menu_off_why,
         g_menu_sites_ok ? "; the menu's calls byte-checked (world_cargo 13-15)" : "; the menu's calls not checked (world_cargo 13-15 off)");
+    InstallHoldMenu(cfg.cargo_hold_menu);  // r20 (B1): after CheckMenuSites (its detours cover one of those sites)
     // r15 (B2, cargo_drop, both games): her explicit PICK / DROP / GONE and the host's ledger (CAPS3 kCap3CargoDrop). It needs
     // lost_take (the holds) here; the host makes / moves with cargo_give's checked setter and CreateBaggage.
     g_drop_want = cfg.cargo_drop;
@@ -5401,6 +5951,28 @@ void LtSuspendRefusal(int host_idx, bool suspend) noexcept {
     g_lt_n.store(n, std::memory_order_relaxed);
 }
 unsigned LtRefusals() noexcept { return g_lt_refusals.load(); }
+// r20 (B1, cargo_hold_menu; any thread): mule_theft's detour asks this before its own tests (the story lock counts and posts).
+bool CanMoveMayRefuse(const void* list, const void* dst) noexcept {
+    bool forced = false;
+    if (HmMayRefuse(list, &forced)) return true;
+    if (!forced || g_role != 2 || !g_story_on) return false;
+    // the menu's action 0x84 moves under the force flag: her story cargo onto her Sam is noted (never refused there)
+    std::uint8_t car = 0;
+    std::uintptr_t pcs[16];
+    unsigned n = 0;
+    if (!mem::Rd(reinterpret_cast<std::uintptr_t>(dst), car) || !D::StoryLockRefuses(car, true) || !LtReadList(list, pcs, 16, &n)) return false;
+    for (unsigned i = 0; i < n; ++i) {
+        std::uintptr_t li = 0;
+        std::uint8_t kc[2] = {};
+        if (!pcs[i] || !mem::Rd(pcs[i] + kItem, li) || !ListItemOk(li) || !mem::Read(li + kLiCase, kc, sizeof(kc))) continue;
+        if (cargorules::StoryOf(kc[0], kc[1]) == cargorules::Story::none) continue;
+        std::uint32_t code = 0;
+        mem::Rd(li + kLiCode, code);
+        g_hm_story_code.store(code, std::memory_order_relaxed), g_hm_story_forced.fetch_add(1, std::memory_order_relaxed);
+        break;
+    }
+    return false;
+}
 void LostJobCondition(int host_idx, std::uint8_t life) noexcept {
     if (g_role == 1 && life != 0xFF) ApplyDropState(host_idx, false, life, 0xFF, -1.0f, "his held piece (lost job)");
 }
@@ -5408,7 +5980,11 @@ bool LostJobEnd(std::uint16_t sid, bool delivered, const char* why) noexcept {
     L::Hold* h = g_role == 1 && sid ? g_holds.Find(sid) : nullptr;
     if (!h) return false;
     h->job = false;
-    if (!delivered) LtLog("piece sid %u: his game's lost job ended without a delivery (%s): his piece #%d is shown again where it lay", sid, why ? why : "?", h->host_idx);
+    const bool wait = !delivered && HmHold();  // r20 review fix: never shown under his cargo menu
+    if (!delivered)
+        LtLog("piece sid %u: his game's lost job ended without a delivery (%s): his piece #%d is shown again where it lay%s", sid, why ? why : "?", h->host_idx,
+              wait ? " when his cargo menu closes" : "");
+    if (wait) return h->release = true;
     LtEnd(*h, delivered ? L::Step::delivered : L::Step::show, nullptr, g_wc_now);
     return true;
 }
@@ -5437,6 +6013,8 @@ void Tick(double now_ms) noexcept {
     // r15 (B1), the guest: her world epoch counts every world-ready rising edge (not only the mod's own loads: a native retry, a
     // Knot Space return, anything that drops WorldReady for a moment); her CARRY carries it, the host re-checks her holds on it
     const bool epoch_rise = g_role == 2 && g_epoch.Step(in_world) && g_epoch.epoch > 1;
+    if (in_world) HmTick(now_ms);  // r20 (B1): the cargo menu's edges, before anything reads a hold
+    else if (g_hm_on) HmReset();
     if (!in_world) {
         if (g_have_rx || g_n_local) {
             ClearProps("this game left the world (loading, the title)");
@@ -5470,6 +6048,7 @@ void Tick(double now_ms) noexcept {
     if (peer) Drain(now_ms);
     if (g_role == 2 && scene::PeerCaps3(scenerules::kCap3CargoCarry)) g_host_carry = true;  // r16 fixer: the keep's host gate (sticky)
     else if (g_role == 2 && scene::PeerCaps3(scenerules::kCap3LostTake)) g_host_carry = false;
+    LostReleaseWaits(now_ms);    // r20 review fix: holds ended under his cargo menu, shown after it (with or without the link)
     if (peer) LostTick(now_ms);  // round 50 (r14, lost_take): before the give (her drop of a held piece becomes #36's moved piece)
     if (peer) DropPendTick(now_ms);  // r16 fixer: her DROPs waiting for his cargo menu
     else if (g_role == 1) LostLinkDownTick(now_ms), LostReholdTick(now_ms);  // r15 review fix: holds kept across a link drop
@@ -5541,7 +6120,7 @@ void SetSharedCarrierFn(CarrierFn fn) noexcept { g_car_fn = fn; }
 void SetSeatPackFn(SeatFn fn) noexcept { g_seat_fn = fn; }
 wcargorules::Where LiveWhere(int idx, std::uint32_t code) noexcept {
     if (!g_on) return R::Where::unknown;
-    return LiveWhereAt(idx, code);
+    return R::WhereOut(LiveWhereAt(idx, code));  // r20: `away` is `other` for the other files
 }
 
 std::uint16_t PlaceVehicle(std::uint16_t idx, std::uint32_t code, const float pos[3], std::uint8_t model, std::uint8_t kase, std::uint32_t vehicle,
@@ -5623,6 +6202,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             Log("[wcargo] status: give (issue #36): %s; TAKE(s) from the host: %u (%u deleted, %u her proxy left to the hand-over, %u not there, %u refused, %u failed)",
                 g_give_on ? "on" : g_give_off_why, g_take_rx, g_take_deleted, g_take_proxy, g_take_gone, g_take_refused, g_take_failed);
         Log("[wcargo] status: %s", DropStatus(line, sizeof(line)));  // r15 (B2)
+        Log("[wcargo] status: %s", HoldMenuStatus(line, sizeof(line)));  // r20 (B1)
         unsigned ho = 0, go = 0, gr = 0;
         g_table.Owners(&ho, &go, &gr);
         return Put(msg, cap, "world cargo: %u sent, %u received, %u prop(s) made; table %u (owners %u host, %u guest)", g_sent, g_rx_census, g_props_made, g_table.Count(),
@@ -5870,8 +6450,14 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         return Put(msg, cap, "world cargo 12: %u tracked, %u waiting in the outbox", n, g_out.Count()), true;
     }
     if (op >= 13 && op <= 15) return MenuCommand(op, v, msg, cap);  // r16 (B2, cargo_menu_ground): the cargo menu's ground carrier (dev tools)
-    if (op == 16) {  // r16 (B1, cargo_hold_keep): the keep's status in the log (read only)
-        if (g_role != 2) return Put(msg, cap, "world cargo 16: the guest's keep (this is the host)"), false;
+    if (op == 17) return SnapCommand(msg, cap);  // r20 (B1): the menu's snapshot save + restore under an own key (dev tools)
+    if (op == 16) {  // r16 (B1, cargo_hold_keep): the keep's status in the log (read only); r20 (B1): the menu dump, both roles
+        unsigned col = 0, r2 = 0;
+        const unsigned bad = MenuDump("now", &col, &r2);
+        if (g_role != 2)
+            return Put(msg, cap, "world cargo 16: menu %s, %u in its ground column, %u held for her, %u row(s), %u without a slot", MenuIsUp() ? "up" : "closed", col,
+                       g_holds.Count(), r2, bad),
+                   true;
         KeepStatus(link::NowMsPrecise());
         return Put(msg, cap, "world cargo 16: keep %s, %u pending, %u re-taken, %u given, %u failed", g_keep_want ? "on" : "off", KeepPendingN(), g_keep_taken, g_keep_given,
                    g_keep_failed),
@@ -5932,7 +6518,8 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
                "9 her world epoch raised without a reload (guest, dev tools), 10 the newest CARRY, 11 <NameCode> her next drop of it goes as thrown (guest, dev tools), 12 the "
                "host's cargo drop ledger / the guest's tracks, 13 [NameCode] the menu put-down of the newest such piece on this Sam (dev tools), 14 [slot | NameCode] the "
                "menu-open adoption of a piece lying within 4 m (dev tools; his held piece: also the menu's take, H5), 15 [1] the menu-close release (1: the game's own close "
-               "path; dev tools), 16 the keep of her held cargo across loads (guest, cargo_hold_keep)"),
+               "path; dev tools), 16 the cargo menu's state, ground column and rows and the held pieces (on the guest also her keep across loads, cargo_hold_keep), 17 the open cargo "
+               "menu's snapshot saved and restored (dev tools)"),
            false;
 }
 

@@ -4624,6 +4624,41 @@ a "menu ground (r16)" part. Not proven: the real pad-driven menu (the ops call t
 not driven), the menu's own drop-all and a drop from a case or an equipment slot (the run's "drop all" is two single put-downs),
 the menu's adoption radius, a vehicle unload through the menu.
 
+#### Cargo menus and held pieces (r20, B1: `cargo_hold_menu`, both games, default see docs/hidden-testing.md "r20")
+
+A tester's host log (v1.0.15): "The game is now crashing when I'm trying to grab story cargo in mule's postbox (I'm hosting)";
+two crashes at ds.exe+0x3124365. Cause (docs/world-sync.md "The menu's snapshot and its rows"): a piece of his held for her lies
+hidden within 4 m; his cargo menu takes it into its ground column; the first snapshot restore (one press of A on any piece) adds
+its pieces again through the can-move check, the mod's refusal stops at the held one, and its menu row has no slot. "Story cargo"
+and "MULE postbox" are where the tester stood: any cargo menu does it. Reproduced with the key off: run 20261221-201743-two-games-hold-menu-before,
+the same address at the first press of A in the START menu's cargo screen.
+
+* **A, the refusals** (`cargorules::MayRefuse`; H_LtCanMove, the guest's story lock through `CanMoveMayRefuse`): never under the
+  game's force flag, never for a piece an open cargo menu took out of its slot. On foot and for the menu's direct take of a piece
+  the refusal is as before.
+* **B, the column** (detours on the list adoption 0x142CF51A0 and the single one 0x142CF5130): his held pieces (on the guest, her
+  keep's hidden twin) are left out. A list longer than 0x101, or one that cannot be read, is passed on unchanged; A covers it.
+* **C, the menu's state** (`MenuSignals`): up = +0x11B8 bit 0x80 or a cargo game state. The old test (bit 0x02) is set only as the
+  menu ends. The 60 s release of the ground carrier (r16) needs both signals clear for the whole 60 s.
+* **D, `Where::away`**: a loose piece with no entity. About a second after any cargo menu opens, every loose piece loses its
+  entity, also 190 m away; until now that read as "he has it" and ended holds. `away` keeps a hold, never sends TAKE, never answers
+  "his first", and does not count as seen lying. A delivered piece stays `other`. Her DROP for an `away` piece waits for the
+  entity 10 s at most, then the place is written anyway (the entity is made there).
+* **E, holds under a menu**: no held piece is shown, moved or deleted while his cargo menu is up or 0.5 s after. Her DROP and (r20
+  review) her GONE of a held piece are kept by his game (`her DROP #n ... waits: his cargo menu is up`), up to 64 of each, run again
+  every second and carried out after it; a GONE older than her newest pick-up or put-down of that slot is only noted. A lost job
+  that ends without a delivery, five minutes without the link and her world's re-check wait for the close too. The one exception:
+  his game's own delivery of the piece (delivery_lost=3) ends its hold at once, with nothing shown. At the close: on his Sam or in his vehicle is `took`; another carrier's
+  slot is `took` only when the piece lay there as this menu opened and is in that slot at its close.
+* **F, the last net** (detours on 0x143123980 and 0x14316BA80): a baggage row whose piece has no slot is hidden for that one call.
+  It logs `a menu row's piece has NO slot`; if that line ever shows up, A and B missed a path.
+
+Known limits, all from the real menu (first driven in r20; older than r20): while his menu is up his census is empty, so **her
+copies of pieces he carried in and dropped leave her world** and are made again after it (with new session ids); a listed piece's
+place is in the menu's own space, so her pick-up of a piece his open menu lists is answered "hers only" and both have one; and the
+game gives every lost package near an open menu its own lost-cargo order (+0xB0 0x2000000000xxxxxx), so her later pick-up of it is
+the hand-over's claim, which refuses it (`not a kind the hand-over carries`), and both have one. See docs/open-work.md.
+
 ### Deliveries (r15, B3: `delivery_group`, `delivery_lost`; the tester's "player 2 cant deliver the cargo")
 
 What was wrong: a multi-piece order of his (most of them) was refused "wants more" whenever she carried only some of its
@@ -5712,12 +5747,22 @@ docs/enemy-sync.md 26.9):
   his catcher leaves her view (or the link drops, or the partner goes), her paired one retreats once through the game's own
   single-target DsNotify 0x3DC0213F (`FUN_142A6CF20(cm, key, &hash, 0, 0)`, as the catcher command 1 does for all of them):
   GONE, with no mission notify and no stat. She never writes to the game server (G01).
+* **Hers ends with his** (release round 20, r20; `catcher_end=1`, the default; the guest on a sandboxed save). Her copy's life never
+  followed his below 1, so when his was beaten hers stood on at 1 % and killed her once its time was up (`20261221-192213`: her
+  ANNIHILATE 9 s after his end). Now, when his CATCH reads exactly 0 % for 0.5 s after it was seen alive, or his DEFEAT came, her paired
+  one leaves the link (nothing measured, relayed or written by the link any more), goes to 0.01 and takes one real hematic hit
+  through the game's own damage path (`ecombat::GuestFinishHit`: no owner, no credit; the guest on a sandboxed save only). The
+  game's own apply runs its death and DEFEAT. After 3 hits without an end, or a fault, it retreats as below. A CATCH near 0 (his 0.01
+  waiting for the finish) is not an end. When his just leaves her view, she still gets the retreat. Rules: `HisEnded`, `FinishNext`.
+  Logs: "[bt] catlink: guest: the host's Quad 0E001 ended (its life at 0): her Quad 0E001 ends too ...", "her Quad 0E001 ENDED with the
+  host's ...". Runs: `20261221-232822-two-games-octopus-link` (hers 0.5 s after his, both DEFEAT, no ANNIHILATE),
+  `20261221-233034-two-games-catcher-finish` (the same for the Quad).
 * **One-sided** (his catcher, none in hers: the common case when only he was caught): there is no pair, and nothing changes in
   her world (her marker and edges stay bt_catcher's). A puppet catcher for her screen is NOT built (no catcher cutscene body is
   known; M13 G106). Round 47 built it: see "Catcher types, the boss census and the one-sided puppet" below.
 
 session.ini `catcher_link=0|1` (default **1** since 2026-12-06, the user's decision; 0 is the opt-out. The types it takes by
-default are `catcher_link_types`' default, quad, the only type a two-game run proves; the Titan and the story catchers stay
+default are `catcher_link_types`' default, octopus and quad, the two types two-game runs prove; the Titan and the story catchers stay
 opt-in. Needs `bt_sync` and `bt_catcher`; off for a host_save=0 guest); `[config] ... catcher_link=N`. The scene
 CAPS bit `kCap2CatcherLink` (0x200000; kCap2Known `0x3FFFFF`) says a game takes it; her relayed hits go only to a host that
 says so. Debug: `catcher_link 0` (the status and every catcher record), `1 <amount> [n]` (the host or solo: direct test
@@ -5787,8 +5832,9 @@ class near her. The pure part is in `native/mod/bt_catlink_rules.hpp` (`st_bt_ca
 `native/mod/bt_catpuppet.{hpp,cpp}`; the census is in boss_sync.
 
 * **Types.** A catcher record's type+1 names it: 1 Octopus, 2 Quad, 3 Whale, 4 Titan, 5 Ghost (`TypeOf`). session.ini
-  `catcher_link_types=` a list of `octopus quad whale titan ghost all none` (default **quad**, the only type a two-game run has
-  proven). The link pairs and takes only these types (the host refuses the rest: HitR "its type is not in the host's
+  `catcher_link_types=` a list of `octopus quad whale titan ghost all none` (default **octopus,quad** since release round 20; before,
+  quad). The Octopus is paired only with a host whose scene CAPS3 say `kCap3OctopusLink` (0x2000000): an older host refuses her hits on it
+  by type while her copy's life would be held on his. No run has a Whale or a Ghost. The link pairs and takes only these types (the host refuses the rest: HitR "its type is not in the host's
   catcher_link_types"). A Titan is never paired: its life is its own ([DSCatcherTitanDamageComponent+0x880]+0x50 /
   +0x54); with `titan` in the list the host takes her hits on it by its own link (round 47 G108, "The Titan link" below).
 * **The census (design35b S3-0).** boss_sync's 1 Hz census lists this world's catcher records after Cliff and Higgs (read only:
@@ -5798,7 +5844,8 @@ class near her. The pure part is in `native/mod/bt_catlink_rules.hpp` (`st_bt_ca
   go out in BST1 only to a partner whose scene CAPS say `kCap2LinkCensus` (0x400000; kCap2Known `0x7FFFFF`); an older partner
   gets none (logged once). Cliff / Higgs modes, the banner, the buff and the boss watch skip them. Per host catcher both games log
   "[boss] link mode pair|puppet|local|host_only id ... (host ..., guest ...)". session.ini `boss_link_census=0|1` (default 1).
-* **The one-sided puppet** (the guest with host_save=1, `catcher_puppet=1`, the default; needs the link). His catcher with
+* **The one-sided puppet** (the guest with host_save=1, `catcher_puppet=1`, the default; needs the link; the Octopus body was never
+  seen in a run, so it is drawn only with `catcher_puppet=2`). His catcher with
   none of its class within 60 m of it in her world (and not paired) gets a cutscene body of its type: Quad
   `ds/entities/cinematics/demo_ctq_main_def`, Octopus `demo_cto_main_knot`, Titan `demo_ctt_main_def_new` (found in the
   packfiles; no Whale or Ghost body is known, so those stay log only). The body is loaded through the real-body path, adopted as a
@@ -5825,7 +5872,7 @@ body shown 177 m from her, her test hits 100 -> 90 on his catcher from the one-s
 puppet, his catcher gone -> her paired catcher told to retreat by itself: the automatic retreat left open in round 46 is
 proven; saves unchanged, 0 game-server writes).
 
-Not built or not proven: a real hit of hers through the detour; hits on the puppet; the Octopus / Whale / Ghost life at run time
+Not built or not proven: hits on the puppet; the Whale / Ghost life at run time
 and any story catcher (G107: no seed reaches Order 16, 46 or 68; the story tar mirror and the Whale's bomb replay wait on one);
 design35b guards 1-3. No custom UI (no boss bar for her: the native-UI rule). Needs the user's choice: other types in
 `catcher_link_types`. `boss_hits_lethal` is decided (default 1 since 2026-12-06, the user's decision; 0 is the opt-out; with it

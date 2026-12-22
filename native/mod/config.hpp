@@ -997,6 +997,22 @@ struct Config {
     // 20261217-143218-two-games-cargo-menudrop PASS (every leg again, the slot's carrier the menu's ground carrier; new H6: her
     // DROP while his held piece sat in his closed menu's column waited, the mod's release after 61 s, his piece moved there).
     bool cargo_menu_ground = true;
+    // r20 (B1, a tester's host log; docs/coop-session.md "Cargo menus and held pieces (r20)"; both games; no wire change;
+    // cargorules "r20 (B1"): "the game is now crashing when I'm trying to grab story cargo in mule's postbox (I'm hosting)": two
+    // crashes at ds.exe+0x3124365. A piece of his held (hidden) for her within 4 m of him went into his cargo menu's ground
+    // column; the menu's own snapshot restore re-adds its pieces one by one through the can-move check, the mod refused the held
+    // one, and it and every piece after it kept a menu row with no slot, which the panel reads through a null pointer.
+    // cargo_hold_menu=1: (A) the mod's refusals step aside under the game's own force flag and for a piece an open cargo menu
+    // took out of its slot; (B) held pieces are kept out of the menu's ground column; (C) "a cargo menu is up" is +0x11B8 bit
+    // 0x80 or a cargo game state (bit 0x02, used until now, is set only as the menu ends); (D) a loose piece with no entity (an
+    // open menu takes them all) is `away`: never "he has it"; (E) while his menu is up no held piece is shown or moved: her DROP
+    // and GONE wait (only his game's own delivery of it, delivery_lost=3, can end a hold then); (F) a menu row whose piece has no
+    // slot is hidden from the two panel functions that would crash on it. 0: as v1.0.15.
+    // Default 1 since run 20261221-210404-two-games-hold-menu PASS (the launcher's Local test files, no ini lines; his real
+    // cargo menu driven by the pad). The same steps with 0: run 20261221-201743-two-games-hold-menu-before crashed at
+    // ds.exe+0x3124365 at the first press of A. Also passed: 20261221-211400-two-games-cargo-menudrop,
+    // 20261221-211920-two-games-lost-take, 20261221-213150-two-games-cargo-story-lock. docs/hidden-testing.md "r20".
+    bool cargo_hold_menu = true;
     // r15 (B2, the tester's report "player 2 drops things but player one cant pick it up"; docs/coop-session.md "Cargo she drops,
     // picks up or loses"; a host_save=1 session with world_cargo=1, set on both games; CAPS3 kCap3CargoDrop; cargo_drop_rules.hpp):
     // cargo_drop=1: her game says each pick-up of a ground piece (PICK, BAG1 13), each put-down / landed throw / unload (DROP, 18:
@@ -2035,6 +2051,16 @@ struct Config {
     // rules (a sandboxed guest; the host only from a sandboxed guest with the same BT records), never raises it, never to 0 (a death
     // stays KILL's). Needs bt_sync and bt_kill 2.
     int bt_hp = 1;
+    // Round 20 ("BTs health isnt synced between players"; docs/enemy-sync.md "Round 20: both players' damage"):
+    // bt_damage=0|1 (default 1 since run 20261221-231631-two-games-bt-damage): the damage each player does to a gazer is
+    //   counted in both games (BTS1 type 20 BTDM: a total per player, to a partner whose CAPS3 say kCap3BtDamage; no BTHP then). bt_hp's
+    //   "the lower health wins" counted two hits at the same moment once, and a copy that was fresh after a load never came down. When
+    //   the two players' damage together ends it, it dies in both games. Needs bt_hp and bt_kill 2. 0, or an older partner: BTHP.
+    // bt_kill_near=0|1 (default 1 since run 20261221-231631-two-games-bt-damage): the partner's kill of a gazer counts here at once
+    //   also within 15 m of this game's player (needs bt_kill_look=1: the death is then seen as one). 0: held until it is 15 m away, for at
+    //   most 60 s, then dropped (the BT the partner killed went on beside you).
+    int bt_damage = 1;
+    int bt_kill_near = 1;
     // Round 31 BT (bt_rules.hpp; each 0 = off; a malformed / negative value 0, a larger one the key's most):
     // bt_weather=0|1|2 (default 2): 1 = the host's forecast schedule sent and compared only (WXROW / WXBEAT); 2 = also applied on a
     //   sandboxed guest (never on a real-save guest, never in a load or EmergencyStop; restored when a rule stops holding).
@@ -2094,18 +2120,27 @@ struct Config {
     //   boss_hits_lethal=1, the default, a hit that ends it leaves it at 0.01 and the game's own hematic hit finishes it: round 47
     //   M13 D2); a host_save=1 guest pairs her catchers with his by class and place, her paired catcher's life follows his, her hits
     //   on it are measured and relayed, and it retreats when his is gone. Both games need it (the scene CAPS bit kCap2CatcherLink).
-    //   The types it takes by default are catcher_link_types' (the Quad, the one a two-game run proves); the Titan stays opt-in.
+    //   The types it takes by default are catcher_link_types' (the Quad and the Octopus, which two-game runs prove); the Titan stays opt-in.
     int catcher_link = 1;
     // Round 47 (M13 G106 / G107, bt_catlink.hpp / bt_catpuppet.hpp; docs/coop-session.md "Catcher fights after a capture"):
-    // catcher_link_types=quad (default: the Quad only, the one type a two-game pair run passed with): the catcher types the link pairs
+    // catcher_link_types=octopus,quad (default since round 20 of the releases; before, the Quad only): the catcher types the link pairs
     //   and the one-sided puppet draws (octopus, quad, whale, ghost, titan; "all"; "none"). The Titan is never paired (its life is its
     //   own); round 47 (M13 G108): "titan" turns on the Titan link: the host takes her relayed hits on his Titan's own life (never across
     //   its current phase; scene CAPS kCap2TitanLink) and her screen draws his Titan's puppet (not in the default: no two-game Titan run
     //   has passed). The Whale and the ghost catcher have no cutscene body (no puppet). A bit mask by the record type + 1
-    //   (btrules::catlink::TypeBit; 0x4 = quad).
-    // catcher_puppet=0|1 (default 1; only with catcher_link=1 on a host_save=1 guest): his catcher that her world lacks is drawn on her
+    //   (btrules::catlink::TypeBit; 0x2 = octopus, 0x4 = quad). The Octopus: its pair, her real hits on his (9.5 of 100 each) and his
+    //   end passed in 20261221-192213-two-games-octopus-link; paired only with a host that says kCap3OctopusLink (an older one refuses
+    //   her hits on it by type). Its end in her world and the default: 20261221-232822-two-games-octopus-link. The Whale and the ghost catcher: no run (no seed
+    //   reaches one).
+    // catcher_puppet=0|1|2 (default 1; 2: an Octopus body too, never seen in a run; only with catcher_link=1 on a host_save=1 guest): his catcher that her world lacks is drawn on her
     //   screen as the catcher's own cutscene body (collision off, no AI, placed at his catcher from CATCH, facing her Sam).
-    std::uint32_t catcher_link_types = 0x4;
+    std::uint32_t catcher_link_types = 0x6;
+    // catcher_end=0|1 (default 1; round 20 of the releases; only with catcher_link=1, the guest on a host_save=1 sandbox): her paired
+    //   catcher ends when his does. Before, her copy stood on at 1 % after his was beaten and killed her once its time was up. When his CATCH reads exactly 0 % for 0.5 s, or his DEFEAT came, her copy leaves the link, goes to 0.01 life and takes one
+    //   real hematic hit through the game's own damage path (no owner, no credit), so the game runs its death; after three hits
+    //   without an end it retreats, as before. Never on a real save, never in the host's game. 20261221-232822-two-games-octopus-link
+    //   and 20261221-233034-two-games-catcher-finish, both on the launcher ini.
+    int catcher_end = 1;
     int catcher_puppet = 1;
     // bt_test_real_save=0|1 (default 0; round 31; a guest in a hidden run only, else ignored): this guest counts as on her own
     // real save (host_save=0) for the BT sync and its feature modules (no RESET, kill, forecast, crater, respawn or tar applied;

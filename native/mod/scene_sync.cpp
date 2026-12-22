@@ -755,6 +755,8 @@ void SendHello(double now) {
                                 (likes::TakesVisitThanks() ? R::kCap3VisitLike : 0) |                                      // friendly visits
                                 (ecombat::TakesVitals() ? R::kCap3EnemyVitals : 0) |                                       // round 49 (r12-health)
                                 (bt::HpTakes() ? R::kCap3BtHealth : 0) |                                                   // round 49 (r12-health)
+                                (bt::DmTakes() ? R::kCap3BtDamage : 0) |                                                   // round 20 (bt_damage)
+                                (bt::catlink::TakesOctopus() ? R::kCap3OctopusLink : 0) |                                  // round 20 (the Octopus)
                                 (wcargo::LostTakeOn() ? R::kCap3LostTake : 0) |                                            // round 50 (r14)
                                 (wcargo::CarryOn() ? R::kCap3CargoCarry : 0) |                                             // r15 (B1): CARRY
                                 (wcargo::DropOn() ? R::kCap3CargoDrop : 0) |                                               // r15 (B2): PICK / DROP

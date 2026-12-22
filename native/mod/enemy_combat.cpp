@@ -5461,12 +5461,7 @@ int BossApply(const BossApplyIn& in, BossApplyOut* out, char* why, std::size_t c
 // Round 47 (M13 D2): the catcher link's real-hit test (bt_catlink `catcher_link 6`). Gated on BOTH a hidden run or the dev tools on
 // a sandboxed save (review lesson 6) and, by its caller, on the guest's paired catcher in her own sandbox world.
 std::uint32_t g_test_serial = 0;
-int TestHitEntity(std::uintptr_t entity, std::uint16_t attack, float amount, const double (&point)[3], char* why, std::size_t cap) noexcept {
-    if (why && cap) why[0] = 0;
-    if (!automation::Enabled()) {  // review M13d: hidden runs only (its hit can be relayed to the host as an ordinary one)
-        if (why) std::snprintf(why, cap, "hidden runs only");
-        return 0;
-    }
+static int HitEntity(std::uintptr_t entity, std::uint16_t attack, float amount, const double (&point)[3], char* why, std::size_t cap) noexcept {
     if (!g_installed || !(g_groups & kGApply) || g_stop.load() || g_boss_apply_stop) {
         if (why) std::snprintf(why, cap, "the apply path is off (enemy hits' byte checks, a stop)");
         return 0;
@@ -5499,7 +5494,7 @@ int TestHitEntity(std::uintptr_t entity, std::uint16_t attack, float amount, con
     const int r = ApplyCall(a, ao);
     if (r < 0) {
         g_boss_apply_stop = true;
-        Log("[enemy] FAULT in the test hit on an entity (step %d: %s): the boss / test apply stopped", ao.step, StepText(ao.step, 0));
+        Log("[enemy] FAULT in the hit on an entity (step %d: %s): the boss / test apply stopped", ao.step, StepText(ao.step, 0));
         if (why) std::snprintf(why, cap, "a fault in the apply (%s)", StepText(ao.step, 0));
         return -1;
     }
@@ -5508,6 +5503,22 @@ int TestHitEntity(std::uintptr_t entity, std::uint16_t attack, float amount, con
         return 0;
     }
     return 1;
+}
+int TestHitEntity(std::uintptr_t entity, std::uint16_t attack, float amount, const double (&point)[3], char* why, std::size_t cap) noexcept {
+    if (why && cap) why[0] = 0;
+    if (!automation::Enabled()) {  // review M13d: hidden runs only (its hit can be relayed to the host as an ordinary one)
+        if (why) std::snprintf(why, cap, "hidden runs only");
+        return 0;
+    }
+    return HitEntity(entity, attack, amount, point, why, cap);
+}
+int GuestFinishHit(std::uintptr_t entity, std::uint16_t attack, const double (&point)[3], char* why, std::size_t cap) noexcept {
+    if (why && cap) why[0] = 0;
+    if (g_role != 2 || !automation::SavesRedirected()) {
+        if (why) std::snprintf(why, cap, "the guest on a sandboxed save only");
+        return 0;
+    }
+    return HitEntity(entity, attack, 100.0f, point, why, cap);
 }
 
 bool VisitProbeLethal(char* msg, std::size_t cap) noexcept {

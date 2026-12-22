@@ -539,12 +539,15 @@ inline constexpr double kMenuWaitOpenMs = 600000, kMenuWaitClosedMs = 60000, kMe
 inline constexpr unsigned kMenuReleaseTries = 3;
 enum class MenuWait : std::uint8_t { go = 0, wait, release };
 // `menu_ground` the piece reads in the ground carrier now; `first_ms` its first wait (< 0: none yet); `menu_open` the menu
-// carrier set's +0x11B8 bit 0x02; `tries` the releases called for it so far, `last_try_ms` the newest (< 0 none).
+// carrier set's +0x11B8 bit 0x02 (r20, cargo_hold_menu: not MenuClear below); `tries` the releases called for it so far,
+// `last_try_ms` the newest (< 0 none). r20: `clear_ms` how long both menu signals have been clear (the default: not asked, as
+// v1.0.15): the release runs only when they were clear for the whole kMenuWaitClosedMs.
 inline MenuWait MenuWaitStep(bool menu_on, bool menu_ground, double first_ms, double now, bool menu_open, unsigned tries = 0,
-                             double last_try_ms = -1) noexcept {
+                             double last_try_ms = -1, double clear_ms = 1e18) noexcept {
     if (!menu_on || !menu_ground) return MenuWait::go;
     if (first_ms < 0 || menu_open) return MenuWait::wait;
     if (now - first_ms < kMenuWaitClosedMs || tries >= kMenuReleaseTries) return MenuWait::wait;
+    if (!(clear_ms >= kMenuWaitClosedMs)) return MenuWait::wait;
     if (last_try_ms >= 0 && now - last_try_ms < kMenuReleaseRetryMs) return MenuWait::wait;
     return MenuWait::release;
 }
@@ -559,6 +562,66 @@ inline bool MenuWaitLong(double first_ms, double now) noexcept { return first_ms
 // DSGameState bits of a screen that lists cargo slots: TerminalOperation 0, TerminalOperationSimple 1, PauseMenu 2,
 // BaggageSelect 4, HandcuffDevice 5, RelocateBaggage 21.
 inline constexpr std::uint64_t kBagMenuGs = (1ull << 0) | (1ull << 1) | (1ull << 2) | (1ull << 4) | (1ull << 5) | (1ull << 21);
+// ---- r20 (B1, session.ini cargo_hold_menu; docs/coop-session.md "Cargo menus and held pieces (r20)"): the host's crash at
+// ds.exe+0x3124365 in a cargo menu while one of his pieces was held for the guest. The menu's snapshot restore 0x142CA61C0 frees
+// every piece of its carriers (+0x90 0), sets the force flag [0x147BF4955] and adds them back one by one through the can-move
+// check 0x142CD2390, which always says yes under that flag. The mod's refusal of a held piece ignored it: the restore stopped
+// there, that piece and all after it kept no slot while their rows stayed, and 0x143123980 read [[row's piece +0x90] +0x28].
+// The menu carrier set's +0x11B8 bit 0x80: set at the end of the menu's open (0x142CFF600), cleared by its close (0x142D14F10,
+// & 0x79). Bit 0x02 is set only as the menu ends (the tester's log: 0.26 s, after the menu), so it never said "open".
+inline constexpr std::uint8_t kMenuUpBit = 0x80;
+// DSGameState bits of the cargo menu alone (BaggageSelect 4, RelocateBaggage 21): the can-move rule's own, narrower test. The
+// pause menu, the cuff device and the terminal are left out: a refusal on foot must not change there.
+inline constexpr std::uint64_t kBagCargoGs = (1ull << 4) | (1ull << 21);
+struct MenuSignals {
+    bool ctx_ok = false;     // the menu carrier set's global passed its byte checks
+    bool flags_read = false;  // its +0x11B8 read now
+    std::uint8_t flags = 0;
+    bool gs_read = false;    // DSGameState read (current | requested)
+    std::uint64_t gs = 0;
+};
+// A cargo menu (or another screen that lists cargo slots) is up: either signal. A context that should read and does not: up.
+inline bool MenuUp(const MenuSignals& s) noexcept {
+    return (s.ctx_ok && (!s.flags_read || (s.flags & kMenuUpBit) != 0)) || (s.gs_read && (s.gs & kBagMenuGs) != 0);
+}
+// Both signals read and clear: the only state in which the mod may call the game's release of the menu's ground carrier.
+inline bool MenuClear(const MenuSignals& s) noexcept {
+    return s.ctx_ok && s.flags_read && !(s.flags & kMenuUpBit) && s.gs_read && !(s.gs & kBagMenuGs);
+}
+inline bool MenuUpNarrow(const MenuSignals& s) noexcept {
+    return (s.ctx_ok && (!s.flags_read || (s.flags & kMenuUpBit) != 0)) || (s.gs_read && (s.gs & kBagCargoGs) != 0);
+}
+// The can-move rule: may the mod's own refusal (a piece held for her; the guest's story lock and MULE suppression) apply to this
+// move? Not under the game's force flag, and not for a piece the menu has already taken out of its slot (`any_detached`: +0x90 0
+// and +0x80 not 1): a refusal there strands it. On foot, and for the menu's direct take (it asks before it detaches): as before.
+inline constexpr bool MayRefuse(bool forced, bool menu_up, bool any_detached) noexcept { return !forced && !(menu_up && any_detached); }
+inline constexpr bool Detached(bool read, std::uint8_t holder_type, bool has_slot) noexcept { return !read || (!has_slot && holder_type != 1); }
+// The menu-open adoption's list without the pieces that must stay out of the menu (held for her; her keep twins). A list longer
+// than `cap` is not filtered (the can-move rule covers it): returns -1; else the pieces kept, `skipped` how many were left out.
+// A piece of kind 5 (+0x20) is never left out: the caller has stored that pointer as adopted ([ctx +0xA8]).
+inline constexpr unsigned kMenuListMax = 0x101;
+inline constexpr std::uint8_t kMenuKindKeep = 5;
+template <class Out>
+inline int MenuListFilter(const std::uintptr_t* in, int n, std::uintptr_t* out, int cap, unsigned* skipped, Out keep_out) noexcept {
+    if (skipped) *skipped = 0;
+    if (!in || !out || n < 0 || n > cap) return -1;
+    int k = 0;
+    for (int i = 0; i < n; ++i) {
+        if (in[i] && keep_out(in[i])) {
+            if (skipped) ++*skipped;
+            continue;
+        }
+        out[k++] = in[i];
+    }
+    return k;
+}
+// The backstop on the menu panel's two readers (0x143123980, 0x14316BA80): a row of type 2 (baggage) whose piece has no slot is
+// read through a null pointer there. Such a row is hidden (its type 0) for that call. 0x48 bytes a row, at most kMenuRowsMax.
+inline constexpr int kMenuRowsMax = 0x400;
+inline constexpr bool MenuRowsOk(bool read, std::int32_t count) noexcept { return read && count > 0 && count <= kMenuRowsMax; }
+inline constexpr bool MenuRowStranded(std::uint8_t type, std::uintptr_t bag, bool slot_read, std::uintptr_t slot) noexcept {
+    return type == 2 && bag != 0 && slot_read && slot == 0;
+}
 // The after-load work (the strip pass, its retry, order_cargo_once, the kit pass) also waits for a cutscene, a load, Game Over:
 // the same 17 bits as storyrules::kMirrorDeleteGsBlock (tests/cargo_rules_tests.cpp keeps the two equal): the menu bits and
 // Cutscene 6, GameOver 13, Faint 14, Annihilation 17, Movie 18, InGameCutscene 19, Loading 22, Setup 26, CallingRadio 27,

@@ -1173,6 +1173,12 @@ void SandboxRules() {
     Check(te::LauncherIniOverrideAllowed("cargo_menu_ground") && te::ScenarioIniKeyAllowed("cargo_menu_ground") && !te::ScenarioIniKeyAllowed("cargo_menu") &&
               !te::LauncherIniOverrideAllowed("cargo_menu_groun"),
           "r16 (B2): cargo_menu_ground (exactly) may be set on the launcher's files and in a scenario ini");
+    Check(te::LauncherIniOverrideAllowed("cargo_hold_menu") && te::ScenarioIniKeyAllowed("cargo_hold_menu") && !te::ScenarioIniKeyAllowed("cargo_hold_men") &&
+              !te::LauncherIniOverrideAllowed("cargo_hold_menus"),
+          "r20 (B1): cargo_hold_menu (exactly) may be set on the launcher's files and in a scenario ini");
+    for (const char* k : {"bt_damage", "bt_kill_near", "catcher_end"})
+        Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "r20 (B2): the gazer damage keys may be set on the launcher's files and in a scenario ini");
+    Check(!te::LauncherIniOverrideAllowed("bt_damag") && !te::ScenarioIniKeyAllowed("bt_kill_nea"), "r20 (B2): exact names only");
     for (const char* k : {"vehicle_cargo_seat", "ride_pass_pack", "ride_cargo_guard", "odradek_scan_watch"})
         Check(te::LauncherIniOverrideAllowed(k) && te::ScenarioIniKeyAllowed(k), "round 50: the vehpack / odradek keys may be set on the launcher's files and in a scenario ini");
     Check(te::ScenarioIniKeyAllowed("cut_relay") && te::LauncherIniOverrideAllowed("cut_relay") && !te::LauncherIniOverrideAllowed("cut_relay_wait"),

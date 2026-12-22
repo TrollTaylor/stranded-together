@@ -6,12 +6,15 @@
 # host's test hurt (bt_sync 14: that gazer here to half its health), his BTHP, her copy lowered and read back 1.5 s later. Leg 2:
 # the guest at -978 58 0 hurts her nearest live gazer, the host lowers his (a sandboxed guest, the same world, equal records).
 # Launcher Local test files plus bt_sync=2 as two-games-bt-kill (bt_hp on by its default since run 20261211-205812, which pinned it).
+# Release round 20 (r20): this is now the path with a partner that does not take BTDM (`@guest ini bt_damage=0` stands for an older
+# build): both keep to BTHP and no BTDM goes. The defaults (BTDM both ways) are two-games-bt-damage.
 # covers: bt-hp bt-sync
 role host
 graphics low
 timeout 360
 launcherini local-test
 ini bt_sync=2
+@guest ini bt_damage=0
 start control 200
 waitlog 60 \[vshare\] host: world ready
 @guest waitlog 60 \[vshare\] guest: world ready
@@ -56,6 +59,8 @@ nolog \[bt\] byte check FAILED
 @guest nolog \[bt\] byte check FAILED
 nolog \[bt\] world byte check FAILED
 @guest nolog \[bt\] world byte check FAILED
+nolog \[bt\] BTDM sent
+@guest nolog \[bt\] BTDM sent
 nolog \[bt\] sync: a bad BTS1
 @guest nolog \[bt\] sync: a bad BTS1
 nolog FAULTED

@@ -858,6 +858,26 @@ RE (Ghidra and byte reads on ds.exe; menudrop notes of r16):
   0x142CA1A70, 0x142C7DBD0, 0x142D1E239 (+ its RIP target 0x147BF5148 and call 0x142C7DBD0), 0x142CF5130, 0x142C4FFE0,
   0x142D1501D, 0x142D1E380 (+ its RIP target). Without the global's check the open bit is not read (moves wait at most 60 s).
 
+### The menu's snapshot and its rows (r20 B1: `cargo_hold_menu`)
+
+* **Open**: 0x14284B3D0 gathers the loose pieces within 4 m (hidden ones too) into a list; 0x14284BDF3 calls 0x142CF51A0 (set,
+  list*), which tail-jumps to 0x142C7E090 (reads the list only). 0x142CF5130 adopts one piece (floating carriers, other carriers'
+  pieces). A piece whose +0x20 is 5 is never filtered (the caller stored it as adopted).
+* **State**: set +0x11B8 bit 0x80 is up for the whole menu, 0x02 only as it ends, 0x40 closing. Game state bits 4 (BaggageSelect)
+  and 21 (RelocateBaggage) are the narrow signal.
+* **Snapshot**: save 0x142C6A000 (manager, key, carriers, u8, void** extra), restore 0x142CA61C0 (manager, key, set +0xBC, set
+  +0x1178, 0); the menu's wrapper is 0x142D10DE0. The restore takes every piece of the menu's carriers out (+0x90 = 0), sets the
+  force flag [0x147BF4955] and adds them again one by one (0x142C7E280) through the can-move check 0x142CD2390, whose own code says
+  yes under that flag (0x142CD2404). A "no" there ends the adds: that piece and all after it keep +0x90 = 0. It runs on one press
+  of A on a piece (seen: the crash, and the rule's counter in the r20 run); "Changes will be undone. Are you sure?" / OK should be
+  another one (driven in the r20 run, not traced).
+* **Rows**: model `[[0x147C00128] +0x1B0]`: +0x78 i32 count, +0x80 rows of 0x48 bytes: +0 the type (2 baggage), +0x30 the piece.
+  0x143123980 (loop 0x143124350) and 0x14316BA80 (loop 0x14316BAE1; the model is its first argument) read `[[piece +0x90] +0x28]`
+  with no null check: ds.exe+0x3124365.
+* **Entities and places**: about 1 s after a menu opens every loose piece has no entity (+0xD8 = -1) until 0.6-1.5 s after it
+  closes; a listed piece's +0x38 place is not its place in the world until then. Opening the menu gives each lost package near it
+  the game's own lost-cargo order (+0xB0), also one kept out of the column.
+
 ## Her deliveries (r15 B3: `delivery_group`, `delivery_lost`, defaults see docs/hidden-testing.md "r15: guest delivery")
 
 DLV2 / its answer (BAG1 21 / 22; CAPS3 kCap3DeliveryGroup 0x40000; 0x80000 kCap3OrderRelay allocated to the unbuilt

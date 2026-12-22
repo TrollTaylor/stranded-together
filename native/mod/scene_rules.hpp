@@ -495,17 +495,20 @@ enum ScnCap3 : std::uint32_t {
     kCap3GuestPack = 0x100000,    // r15 (B4): guest_state_backpack=1 here (guest_state.cpp): GST1 state text carries her pack's customization (bpack / bopt)
     // 0x200000 and 0x400000 are reserved (the saved vehicle / carrier work).
     kCap3SetsLang = 0x800000,     // round 18 (B3b): sub_lang>=1 here (settings_match.cpp): this game takes SETS kSetsLanguage (an older decoder refuses it)
+    kCap3BtDamage = 0x1000000,    // round 20: bt_damage=1 here (bt_sync.cpp): this game takes BTDM (BTS1 type 20: both players' damage to a gazer) instead of BTHP
+    kCap3OctopusLink = 0x2000000, // round 20: `octopus` is in this game's catcher_link_types (bt_catlink.cpp): the host takes her hits on his Octopus
 };
 inline constexpr std::uint32_t kCap3Known = kCap3FactMirror | kCap3Resync | kCap3Force | kCap3MovieFollow | kCap3FriendlyFireRule | kCap3FriendlyFireOn |
                                             kCap3CarrierRide | kCap3VisitLike | kCap3EnemyVitals | kCap3BtHealth |
                                             kCap3CarrierGuard | kCap3LostTake | kCap3DeliveryLikes | kCap3GuestState | kCap3CargoCarry |
                                             kCap3CargoDrop | kCap3GuestPack | kCap3DeliveryGroup |
-                                            kCap3SetsLang;  // kCap3HoldKeep / kCap3OrderRelay: allocated, not built (never set)
+                                            kCap3SetsLang | kCap3BtDamage | kCap3OctopusLink;  // kCap3HoldKeep / kCap3OrderRelay: allocated, not built (never set)
 // r15 (design 2.1, critique 17): every CAPS3 bit from 0x8000 up belongs to the cargo modules, which talk to the first guest's link
 // slot only (world cargo's BAG1 is host <-> first guest). The host's CAPS3 that goes to a second guest's slot (link.cpp's star:
 // CAPS3 goes to every guest, and is kept for a late one) has those bits masked, so a second guest keeps v1.0.10 behaviour.
 // Round 18: kCap3SetsLang (0x800000) is masked too, and the host's SETS frame itself loses its language on a later guest's slot
 // (players_rules.hpp MaskSetsForLaterGuest, link.cpp's star: the review fix): a second guest gets no language in SETS (no note).
+// Round 20: kCap3BtDamage and kCap3OctopusLink are masked with them: BTS1 and BHT1 go between the host and the first guest only.
 inline constexpr std::uint32_t kCap3FirstGuestOnly = 0xFFFF8000u;
 inline constexpr std::uint32_t Caps3ForSecondGuest(std::uint32_t caps3) noexcept { return caps3 & ~kCap3FirstGuestOnly; }
 inline std::size_t EncodeCaps3(std::uint16_t seq, std::uint32_t caps3, std::uint8_t* out, std::size_t cap) {

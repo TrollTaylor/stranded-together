@@ -311,6 +311,29 @@ inline FinishAct FinishNext(const FinishIn& f) noexcept {
     if (f.tries >= kFinishTries) return FinishAct::gave_up;
     return FinishAct::deliver;
 }
+// ---------------------------------------------------------------- hers ends with his (round 20 of the releases, catcher_end=1)
+// His catcher ended when his DEFEAT edge came, or when his CATCH says exactly 0 % for kEndHoldMs after it was seen alive. "Near 0" is not
+// an end: his life waits at 0.01 for the finish, and the floor of 1 on a large maximum also reads near 0; -1 is an unknown life.
+// The guest then ends her copy the same way he ended his: its life down to kEndLife and one real hematic hit (FinishNext); a copy
+// that three hits did not end retreats.
+constexpr double kEndHoldMs = 500.0;
+constexpr double kEndFreshMs = 3000.0;  // his CATCH entry counts while it is at most this old
+constexpr float kEndLife = 0.01f;
+struct HisLife {
+    bool alive = false;      // his life was read above 0 while paired
+    double zero_ms = -1;     // since when it reads exactly 0 (-1: it does not)
+};
+inline bool HisEnded(HisLife& s, float hp, double age_ms, bool defeated, double now_ms) noexcept {
+    if (defeated) return true;
+    if (!std::isfinite(hp) || hp != 0.0f || !(age_ms >= 0 && age_ms <= kEndFreshMs)) {
+        if (std::isfinite(hp) && hp > 0.0f) s.alive = true;
+        s.zero_ms = -1;
+        return false;
+    }
+    if (!s.alive) return false;
+    if (s.zero_ms < 0) s.zero_ms = now_ms;
+    return now_ms - s.zero_ms >= kEndHoldMs;
+}
 inline const char* FinishActName(FinishAct a) noexcept {
     switch (a) {
         case FinishAct::deliver: return "deliver";
@@ -428,11 +451,20 @@ constexpr std::uint32_t kTypesLinkable = TypeBit(kClass1Octopus) | TypeBit(kClas
 // The types with a known cutscene body (the one-sided puppet).
 constexpr std::uint32_t kTypesPuppet = TypeBit(kClass1Octopus) | TypeBit(kClass1Quad) | TypeBit(kClass1Titan);
 constexpr std::uint32_t kTypesAll = kTypesLinkable | kTypesPuppet;
-// catcher_link_types' default: the Quad only, the one type a two-game pair run passed with (20261206-054245-two-games-catcher-link);
-// design35b 4.6: the other types stay out of the defaults until a two-game run passes with them.
-constexpr std::uint32_t kTypesDefault = TypeBit(kClass1Quad);
+// catcher_link_types' default: the Quad (20261206-054245-two-games-catcher-link) and, since release round 20, the Octopus
+// (20261221-232822-two-games-octopus-link). design35b 4.6: the other types stay out until a two-game run passes with them.
+constexpr std::uint32_t kTypesDefault = TypeBit(kClass1Quad) | TypeBit(kClass1Octopus);
 inline constexpr bool Linkable(std::uint8_t class1, std::uint32_t mask) noexcept { return (TypeBit(class1) & mask & kTypesLinkable) != 0; }
+// The guest pairs an Octopus only with a host that says it takes hits on one (kCap3OctopusLink): an older one refuses them by type while
+// her copy's life would be held on his, so she could not hurt it at all.
+inline constexpr bool PairType(std::uint8_t class1, std::uint32_t mask, bool peer_octopus) noexcept {
+    return Linkable(class1, mask) && (class1 != kClass1Octopus || peer_octopus);
+}
 inline constexpr bool PuppetType(std::uint8_t class1, std::uint32_t mask) noexcept { return (TypeBit(class1) & mask & kTypesPuppet) != 0; }
+// Round 20: the Octopus is linked by default, but its cutscene body was never seen in a run: drawn only with catcher_puppet=2.
+inline constexpr std::uint32_t PuppetMask(std::uint32_t types, int puppet_level) noexcept {
+    return puppet_level >= 2 ? types : puppet_level == 1 ? types & ~TypeBit(kClass1Octopus) : 0u;
+}
 // "quad,octopus" (commas, semicolons or spaces; any case; "octpus" and "lion" too; "all"; "none" and empty: nothing). An unknown word
 // adds nothing and counts in *bad.
 inline std::uint32_t ParseTypes(const char* s, unsigned* bad = nullptr) noexcept {

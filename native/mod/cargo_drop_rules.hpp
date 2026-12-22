@@ -551,7 +551,7 @@ inline PickDo PickDecide(const PickIn& in) noexcept {
     // he has nothing would lose the piece from both worlds)
     if (!in.found) return PickDo::not_his;
     if (in.his == W::Where::on_sam || in.his == W::Where::shared_vehicle || in.his == W::Where::other || in.held_other) return PickDo::his_first;
-    if (in.his != W::Where::ground) return PickDo::not_his;
+    if (!W::LiesThere(in.his)) return PickDo::not_his;  // r20: `away` (no entity now) lies there: held, never "his first"
     if (in.order) return PickDo::claim;
     if (in.full) return PickDo::his_first;
     return PickDo::hold;
@@ -597,7 +597,7 @@ inline DropDo DropDecide(const DropIn& in, DropWhy* why) noexcept {
     else if (in.story) d = DropDo::refuse, w = DropWhy::story;
     else if (in.held) d = DropDo::move_held;
     else if (in.lying_for_slot) d = DropDo::again;
-    else if (in.bound && in.his == W::Where::ground) d = DropDo::move_his;
+    else if (in.bound && W::LiesThere(in.his)) d = DropDo::move_his;  // r20: `away` too (the move waits for its entity)
     else if (in.bound && (in.his == W::Where::on_sam || in.his == W::Where::shared_vehicle || in.his == W::Where::other)) d = DropDo::refuse, w = DropWhy::his_has_it;
     else if (in.her_order) d = DropDo::refuse, w = DropWhy::her_order;
     else if (in.full) d = DropDo::refuse, w = DropWhy::full;
@@ -605,6 +605,16 @@ inline DropDo DropDecide(const DropIn& in, DropWhy* why) noexcept {
     if (why) *why = w;
     return d;
 }
+// r20 (cargo_hold_menu): her DROP waits (nothing decided, nothing answered, her hold pinned) while a cargo menu of his is up, when
+// it concerns a piece of his: held for her, lying for her slot, or named by it. The menu's previews put pieces on his Sam and
+// back, so a decision there could say "he has it" or make a second piece. A drop of her own cargo makes a new piece: no wait.
+inline constexpr bool DropWaitsForMenu(bool menu_up, bool held, bool give_lying, bool bound) noexcept { return menu_up && (held || give_lying || bound); }
+// r20: his piece has no entity (`away`): the move waits for it at most kAwayWaitMs, then goes with the game's setter all the same
+// (it writes the place without an entity: a piece far from his Sam has none until he comes near, and she may have put hers down
+// next to him).
+inline constexpr double kAwayWaitMs = 10000;
+inline constexpr bool AwayWaits(bool away, double first_ms, double now) noexcept { return away && (first_ms < 0 || now - first_ms < kAwayWaitMs); }
+
 // Her drop's amount on his piece: only ever lowered (she spent some), never raised; a made piece takes hers, at most the amount
 // his game gave the fresh piece (r15 review fix: never more than a real piece of that material holds). -1: leave it.
 inline double AmountFor(bool made, double his, double hers) noexcept {
@@ -630,6 +640,56 @@ inline GoneDo GoneDecide(Gone r, bool held, bool gone_delete, bool online, bool 
     if (sandbox_lost && !online && r == Gone::delivered_her) return lost_job ? GoneDo::job : GoneDo::remove;
     return GoneDo::show;
 }
+// r20 review fix: her GONE too: a `show`, `remove` or `job` would end or change the hold of a piece his menu may be working on.
+// `his_now`: he has the held piece (his Sam, a vehicle, another carrier): the hold's own step reads that first.
+inline constexpr bool GoneWaits(GoneDo d, bool menu_up, bool his_now) noexcept { return d != GoneDo::nothing && (menu_up || his_now); }
+// Her GONE (kept, or sent again) is older than the newest PICK / DROP answered for that slot and NameCode: it is about the piece
+// that was there before, never about what she holds now. Both ids from one game process of hers (the nonce).
+inline bool GoneStale(const Entry* e, std::uint32_t id) noexcept {
+    return e && e->ans_id && (e->ans_id & kNonceMask) == (id & kNonceMask) &&
+           SeqOf(true, static_cast<std::uint16_t>(e->ans_id), static_cast<std::uint16_t>(id)) == SeqIs::stale;
+}
+// Her messages kept in his game while his cargo menu is up, run again every second until they are decided (her outbox gives one up
+// after 180 s). One per id. Room for one per held piece and for more than her whole outbox: before the r20 review it was 16, and
+// with more waiting the holds without one ended with `show` after a long menu: two pieces.
+inline constexpr unsigned kMenuWaitMax = 64;
+inline constexpr double kMenuWaitEveryMs = 1000;
+static_assert(kMenuWaitMax >= L::kHoldMax && kMenuWaitMax >= kOutMax, "every held piece's and every outbox message fits");
+template <class M>
+struct MenuWaitList {
+    struct Slot {
+        bool used = false;
+        M m;
+        double first_ms = 0, next_ms = 0;
+    };
+    Slot e[kMenuWaitMax];
+    unsigned kept = 0, ran = 0, full = 0;
+    // False: no room (counted). A message kept already only takes the newer bytes.
+    bool Keep(const M& m, double now) noexcept {
+        Slot* s = nullptr;
+        for (Slot& x : e)
+            if (x.used && x.m.id == m.id) return x.m = m, true;
+        for (Slot& x : e)
+            if (!s && !x.used) s = &x;
+        if (!s) return ++full, false;
+        *s = Slot{};
+        s->used = true, s->m = m, s->first_ms = now, s->next_ms = now + kMenuWaitEveryMs;
+        ++kept;
+        return true;
+    }
+    void Forget(std::uint32_t id) noexcept {  // decided by another copy of it (her resend)
+        for (Slot& x : e)
+            if (x.used && x.m.id == id) x = Slot{};
+    }
+    unsigned Count() const noexcept {
+        unsigned n = 0;
+        for (const Slot& x : e) n += x.used ? 1u : 0u;
+        return n;
+    }
+    void Clear() noexcept {
+        for (Slot& x : e) x = Slot{};
+    }
+};
 
 // ---------------------------------------------------------------- the guest: guest_pack_clean's choice
 // At her first in-world load of the session with no stored pack, after the host's CAPS3 say kCap3CargoDrop (never on a second

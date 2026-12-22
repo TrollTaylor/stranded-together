@@ -687,6 +687,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.cargo_menu_ground = ParseBool(v);
             continue;
         }
+        if (k == "cargo_hold_menu") {  // r20 (B1): world_cargo.cpp (a cargo menu and the pieces held for her: the ds.exe+0x3124365 crash)
+            c.cargo_hold_menu = ParseBool(v);
+            continue;
+        }
         if (k == "cargo_drop") {  // r15 (B2): world_cargo.cpp (her PICK / DROP / GONE; the host's ledger)
             c.cargo_drop = ParseBool(v);
             continue;
@@ -1203,12 +1207,14 @@ Config LoadConfig(const std::wstring& dir) {
                     {"bt_crystals", &Config::bt_crystals, 1}, {"bt_respawn", &Config::bt_respawn, 1}, {"bt_sky", &Config::bt_sky, 1},
                     {"bt_kill_look", &Config::bt_kill_look, 1},
                     {"bt_hp", &Config::bt_hp, 1},                                                  // round 49 (r12-health)
+                    {"bt_damage", &Config::bt_damage, 1}, {"bt_kill_near", &Config::bt_kill_near, 1},  // round 20
                     {"bt_sense", &Config::bt_sense, 1}, {"bt_sense_marker", &Config::bt_sense_marker, 1},  // round 46 M12 G103 / G104
                     {"bt_sense_hunt", &Config::bt_sense_hunt, 1},                                  // round 47 M13 D3
                     {"bt_sense_hunt_hold", &Config::bt_sense_hunt_hold, 1},                        // round 48 (M13 D3 carry-over)
                     {"time_sync", &Config::time_sync, 1},                                          // round 48 (M14 G115)
                     {"catcher_link", &Config::catcher_link, 1},                                    // round 46 M12 G105
-                    {"catcher_puppet", &Config::catcher_puppet, 1}};                               // round 47 M13 G106
+                    {"catcher_end", &Config::catcher_end, 1},                                      // r20
+                    {"catcher_puppet", &Config::catcher_puppet, 2}};                               // round 47 M13 G106
                 bool took = false;
                 for (const LevelKey& lk : kLevels)
                     if (k == lk.name) {
@@ -1695,6 +1701,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] lost_take=%d deliverable_notice=%d", c.lost_take ? 1 : 0, c.deliverable_notice ? 1 : 0);  // round 50 (r14)
     Log("[config] cargo_hold_keep=%d follow_tp_beside=%d", c.cargo_hold_keep ? 1 : 0, c.follow_tp_beside ? 1 : 0);  // r16 (B1)
     Log("[config] cargo_menu_ground=%d", c.cargo_menu_ground ? 1 : 0);  // r16 (B2)
+    Log("[config] cargo_hold_menu=%d", c.cargo_hold_menu ? 1 : 0);  // r20 (B1): its own line
     Log("[config] cargo_drop=%d cargo_story_lock=%d guest_pack_clean=%d cargo_gone_delete=%d", c.cargo_drop ? 1 : 0, c.cargo_story_lock ? 1 : 0,  // r15 (B2)
         c.guest_pack_clean ? 1 : 0, c.cargo_gone_delete ? 1 : 0);
     Log("[config] handover=%d", c.handover ? 1 : 0);
@@ -1836,10 +1843,12 @@ Config LoadConfig(const std::wstring& dir) {
     if (c.bt_sync) Log("[config] bt_sense=%d bt_sense_marker=%d bt_sense_hunt=%d catcher_link=%d", c.bt_sense, c.bt_sense_marker, c.bt_sense_hunt, c.catcher_link);  // round 46 (M12 G103-G105)
     if (c.bt_sync) Log("[config] time_sync=%d", c.time_sync);  // round 48 (M14 G115)
     if (c.bt_sync) Log("[config] bt_hp=%d", c.bt_hp);            // round 49 (r12-health)
+    if (c.bt_sync) Log("[config] bt_damage=%d bt_kill_near=%d", c.bt_damage, c.bt_kill_near);  // round 20
     if (c.bt_sync) {  // round 47 (M13 G106 / G107)
         char ty[64];
         btrules::catlink::TypesText(c.catcher_link_types, ty, sizeof(ty));
         Log("[config] catcher_link_types=%s catcher_puppet=%d boss_link_census=%d", ty, c.catcher_puppet, c.boss_link_census ? 1 : 0);
+        Log("[config] catcher_end=%d", c.catcher_end);  // r20
     }
     Log("[config] self_voice=%s voice_sync=%d voice_subtitles=%d sound_sync=%d sound_steps=%d partner_volume=%d vehicle_sound=%d",
         selfvoice::ModeName(c.self_voice), c.voice_sync ? 1 : 0, c.voice_subtitles ? 1 : 0, c.sound_sync ? 1 : 0, c.sound_steps ? 1 : 0, c.partner_volume,

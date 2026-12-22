@@ -637,6 +637,35 @@ void TestWhere() {
     n = in, n.has_entity = false;
     CHECK(WhereOf(n) == Where::other);
     CHECK(std::strcmp(WhereText(Where::shared_vehicle), "in his shared vehicle") == 0);
+    // r20 (B1, cargo_hold_menu): loose with no entity: `away`; with the key off `other`; a delivered piece stays `other`
+    n.away_on = true;
+    CHECK(WhereOf(n) == Where::away && LiesThere(Where::away) && LiesThere(Where::ground));
+    CHECK(!LiesThere(Where::other) && !LiesThere(Where::on_sam) && !LiesThere(Where::shared_vehicle) && !LiesThere(Where::unknown));
+    CHECK(HeldNowOf(Where::away) == HeldNowOf(Where::other));  // the claim's answer is today's
+    CHECK(WhereOut(Where::away) == Where::other && WhereOut(Where::ground) == Where::ground && WhereOut(Where::on_sam) == Where::on_sam);
+    n.delivered = true;
+    CHECK(WhereOf(n) == Where::other);
+    n.delivered = false, n.held = 1;
+    CHECK(WhereOf(n) == Where::on_sam);
+    n.held = 0, n.has_entity = true;
+    CHECK(WhereOf(n) == Where::ground);
+    CHECK(std::strcmp(WhereText(Where::away), "?") != 0);
+    {   // a far made piece before, during and after a menu: never read as lying, so no TAKE until he really has it
+        Give far;
+        far.used = true, far.st = GiveSt::lying, far.made = true;
+        const HerSide sides[] = {HerSide::lying, HerSide::moved, HerSide::taken, HerSide::gone, HerSide::unknown};
+        for (const HerSide hs : sides) CHECK(GiveHostStep(far, Where::away, hs) == GiveStep::none);
+        far.seen_ground = true;  // it lay in view before the menu took its entity
+        for (const HerSide hs : sides) CHECK(GiveHostStep(far, Where::away, hs) == GiveStep::none);
+        CHECK(GiveHostStep(far, Where::other, HerSide::unknown) == GiveStep::take);
+        CHECK(GiveHostStep(far, Where::on_sam, HerSide::unknown) == GiveStep::take);
+        GiveIn gi;
+        gi.peer_takes = true, gi.flags = kFromSam, gi.dist = 1, gi.bound = true, gi.his = Where::away;
+        GiveWhy gw = GiveWhy::ok;
+        CHECK(GiveDecide(gi, &gw) == GiveDo::none && gw == GiveWhy::his_unknown);  // an older guest's put-down: asked again
+        gi.his = Where::other;
+        CHECK(GiveDecide(gi, &gw) == GiveDo::none && gw == GiveWhy::his_held);
+    }
     // r16 (B2, cargo_menu_ground): a piece in the cargo menu's ground carrier (+0x80 0xC, its slot's +0 0xC) lies on the ground:
     // never "elsewhere" (no TAKE, no his_first, no 'shown again'), with or without an entity
     WhereIn m = in;

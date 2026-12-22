@@ -359,6 +359,73 @@ void TestMenuGround() {
     CHECK(HowOf(L::CarryWhere::hips, 0.4) == How::put_down);
 }
 
+// r20 (B1, cargo_hold_menu): `away` in her PICK and DROP, and her DROP kept while his cargo menu is up.
+void TestHoldMenu() {
+    PickIn in;
+    in.found = true, in.his = W::Where::away;
+    CHECK(PickDecide(in) == PickDo::hold);
+    in.his = W::Where::other;
+    CHECK(PickDecide(in) == PickDo::his_first);
+    in.his = W::Where::unknown;
+    CHECK(PickDecide(in) == PickDo::not_his);
+    DropIn d;
+    DropWhy w = DropWhy::none;
+    d.bound = true, d.his = W::Where::away;
+    CHECK(DropDecide(d, &w) == DropDo::move_his && w == DropWhy::none);
+    d.his = W::Where::other;
+    CHECK(DropDecide(d, &w) == DropDo::refuse && w == DropWhy::his_has_it);
+    CHECK(DropWaitsForMenu(true, true, false, false) && DropWaitsForMenu(true, false, true, false) && DropWaitsForMenu(true, false, false, true));
+    CHECK(!DropWaitsForMenu(true, false, false, false));  // her own cargo: a new piece, no menu row of it
+    CHECK(!DropWaitsForMenu(false, true, true, true));
+    CHECK(AwayWaits(true, -1, 1000) && AwayWaits(true, 1000, 1000 + kAwayWaitMs - 1) && !AwayWaits(true, 1000, 1000 + kAwayWaitMs));
+    CHECK(!AwayWaits(false, -1, 1000));
+    // r20 review fix: her GONE of a held piece waits too (whatever it would do); one that does nothing does not
+    const GoneDo acts[] = {GoneDo::show, GoneDo::remove, GoneDo::job};
+    for (const GoneDo g : acts) CHECK(GoneWaits(g, true, false) && GoneWaits(g, false, true) && !GoneWaits(g, false, false));
+    CHECK(!GoneWaits(GoneDo::nothing, true, true));
+    // it waited while she picked that slot's next piece up (or put it down): only noted
+    Entry e;
+    CHECK(!GoneStale(nullptr, 0x00050007u) && !GoneStale(&e, 0x00050007u));  // no message answered yet
+    e.ans_id = 0x00050006u;
+    CHECK(!GoneStale(&e, 0x00050007u) && !GoneStale(&e, 0x00050006u));
+    e.ans_id = 0x00050008u;
+    CHECK(GoneStale(&e, 0x00050007u) && !GoneStale(&e, 0x00060007u));  // another process of hers: not compared
+    e.ans_id = 0x00050001u;
+    CHECK(GoneStale(&e, 0x0005FFFFu));  // the counter went round (it never is 0)
+}
+
+// r20 review fix: 32 held pieces put down under one long menu: every one of her DROPs is kept (16 before; the rest showed his
+// pieces again beside hers after the menu).
+void TestMenuWaitList() {
+    static MenuWaitList<Drop> w;
+    for (unsigned i = 0; i < L::kHoldMax; ++i) {
+        Drop m = SomeDrop();
+        m.id = 0x00050001u + i, m.her_idx = static_cast<std::uint16_t>(100 + i);
+        CHECK(w.Keep(m, 1000));
+        CHECK(w.Keep(m, 3000));  // her resend: the same entry
+    }
+    CHECK(w.Count() == L::kHoldMax && w.kept == L::kHoldMax && w.full == 0);
+    unsigned due = 0;
+    for (const auto& x : w.e) due += x.used && x.first_ms == 1000 && x.next_ms == 1000 + kMenuWaitEveryMs ? 1u : 0u;
+    CHECK(due == L::kHoldMax);
+    for (unsigned i = L::kHoldMax; i < kMenuWaitMax; ++i) {
+        Drop m = SomeDrop();
+        m.id = 0x00050001u + i;
+        CHECK(w.Keep(m, 1000));
+    }
+    Drop m = SomeDrop();
+    m.id = 0x00050001u;
+    CHECK(w.Keep(m, 9000));  // kept already: still taken
+    m.id = 0x0005FFF0u;
+    CHECK(!w.Keep(m, 9000) && w.full == 1 && w.Count() == kMenuWaitMax);
+    w.Forget(0x00050002u);  // her resend of it was decided
+    CHECK(w.Count() == kMenuWaitMax - 1 && w.Keep(m, 9000) && w.Count() == kMenuWaitMax);
+    w.Clear();
+    CHECK(w.Count() == 0 && w.Keep(m, 9000) && w.Count() == 1);
+    w.Forget(m.id), w.Forget(7);
+    CHECK(w.Count() == 0);
+}
+
 void TestGoneDecide() {
     // r15 B3 (delivery_lost=2): her sandbox delivered her copy of a piece he holds for her: his held piece is deleted (one delivery)
     CHECK(GoneDecide(Gone::delivered_her, true, false, false, true) == GoneDo::remove);
@@ -430,6 +497,8 @@ int main() {
     TestGoneOf();
     TestLedger();
     TestPickDecide();
+    TestHoldMenu();
+    TestMenuWaitList();
     TestDropDecide();
     TestMenuGround();
     TestGoneDecide();

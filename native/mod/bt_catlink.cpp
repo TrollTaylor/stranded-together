@@ -102,7 +102,7 @@ constexpr Site kTitanSites[] = {
 // clang-format on
 
 // ---------------------------------------------------------------- state (game thread unless marked)
-int g_key = 0, g_role = 0, g_level = 0;
+int g_key = 0, g_role = 0, g_level = 0, g_end_key = 0;
 bool g_host_save = false, g_lethal = false, g_dev = false;
 std::uint32_t g_types = L::kTypesDefault;  // round 47 (M13 G106 / G107): catcher_link_types
 // The test paths (catcher_link 1, the host taking her kind-4 test hits): a hidden run, or the dev tools on a game whose saves
@@ -678,6 +678,7 @@ struct Live {
     L::Pair p;
     uptr comp = 0;
     float last_target = -1, logged = -1;
+    L::HisLife his;  // r20: when his ended (L::HisEnded)
     unsigned follows = 0;
 };
 Live g_pairs[L::kPairMax];
@@ -726,6 +727,91 @@ void DropAll(const char* why, bool retreat) {
     PublishSlots();
 }
 
+// ---- r20 (catcher_end=1): hers ends with his. A pair whose host catcher ended leaves the pair table (her hits on it are no longer
+// measured, its life no longer written) and its own list ends it: life 0.01, then one real hematic hit through the game's OnHit
+// (ecombat::GuestFinishHit), so the game's own apply runs its death. Keyed by the record key AND the component; cleared on a load.
+struct End {
+    u32 key = 0, host_key = 0;
+    uptr comp = 0;
+    u8 class1 = 0;
+    unsigned tries = 0;
+    double start_ms = 0, next_ms = 0;
+    bool pending = false, used = false;  // used: his record is still in the view and is never paired or drawn again
+};
+constexpr int kEndCap = 8;
+End g_ends[kEndCap];
+unsigned g_end_started = 0, g_end_done = 0, g_end_gone = 0, g_end_retreat = 0;
+void ForgetEnds() {
+    for (End& e : g_ends) e = End{};
+}
+bool HostEnded(u32 host_key) {
+    for (const End& e : g_ends)
+        if (e.used && e.host_key == host_key) return true;
+    return false;
+}
+void StartEnd(const L::Pair& p, uptr comp, const char* why, double now) {
+    End* slot = nullptr;
+    for (End& e : g_ends)
+        if (!e.used && !slot) slot = &e;
+    if (!slot)
+        for (End& e : g_ends)
+            if (!e.pending && !slot) slot = &e;
+    if (!slot) return void(Retreat(p.her_key, "too many endings at once"));
+    *slot = End{};
+    slot->key = p.her_key, slot->host_key = p.host_key, slot->comp = comp, slot->class1 = p.class1;
+    slot->start_ms = slot->next_ms = now, slot->pending = slot->used = true;
+    NoteRetreated(p.her_key, comp);  // never paired again
+    ++g_end_started, ++g_pair_off;
+    Log("[bt] catlink: guest: the host's %s %05X ended (%s): her %s %05X ends too: the pair is over, the game's own finishing hit next", TypeName(p.class1), p.host_key,
+        why, TypeName(p.class1), p.her_key);
+}
+void EndTick(double now) {
+    bool any = false;
+    for (const End& e : g_ends) any = any || e.pending;
+    if (!any) return;
+    const int n = ReadOwn();
+    for (End& e : g_ends) {
+        if (!e.pending) continue;
+        const catcher::OwnRecord* r = OwnByKey(n, e.key);
+        const uptr comp = r ? CompOf(r->ent_ref, e.key) : 0;
+        const CompRead c = ReadComp(comp == e.comp ? comp : 0);
+        L::FinishIn in;
+        in.present = r && comp && comp == e.comp;
+        in.active = in.present && r->entity && !r->inactive && !c.dismiss;
+        in.life = c.ok ? c.life : -1.0f;
+        in.tries = e.tries, in.now_ms = now, in.next_ms = e.next_ms;
+        const L::FinishAct act = L::FinishNext(in);
+        if (act == L::FinishAct::wait) continue;
+        if (act == L::FinishAct::done) {
+            ++g_end_done, e.pending = false;
+            Log("[bt] catlink: guest: her %s %05X ENDED with the host's (life %.2f after %u game hit(s), %.0f ms): its death is the game's own", TypeName(e.class1), e.key,
+                static_cast<double>(in.life), e.tries, now - e.start_ms);
+            continue;
+        }
+        if (act == L::FinishAct::gone) {
+            ++g_end_gone, e.pending = false;
+            Log("[bt] catlink: guest: her %s %05X is %s: nothing left to end (after %u game hit(s))", TypeName(e.class1), e.key,
+                in.present ? "no longer live" : "gone from the records", e.tries);
+            continue;
+        }
+        if (act == L::FinishAct::gave_up) {
+            ++g_end_retreat, e.pending = false;
+            Log("[bt] catlink: guest: her %s %05X NOT ended by %u game hit(s) (life %.2f): it retreats instead", TypeName(e.class1), e.key, e.tries, static_cast<double>(in.life));
+            Retreat(e.key, "the host's catcher ended");
+            continue;
+        }
+        if (c.ok && c.life > L::kEndLife) I::Write(comp + kLife, L::kEndLife);  // any hematic damage ends it then
+        char why[128] = "";
+        const u16 attack = L::FinishAttackOf(0, e.tries);
+        const int ar = ecombat::GuestFinishHit(r->ent_ref - 0x20, attack, r->pos, why, sizeof(why));
+        ++e.tries;
+        e.next_ms = now + L::kFinishWaitMs;
+        Log("[bt] catlink: guest: her %s %05X: game hit #%u (attack 0x%X) %s%s%s", TypeName(e.class1), e.key, e.tries, static_cast<unsigned>(attack),
+            ar == 1 ? "handed to the game's own damage path (OnHit)" : ar < 0 ? "FAULTED" : "not delivered", why[0] ? ": " : "", why);
+        if (ar < 0) e.tries = L::kFinishTries;  // no more hits: it retreats at the next step
+    }
+}
+
 bool SendHit(u32 host_key, u8 class1, float amount, bool test, u32* seq_out, u16 attack = 0) {
     S::Bht h;
     h.type = S::kBhtHit;
@@ -751,7 +837,7 @@ int ReadHost() {
         L::Cat& c = g_hc[g_nh++];
         c = L::Cat{};
         c.key = g_view[i].key, c.class1 = g_view[i].class1, c.hp = g_view[i].hp;
-        c.active = (g_view[i].flags & R::kCfCombat) != 0 && !(g_view[i].flags & R::kCfDefeated);
+        c.active = (g_view[i].flags & R::kCfCombat) != 0 && !(g_view[i].flags & R::kCfDefeated) && !HostEnded(c.key);
         for (int j = 0; j < 3; ++j) c.pos[j] = g_view[i].pos[j];
         c.pos_ok = std::isfinite(c.pos[0]) && std::isfinite(c.pos[1]) && std::isfinite(c.pos[2]) &&
                    (std::fabs(c.pos[0]) > 0.001 || std::fabs(c.pos[1]) > 0.001 || std::fabs(c.pos[2]) > 0.001);
@@ -780,6 +866,7 @@ struct TestQ {
 
 void GuestTick(const TickCtx& c) {
     const double now = c.now_ms;
+    if (!c.loading) EndTick(now);
     // her measured hits: relayed while the pair holds
     Ev e;
     while (Pop(&e)) {
@@ -868,7 +955,39 @@ void GuestTick(const TickCtx& c) {
         return;
     }
     ReadHost();
+    for (End& x : g_ends) {  // r20: his ended record left the view: its key may name another catcher from now on
+        bool seen = false;
+        for (int h = 0; h < g_nh; ++h) seen = seen || g_hc[h].key == x.host_key;
+        if (x.used && !x.pending && !seen) x = End{};
+    }
     const int no = ReadOwn();
+    // r20: a pair whose host catcher ended: hers ends too
+    if (g_end_key >= 1 && g_host_save) {
+        int k = 0;
+        for (int i = 0; i < g_np; ++i) {
+            Live& lv = g_pairs[i];
+            bool ended = false, defeated = false;
+            for (int h = 0; h < g_nh; ++h)
+                if (g_view[h].key == lv.p.host_key) {
+                    defeated = (g_view[h].flags & R::kCfDefeated) != 0;
+                    ended = L::HisEnded(lv.his, g_view[h].hp, now - g_view[h].seen_ms, defeated, now);
+                }
+            const catcher::OwnRecord* r = ended ? OwnByKey(no, lv.p.her_key) : nullptr;
+            const uptr comp = r ? CompOf(r->ent_ref, r->key) : 0;
+            if (comp && !RetreatedAlready(lv.p.her_key, comp)) {
+                StartEnd(lv.p, comp, defeated ? "its DEFEAT" : "its life at 0", now);
+                continue;
+            }
+            if (k != i) g_pairs[k] = lv;
+            ++k;
+        }
+        if (k != g_np) {
+            g_np = k;
+            PublishSlots();
+            for (int h = 0; h < g_nh; ++h)
+                if (HostEnded(g_hc[h].key)) g_hc[h].active = false;
+        }
+    }
     L::Cat her[kOwnCap], her_all[kOwnCap];
     for (int i = 0; i < no; ++i) {
         her[i] = L::Cat{};
@@ -884,9 +1003,10 @@ void GuestTick(const TickCtx& c) {
         if (!L::Linkable(her[i].class1, g_types)) her[i].active = false;  // round 47: a type out of catcher_link_types is never paired
     }
     L::Cat hc_link[kViewCap];  // his, the linkable types only
+    const bool peer_octopus = scene::PeerCaps3(scenerules::kCap3OctopusLink);  // r20: an older host refuses her hits on one
     for (int i = 0; i < g_nh; ++i) {
         hc_link[i] = g_hc[i];
-        if (!L::Linkable(hc_link[i].class1, g_types)) hc_link[i].active = false;
+        if (!L::PairType(hc_link[i].class1, g_types, peer_octopus)) hc_link[i].active = false;
     }
     L::Pair prev[L::kPairMax], np[L::kPairMax];
     for (int i = 0; i < g_np; ++i) prev[i] = g_pairs[i].p;
@@ -1036,6 +1156,7 @@ void Install(const Config& config) noexcept {
     g_lethal = config.boss_hits_lethal;
     g_dev = config.dev_tools;
     g_key = config.catcher_link >= 1 ? 1 : 0;
+    g_end_key = config.catcher_end >= 1 ? 1 : 0;
     g_types = config.catcher_link_types;
     if (g_key < 1) {
         if (g_role) Log("[bt] catlink: off (catcher_link=0, the opt-out: catcher fights stay each world's own; bt_catcher's view only)");
@@ -1071,9 +1192,13 @@ void Install(const Config& config) noexcept {
                               : "the guest's measured hits applied on his catchers (BHT1 catcher / quad), once per hit, never below 1 (boss_hits_lethal=0)")
         : g_role == 2 ? "her catchers paired with the host's by class and place: her paired one's life follows his, her hits on it relayed, it retreats when his is gone"
                       : "solo: catcher_link 0 / 1 / 3 only");
+    if (g_role == 2)
+        Log("[bt] catlink: guest: her catcher's end %s (catcher_end=%d)", g_end_key ? "on: when the host's dies, hers dies by the game's own hit" : "off: hers retreats once his is gone",
+            g_end_key);
 }
 
 bool Takes() noexcept { return g_key >= 1 && !g_dead.load() && (g_role == 1 || g_role == 2); }
+bool TakesOctopus() noexcept { return Takes() && (g_types & L::TypeBit(L::kClass1Octopus)) != 0; }
 bool TakesTitan() noexcept { return Takes() && (g_types & L::kTypesTitanTake) != 0 && g_ok[kGTitan]; }
 
 void OnBht(const bshare::Bht& h, double now_ms) noexcept {
@@ -1100,6 +1225,7 @@ void OnWorldEvent(WorldEvent e, double now_ms) noexcept {
         case WorldEvent::load_start:
             catpuppet::OnLoadStart();
             if (g_np) DropAll("a load: her records are freed", false);
+            ForgetEnds();       // r20; the same keys again
             ForgetRetreated();  // the next world numbers its catchers 0E001.. again
             ForgetFinishes("a load: his records are freed");  // round 47 (M13 D2); keys are reused (review lesson 7)
             g_titan_game_ms = -1e18;
@@ -1133,9 +1259,9 @@ void Status(char* out, std::size_t cap) noexcept {
     if (g_key < 1) return void(std::snprintf(out, cap, "catlink: off (catcher_link=0, bt_sync=0, bt_catcher=0 or a real-save guest)"));
     std::snprintf(out, cap,
                   "catlink: %s, peer %s; host: applied %u refused %u dup %u tests %u; guest: pairs %d (on %u off %u), follows %u, measured %u relayed %u "
-                  "refused %u, results %u, retreats %u (fail %u); detour %s (calls %u lost %u); BHT1 sent %u unsent %u",
+                  "refused %u, results %u, retreats %u (fail %u), ends %u (done %u, gone %u, retreated %u); detour %s (calls %u lost %u); BHT1 sent %u unsent %u",
                   RoleName(), scene::PeerTakesCatcherLink() ? "takes it" : "no", g_h_applied, g_h_refused, g_h_dup, g_h_tests, g_np, g_pair_on, g_pair_off,
-                  g_follow_writes, g_measured, g_relayed, g_meas_refused, g_g_results, g_retreats, g_retreat_fail, g_hook_why, g_det_calls.load(), g_det_lost.load(),
+                  g_follow_writes, g_measured, g_relayed, g_meas_refused, g_g_results, g_retreats, g_retreat_fail, g_end_started, g_end_done, g_end_gone, g_end_retreat, g_hook_why, g_det_calls.load(), g_det_lost.load(),
                   g_bht_sent, g_bht_unsent);
 }
 

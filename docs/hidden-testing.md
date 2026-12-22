@@ -6429,6 +6429,95 @@ stood in), WorldReady on a native death retry, a second guest receiving the mask
 delivery of a held copy (B3's run `20261214-153928-two-games-delivery-lost` covers it: his held piece deleted). two-games-cargo-give was not rerun (its owner reruns it). All passing runs:
 saves unchanged, 0 game-server writes; they are in tools/testenv/protected-runs.txt.
 
+## r20: B1 held pieces in his cargo menu (devdash `r20`, builder B1; `cargo_hold_menu`; the launcher's Local test files with no ini lines)
+
+A tester's host crashed twice at ds.exe+0x3124365 grabbing cargo at a MULE postbox (docs/coop-session.md "Cargo menus and held
+pieces (r20)"). Scenario two-games-hold-menu (complete-100, `-GuestSeed profile-only`): the first cargo run that drives the real
+cargo menu (START, A) with the pad: START opens the map, A its cargo screen; A on an item opens its command list (a snapshot restore),
+DPAD_RIGHT the next command, A picks it, B with a pending change asks "Changes will be undone. Are you sure?" with Cancel
+selected (DPAD_LEFT, A: OK). Covers `world-cargo`.
+
+| run | scenario | result |
+|---|---|---|
+| `20261221-201743-two-games-hold-menu-before` | two-games-hold-menu's M1 and M2 with `ini cargo_hold_menu=0` (not kept as a scenario) | FAIL as expected, **the crash reproduced**: his held NormalMiddle in the menu's ground column (3 pieces, 1 held), the first press of A on an Oxygen Mask: access violation at ds.exe+0x3124365, read 0x28, the tester's address. |
+| `20261221-202206-two-games-hold-menu` | two-games-hold-menu (first version) | FAIL at the row count (`0 baggage row(s)` in an open menu): the press of A that crashed went through, but the scan passed the row count next to the call that reads it (argument order), so it was always 0 and the row guard F never looked at a row. Fixed. Not relied on. |
+| `20261221-202803`, `203310`, `203738`, `204502`, `205246` `-two-games-hold-menu-probe` | the same with optional steps | FAIL, probes only (the menu's close by pad; which pieces she can pick up). They showed the three older gaps in docs/open-work.md. Not relied on. |
+| `20261221-205901-two-games-hold-menu` | two-games-hold-menu | FAIL at M5 (scenario): her Sam landed on the lost NormalSmall and kicked it 5.5 m down the slope, so her PICK's place matched no piece of his. She now lands 2.5 m beside it. Not relied on. |
+| `20261221-210404-two-games-hold-menu` | two-games-hold-menu | **PASS** (234 steps). M2: 24 baggage rows, 2 pieces in the column, the held one kept out; A, Attach to Suit, a place, world_cargo 17: 0 rows without a slot. M3: her DROP waited 70 s under his menu, no hold ended. M4: "Changes will be undone" / OK, the menu closed, her DROP carried out, 1 piece there. M5: his menu 190 m away: still held. M6: a held piece put into the column past the filter: the restore's re-add left to the game, 0 rows without a slot, still held. M7: on foot his pick-up refused. |
+| `20261221-210948-two-games-cargo-menudrop` | two-games-cargo-menudrop | FAIL (debug op): `world_cargo 14` asked the menu's take 0x142D1A590 for the piece just kept out of the column; that function reads the piece's slot and faulted. The op now asks only for a piece in the column. Not relied on. |
+| `20261221-211400-two-games-cargo-menudrop` | two-games-cargo-menudrop | **PASS** (216 steps). H5 changed (his held piece is kept out of the column; put into it past the filter, its take is refused), H6 as before. |
+| `20261221-211920-two-games-lost-take` | two-games-lost-take | **PASS** (255 steps), scenario unchanged. |
+| `20261221-213150-two-games-cargo-story-lock` | two-games-cargo-story-lock (`-SeedSaves story-pack`) | **PASS** (44 steps), scenario unchanged. (`20261221-212418` was started with the wrong seed, complete-100, and never reached the world.) |
+
+Not run: a MULE postbox's and a delivery terminal's own menu (no pad route), the row guard hiding a row (nothing to hide with A and B
+on), a take into another carrier's slot, the menu's direct take of a held piece under the real menu, the guest's side of A and B.
+They are unit-tested (tests/cargo_rules_tests.cpp TestHoldMenu,
+tests/lost_take_rules_tests.cpp TestHoldMenuSteps, world_cargo_rules_tests.cpp, cargo_drop_rules_tests.cpp TestHoldMenu) or code-read.
+The runs after the hold-menu one have one line of a debug op more than its build (the `14` fix above); no rule changed.
+
+## r20: B2 both players' damage on BTs (devdash `r20`, builder B2; `bt_damage`, `bt_kill_near`, `catcher_end`, Octopus; the launcher's Local test files with no ini lines)
+
+The user: "BTs health isnt synced between players" (docs/enemy-sync.md 41.4; docs/coop-session.md "Catcher fights after a capture").
+Scenarios: two-games-bt-damage (new), two-games-octopus-link (new, `-SeedSaves story-pack`), two-games-catcher-finish and two-games-bt-hp
+(changed); all `-GuestSeed profile-only`, complete-100 unless said. Covers `bt-hp`, `bt-catlink`.
+
+| run | scenario | result |
+|---|---|---|
+| `20261221-192213-two-games-octopus-link` | two-games-octopus-link (investigation: `ini catcher_link_types=quad,octopus`, before the change) | PASS. The Octopus pairs, two real hits of hers count on his (100 -> 90.5 -> 81), his end is real; **hers stood on at 1 % and annihilated her Sam 9 s later** (the fault `catcher_end` fixes). |
+| `20261221-192913-two-games-bt-realhit` | investigation probe | FAIL, proves nothing (its op was refused and no gazer was realized). Not relied on. |
+| `20261221-220821`, `222153`, `223031`, `223527` `-two-games-bt-damage` | first versions with optional steps | Probes: a gazer reached by a goto inside its 20 m trigger never wakes; 0x168 kills it in one hit; the hand gun's 0x2A has no attack resource there, 0x2B has (7.5 % a hit). Not relied on. |
+| `20261221-224627`, `225251`, `225714` `-two-games-bt-damage` | two-games-bt-damage | FAIL (scenario): the two hurts of D5 were 0.2 s apart (now `bt_sync 18`); a hunt dragged the host into a scripted scene while D3..D5 ran next to live gazers (now away from them); a line asked of both games that only the first to add it up logs. Not relied on. |
+| `20261221-230217`, `231051` `-two-games-bt-damage` | two-games-bt-damage | FAIL by two optional steps (a failed optional step fails the run); every required step passed. Not relied on. |
+| `20261221-231631-two-games-bt-damage` | two-games-bt-damage | **PASS** (94 steps). D1..D5 and K: the table in enemy-sync.md 41.4. |
+| `20261221-232822-two-games-octopus-link` | two-games-octopus-link, defaults | **PASS** (71 steps). His ended by the game's hit; hers left the link 0.5 s after his life read 0, one game hit, life 0.00; DEFEAT in both games, no ANNIHILATE, no retreat. |
+| `20261221-233034-two-games-catcher-finish` | two-games-catcher-finish | **PASS** (70 steps). The same for one Quad of three; the other two stay paired. |
+| `20261221-233209-two-games-bt-hp` | two-games-bt-hp (`@guest ini bt_damage=0`: an older partner) | **PASS** (57 steps). BTHP both ways, no BTDM. |
+| `20261221-233419-two-games-bt-kill` | two-games-bt-kill | **PASS** (77 steps), scenario unchanged. |
+| `20261221-233619-two-games-bt-kill-respawn` | two-games-bt-kill-respawn | **PASS** (44 steps), scenario unchanged. |
+
+Several starts that evening ended after 10 s with "saves not redirected ... (mod not loaded?)" (`220637`, `221629`, `221805`, `221929`, `222034`,
+`222904`, `224408`, `224526`): other programs kept the PC's processor busy and a game took longer than 10 s to load the mod. No step ran.
+
+Real hits (the game's own damage call, from a debug op; no gun fired): D1, D2 and K on the gazer, the guest's two 0x168 hits on each
+catcher. Test writes of the health or life: D3, D3b and D5 (so the crossing hits and the combined kill), the host's 20 % on the
+Octopus and the hits that brought both catchers down. `20261221-231631` ran on a build before `catcher_end` and the Octopus default
+(bt_sync.cpp and bt_rules.hpp unchanged since); it was run again on the final build, "r20: fixes" below.
+
+Not run: a fired gun, a real host hit on a catcher reaching the guest, a combined kill by real hits, KILL again, two difficulties, a
+level change (unit-tested in tests/bt_rules_tests.cpp TestBtDamage, which also plays 1500 random fights with late messages; since the
+review 1000 of them with loads and with link drops one or both sides notice); her retreat after 3 hits that end nothing; an Octopus against a host
+without `kCap3OctopusLink` (tests/bt_catlink_rules_tests.cpp); a second guest.
+
+## r20: fixes (devdash `r20`, the review's findings; the launcher's Local test files with no ini lines)
+
+Fixed: a link drop only one side noticed made a player's own BT damage count twice (`btrules::DmDecide`: a gazer hurt 60 % died in
+both games with no hit; the old rule fails 709 checks of the new test); her GONE of a held piece now waits for his cargo menu, as her
+DROP does, and so do a lost job's fallback, the five-minute link loss and her world's re-check; room for 64 waiting messages of each
+kind (16 before). docs/enemy-sync.md 41.4, docs/coop-session.md "Cargo menus and held pieces (r20)" E.
+
+| run | scenario | result |
+|---|---|---|
+| `20261222-000739-two-games-hold-menu` | two-games-hold-menu, new leg M8 | PASS (269 steps), superseded: the build before the last edit (a GONE decided from her resend ran a second time from the kept copy: harmless, now forgotten). |
+| `20261222-005304-two-games-hold-menu` | two-games-hold-menu | **PASS** (269 steps), final build. M8: her copy destroyed under his open menu: her GONE waited 25 s, the hold stayed; after the close his piece shown again where it lay, one there. |
+| `20261222-001436-two-games-bt-damage` | two-games-bt-damage | **PASS** (94 steps), every default of the round on. BT code as in the final build. |
+| `20261222-003826-two-games-bt-kill` | two-games-bt-kill | **PASS** (77 steps), final build. |
+| `20261222-005935-two-games-bt-kill-respawn` | two-games-bt-kill-respawn | **PASS** (44 steps), final build. |
+| `20261222-004012-two-games-cargo-menudrop` | two-games-cargo-menudrop | **PASS** (216 steps), final build; one `waitnew` is a `waitlog` now. |
+| `20261222-004517-two-games-lost-take` | two-games-lost-take | **PASS** (255 steps), final build. |
+| `20261222-005004-two-games-cargo-drop` | two-games-cargo-drop | **PASS** (161 steps), final build: GONE destroyed deletes his held piece (`cargo_gone_delete=1`). |
+| `20261222-003549-two-games-delivery-lost` | two-games-delivery-lost | **PASS** (93 steps), final build: GONE delivered, the lost job delivers his held piece. |
+| `20261222-010105-two-games-cargo-story-lock` | two-games-cargo-story-lock (`-SeedSaves story-pack`) | **PASS** (44 steps), final build. |
+
+Failed and run again, all on the final build, none in a step about the changes: `20261222-002012-two-games-bt-kill` (`unsent 2`, wanted 0:
+the link refused sends while the save went over), `20261222-002234-two-games-cargo-menudrop` (the guest's answer line came
+milliseconds before its `waitnew` began), `20261222-002812-two-games-lost-take` (the Game Over teleport was refused, "the game is
+loading/suspended"), `20261222-003140-two-games-cargo-drop` (every leg passed; its last `nolog` found four vehicle messages the link
+refused right after the start). The PC was busy and the games started slowly.
+
+Not run again: two-games-octopus-link, two-games-catcher-finish and two-games-bt-hp (their code did not change after their PASS; only a
+comment in bt_catlink_rules.hpp did). Not run: the one-sided link drop, more than one waiting message of a kind, a GONE overtaken by her next
+pick-up, and the lost job's fallback, the link loss and the re-check under an open menu (unit-tested or code-read).
+
 ## r19: the host's chained sequence, the investigation (devdash `r19`, chain investigation; no code change)
 
 The same tester's v1.0.14 bundle: after the knot arrival she watched row 11 cs01_s00800 and then had about 150 s of black with no

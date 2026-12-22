@@ -777,3 +777,27 @@
 20261220-141629-two-games-cutscene-chain-knot  # PASS: r19 fixes, rescue dropped 0x0015DF5D 8.0 s after her refusal; status verdict in the real stall: linked, rootless 3.4 s
 20261220-142335-two-games-sub-relay-stall  # PASS: r19 fixes, host lines 1-2 shown on her stand-in stall ("nothing of hers plays"), 3-4 after the drop
 20261220-142859-two-games-cargo-strip-terminal  # PASS: r19 fixes final DLL, the pass and kit pass waited under her map, stripped 6/6 after it closed
+# r20 (2026-12-21, devdash r20): B1 cargo_hold_menu, his held pieces and his cargo menu (docs/hidden-testing.md "r20: B1")
+20261221-201743-two-games-hold-menu-before  # EVIDENCE (cargo_hold_menu=0): the tester's crash reproduced, ds.exe+0x3124365 at the first press of A
+20261221-210404-two-games-hold-menu  # PASS: r20 B1 cargo_hold_menu=1 on the launcher ini, the real cargo menu: held piece kept out, 24 rows, 0 without a slot, her DROP after the close
+20261221-211400-two-games-cargo-menudrop  # PASS: r20 B1, H5 kept out and (past the filter) its take refused, H6 the release after 60 s
+20261221-211920-two-games-lost-take  # PASS: r20 B1, unchanged
+20261221-213150-two-games-cargo-story-lock  # PASS: r20 B1, unchanged
+# r20 (2026-12-21, devdash r20): B2 both players' BT damage, the catcher's end, the Octopus (docs/hidden-testing.md "r20: B2")
+20261221-192213-two-games-octopus-link  # EVIDENCE (before the change): Octopus pair, her real hits on his; hers stood on at 1 % and annihilated her Sam
+20261221-231631-two-games-bt-damage  # PASS: r20 B2 bt_damage=1 bt_kill_near=1 on the launcher ini: real bullets of both add up, link down, fresh copies, combined kill, kill at 4 m
+20261221-232822-two-games-octopus-link  # PASS: r20 B2 default types octopus,quad, catcher_end=1: hers ended 0.5 s after his, DEFEAT in both
+20261221-233034-two-games-catcher-finish  # PASS: r20 B2 the same for the Quad
+20261221-233209-two-games-bt-hp  # PASS: r20 B2 an older partner (bt_damage=0): BTHP both ways, no BTDM
+20261221-233419-two-games-bt-kill  # PASS: r20 B2, unchanged
+20261221-233619-two-games-bt-kill-respawn  # PASS: r20 B2, unchanged
+# r20 (2026-12-22, devdash r20): the review's fixes on the final build (docs/hidden-testing.md "r20: fixes")
+20261222-005304-two-games-hold-menu  # PASS: r20 final, new leg M8: her GONE under his open menu waits, decided after the close
+20261222-001436-two-games-bt-damage  # PASS: r20 with every default of the round on (BT code as in the final build)
+20261222-003826-two-games-bt-kill  # PASS: r20 final
+20261222-005935-two-games-bt-kill-respawn  # PASS: r20 final
+20261222-004012-two-games-cargo-menudrop  # PASS: r20 final
+20261222-004517-two-games-lost-take  # PASS: r20 final
+20261222-005004-two-games-cargo-drop  # PASS: r20 final, GONE destroyed deletes his held piece
+20261222-003549-two-games-delivery-lost  # PASS: r20 final, GONE delivered: the lost job
+20261222-010105-two-games-cargo-story-lock  # PASS: r20 final

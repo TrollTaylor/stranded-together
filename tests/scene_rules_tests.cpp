@@ -3365,7 +3365,7 @@ void TestResyncWire() {
     std::uint32_t c2 = 0;
     CHECK(!DecodeCaps(b, n, c2));  // a CAPS3 is no CAPS
     CHECK(EncodeCaps3(1, 0, b, kScnCaps3Size - 1) == 0);
-    static_assert(kCap3Known == 0x95BFFF && kCap3SetsLang == 0x800000 && (kCap3Known & 0x600000u) == 0 && kCap3DeliveryGroup == 0x40000 && kCap3OrderRelay == 0x80000 && (kCap3Known & kCap3OrderRelay) == 0 &&
+    static_assert(kCap3Known == 0x395BFFF && kCap3SetsLang == 0x800000 && (kCap3Known & 0x600000u) == 0 && kCap3DeliveryGroup == 0x40000 && kCap3OrderRelay == 0x80000 && (kCap3Known & kCap3OrderRelay) == 0 &&
                       Caps3ForSecondGuest(kCap3DeliveryGroup) == 0 && Caps3ForSecondGuest(kCap3OrderRelay) == 0 && kCap3FactMirror == 1 && kCap3Resync == 2 && kCap3Force == 4 && kCap3MovieFollow == 8 &&
                       kCap3FriendlyFireRule == 0x10 && kCap3FriendlyFireOn == 0x20 && kCap3CarrierRide == 0x40 && kCap3VisitLike == 0x80 &&
                       kCap3EnemyVitals == 0x100 && kCap3BtHealth == 0x200 && kCap3CarrierGuard == 0x800 &&
@@ -3386,6 +3386,10 @@ void TestResyncWire() {
     static_assert(Caps3ForSecondGuest(kCap3GuestPack) == 0 && (kCap3Known & kCap3GuestPack) && (kCap3GuestPack & 0x7FFFu) == 0, "the pack bit");
     // round 18 (B3b): the SETS language bit, first guest only (a second guest gets no language note)
     static_assert(Caps3ForSecondGuest(kCap3SetsLang) == 0 && (kCap3Known & kCap3SetsLang) && (kCap3SetsLang & kCap3FirstGuestOnly), "the language bit");
+    // round 20: both players' damage to a gazer (BTDM) and the Octopus of the catcher link: BTS1 / BHT1, the first guest only
+    static_assert(kCap3BtDamage == 0x1000000 && kCap3OctopusLink == 0x2000000 && (kCap3Known & kCap3BtDamage) && (kCap3Known & kCap3OctopusLink) &&
+                      Caps3ForSecondGuest(kCap3BtDamage | kCap3OctopusLink) == 0,
+                  "the round 20 bits");
     // RESYNC
     ResyncMsg m;
     m.cut_no = 0x01020304u;

@@ -159,7 +159,7 @@ Cand* CandOf(u32 key, double now) {
 }  // namespace
 
 void Install(const Config& config, bool link_on) noexcept {
-    g_mask = config.catcher_link_types;
+    g_mask = L::PuppetMask(config.catcher_link_types, config.catcher_puppet);
     g_on = link_on && config.role == Role::guest && config.host_save && config.catcher_puppet >= 1;
     char ty[64];
     L::TypesText(g_mask & L::kTypesPuppet, ty, sizeof(ty));

@@ -48,6 +48,9 @@ void Status(char* out, std::size_t cap) noexcept;  // one line for the BT status
 // Any thread: this game takes the catcher link (catcher_link=1, bt_sync >= 1, a host or guest, its byte checks passed): the scene
 // CAPS say kCap2CatcherLink only then.
 bool Takes() noexcept;
+// Round 20: Takes() with `octopus` in this game's catcher_link_types: its scene CAPS3 say kCap3OctopusLink. The guest pairs an Octopus only
+// with a host that says it (an older host refuses her hits on it, while her copy would follow his life: she could not hurt it at all).
+bool TakesOctopus() noexcept;
 // Round 47 (M13 G108; any thread): this game takes the Titan link (Takes, "titan" in catcher_link_types, the Titan byte checks
 // passed): the scene CAPS say kCap2TitanLink only then. The host applies her relayed hits on his Titan; the guest sends them.
 bool TakesTitan() noexcept;

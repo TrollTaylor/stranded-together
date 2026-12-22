@@ -23,8 +23,9 @@
 #    his piece's order key +0xB0 is logged at his pick-up and 3 s later (R2-A: his game's own lost-cargo order on his piece).
 # H. HIS MENU DROP: he puts a Maser Gun down through his menu next to her: his census lists it at once (in his menu's ground
 #    column), her copy is made (cargo_spawn); 15; she picks hers up: PICK, his piece HELD for her.
-# H5. HIS OPEN MENU ADOPTS HIS HELD PIECE: the hold stays (no "shown again"); the menu's own take of it onto his backpack
-#    (0x142D1A590 through the can-move check) is refused (reason 3).
+# H5. HIS OPEN MENU MEETS HIS HELD PIECE (r20, cargo_hold_menu): it is kept out of the menu's ground column (until r20 it was
+#    adopted); put into it past that filter (14 ... 1), the hold stays (no "shown again") and the menu's own take of it onto his
+#    backpack (0x142D1A590 through the can-move check) is refused (reason 3).
 # H6. (r16 fixer) HER DROP WHILE HIS HELD PIECE SITS IN HIS MENU'S GROUND COLUMN: she puts hers down through her menu; his move
 #    waits (his game keeps her DROP and runs it again every second: her outbox gives up after 180 s); his menu is closed (the
 #    adoption sets no open bit), so after 60 s the mod calls the game's own release of that carrier (0x142C4FFE0), the piece is
@@ -185,6 +186,8 @@ log H5: HIS MENU ADOPTS HIS HELD PIECE
 @guest log H5: HIS MENU ADOPTS HIS HELD PIECE
 wait 2000
 action world_cargo 14 1643247843
+waitlog 5 \[wcargo\] host: .*piece #[0-9]+ .*was kept out of the cargo menu's ground column \(cargo_hold_menu\)
+action world_cargo 14 1643247843 1
 waitnew 5 \[wcargo\] host: menu ground: world cargo 14, after the adoption: piece #[0-9]+: .*in the cargo menu's ground column; lies on the ground for world_cargo
 waitlog 5 \[wcargo\] host: menu ground: world cargo 14: his piece #[0-9]+ held for her \(sid [0-9]+\): the cargo menu's take onto his backpack \(0x142D1A590\): called, reason 3 \(refused\), the piece stayed
 wait 3000
@@ -197,11 +200,12 @@ log H6: HER DROP WAITS FOR HIS MENU
 @guest wait 3000
 @guest action world_cargo 13 1643247843
 @guest waitnew 5 \[wcargo\] guest: menu ground: world cargo 13: piece #[0-9]+ NameCode 0x61F1F8E3: detach ok, add ok \(returned 0x[0-9A-F]+\): (in the cargo menu's ground column|loose on the ground)
-@guest waitlog 15 \[wcargo\] guest: drop: her piece #[0-9]+ NameCode 0x61F1F8E3 put down at .*: DROP #[0-9]+
+@guest waitnew 15 \[wcargo\] guest: drop: her piece #[0-9]+ NameCode 0x61F1F8E3 put down at .*: DROP #[0-9]+
 waitlog 15 \[wcargo\] host: menu ground: piece #[0-9]+ NameCode 0x61F1F8E3: in the cargo menu's ground column \(the menu is closed: only its next close releases it\): his piece's move for her DROP waits
 waitlog 90 \[wcargo\] host: menu ground: piece #[0-9]+ NameCode 0x61F1F8E3: still in the cargo menu's ground column [0-9]+ s with the menu closed: the game's release of that carrier \(0x142C4FFE0\) called \(try 1 of 3\)
 waitlog 10 \[wcargo\] host: menu ground: piece #[0-9]+ NameCode 0x61F1F8E3 left the cargo menu's ground column after [0-9.]+ s \(the game's release the mod called\)
-waitlog 10 \[wcargo\] host: drop: her DROP #[0-9]+ \([a-z ]+\) of her piece #[0-9]+ NameCode 0x61F1F8E3 sid [0-9]+ at .*: his held piece #[0-9]+ \(sid [0-9]+\) moved there and shown
+waitnew 10 \[wcargo\] host: drop: her DROP #[0-9]+ \([a-z ]+\) of her piece #[0-9]+ NameCode 0x61F1F8E3 sid [0-9]+ at .*: his held piece #[0-9]+ \(sid [0-9]+\) moved there and shown
+# (waitlog: run 20261222-002234 missed the only such line by milliseconds with waitnew; his answer comes in the same moment)
 @guest waitlog 10 \[wcargo\] guest: drop: the host's answer to her DROP #[0-9]+ \(NameCode 0x61F1F8E3\): his piece moved there
 @guest action world_cargo 15
 @guest waitnew 5 \[wcargo\] guest: menu ground: world cargo 15: the menu-close release 0x142C4FFE0 called
