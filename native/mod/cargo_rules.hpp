@@ -591,8 +591,8 @@ inline bool MenuClear(const MenuSignals& s) noexcept {
 inline bool MenuUpNarrow(const MenuSignals& s) noexcept {
     return (s.ctx_ok && (!s.flags_read || (s.flags & kMenuUpBit) != 0)) || (s.gs_read && (s.gs & kBagCargoGs) != 0);
 }
-// The can-move rule: may the mod's own refusal (a piece held for her; the guest's story lock and MULE suppression) apply to this
-// move? Not under the game's force flag, and not for a piece the menu has already taken out of its slot (`any_detached`: +0x90 0
+// The can-move rule: may the mod's own refusal (a piece held for her; the guest's story lock) apply to this move?
+// Not under the game's force flag, and not for a piece the menu has already taken out of its slot (`any_detached`: +0x90 0
 // and +0x80 not 1): a refusal there strands it. On foot, and for the menu's direct take (it asks before it detaches): as before.
 inline constexpr bool MayRefuse(bool forced, bool menu_up, bool any_detached) noexcept { return !forced && !(menu_up && any_detached); }
 inline constexpr bool Detached(bool read, std::uint8_t holder_type, bool has_slot) noexcept { return !read || (!has_slot && holder_type != 1); }

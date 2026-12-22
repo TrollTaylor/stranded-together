@@ -15,13 +15,15 @@
 //      (the grant ended) removes it; a link drop removes it too.
 // A failed move changes nothing (the hold goes on). Her own pack is never stolen into his world (log only). One line in each
 // game's own info log (native UI only).
-// The guest: a detour on the game's baggage can-move check 0x142CD2390 (the menu and the MULE pack code ask it before they move)
-// refuses (its own refusal: reason 3, return 0) a move into a MULE (carrier 8) or a MULE post (carrier 9) while her enemies are
-// host-owned mirrors (enemy_sync's frozen mirrors; held 5 s): the theft step of her sandbox's MULEs inside his camps. Every read under SEH; a fault leaves the move to the game.
+// The guest (r21): a detour on the game's question "may this MULE take this piece" (0x142AA48E0) answers no for a MULE of hers that
+// is itself a host-owned frozen mirror. Nothing has moved when the game asks it; the one caller that asks with the piece already
+// out of its post (0x142ACC050) is left to the game, and so are her own MULEs, spawns, loads, posts and menus. Until v1.0.16 this
+// sat on the can-move check 0x142CD2390, which the game's real add asks too; it was off from v1.0.11 (docs/coop-session.md "The
+// guard's place (r21)"). Fault-free reads; an unread MULE is left to the game.
 // Every ds.exe site is byte-checked first; a failed check turns this module off with a line.
 // Review fix (round 43): the theft is OPT-IN (mule_theft=0 by default, set on both games to turn it on): it changes the host's
 // real save outside the sanctioned G67 / G69 / G63 effects and needs the user's confirmation. Off: no grab detour for it on the
-// host, a grab at her body changes nothing (log only), the guest says no kCap2MuleTheft. The guest's suppression has its own
+// host, a grab at her body changes nothing (log only), the guest says no kCap2MuleTheft. The guest's MULE guard has its own
 // switch (mule_guard=1, the default): her sandbox only, independent of the theft.
 #pragma once
 #include <cstddef>
@@ -42,15 +44,16 @@ bool Takes() noexcept;
 void OnGrab(std::uint64_t caller) noexcept;
 // world_cargo's BAG1 chain (game thread): type 9 THEFT (the guest). False: not this module's.
 bool OnBag(const std::uint8_t* b, std::size_t n, double now_ms) noexcept;
-// Game thread, every tick (player_sync.cpp, after handover::Tick): the host's pending grab, the guest's camp flag.
+// Game thread, every tick (player_sync.cpp, after handover::Tick): the host's pending grab, the guest's guard's log line.
 void Tick(double now_ms) noexcept;
 // Debug action "MULE theft" (debug_actions.cpp; game thread): 0 status; 1 the live MULE posts (read only); 2 [max m] the host: a
-// simulated grab at her body (dev tools and redirected saves only); 3 the guest: the suppression through the detour (a forced
-// host camp, one real piece of hers, a stand-in MULE post slot: refused before the game's mover runs; sandbox only).
+// simulated grab at her body (dev tools and redirected saves only); 3 [0 | 1] the guest: the game's MULE question for a real piece
+// and a frozen mirror (1: a MULE she owns), past the detour and through it (sandbox only; nothing moves); 4 where this world's
+// pieces lie, and how many have no slot and no entity (read only).
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
-// r15 (B2, world_cargo.cpp cargo_story_lock; the guest, bootstrap thread): a test run first in this module's detour on the game's
-// can-move check 0x142CD2390 (true: the move is refused with the game's plain refusal, reason 3). The detour is installed here
-// when mule_guard did not install it (one detour, an ordered dispatch). false (with why) when the site's byte checks failed.
+// r15 (B2, world_cargo.cpp cargo_story_lock; the guest, bootstrap thread): the test run in this module's detour on the game's
+// can-move check 0x142CD2390 (true: the move is refused with the game's plain refusal, reason 3). Installs the detour, before or
+// after Install (the MULE guard has its own site). false (with why) when the site's byte checks failed.
 using CanMovePre = bool (*)(void* list, void* dst) noexcept;
 bool ShareCanMove(CanMovePre fn, const char** why) noexcept;
 

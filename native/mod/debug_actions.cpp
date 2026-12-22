@@ -875,10 +875,11 @@ constexpr Row kRows[] = {
      &DoVehicleCargo},
     {{Action::mule_theft, Tab::dev, "MULE theft",
       "Round 43 (M9 G73), a host MULE's grab at the guest steals her hand-over proxy into his MULE post (mule_theft.cpp, '[mtheft] ...' "
-      "lines; no UI but one line in each game's own info log); inside his camps her MULE mirrors never steal in her sandbox. 0 the "
+      "lines; no UI but one line in each game's own info log); her MULEs that are his frozen mirrors are told no when they ask to take a piece. 0 the "
       "status line; 1 the host: his live MULE posts and the nearest (read only); 2 the host: a simulated grab at her body (the real "
-      "theft step: his piece into his nearest MULE post, her proxy removed; dev tools and redirected saves only); 3 the guest: the "
-      "suppression through the core mover's detour (a forced host camp, a stand-in MULE post slot; nothing moves).",
+      "theft step: his piece into his nearest MULE post, her proxy removed; dev tools and redirected saves only); 3 [0 | 1] the guest: "
+      "the MULE guard's check (a real frozen mirror, or with 1 a MULE she owns, asked for a real piece; nothing moves); 4 where this "
+      "world's pieces lie (read only).",
       false},
      &DoMuleTheft},
     {{Action::bots, Tab::dev, "Bots",

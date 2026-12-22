@@ -761,7 +761,7 @@ Config LoadConfig(const std::wstring& dir) {
             c.mule_theft = ParseBool(v);
             continue;
         }
-        if (k == "mule_guard") {  // round 43 (M9 G73 review fix): mule_theft.cpp (her sandbox's moves into a MULE / post refused in his camps)
+        if (k == "mule_guard") {  // round 43 (M9 G73 review fix): mule_theft.cpp (her MULEs that are his frozen mirrors told no when they ask to take a piece)
             c.mule_guard = ParseBool(v);
             continue;
         }

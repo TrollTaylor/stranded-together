@@ -1,8 +1,11 @@
-// Round 43 (M9 G73): a host MULE's grab at the guest steals one of her proxies into his MULE post; her MULE mirrors never steal
-// in her sandbox (mule_theft.hpp; the pure part in mule_theft_rules.hpp; docs/coop-session.md "MULE cargo theft").
+// Round 43 (M9 G73): a host MULE's grab at the guest steals one of her proxies into his MULE post; a MULE of hers that is his
+// frozen mirror is told no when it asks to take a piece (mule_theft.hpp; the pure part in mule_theft_rules.hpp;
+// docs/coop-session.md "MULE cargo theft").
 #include "mule_theft.hpp"
 
 #include <windows.h>
+
+#include <intrin.h>
 
 #include <atomic>
 #include <cmath>
@@ -34,6 +37,11 @@ constexpr std::uintptr_t kImage = 0x140000000ull;
 std::uintptr_t A(std::uintptr_t va) noexcept { return mem::Base() + (va - kImage); }
 
 // ---------------------------------------------------------------- the game's sites (RE'd, round 43)
+// The guest's guard (r21): 0x142AA48E0 (MULE actor*, piece*) is the game's question "may this MULE take this piece": it asks the
+// can-move check below for the MULE's slots 0x18, 2 and 3 (carrier actor +0xE58) and answers 0 when all three are refused. Nothing
+// has moved when it is asked, except by 0x142ACC050 (call at 0x142ACC071): the camp-wide resolve 0x142B57F90 took the piece out of
+// its post first. The can-move check itself is no place for a guard: the game's real add 0x142C7E280 and the slot rebuild
+// 0x142CA6D40 ask it too, with the pieces already out of their slots (docs/coop-session.md "The guard's place (r21)").
 // The baggage check: 0x142CD2390 (list*, dst slot*, extra*) is the game's can-move check of a list of pieces into a slot (returns
 // 1 ok, 0 refused; the reason in [0x147BF4950], 3 its plain refusal, stored first at 0x142CD23E7); 0x142CD22C0 (piece, slot) the
 // single-piece check through it; 0x142CD21D0 the same under the baggage lock [0x147BF49E8]. It moves nothing (run
@@ -49,6 +57,7 @@ std::uintptr_t A(std::uintptr_t va) noexcept { return mem::Base() + (va - kImage
 // type (20 a MULE post), +0x300 its GGUUID holder, +0x468 the transform (position: 3 doubles).
 constexpr std::uintptr_t kToPointThunk = 0x142CD1350, kToPointBody = 0x142CD6270, kCpGuid = 0x300, kCpCarrier = 0x142C5E250, kSlotLookup = 0x142C52010, kCpLiveRead = 0x142CD8A5C;
 constexpr std::uintptr_t kCoreMove = 0x142CD2390, kReasonStore = 0x142CD23E7, kReason = 0x147BF4950;
+constexpr std::uintptr_t kMayTake = 0x142AA48E0, kAirCall = 0x142ACC071, kAirRet = 0x142ACC076, kActEntRef = 0x68;
 constexpr std::uintptr_t kCpMgrGlobal = 0x147BF4960, kCpLiveCount = 0x56A258, kCpLiveData = 0x56A260, kCpId = 0x30, kCpType = 0x34, kCpXf = 0x468;
 // DSBaggage2 (handover.cpp's verified fields): [0x147BF4968] + 0x20 + i * 0x240; +0x21 the state, +0x28 the list item (+0x34
 // NameCode), +0x80 held (1 on Sam), +0x90 the slot it lies in (0 on the ground), +0xD8 the entity index.
@@ -63,6 +72,10 @@ struct Site {
     int role;  // 1 the host's, 2 the guest's
 };
 // clang-format off
+constexpr const char* kMayTakeSig = "48 89 5C 24 08 57 48 83 EC 20 0F B6 42 21 48 8B DA 48 8B F9 84 C0 74 6A 2C 09 3C 01 76 64 48 8B 89 58 0E 00 00 B2 18 E8";
+// the story lock's (ShareCanMove)
+constexpr const char* kCoreMoveSig = "48 89 5C 24 20 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 70 0B FF FF B8 90 F5 00 00 E8";
+constexpr const char* kReasonStoreSig = "44 89 3D 62 25 F2 04";
 constexpr Site kSites[] = {
     {kToPointThunk, "E9 1B 4F 00 00", "the AddBaggageToDeliveryPoint export thunk 0x142CD1350 (-> 0x142CD6270)", 1},
     {kToPointBody, "4C 8B DC 48 81 EC E8 00 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 D0 00 00 00 8B 05 ?? ?? ?? ?? C5 F9 57 C0 C5 F8 11 44 24 68 "
@@ -71,8 +84,8 @@ constexpr Site kSites[] = {
     {kCpCarrier, "40 53 48 83 EC 20 81 79 30 FC 00 00 00 48 8B D9 74 0D 48 8B 81 C8 00 00 00 48 83 C4 20 5B C3", "the construction point's carrier 0x142C5E250", 1},
     {kSlotLookup, "48 8B 41 18 48 63 49 10 4C 8D 04 C8 49 3B C0 74 11 48 8B 08 38 51 01", "the carrier's slot lookup 0x142C52010", 1},
     {kCpLiveRead, "48 8B B0 60 A2 56 00 48 63 80 58 A2 56 00", "the construction point live list (+0x56A260 / +0x56A258)", 1},
-    {kCoreMove, "48 89 5C 24 20 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 70 0B FF FF B8 90 F5 00 00 E8", "the baggage can-move check 0x142CD2390", 2},
-    {kReasonStore, "44 89 3D 62 25 F2 04", "the mover's reason store ([0x147BF4950])", 2},
+    {kMayTake, kMayTakeSig, "the MULE's may-take question 0x142AA48E0", 2},
+    {kAirCall, "E8 6A 88 FD FF 84 C0 0F 84", "the call of it in 0x142ACC050 (asked with the piece out of its post)", 2},
 };
 // clang-format on
 
@@ -80,14 +93,17 @@ using FnToPoint = void (*)(std::uint32_t, std::uint8_t, const std::uint64_t*);
 using FnCar = std::uintptr_t (*)(std::uintptr_t);
 using FnSlot = std::uintptr_t (*)(std::uintptr_t, std::uint8_t);
 using FnCore = std::uint64_t (*)(void*, void*, void*);
+using FnMayTake = std::uint64_t (*)(void*, void*);
 FnCore o_core = nullptr;
+FnMayTake o_may_take = nullptr;
 
 // ---------------------------------------------------------------- state
 int g_role = 0;  // 1 host, 2 guest
 // g_gate / g_on: the theft (opt-in, mule_theft=1: the host steals; the guest takes THEFT). g_guard_gate / g_guard_on: the guest's
-// suppression detour (mule_guard=1, the default; her sandbox only, independent of the theft). Round 43 review fix.
+// guard detour (mule_guard=1, the default; her sandbox only, independent of the theft). Round 43 review fix.
 R::Gate g_gate = R::Gate::off_solo, g_guard_gate = R::Gate::off_solo;
-bool g_on = false, g_guard_on = false, g_sites_ok = false;
+bool g_on = false, g_sites_ok = false;
+std::atomic<bool> g_guard_on{false};  // read by the detour on any thread
 unsigned g_checks_ok = 0, g_checks_n = 0;
 // host
 unsigned g_grabs = 0, g_pending = 0, g_thefts = 0, g_refused = 0, g_own_pack = 0, g_move_failed = 0, g_tx_fail = 0, g_dev = 0;
@@ -107,12 +123,9 @@ struct Flight {
 } g_fl;
 R::Why g_last_why = R::Why::ok;
 // guest
-std::atomic<bool> g_camp{false}, g_force_camp{false};
-std::atomic<unsigned> g_suppressed{0}, g_core_faults{0};
-std::atomic<std::uint8_t> g_last_car{0};
-R::CampFlag g_campf;
+std::atomic<unsigned> g_ask_mirror{0}, g_ask_own{0}, g_ask_air{0}, g_suppressed{0}, g_take_faults{0};
+std::atomic<std::uintptr_t> g_last_piece{0}, g_last_entity{0};
 unsigned g_logged_supp = 0, g_rx = 0, g_rx_bad = 0, g_stolen = 0, g_no_proxy = 0;
-bool g_fault_logged = false;
 
 const char* RoleName() { return g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo"; }
 void Put(char* msg, std::size_t cap, const char* fmt, ...) {
@@ -348,14 +361,12 @@ void FlightTick() {
     if (ended) PostLine(R::Line::host_stolen);
 }
 
-// ---------------------------------------------------------------- the guest: the can-move check's detour
-// r15 (B2): one detour on 0x142CD2390 serves two guest features in order: world_cargo's cargo_story_lock first (a pick-up of
-// story cargo onto her Sam), then the MULE suppression (mule_guard). Either installs it (ShareCanMove / Install); the reads go
-// through mem::Rd (fault-free: ds.exe's own VEH crash reporter fires on a first-chance access violation even when SEH catches
-// it) and the reason is stored with WriteProcessMemory.
+// ---------------------------------------------------------------- the guest: the story lock's detour on the can-move check
+// r15 (B2): one detour on 0x142CD2390 for world_cargo's cargo_story_lock (a pick-up of story cargo onto her Sam), installed by
+// ShareCanMove. r21: the MULE guard is no longer here (below). The reads go through mem::Rd (fault-free: ds.exe's own VEH crash
+// reporter fires on a first-chance access violation even when SEH catches it), the reason is stored with WriteProcessMemory.
 std::atomic<CanMovePre> g_pre{nullptr};
-bool g_hooked = false;
-bool ReadCar(const void* dst, std::uint8_t* car) noexcept { return mem::Rd(reinterpret_cast<std::uintptr_t>(dst), *car); }
+bool g_hooked = false, g_take_hooked = false;
 bool WriteReason(std::uint32_t v) noexcept {
     SIZE_T done = 0;
     return WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(A(kReason)), &v, sizeof(v), &done) && done == sizeof(v);
@@ -370,47 +381,53 @@ std::uint64_t H_Core(void* list, void* dst, void* extra) {
             return 0;
         }
     }
-    if (g_guard_on && dst && (g_camp.load(std::memory_order_relaxed) || g_force_camp.load(std::memory_order_relaxed))) {
-        std::uint8_t car = 0;
-        if (!ReadCar(dst, &car)) {
-            g_core_faults.fetch_add(1, std::memory_order_relaxed);  // fail safe: the game's own move
-        } else if (R::SuppressMove(true, car)) {
-            WriteReason(R::kMoverRefused);
-            g_last_car.store(car, std::memory_order_relaxed);
-            g_suppressed.fetch_add(1, std::memory_order_relaxed);
-            return 0;
-        }
-    }
     return o_core(list, dst, extra);
 }
-bool Hook() {
-    if (g_hooked) return true;
-    void* target = reinterpret_cast<void*>(A(kCoreMove));
-    MH_STATUS st = MH_CreateHook(target, reinterpret_cast<void*>(&H_Core), reinterpret_cast<void**>(&o_core));
+
+// ---------------------------------------------------------------- the guest: the MULE guard (r21)
+// Any thread: atomics and mem::Rd only.
+std::uint64_t H_MayTake(void* mule, void* piece) {
+    R::TakeIn in;
+    in.guard = g_guard_on.load(std::memory_order_relaxed);
+    in.piece_in_air = reinterpret_cast<std::uintptr_t>(_ReturnAddress()) == A(kAirRet);
+    std::uintptr_t ref = 0;
+    if (in.guard && mule) {
+        in.actor_read = mem::Rd(reinterpret_cast<std::uintptr_t>(mule) + kActEntRef, ref) && ref > 0x20;
+        if (!in.actor_read) g_take_faults.fetch_add(1, std::memory_order_relaxed);  // no entity (not realized) or unread: the game's own answer
+        in.frozen_mirror = in.actor_read && esync::IsFrozenMirror(ref - 0x20);
+        (in.piece_in_air ? g_ask_air : in.frozen_mirror ? g_ask_mirror : g_ask_own).fetch_add(1, std::memory_order_relaxed);
+    }
+    if (!R::RefuseTake(in)) return o_may_take(mule, piece);
+    g_last_piece.store(reinterpret_cast<std::uintptr_t>(piece), std::memory_order_relaxed);
+    g_last_entity.store(ref - 0x20, std::memory_order_relaxed);
+    g_suppressed.fetch_add(1, std::memory_order_relaxed);
+    return 0;
+}
+// One detour of this module; the caller has the site's bytes checked (R::UseSite).
+bool Hook(std::uintptr_t va, void* fn, void** orig, bool* hooked, const char* what) {
+    if (*hooked) return true;
+    void* target = reinterpret_cast<void*>(A(va));
+    MH_STATUS st = MH_CreateHook(target, fn, orig);
     if (st == MH_OK) st = MH_EnableHook(target);
     if (st != MH_OK) {
         if (st != MH_ERROR_ALREADY_CREATED) MH_RemoveHook(target);
-        Log("[mtheft] guest: the detour on the baggage can-move check 0x142CD2390 failed (%s): MULE theft suppression and the story lock OFF", MH_StatusToString(st));
+        Log("[mtheft] guest: the detour on 0x%llX failed (%s): %s OFF", static_cast<unsigned long long>(va), MH_StatusToString(st), what);
         return false;
     }
-    g_hooked = true;
+    *hooked = true;
     return true;
 }
 
-void GuestTick(double now) {
-    if (g_campf.Step(esync::AnyFrozen(), now)) {
-        g_camp.store(g_campf.on, std::memory_order_relaxed);
-        Log("[mtheft] guest: host-owned enemies %s: her game's moves into a MULE or a MULE post are %s", g_campf.on ? "near (a frozen mirror)" : "gone (5 s)",
-            g_campf.on ? "refused (his camp: her MULEs are his mirrors)" : "her world's own again");
-    }
+void GuestTick() {
     const unsigned s = g_suppressed.load(std::memory_order_relaxed);
-    if (s != g_logged_supp && (s <= 20 || s / 100 != g_logged_supp / 100)) {
-        Log("[mtheft] guest: refused %u move(s) into a %s in her sandbox (the game's own refusal 3: nothing moved; %u in all)", s - g_logged_supp,
-            g_last_car.load() == R::kCarMule ? "MULE" : "MULE post", s);
-        g_logged_supp = s;
-    }
-    const unsigned f = g_core_faults.load(std::memory_order_relaxed);
-    if (f && !g_fault_logged) g_fault_logged = true, Log("[mtheft] guest: FAULT reading a move's destination: that move left to the game (logged once)");
+    if (s == g_logged_supp || (s > 20 && s / 100 == g_logged_supp / 100)) return;
+    std::uint32_t id = 0;
+    esync::MirrorIdOf(g_last_entity.load(std::memory_order_relaxed), &id);
+    const std::uintptr_t mgr = Mgr(), b = g_last_piece.load(std::memory_order_relaxed);
+    const bool in_array = mgr && b >= mgr + kArray && b < mgr + kArray + kStride * kBagMax && (b - mgr - kArray) % kStride == 0;
+    Log("[mtheft] guest: told a MULE of hers that is the host's mirror (id %05X) \"no\" %u time(s) when it asked to take a piece (#%d NameCode 0x%08X): nothing moved (%u in all)",
+        id, s - g_logged_supp, in_array ? static_cast<int>((b - mgr - kArray) / kStride) : -1, in_array ? CodeOf(b) : 0u, s);
+    g_logged_supp = s;
 }
 
 void OnTheft(const R::Theft& m) {
@@ -427,57 +444,76 @@ void OnTheft(const R::Theft& m) {
     PostLine(R::Line::her_stolen);
 }
 
-// The guest's dev check: a forced host camp, one real piece of hers on her Sam, a stand-in MULE post slot; the game's check is
-// called only when the detour refuses it (the game's mover never sees the stand-in).
-bool DevSuppress(char* msg, std::size_t cap) {
+// The guest's dev checks. 3 [0 a mirror | 1 a MULE she owns]: the game's own question for a real MULE and a real piece of her world,
+// once through the detour and once past it (the question moves nothing either way).
+bool CallAsk(FnMayTake f, std::uintptr_t mule, std::uintptr_t piece, std::uint64_t* r) noexcept {
+    __try {
+        *r = f(reinterpret_cast<void*>(mule), reinterpret_cast<void*>(piece)) & 0xFF;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+const char* GuardText() { return g_guard_on.load() ? "on" : g_guard_gate == R::Gate::on ? "OFF (a byte check or the detour failed: see the install line)" : R::GateText(g_guard_gate); }
+bool DevAsk(bool owned, char* msg, std::size_t cap) {
     if (g_role != 2) return Put(msg, cap, "mule_theft 3: the guest only"), false;
-    if (!g_guard_on)
-        return Put(msg, cap, "mule_theft 3: the suppression is %s", g_sites_ok || g_guard_gate != R::Gate::on ? R::GateText(g_guard_gate) : "OFF (byte checks)"), false;
+    if (!g_guard_on.load()) return Put(msg, cap, "mule_theft 3: the MULE guard is %s", GuardText()), false;
     if (!dev::Enabled() || dev::RealSaveRefusal() || !automation::SavesRedirected()) return Put(msg, cap, "mule_theft 3: dev tools and redirected saves only"), false;
     if (!coop::WorldReady(nullptr)) return Put(msg, cap, "mule_theft 3: not in the world"), false;
-    const std::uintptr_t mgr = Mgr();
-    std::uintptr_t piece = 0;
-    for (unsigned i = 0; mgr && i < kBagMax && !piece; ++i) {
-        const std::uintptr_t b = mgr + kArray + kStride * i;
-        std::uint8_t use = 0, held = 0;
-        if (mem::Rd(b + kUse, use) && ValidState(use) && mem::Rd(b + kHeld, held) && held == 1 && mem::Q(b + kHolder)) piece = b;
-    }
-    if (!piece) return Put(msg, cap, "mule_theft 3: no piece on her Sam"), false;
-#pragma pack(push, 8)
-    struct List {
-        std::int32_t n = 1, cap = 2;
-        std::uint64_t pad = 0;
-        std::uintptr_t pieces[2] = {};
-    } list;
-#pragma pack(pop)
-    static_assert(offsetof(List, pieces) == 0x10, "the mover's list: the pieces at +0x10");
-    list.pieces[0] = piece;
-    alignas(16) static std::uint8_t stand[0x80];
-    std::memset(stand, 0, sizeof(stand));
-    stand[0] = R::kCarMulePost, stand[1] = R::kSlotMulePost;
-    if (!R::SuppressMove(true, stand[0])) return Put(msg, cap, "mule_theft 3: the move would not be refused: not called"), false;
-    const std::uintptr_t slot_before = mem::Q(piece + kHolder);
-    const unsigned s0 = g_suppressed.load();
+    std::uint32_t ids[64];
+    std::uintptr_t actors[64], ents[64];
+    const unsigned nm = owned ? esync::OwnedCopies(ids, actors, 64) : esync::FrozenCopies(ids, actors, ents, 64);
+    if (!nm) return Put(msg, cap, "mule_theft 3: no %s here", owned ? "MULE she owns" : "frozen mirror of the host's"), false;
+    // a piece the game itself would let one of them take: tried in turn past the detour (at most 64 pieces a MULE)
     ++g_dev;
-    g_force_camp.store(true);
-    std::uint64_t r = 99;
-    bool ok = false;
-    __try {
-        r = reinterpret_cast<FnCore>(A(kCoreMove))(&list, stand, nullptr);
-        ok = true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        ok = false;
+    const std::uintptr_t mgr = Mgr();
+    unsigned tried = 0;
+    for (unsigned k = 0; mgr && k < nm; ++k) {
+        std::uintptr_t ref = 0;
+        if (!mem::Rd(actors[k] + kActEntRef, ref) || ref <= 0x20) continue;
+        unsigned per = 0;
+        for (unsigned i = 0; i < kBagMax && per < 64; ++i) {
+            const std::uintptr_t b = mgr + kArray + kStride * i;
+            const PieceRead pr = ReadPiece(b);
+            std::uint8_t held = 0;
+            if (!pr.read || !mem::Rd(b + kHeld, held) || (!pr.ground && held != 1)) continue;  // on the ground, or on her Sam
+            ++per, ++tried;
+            std::uint64_t own = 0, ours = 0;
+            const std::uintptr_t slot0 = mem::Q(b + kHolder);
+            if (!CallAsk(o_may_take, actors[k], b, &own)) return Put(msg, cap, "mule_theft 3: FAULT in the game's question"), false;
+            if (!own) continue;
+            const bool ok = CallAsk(reinterpret_cast<FnMayTake>(A(kMayTake)), actors[k], b, &ours);
+            const bool same = mem::Q(b + kHolder) == slot0;
+            const bool right = ok && same && (owned ? ours == 1 : ours == 0);
+            Log("[mtheft] guest: dev ask: %s id %05X and her piece #%u NameCode 0x%08X (%s): the game's own answer %llu, with the guard %llu%s: %s; the piece %s",
+                owned ? "a MULE she owns" : "the host's mirror", ids[k], i, pr.code, pr.ground ? "on the ground" : "on her Sam", static_cast<unsigned long long>(own),
+                static_cast<unsigned long long>(ours), ok ? "" : " (FAULT)", right ? (owned ? "left to the game" : "refused by the guard") : "WRONG", same ? "did not move" : "MOVED");
+            Put(msg, cap, "mule_theft 3: %s", right ? (owned ? "left to the game" : "refused by the guard") : "WRONG");
+            return right;
+        }
     }
-    g_force_camp.store(false);
-    std::uint32_t reason = 0;
-    mem::Rd(A(kReason), reason);
-    const bool same = mem::Q(piece + kHolder) == slot_before;
-    const bool refused = ok && static_cast<std::uint8_t>(r) == 0 && reason == R::kMoverRefused && g_suppressed.load() == s0 + 1;
-    Log("[mtheft] guest: dev check: her piece NameCode 0x%08X on her Sam -> a stand-in MULE post slot (carrier 9 slot 0x13) through the game's can-move check 0x142CD2390 "
-        "with a forced host camp: returned %llu%s, reason %u: %s; the piece %s",
-        CodeOf(piece), static_cast<unsigned long long>(r), ok ? "" : " (FAULT)", reason, refused ? "refused by the detour" : "NOT refused", same ? "did not move" : "MOVED");
-    Put(msg, cap, "mule_theft 3: %s; the piece %s", refused ? "refused" : "NOT refused", same ? "did not move" : "MOVED");
-    return refused && same;
+    Log("[mtheft] guest: dev ask: the game itself says no for every piece tried (%u MULE(s), %u question(s)): nothing shown", nm, tried);
+    Put(msg, cap, "mule_theft 3: the game says no to all %u", tried);
+    return false;
+}
+// Any role, read only: where this world's pieces lie; a piece with no slot and no ground entity is what a wrong refusal leaves.
+void PieceCount() {
+    const std::uintptr_t mgr = Mgr();
+    unsigned n = 0, mule = 0, post = 0, ground = 0, lost = 0;
+    for (unsigned i = 0; mgr && i < kBagMax; ++i) {
+        const std::uintptr_t b = mgr + kArray + kStride * i;
+        std::uint8_t use = 0, held = 0, car = 0;
+        std::int32_t ent = -1;
+        if (!mem::Rd(b + kUse, use) || !ValidState(use)) continue;
+        ++n;
+        const std::uintptr_t slot = mem::Q(b + kHolder);
+        if (slot) {
+            if (mem::Rd(slot, car)) mule += car == R::kCarMule, post += car == R::kCarMulePost;
+        } else if (mem::Rd(b + kHeld, held) && held != 1 && mem::Rd(b + kEntity, ent)) {
+            ++(ent >= 0 ? ground : lost);
+        }
+    }
+    Log("[mtheft] %s: pieces: %u in use, %u on MULEs, %u in MULE posts, %u on the ground, %u with no slot and no entity", RoleName(), n, mule, post, ground, lost);
 }
 
 }  // namespace
@@ -489,25 +525,26 @@ void Install(const Config& cfg) noexcept {
     g_gate = R::GateOf(g_role, cfg.host_save, cfg.mule_theft, handover::Takes());
     g_guard_gate = R::GuardGateOf(g_role, cfg.host_save, cfg.mule_guard);
     if (g_role == 0) return;
-    // the byte checks: the host's for the theft (opt-in), the guest's for her suppression detour (mule_guard)
+    // the byte checks: the host's for the theft (opt-in), the guest's for her guard's detour (mule_guard)
     if ((g_role == 1 && g_gate == R::Gate::on) || (g_role == 2 && g_guard_gate == R::Gate::on)) {
         g_sites_ok = true;
         for (const Site& s : kSites) {
             if (s.role != g_role) continue;
             ++g_checks_n;
-            if (mem::CodeMatches(A(s.va), s.sig)) {
+            // r21: a site this module's own detour sits on was checked before it was hooked
+            if (R::UseSite(s.va == kMayTake && g_take_hooked, mem::CodeMatches(A(s.va), s.sig)) != R::SiteUse::off) {
                 ++g_checks_ok;
                 continue;
             }
             g_sites_ok = false;
-            Log("[mtheft] %s: %s (0x%llX) byte check FAILED: MULE %s OFF", RoleName(), s.name, static_cast<unsigned long long>(s.va), g_role == 1 ? "theft" : "suppression");
+            Log("[mtheft] %s: %s (0x%llX) byte check FAILED: MULE %s OFF", RoleName(), s.name, static_cast<unsigned long long>(s.va), g_role == 1 ? "theft" : "guard");
         }
         if (g_role == 1 && g_sites_ok && mem::RipTarget(A(kToPointThunk), 1, 5) != A(kToPointBody)) {
             g_sites_ok = false;
             Log("[mtheft] host: the AddBaggageToDeliveryPoint thunk does not jump to its body: MULE theft OFF");
         }
         if (g_role == 1) g_on = g_sites_ok;
-        else g_guard_on = g_sites_ok && Hook();
+        else g_guard_on.store(g_sites_ok && Hook(kMayTake, reinterpret_cast<void*>(&H_MayTake), reinterpret_cast<void**>(&o_may_take), &g_take_hooked, "the MULE guard"));
     }
     // the guest takes THEFT (and says kCap2MuleTheft) only with the theft on (mule_theft=1) on her side too: no ds.exe site needed
     if (g_role == 2) g_on = g_gate == R::Gate::on;
@@ -518,20 +555,21 @@ void Install(const Config& cfg) noexcept {
                    "post with the game's AddBaggageToDeliveryPoint request; her own pack: log only)"
                  : g_gate == R::Gate::off_switch ? " (a MULE's grab at her body changes nothing in his world: log only)" : "");
     else
-        Log("[mtheft] guest: MULE theft %s%s; suppression %s%s", g_on ? "on" : R::GateText(g_gate), g_on ? " (THEFT removes her proxy)" : "",
-            g_guard_on ? "on" : g_guard_gate == R::Gate::on ? "OFF (see above)" : R::GateText(g_guard_gate),
-            g_guard_on ? " (2/2 byte checks ok; the detour on the baggage can-move check 0x142CD2390 refuses her moves into a MULE or a MULE post while her "
-                         "enemies are the host's mirrors; her sandbox only)"
-                       : "");
+        Log("[mtheft] guest: MULE theft %s%s; MULE guard %s%s", g_on ? "on" : R::GateText(g_gate), g_on ? " (THEFT removes her proxy)" : "",
+            g_guard_on.load() ? "on" : g_guard_gate == R::Gate::on ? "OFF (see above)" : R::GateText(g_guard_gate),
+            g_guard_on.load() ? " (2/2 byte checks ok; the detour on the MULE's may-take question 0x142AA48E0: a MULE of hers that is the host's mirror is told no; "
+                                "her own MULEs, spawns, posts and menus are left to the game; her sandbox only)"
+                              : "");
 }
 
-// r15 (B2): world_cargo's cargo_story_lock puts its test in front of the MULE suppression on the one detour (the guest; the two
-// byte checks of the can-move check and its reason store; the detour installed once).
+// r15 (B2): world_cargo's cargo_story_lock's test in this module's detour on the can-move check (the guest; the byte checks of the
+// check and its reason store; the detour installed once, before or after Install: r21 the MULE guard has its own site).
 bool ShareCanMove(CanMovePre fn, const char** why) noexcept {
     const char* w = nullptr;
     if (!fn) w = "no test";
-    else if (!mem::CodeMatches(A(kCoreMove), kSites[5].sig) || !mem::CodeMatches(A(kReasonStore), kSites[6].sig)) w = "the can-move check's byte checks FAILED";
-    else if (!Hook()) w = "the detour could not be installed";
+    else if (R::UseSite(g_hooked, mem::CodeMatches(A(kCoreMove), kCoreMoveSig)) == R::SiteUse::off || !mem::CodeMatches(A(kReasonStore), kReasonStoreSig))
+        w = "the can-move check's byte checks FAILED";
+    else if (!Hook(kCoreMove, reinterpret_cast<void*>(&H_Core), reinterpret_cast<void**>(&o_core), &g_hooked, "the story lock")) w = "the detour could not be installed";
     if (w) {
         if (why) *why = w;
         return false;
@@ -565,9 +603,9 @@ bool OnBag(const std::uint8_t* b, std::size_t n, double now_ms) noexcept {
 
 void Tick(double now_ms) noexcept {
     if (g_role == 2) {
-        if (!g_guard_on) return;  // her suppression (mule_guard) runs with the theft off too
+        if (!g_guard_on.load(std::memory_order_relaxed)) return;  // her guard (mule_guard) runs with the theft off too
         g_now = now_ms;
-        GuestTick(now_ms);
+        GuestTick();
         return;
     }
     if (!g_on) return;
@@ -583,13 +621,13 @@ void Tick(double now_ms) noexcept {
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     const int op = static_cast<int>(v[0]);
     if (op == 0) {
-        Log("[mtheft] status (%s: %s; suppression %s; byte checks %u/%u; partner takes THEFT: %s): host grabs %u, thefts %u, refused %u, her own pack %u, moves failed %u, THEFT not sent "
-            "%u, dev %u, last %s; guest host camp %s, refused moves %u, read faults %u, THEFT rx %u (%u stolen, %u without a proxy, %u bad)",
-            RoleName(), g_on ? "on" : R::GateText(g_gate), g_guard_on ? "on" : R::GateText(g_guard_gate), g_checks_ok, g_checks_n, scene::PeerTakesMuleTheft() ? "yes" : "no", g_grabs, g_thefts, g_refused, g_own_pack,
-            g_move_failed, g_tx_fail, g_dev, R::WhyText(g_last_why), g_camp.load() ? "yes" : "no", g_suppressed.load(), g_core_faults.load(), g_rx, g_stolen, g_no_proxy,
-            g_rx_bad);
-        Put(msg, cap, "MULE theft: %s; suppression %s; thefts %u; refused moves %u", g_on ? "on" : R::GateText(g_gate), g_guard_on ? "on" : R::GateText(g_guard_gate), g_thefts,
-            g_suppressed.load());
+        Log("[mtheft] status (%s: %s; MULE guard %s; byte checks %u/%u; partner takes THEFT: %s): host grabs %u, thefts %u, refused %u, her own pack %u, moves failed %u, THEFT not sent "
+            "%u, dev %u, last %s; guest MULE questions: %u from his mirrors (%u refused), %u from her own MULEs, %u with the piece out of its post (left to the game), %u with no entity; "
+            "THEFT rx %u (%u stolen, %u without a proxy, %u bad)",
+            RoleName(), g_on ? "on" : R::GateText(g_gate), GuardText(), g_checks_ok, g_checks_n, scene::PeerTakesMuleTheft() ? "yes" : "no", g_grabs, g_thefts, g_refused, g_own_pack,
+            g_move_failed, g_tx_fail, g_dev, R::WhyText(g_last_why), g_ask_mirror.load(), g_suppressed.load(), g_ask_own.load(), g_ask_air.load(), g_take_faults.load(), g_rx, g_stolen,
+            g_no_proxy, g_rx_bad);
+        Put(msg, cap, "MULE theft: %s; MULE guard %s; thefts %u; refused %u", g_on ? "on" : R::GateText(g_gate), GuardText(), g_thefts, g_suppressed.load());
         return true;
     }
     if (op == 1) {
@@ -622,8 +660,9 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         ++g_dev;
         return Theft(R::Trigger::dev, msg, cap);
     }
-    if (op == 3) return DevSuppress(msg, cap);
-    Put(msg, cap, "mule_theft <0 status | 1 MULE posts | 2 the host: a simulated grab | 3 the guest: the suppression check>");
+    if (op == 3) return DevAsk(v[1] == 1.0, msg, cap);
+    if (op == 4) return PieceCount(), Put(msg, cap, "mule_theft 4: see the log"), true;
+    Put(msg, cap, "mule_theft <0 status | 1 MULE posts | 2 the host: a simulated grab | 3 [1 a MULE she owns] the guest: the MULE guard's check | 4 where the pieces lie>");
     return false;
 }
 

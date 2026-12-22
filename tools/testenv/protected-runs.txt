@@ -801,3 +801,10 @@
 20261222-005004-two-games-cargo-drop  # PASS: r20 final, GONE destroyed deletes his held piece
 20261222-003549-two-games-delivery-lost  # PASS: r20 final, GONE delivered: the lost job
 20261222-010105-two-games-cargo-story-lock  # PASS: r20 final
+# r21 (2026-12-22, devdash r21): the guest's MULE guard on the MULE's own question (docs/hidden-testing.md "r21")
+20261222-075215-two-games-mule-guard  # PASS: r21 mule_guard on with the story lock; mirrors asked 0 times by themselves, the debug op's question refused; her pieces on MULEs / in posts = his
+20261222-093750-two-games-mule-guard  # PASS: r21 final build and scenario (mirrors 0 questions by themselves, also with the camp alerted; the debug op's refused)
+20261222-082131-two-games-mule-theft  # PASS: r21, the guard on with cargo_story_lock=0
+20261222-090642-two-games-cargo-story-lock  # PASS: r21, unchanged
+20261222-085609-two-games-hold-menu  # PASS: r21, unchanged
+20261222-090243-two-games-enemy-camp  # PASS: r21, its byte-check nolog holds again

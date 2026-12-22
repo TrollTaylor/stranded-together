@@ -15,8 +15,8 @@
 # Hidden (the defaults on the launcher's Local test ini):
 #   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-enemy-menu -SeedSaves complete-100 -GuestSeed profile-only -Id r17
 # Pass: every step; no down mirror given back alive, no "every mirror released (no local Sam)"; no FAULT / FAILED lines; the
-# run's own checks (saves unchanged, 0 game-server writes). The guest's byte-check nolog is scoped to enemy / sync / real: her
-# [mtheft] can-move check 0x142CD2390 fails in every guest log since r15 (not this round's).
+# run's own checks (saves unchanged, 0 game-server writes). The guest's byte-check nolog is scoped to enemy / sync / real (her
+# [mtheft] check failed in every guest log from r15 to r20; fixed in r21).
 # covers: enemy-mirror enemy-hits enemy-pause presence
 role host
 graphics low

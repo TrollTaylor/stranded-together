@@ -298,8 +298,8 @@ enum class Action : std::uint8_t {
     // guest: her proxy's load into the nearest shared vehicle through the store guard's detour (refused; nothing moves)
     vehicle_cargo,
     // Round 43 (M9 G73, mule_theft.cpp; docs/debug-actions.md "MULE theft"): 0 status; 1 the host: his live MULE posts (read only);
-    // 2 the host: a simulated MULE grab at her body (dev tools and redirected saves only); 3 the guest: the suppression check
-    // through the core mover's detour (a forced host camp, a stand-in MULE post slot; nothing moves)
+    // 2 the host: a simulated MULE grab at her body (dev tools and redirected saves only); 3 [0 | 1] the guest: the MULE guard's
+    // check (a real frozen mirror, or with 1 a MULE she owns, asked for a real piece; nothing moves); 4 where this world's pieces lie
     mule_theft,
     // Round 44 (M10 G75, bot_share.cpp; docs/debug-actions.md "Bots"): 0 status and one line per bot of this world; 1 the bot
     // census (read only); 2 [radius m] the host: call his nearest bot out of its hangar to follow him (the game's own AI-mode

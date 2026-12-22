@@ -2747,7 +2747,7 @@ static void TickBody() noexcept {
     ST_PERF("handover::Tick", handover::Tick(now));          // round 43 G69: the host's pieces granted to the guest, her proxies of them
     ST_PERF("delivery::Tick", delivery::Tick(now));          // round 43 G67: her deliveries of his pieces, his deliveries of them in his world
     ST_PERF("vcargo::Tick", vcargo::Tick(now));            // round 43 G71: the host's cargo in shared vehicles (his census, her cleared copy and props)
-    ST_PERF("mtheft::Tick", mtheft::Tick(now));            // round 43 G73: a MULE's grab at her (the host's theft step), her camp flag (the guest)
+    ST_PERF("mtheft::Tick", mtheft::Tick(now));            // round 43 G73: a MULE's grab at her (the host's theft step), the MULE guard's log line (the guest)
     ST_PERF("botshare::Tick", botshare::Tick(now));          // round 44 G75: the host's BOT1; the guest's hold, dispatch refusal and mirrors
     ST_PERF("carshare::Tick", carshare::Tick(now));          // round 44 G76: the floating carriers (census, claims, the owner's CAR1, mirrors)
     ST_PERF("vbattery::Tick", vbattery::Tick(now));          // round 44 G83: the VOWN owner's battery (VBT1)

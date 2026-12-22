@@ -1036,9 +1036,9 @@ struct Config {
     // / lost-take PASS (docs/hidden-testing.md "r15: cargo ledger").
     bool cargo_drop = true;
     // r15 (B2, guest; cargo_drop_rules.hpp StoryLockRefuses): cargo_story_lock=1: her pick-up of story cargo (a body bag, a bomb,
-    // living cargo) lying in her sandbox is refused by her can-move check 0x142CD2390 (the one detour mule_theft installs there,
-    // an ordered dispatch: the story lock first, then the MULE suppression), with one native line "Only <host> can carry this
-    // cargo" (one line per piece, again only after 120 s: the game asks the check every frame its prompt could show). Only a
+    // living cargo) lying in her sandbox is refused by her can-move check 0x142CD2390 (mule_theft's detour there;
+    // since r21 it serves the story lock only, the MULE guard has its own site), with one native line "Only <host> can carry
+    // this cargo" (one line per piece, again only after 120 s: the game asks the check every frame its prompt could show). Only a
     // piece lying within 8 m of her Sam with an entity counts (a fresh piece the game adds to her Sam has none: run
     // 20261214-143147 refused a dev give before that check). Story cargo stays the host's: one piece without touching story
     // beats. Default 1: run 20261214-143346-two-games-cargo-story-lock PASS (her DROP refused, her pad pick-up refused).
@@ -1162,9 +1162,10 @@ struct Config {
     // never stolen into his world (log only). One line in each game's own info log. No banner. The launcher writes none.
     // 0 (default): no grab detour for it on the host; a grab is logged only and his world is never changed by it.
     bool mule_theft = false;
-    // Round 43 (M9 G73 review fix; the guest of a host_save=1 session): mule_guard=1 (default): while her enemies are host-owned
-    // mirrors, her game's moves into a MULE or a MULE post are refused in her sandbox (a detour on the baggage can-move check,
-    // byte-checked, fail-safe). Independent of mule_theft; never touches the host's world. The launcher writes none. 0: none.
+    // Round 43 (M9 G73 review fix; the guest of a host_save=1 session): mule_guard=1 (default): a MULE of hers that is a
+    // host-owned mirror is told no when it asks whether it may take a piece (r21: a detour on the MULE's own question 0x142AA48E0,
+    // byte-checked, fail-safe; off by a hook-order bug from v1.0.11 to v1.0.16). Her own MULEs, spawns, posts and menus are left to
+    // the game. Independent of mule_theft; never touches the host's world. The launcher writes none. 0: none.
     bool mule_guard = true;
     // Round 44 (M10 G75, docs/coop-session.md "Bots"; host_save=1 sessions): bot_sync=1 (default): the guest holds her sandbox's
     // copies of the host's bots (out of their hangars: hidden and asleep, so none follows her Sam or runs a route) while linked,

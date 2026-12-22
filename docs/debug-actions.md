@@ -3510,17 +3510,18 @@ Code: `native/mod/vehicle_cargo.{hpp,cpp}` (`vcargo::Command`), the rules in `na
 ### MULE theft (`mule_theft`; round 43 M9 G73; config `mule_theft` (opt-in, default 0) and `mule_guard` (default 1); [coop-session.md](coop-session.md) "MULE cargo theft")
 
 Code: `native/mod/mule_theft.{hpp,cpp}` (`mtheft::Command`), the rules in `native/mod/mule_theft_rules.hpp` (`GateOf`, `PickHold`,
-`PickPost`, `Decide`, `CampFlag`, `SuppressMove`, `EncodeTheft` / `DecodeTheft`, `LineText`; `st_mule_theft_rules_tests`). Row
+`PickPost`, `Decide`, `UseSite`, `RefuseTake`, `EncodeTheft` / `DecodeTheft`, `LineText`; `st_mule_theft_rules_tests`). Row
 **MULE theft** on the Dev tab. Log lines `[mtheft] <role>: ...`. The theft needs the user's confirmation and is off by default
 (round 43 review fix): with `mule_theft=0` op 2 answers `no theft: the MULE theft is off (opt-in: mule_theft=1 turns it on)` and op 1
-`the host with the theft on only`; op 3 needs only the guest's suppression (`mule_guard=1`, the default).
+`the host with the theft on only`; op 3 needs only the guest's MULE guard (`mule_guard=1`, the default).
 
 | Action | Numbers | What it does |
 |---|---|---|
-| `mule_theft` | `0` | Any role: `[mtheft] status (<role>: <theft gate>; suppression <guard gate>; byte checks n/n; partner takes THEFT: yes\|no): host grabs n, thefts n, refused n, her own pack n, moves failed n, THEFT not sent n, dev n, last <why>; guest host camp yes\|no, refused moves n, read faults n, THEFT rx n (n stolen, n without a proxy, n bad)`. |
+| `mule_theft` | `0` | Any role: `[mtheft] status (<role>: <theft gate>; MULE guard <guard gate>; byte checks n/n; partner takes THEFT: yes\|no): host grabs n, thefts n, refused n, her own pack n, moves failed n, THEFT not sent n, dev n, last <why>; guest MULE questions: n from his mirrors (n refused), n from her own MULEs, n with the piece out of its post (left to the game), n with no entity; THEFT rx n (n stolen, n without a proxy, n bad)`. |
 | `mule_theft` | `1` | Host, read only: his live MULE posts (`MULE posts: n live of n construction points (n slot-checked); the nearest to her body\|his Sam`) and the nearest one's place, distance and pieces. |
 | `mule_theft` | `2` | Host, dev tools and redirected saves only: a simulated grab at her body (the real grab's path; any live MULE post): her first carried proxy's piece moved into his nearest MULE post with the game's AddBaggageToDeliveryPoint request, then `is in his MULE post #n after n ms: verified`, the hold's end, THEFT, his info-log line; or `no theft: <why>`. |
-| `mule_theft` | `3` | Guest, dev tools and redirected saves only: the suppression check: a forced host camp, one real piece of hers on her Sam, a stand-in MULE post slot (carrier 9 slot 0x13), through the game's can-move check 0x142CD2390 (the detour refuses before the game's check runs): `returned 0, reason 3: refused by the detour; the piece did not move`. |
+| `mule_theft` | `3 [0 \| 1]` | Guest, dev tools and redirected saves only: the MULE guard's check (r21). Asks the game's question 0x142AA48E0 for a real frozen mirror (`1`: a MULE she owns) and a real piece of hers (on the ground or on her Sam) the game itself says yes to, past the detour and through it; nothing moves: `dev ask: the host's mirror id n and her piece #n ...: the game's own answer 1, with the guard 0: refused by the guard; the piece did not move`, or for a MULE she owns `with the guard 1: left to the game`. Fails with no mirror here. |
+| `mule_theft` | `4` | Any role, read only: where this world's pieces lie: `pieces: n in use, n on MULEs, n in MULE posts, n on the ground, n with no slot and no entity`. |
 
 ### Bots (`bots`; round 44 M10 G75; config `bot_sync`; [coop-session.md](coop-session.md) "Bots")
 

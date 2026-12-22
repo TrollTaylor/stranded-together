@@ -1,5 +1,5 @@
 // Round 43 (M9 G73, docs/coop-session.md "MULE cargo theft"): a host MULE's grab at the guest steals one of her proxies into his
-// MULE post; inside his camps her own MULEs (mirrors) never steal in her sandbox. The pure part.
+// MULE post; a MULE of hers that is his frozen mirror is told no when it asks to take a piece. The pure part.
 //
 // The host (mule_theft.cpp): a MULE's grab engaged at her partner body (enemy_phit's MeleeAttackEventInstance Start detour, the
 // grab hook installed on the host for this) or the dev op 'mule_theft 2' asks Decide() here. With one of her proxies carried on
@@ -11,9 +11,9 @@
 // nothing in his world (log only). One line in each game's own info log (native UI).
 // Review fix (round 43): the theft is OPT-IN (mule_theft=0 by default, GateOf): it changes the host's real save outside the
 // sanctioned effects and needs the user's confirmation; off, a grab at her body changes nothing (log only).
-// The guest (mule_theft.cpp): while her enemies are host-owned mirrors (enemy_sync: a frozen mirror near her; held kCampHoldMs),
-// her game's core baggage mover refuses a move into a MULE (carrier 8) or a MULE post (carrier 9): SuppressMove (its own switch,
-// mule_guard=1 by default: GuardGateOf; her sandbox only, independent of the theft). Unit-tested in
+// The guest (mule_theft.cpp): a MULE of hers that is a host-owned frozen mirror is told "no" when it asks whether it may take a
+// piece: RefuseTake (r21; its own switch, mule_guard=1 by default: GuardGateOf; her sandbox only, independent of the theft). Which
+// byte check a detour needs when this module may already sit on the site: UseSite. Unit-tested in
 // tests/mule_theft_rules_tests.cpp. No game.
 #pragma once
 #include <cmath>
@@ -35,7 +35,6 @@ inline constexpr std::uint32_t kMoverRefused = 3;                           // t
 inline constexpr double kGrabPostM = 800.0;      // a real grab: his MULE post this near her body (a camp's post; G73)
 inline constexpr double kDevPostM = 20000.0;     // the dev op: any live post of his (the proof's seed has no camp beside it)
 inline constexpr double kCooldownMs = 15000.0;   // one theft per this (a grab's Start comes once per attack, a combo more)
-inline constexpr double kCampHoldMs = 5000.0;    // her "host-owned camp" flag outlives the last frozen mirror by this
 
 // ---------------------------------------------------------------- the gate
 enum class Gate : std::uint8_t { on = 0, off_solo, off_switch, off_host_save, off_handover, off_guard_switch, off_not_guest };
@@ -49,8 +48,9 @@ inline Gate GateOf(int role, bool host_save, bool mule_theft, bool handover_on) 
     if (role == 1 && !handover_on) return Gate::off_handover;
     return Gate::on;
 }
-// The guest's suppression (her sandbox only: her moves into a MULE / a MULE post refused while her enemies are the host's
-// mirrors), independent of the theft: mule_guard=1 (default) on a host_save=1 guest. It never touches the host's world.
+// The guest's MULE guard (her sandbox only; r21: the MULE's question 0x142AA48E0 answered no for a frozen mirror of the host's,
+// RefuseTake; no move into a post or by any other MULE is refused), independent of the theft: mule_guard=1 (default) on a host_save=1
+// guest. It never touches the host's world.
 inline Gate GuardGateOf(int role, bool host_save, bool mule_guard) noexcept {
     if (role != 1 && role != 2) return Gate::off_solo;
     if (role != 2) return Gate::off_not_guest;
@@ -148,22 +148,24 @@ inline Why Decide(const TheftIn& in) noexcept {
     return Why::ok;
 }
 
-// ---------------------------------------------------------------- the guest's suppression
-// Her "host-owned camp" flag: a frozen mirror seen now, or within kCampHoldMs.
-struct CampFlag {
-    double last = -1e18;
-    bool on = false;
-    // true when the flag changed
-    bool Step(bool any_frozen, double now) noexcept {
-        if (any_frozen) last = now;
-        const bool n = now - last < kCampHoldMs;
-        const bool changed = n != on;
-        on = n;
-        return changed;
-    }
+// ---------------------------------------------------------------- a detour's site (r21)
+// A site this module may already have hooked: its first bytes are then our own jump and must not be byte-checked again (from
+// v1.0.11 to v1.0.16 that turned mule_guard off on every guest: the story lock had hooked the guard's site first). Not hooked by us:
+// the bytes must be the game's.
+enum class SiteUse : std::uint8_t { off = 0, install, share };
+inline SiteUse UseSite(bool hooked_by_us, bool bytes_match) noexcept { return hooked_by_us ? SiteUse::share : bytes_match ? SiteUse::install : SiteUse::off; }
+
+// ---------------------------------------------------------------- the guest's guard (r21)
+// The game's question "may this MULE take this piece" (0x142AA48E0). Refused only for a MULE that is itself a host-owned frozen
+// mirror, and never on the one path that asks with the piece already out of its post (0x142ACC050): a refusal must never meet a
+// piece that has no slot. Her own MULEs, an unread actor: the game's own answer.
+struct TakeIn {
+    bool guard = false;         // mule_guard on, every byte check passed
+    bool actor_read = false;    // the MULE's entity was read
+    bool frozen_mirror = false; // that entity is a frozen mirror of the host's
+    bool piece_in_air = false;  // asked by 0x142ACC050 (it took the piece out of a post first)
 };
-// The core mover's destination in her sandbox: refused while her MULEs are the host's mirrors.
-inline bool SuppressMove(bool host_camp, std::uint8_t dst_carrier) noexcept { return host_camp && (dst_carrier == kCarMule || dst_carrier == kCarMulePost); }
+inline bool RefuseTake(const TakeIn& in) noexcept { return in.guard && in.actor_read && in.frozen_mirror && !in.piece_in_air; }
 
 // ---------------------------------------------------------------- THEFT (BAG1 type 9, host -> guest)
 // 'BAG1', version, type 9, flags 0, 0; u16 sid, u32 NameCode, i32 the post's id, f32 x3 the post's place. 30 bytes.

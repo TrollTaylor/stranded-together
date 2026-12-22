@@ -1,6 +1,18 @@
-# Open work after v1.0.16
+# Open work after v1.0.17
 
-What v1.0.16 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+What v1.0.17 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(round 21 / r21: the guest's `mule_guard` was off in every guest log since r15 (v1.0.11): ShareCanMove hooked 0x142CD2390 first, the
+guard's byte check read our own jump. Fixed and moved to the MULE's own question 0x142AA48E0, for frozen mirrors only;
+docs/coop-session.md "The guard's place (r21)", docs/hidden-testing.md "r21". Open from it: a frozen mirror never asked by itself in
+four runs at one camp, so the guard has only been seen to work when the debug op asks; whether the freeze alone stops a theft is not
+proven (MULEs she owned asked by themselves in only one of the four); a MULE that becomes a mirror in the middle of a pick-up, the
+question asked with the piece out of its post (0x142ACC050) and a MULE postbox's menu were not seen in a run; MULEs she owns still
+take her loose cargo in her sandbox (as in the normal game).
+Found on the way, not fixed: (a) the **story lock** sits on the can-move check 0x142CD2390, which the game's real add 0x142C7E280 and
+the slot rebuild 0x142CA6D40 ask too, with the pieces already out of their slots: a rebuild of her Sam's own slot could make a story
+piece she already carries look like one lying by her (read in the code; no run or report shows it). The adder's flag [0x147BF4947]
+marks those calls, but a pick-up may be decided only there, so it needs its own look; (b) three `[bt] r31 probe` byte checks (weather,
+crater, catcher) fail for the same hook-order reason: only lab probe ops (15, 16, 18, 28, 30-33) are lost, no feature.)
 (round 20 / r20, B1: a tester's host crashed twice at ds.exe+0x3124365 in a cargo menu at a MULE postbox while a piece was held for
 the guest; docs/coop-session.md "Cargo menus and held pieces (r20)", docs/hidden-testing.md "r20: B1". Fixed: `cargo_hold_menu=1`
 (default since run 20261221-210404-two-games-hold-menu on the launcher ini; reproduced with 0). Open from B1:
@@ -17,8 +29,7 @@ again while `MenuIsUp()` looks right, but it changes the table's merge, so it ne
 menu lists finds no piece of his (its place is in the menu's space): "hers only", two pieces; keep that PICK until the menu closes,
 as her DROP is; (3) a lost package near any open cargo menu of his gets the game's own lost-cargo order, and her later pick-up of it
 goes to the hand-over's claim, which refuses it: she keeps hers, his stays, two pieces. Probably common: he only has to open the
-menu beside it once. (4) The guest's MULE suppression (`mule_guard`) is off in every guest log since r15: ShareCanMove hooks
-0x142CD2390 first, then the guard's byte check fails on the patched bytes; turning it on changes guest behaviour: its own round.)
+menu beside it once.)
 (round 19 / r19, B1: the same tester's guest crashed at ds.exe+0x319A0C0 when a story-follow load of the host's terminal-entry
 autosave put her back inside his terminal and the after-load strip deleted her copy of his order cargo under the hand-over
 screen; docs/coop-session.md "The baggage-edit gate (r19)", docs/hidden-testing.md "r19: B1". Fixed: `bag_edit_gate=1`
@@ -169,9 +180,8 @@ host's tick mean 1.82 ms missed its 1.5 ms target) and enemy sync's own work (ma
 the index yet: bt_sync, enemy_combat, war_gimmicks, truck_v3, actor_census, enemy_l1_probe; MULE trucks driving cost vdrive up to
 10 ms a tick (two-games-enemy-camp, 76 calls over 2 ms a minute); a body's first realize is one 85-165 ms frame (the game's own
 load: realbody); the index's mid-pass group move and dedupe are unit-tested only; a new MULE reaches enemy sync / target up to one
-pass (0.5-1 s) later; the boss census finding a boss on the index is unproven (the WW1 run used its own walk after the jump). The
-pre-existing `[mtheft] guest: the baggage can-move check 0x142CD2390 byte check FAILED` in every guest log since r15 fails
-two-games-enemy-camp's last nolog; an optional step's failure fails a run (two-games-boss-share-ww1).)
+pass (0.5-1 s) later; the boss census finding a boss on the index is unproven (the WW1 run used its own walk after the jump). An optional
+step's failure fails a run (two-games-boss-share-ww1).)
 (round 17 / r17, B3: R2 "using a mule postbox or ... the vehicle cargos makes all knocked down mules revive for the guest until I
 close the cargo menu, then they fall again"; docs/enemy-sync.md section 43, docs/hidden-testing.md "r17: B3". Fixed:
 `enemy_menu_keep=1` (default since run 20261219-121410-two-games-enemy-menu PASS on the launcher ini): the host goes on sending

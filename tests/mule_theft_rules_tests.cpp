@@ -31,7 +31,7 @@ void TestGate() {
     CHECK(std::strstr(GateText(Gate::off_switch), "mule_theft=0") != nullptr);
     CHECK(std::strstr(GateText(Gate::off_switch), "opt-in") != nullptr);
     CHECK(std::strstr(WhyText(Why::off), "mule_theft=1") != nullptr);
-    // round 43 review fix: the guest's suppression is its own switch (mule_guard), independent of the opt-in theft
+    // round 43 review fix: the guest's guard is its own switch (mule_guard), independent of the opt-in theft
     CHECK(GuardGateOf(0, true, true) == Gate::off_solo);
     CHECK(GuardGateOf(1, true, true) == Gate::off_not_guest);   // the host's MULEs are his own world's: never suppressed
     CHECK(GuardGateOf(2, true, false) == Gate::off_guard_switch);
@@ -116,19 +116,44 @@ void TestDecide() {
     CHECK(std::strstr(WhyText(Why::her_own_pack), "her own pack") != nullptr);
 }
 
-void TestCamp() {
-    CampFlag f;
-    CHECK(!f.on);
-    CHECK(!f.Step(false, 1000));
-    CHECK(f.Step(true, 2000) && f.on);
-    CHECK(!f.Step(false, 2000 + kCampHoldMs - 1) && f.on);  // held a while after the last frozen mirror
-    CHECK(f.Step(false, 2000 + kCampHoldMs) && !f.on);
-    CHECK(SuppressMove(true, kCarMule));
-    CHECK(SuppressMove(true, kCarMulePost));
-    CHECK(!SuppressMove(true, kCarSam));  // her own moves: never touched
-    CHECK(!SuppressMove(true, 0xC));
-    CHECK(!SuppressMove(false, kCarMule));  // her own MULEs (no host camp): her world's own theft
-    CHECK(!SuppressMove(false, kCarMulePost));
+// r21: a site as the two installers see it: once hooked its first bytes are our jump, never the game's again.
+struct SiteModel {
+    bool game_bytes = true, ours = false;
+    bool Use() {
+        const SiteUse u = UseSite(ours, game_bytes);
+        if (u == SiteUse::install) ours = true, game_bytes = false;
+        return u != SiteUse::off;
+    }
+};
+void TestSite() {
+    CHECK(UseSite(false, true) == SiteUse::install);
+    CHECK(UseSite(false, false) == SiteUse::off);  // another build, or somebody else's hook: never hooked
+    CHECK(UseSite(true, false) == SiteUse::share);  // our own jump: the v1.0.11 bug read this as a failed check
+    CHECK(UseSite(true, true) == SiteUse::share);
+    // two features on ONE site (v1.0.11 to v1.0.16: the story lock and the guard on the can-move check): the second user finds our
+    // jump, not the game's bytes, and must still be on. This tests the rule only: the real installers have a site each since r21.
+    SiteModel one;
+    CHECK(one.Use());
+    CHECK(!one.game_bytes);  // a plain byte check would turn the second one off
+    CHECK(one.Use() && one.ours);
+    SiteModel other;
+    other.game_bytes = false;
+    CHECK(!other.Use() && !other.ours);
+}
+
+void TestTake() {
+    TakeIn in;
+    CHECK(!RefuseTake(in));
+    in.guard = true, in.actor_read = true, in.frozen_mirror = true;
+    CHECK(RefuseTake(in));
+    in.piece_in_air = true;  // 0x142ACC050 took the piece out of its post first: never refused
+    CHECK(!RefuseTake(in));
+    in.piece_in_air = false, in.frozen_mirror = false;  // a MULE her own game runs: her world's own theft
+    CHECK(!RefuseTake(in));
+    in.frozen_mirror = true, in.actor_read = false;  // unread: the game's own answer
+    CHECK(!RefuseTake(in));
+    in.actor_read = true, in.guard = false;  // mule_guard=0 or a failed byte check
+    CHECK(!RefuseTake(in));
 }
 
 void TestWire() {
@@ -175,7 +200,8 @@ int main() {
     TestPickHold();
     TestPickPost();
     TestDecide();
-    TestCamp();
+    TestSite();
+    TestTake();
     TestWire();
     TestLines();
     std::printf("mule_theft_rules_tests: %d checks, %d failed\n", g_checks, g_fail);

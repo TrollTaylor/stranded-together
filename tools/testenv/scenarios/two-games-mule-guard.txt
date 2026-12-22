@@ -1,0 +1,120 @@
+# r21 (docs/coop-session.md "The guard's place (r21)"): the guest's MULE guard (mule_guard=1, the default) works again and refuses
+# only what it may. From v1.0.11 to v1.0.16 it was off on every guest: cargo_story_lock hooked 0x142CD2390 first and the guard's
+# byte check read our own jump. It now sits on the game's question "may this MULE take this piece" (0x142AA48E0), and says no only
+# for a MULE that is itself a host-owned frozen mirror. The launcher's own Local test files, no ini lines (every key at its default):
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-mule-guard -SeedSaves complete-100 -GuestSeed profile-only
+# A. The install lines: the guard on (2/2) AND the story lock on, in the shipped order; no failed byte check. Where the pieces lie
+#    in both worlds before the camp loads.
+# B. Both at the MULE Camp Southwest of Lake Knot City, its MULEs the host's (her copies frozen mirrors). The camp loaded with the
+#    guard on: the pieces of both worlds again. No mirror has asked for a piece.
+# C. A real piece of hers put down 8 m from a mirror, the host 12 m from it: 20 s for the camp's own code; then a test ALERT raises
+#    the host's camp (enemy_sync 13 1 3) and 15 s more. Still 0 questions from a mirror (a FAIL here means a mirror does ask by
+#    itself: read who asked and what was refused).
+# D. mule_theft 3: the game's own question for a real mirror and a real piece: yes past the detour, no through it; nothing moves.
+# E. She picks the piece up and puts it down again: her own moves work.
+# F. The camp handed to her: mule_theft 3 1: the same question for a MULE she owns is left to the game (yes and yes);
+#    then her Sam 4 m from one for 15 s; the mirrors' count is still the debug op's 1.
+# NOT checked by a step, read by hand after a run (a PASS alone says nothing about them):
+#    - how often her own MULEs asked by themselves in F (the status, less the debug op's 1): it varies. 131 in run
+#      20261222-075215 (ten MULEs hers), 0 in 20261222-092914, -093317 and -093750 (five hers, in the last two alerted for a minute
+#      and beside her Sam).
+#    - the piece counts (mule_theft 4, both worlds, in A, B and F): on MULEs, in MULE posts and "no slot and no entity" in her world
+#      against his. They can differ by 1 or 2, either way, with no question asked at all.
+# Pass: every step; no fault, no failed byte check; the run's own checks (saves unchanged, 0 game-server writes).
+# covers: mule-theft
+role host
+graphics low
+timeout 420
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+log A: INSTALL
+@guest log A: INSTALL
+waitlog 5 \[config\] mule_guard=1
+@guest waitlog 5 \[config\] mule_guard=1
+@guest waitlog 5 \[mtheft\] guest: MULE theft off \(mule_theft=0.*; MULE guard on \(2/2 byte checks ok
+@guest waitlog 5 \[wcargo\] guest: story lock \(.*\): on \(
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest nolog \[mtheft\].*FAILED
+@guest waitlog 60 \[wcargo\] guest: drop: her world is steady
+@both action store_guard 1
+@both action mule_theft 4
+waitnew 5 \[mtheft\] host: pieces: [1-9][0-9]* in use
+@guest waitlog 5 \[mtheft\] guest: pieces: [1-9][0-9]* in use
+log B: THE CAMP LOADS
+@guest log B: THE CAMP LOADS
+goto mule-camp-sw-lkc
+@guest goto 1521.90 992.00 0
+wait 4000
+?@both action dev_god 2
+@both action dev_enemies 1
+waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+@guest waitlog 10 \[dev\] enemies: every MULE / terrorist resurrected
+waitlog 40 \[enemy\] sync on \(host\)
+@guest waitlog 40 \[enemy\] sync on \(guest\)
+@guest waitlog 30 \[enemy\] mirror on id=
+wait 6000
+@both action store_guard 1
+@both action mule_theft 4
+wait 1000
+@guest action mule_theft 0
+@guest waitnew 5 \[mtheft\] status \(guest: off \(mule_theft=0.*; MULE guard on; byte checks 2/2; .*guest MULE questions: 0 from his mirrors \(0 refused\)
+log C: A PIECE BESIDE A MIRROR
+@guest log C: A PIECE BESIDE A MIRROR
+action enemy_look 0 12
+wait 1000
+@guest action enemy_look 0 8
+wait 1500
+@guest action dev_cargo 1 2
+@guest waitnew 20 \[dev\] cargo .*: 1/1 arrived
+wait 1500
+@guest action dev_cargo 2
+@guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+@guest screenshot C-piece-by-mirror
+wait 20000
+@guest action mule_theft 0
+@guest waitnew 5 \[mtheft\] status \(guest: .*guest MULE questions: 0 from his mirrors \(0 refused\)
+@guest action enemy_sync 13 1 3
+waitlog 10 \[enemy\] camp alert from the guest \(a TEST
+wait 15000
+@guest action mule_theft 0
+@guest waitnew 5 \[mtheft\] status \(guest: .*guest MULE questions: 0 from his mirrors \(0 refused\)
+log D: THE GAME'S QUESTION FOR A MIRROR
+@guest log D: THE GAME'S QUESTION FOR A MIRROR
+@guest action mule_theft 3
+@guest waitnew 5 \[mtheft\] guest: dev ask: the host's mirror id [0-9A-F]+ and her piece .*: the game's own answer 1, with the guard 0: refused by the guard; the piece did not move
+@guest waitlog 5 \[mtheft\] guest: told a MULE of hers that is the host's mirror \(id [0-9A-F]+\) "no"
+log E: HER OWN MOVES
+@guest log E: HER OWN MOVES
+@guest action dev_cargo 3
+@guest waitnew 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+wait 1500
+@guest action dev_cargo 2
+@guest waitnew 10 \[dev\] cargo drop: piece #[0-9]+: .*: on the ground
+log F: A MULE SHE OWNS
+@guest log F: A MULE SHE OWNS
+action enemy_own 0 2
+@guest waitlog 15 \[enemy\] OWN id=[0-9A-F]+ taken here
+wait 1500
+@guest action mule_theft 3 1
+@guest waitnew 5 \[mtheft\] guest: dev ask: a MULE she owns id [0-9A-F]+ and her piece .*: the game's own answer 1, with the guard 1: left to the game; the piece did not move
+@guest action enemy_look -7 4
+wait 15000
+@guest action mule_theft 0
+@guest waitnew 5 \[mtheft\] status \(guest: .*guest MULE questions: 1 from his mirrors \(1 refused\)
+@both action store_guard 1
+@both action mule_theft 4
+wait 1000
+nolog \[mtheft\].*(FAULT|FAILED|WRONG|MOVED)
+@guest nolog \[mtheft\].*(FAULT|FAILED|WRONG|MOVED)
+@guest nolog \[wcargo\].*FAILED
+nolog \[enemy\] FAULT
+@guest nolog \[enemy\] FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+?@both action dev_god 0
+@guest quit
+wait 3000
+quit

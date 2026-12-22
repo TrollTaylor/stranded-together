@@ -7,8 +7,8 @@
 # A real MULE grab at her partner body cannot be forced (no enemy test op makes one engage; none was ever seen: her capsule is on
 # layer 10, a MULE's melee filters layer 0x1D), so the theft step runs from the dev op 'mule_theft 2', the same code path as the
 # grab's (a simulated grab; reach: any live MULE post of his, not only his camp's 800 m).
-# C. The guest's suppression check (mule_theft 3): her proxy -> a stand-in MULE post slot through the game's can-move check with a
-#    forced host camp: refused by the detour (reason 3), the piece did not move.
+# C. (r21) The guest's MULE guard is on with the story lock off (cargo_story_lock=0: nothing else of the mod hooks the can-move
+#    check); no camp is near, so there is no mirror to ask for (two-games-mule-guard asks for real ones).
 # D. The theft (mule_theft 2 on the host): his piece (on the ground) moved into his nearest live MULE post with the game's own
 #    AddBaggageToDeliveryPoint request (carried out on the manager's next update), seen there; the hold ends as stolen; THEFT removes her proxy (DeleteBaggage); one line in each info log.
 # E. Counts: his morphine exactly once, in the post (1 elsewhere, 0 on the ground); hers 0. A second grab: her own pack only
@@ -18,7 +18,7 @@
 # Pass: every step; no NOT / FAULT lines; the run's own checks (host saves unchanged, 0 game-server writes, steam stats guard).
 # Review fix (round 43): the theft is OPT-IN (mule_theft=0 by default: it changes the host's real save outside G67 / G69 / G63
 # and needs the user's confirmation): 'ini mule_theft=1' turns it on for this run in both games (an allow-listed key on top of
-# the launcher's files). The guest's suppression has its own switch (mule_guard, default 1). Waits: 'waitnew' for a line logged
+# the launcher's files). The guest's MULE guard has its own switch (mule_guard, default 1). Waits: 'waitnew' for a line logged
 # during or after the step before it (an action's own line, a status line); 'waitlog' only for lines logged once per run (the
 # first theft's lines, logged in the same burst as the request: a 'waitnew' there would miss them).
 # covers: mule-theft handover world-cargo
@@ -28,6 +28,7 @@ timeout 360
 launcherini local-test
 # his dropped piece stays a prop here (her request path, world_cargo 2); cargo_spawn (default 1) has its own run
 @guest ini cargo_spawn=0
+@guest ini cargo_story_lock=0
 ini mule_theft=1
 start story 11 control 200
 waitlog 60 \[coop\] host: the title load returned 1
@@ -43,7 +44,8 @@ waitlog 5 \[config\] mule_theft=1
 waitlog 5 \[config\] mule_guard=1
 @guest waitlog 5 \[config\] mule_guard=1
 waitlog 5 \[mtheft\] host: MULE theft on \(5/5 byte checks ok; mule_theft=1, opt-in
-@guest waitlog 5 \[mtheft\] guest: MULE theft on \(THEFT removes her proxy\); suppression on \(2/2 byte checks ok
+@guest waitlog 5 \[mtheft\] guest: MULE theft on \(THEFT removes her proxy\); MULE guard on \(2/2 byte checks ok
+@guest waitlog 5 \[wcargo\] guest: story lock \(.*\): off \(cargo_story_lock=0\)
 waitlog 30 \[phit\] relay key on: .*grab on
 waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[37BF]F\)
 @guest waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*[37BF]F\)
@@ -91,12 +93,11 @@ waitnew 10 \[hand\] host: count: NameCode 709475486 \(0x2A49BC9E\) in this world
 @guest action handover 0
 @guest waitnew 5 \[hand\] status \(guest: on; .*guest proxies 1 active, 1 made
 @guest screenshot B-guest-carries
-# ---- C. the guest's suppression check through the core mover's detour
-log C: SUPPRESSION CHECK
-@guest log C: SUPPRESSION CHECK
-@guest action mule_theft 3
-@guest waitnew 10 \[mtheft\] guest: dev check: her piece NameCode 0x[0-9A-F]+ on her Sam -> a stand-in MULE post slot .*: returned 0, reason 3: refused by the detour; the piece did not move
-@guest waitlog 5 \[mtheft\] guest: refused 1 move\(s\) into a MULE post in her sandbox
+# ---- C. the guest's MULE guard: on, no mirror here
+log C: MULE GUARD
+@guest log C: MULE GUARD
+@guest action mule_theft 0
+@guest waitnew 5 \[mtheft\] status \(guest: on; MULE guard on; byte checks 2/2
 @guest action handover 1 709475486
 @guest waitnew 10 \[hand\] guest: count: NameCode 709475486 \(0x2A49BC9E\) in this world: 1 piece\(s\) \(1 on Sam
 # ---- D. the theft: a simulated grab at her body
@@ -127,9 +128,9 @@ waitnew 5 \[hand\] status \(host: on; .*host holds 0 active, 1 offer\(s\), 1 han
 # a refused dev op fails a plain step: read its own refusal line with untilnew (runs the op once; the refusal is the claim)
 untilnew 10 3000 \[mtheft\] host: the dev op \(a simulated grab\): no theft: she carries no piece of his \(her own pack is hers: never stolen into his world\) \(log only\) => action mule_theft 2
 action mule_theft 0
-waitnew 5 \[mtheft\] status \(host: on; suppression off \(the host: .*\); byte checks 5/5; partner takes THEFT: yes\): host grabs 0, thefts 1, refused 0, her own pack 1, moves failed 0
+waitnew 5 \[mtheft\] status \(host: on; MULE guard off \(the host: .*\); byte checks 5/5; partner takes THEFT: yes\): host grabs 0, thefts 1, refused 0, her own pack 1, moves failed 0
 @guest action mule_theft 0
-@guest waitnew 5 \[mtheft\] status \(guest: on; suppression on; byte checks 2/2; .*refused moves 1, read faults 0, THEFT rx 1 \(1 stolen
+@guest waitnew 5 \[mtheft\] status \(guest: on; MULE guard on; byte checks 2/2; .*guest MULE questions: 0 from his mirrors \(0 refused\), .*THEFT rx 1 \(1 stolen
 # ---- F. his save after the theft, loaded in the world (the guest follows)
 log F: SAVE AND RELOAD
 @guest log F: SAVE AND RELOAD

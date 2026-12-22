@@ -4088,9 +4088,9 @@ Sam by id (`dev_cargo 3 1`), drawn as 31 DeadBodyBag, disposed (D1-D3). The bomb
 * The theft is opt-in since the round 43 review fix (`mule_theft=0` by default): the scenario turns it on with `ini mule_theft=1`
   (both games; an allow-listed key on top of `launcherini`).
 * Steps: `[config] mule_theft=1` / `mule_guard=1` and `MULE theft on (5/5 byte checks ok; mule_theft=1, opt-in` (host) / `MULE theft
-  on (THEFT removes her proxy); suppression on (2/2` (guest); `relay key on: ... grab on`; caps2 `0x3F`. A. / B.
-  as `two-games-handover` (his morphine down, her request, her proxy on her Sam). C. `mule_theft 3` on the guest: `refused by the
-  detour; the piece did not move`. D. `mule_theft 1` and `2` on the host: his piece into his nearest MULE post (`verified`), the
+  on (THEFT removes her proxy); MULE guard on (2/2` (guest; r21); `relay key on: ... grab on`; caps2 `0x3F`. A. / B.
+  as `two-games-handover` (his morphine down, her request, her proxy on her Sam). C. The guest's guard status (r21; the
+  old `mule_theft 3` check with a stand-in slot is gone). D. `mule_theft 1` and `2` on the host: his piece into his nearest MULE post (`verified`), the
   hold's end (`a MULE stole it from her`), THEFT, both info-log lines, her proxy deleted (DeleteBaggage). E. Counts (his 1
   elsewhere, hers 0), the hand-over status `1 stolen`, a second `mule_theft 2` (an `untilnew ... => action`: a refused dev op
   fails a plain step): `her own pack ... (log only)`, the status lines. F. His forced save (`untilnew`, then `waitnew` for its
@@ -6428,6 +6428,35 @@ her pieces were all on Sam), a held piece in her own vehicle, a natural world-re
 stood in), WorldReady on a native death retry, a second guest receiving the masked CAPS3 (unit-tested only), her sandbox
 delivery of a held copy (B3's run `20261214-153928-two-games-delivery-lost` covers it: his held piece deleted). two-games-cargo-give was not rerun (its owner reruns it). All passing runs:
 saves unchanged, 0 game-server writes; they are in tools/testenv/protected-runs.txt.
+
+## r21: the guest's MULE guard (devdash `r21`; `mule_guard`; the launcher's Local test files)
+
+The guard was off in every guest log from v1.0.11 to v1.0.16 (its byte check read this mod's own jump). It now sits on the MULE's own
+question 0x142AA48E0 and answers no for a frozen host mirror only: docs/coop-session.md "The guard's place (r21)". New scenario
+two-games-mule-guard (complete-100, `-GuestSeed profile-only`, no ini lines; covers `mule-theft`): the install lines, the pieces of both
+worlds before and after the camp loads (`store_guard 1`, `mule_theft 4`), a real piece of hers 8 m from a mirror for 20 s, the game's
+question for a mirror and for a MULE she owns (`mule_theft 3`), her own pick-up and drop. The first six runs are on the builder's build
+(DLL 39a43413387200d6), the last three on the final one (DLL 789c9361a60d6e04): since the first, only comments, one debug row's
+text and an unused variable changed, so only the guard scenario was run again.
+
+| run | scenario | result |
+|---|---|---|
+| `20261222-075215-two-games-mule-guard` | two-games-mule-guard | **PASS** (89 steps, first try). Guard and story lock both on, no failed byte check. Ten mirrors frozen: **0 questions from any MULE by itself** until the debug op, 20 s of it with her piece beside one. Debug op: for mirror 02029 and piece #183 the game says 1, with the guard 0, nothing moved; for the same MULE once she owns it 1 and 1. Her camp then asked 131 times by itself in about 10 s (the status says 132: the debug op's question counts too), all left to the game. Her pieces against his, before / camp loaded / end: on MULEs 183 / 176 / 175 in both, MULE posts 79 / 120 / 125 in both, no slot and no entity 94 / 84 / 80 in both. |
+| `20261222-082131-two-games-mule-theft` | two-games-mule-theft (`-SeedSaves story-pack`), changed: leg C reads the guard's status, `@guest ini cargo_story_lock=0` | **PASS** (127 steps): the guard on with the story lock off; the theft as before. |
+| `20261222-082344-two-games-cargo-story-lock` | two-games-cargo-story-lock (`-SeedSaves story-pack`) | FAIL before the first step (the PC): two Unreal Editors were starting, the guest had not loaded the mod after 10 s and the supervisor ended both games. Not relied on. |
+| `20261222-090642-two-games-cargo-story-lock` | the same | **PASS** (44 steps): the story lock refuses her pick-up as before, the guard on beside it. |
+| `20261222-085609-two-games-hold-menu` | two-games-hold-menu | **PASS** (269 steps), scenario unchanged. |
+| `20261222-090243-two-games-enemy-camp` | two-games-enemy-camp | **PASS** (219 steps), scenario unchanged: its last `nolog byte check FAILED` holds again. The camp changed hands several times (36 takes by her); no mirror was refused anything. |
+| `20261222-092914-two-games-mule-guard` | two-games-mule-guard, now strict on the mirrors' count (0 before the debug op, 1 after) and on her own MULEs asking by themselves | FAIL on that last new step: only five MULEs became hers, calm at first, and asked 0 times in 8 s. Every guard step passed. Posts 118 against his 120 with the camp loaded, nothing asked or refused. |
+| `20261222-093317-two-games-mule-guard` | the same with a test ALERT before D and up to 90 s for that step | FAIL on the same step: alerted, but still 0 questions by themselves. 0 from the mirrors also 15 s after the alert. Not a fault of the guard: the step asked for something that varies, so it was taken out. |
+| `20261222-093750-two-games-mule-guard` | the final scenario (her Sam 4 m from a MULE she owns for 15 s; its own questions only read) | **PASS** (95 steps): mirrors 0 before the debug op, 1 (refused) after; the MULE she owns left to the game; again 0 questions by themselves. Her pieces against his, before / camp loaded / end: on MULEs 183 / 176 / 176 in both, posts 79 / 120 / 124 against 79 / 119 / 122, no slot and no entity 94 / 84 / 79 against 94 / 84 / 80. |
+
+A PASS does not cover the piece counts nor how often her own MULEs ask: both were read by hand (the scenario's header says so).
+
+Not run: a mirror that asks by itself (none did), a MULE that becomes a mirror in the middle of a pick-up, the question asked with the
+piece out of its post (0x142ACC050: let through, code-read), a MULE postbox's menu, `mule_guard=0`, the old guard switched on as it was (that
+it would have starved a camp is read in the code and fits the older logs), the guard installed before the story lock (not the shipped
+order; the two have a site each). tests/mule_theft_rules_tests.cpp TestSite tests the detour-site rule only, not the installers.
 
 ## r20: B1 held pieces in his cargo menu (devdash `r20`, builder B1; `cargo_hold_menu`; the launcher's Local test files with no ini lines)
 

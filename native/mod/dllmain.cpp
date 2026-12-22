@@ -504,7 +504,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     st::delivery::Install(cfg);  // round 43 (M9 G67): her delivery of his piece completed in his world (after handover::Install)
     st::vcargo::Install(cfg);    // round 43 (M9 G71): the host's cargo in shared vehicles (after wcargo / handover::Install)
     st::storeguard::Install(cfg);  // round 43 (M9 G70 + G72): her lockers, posts, MULE posts and recycling refused in her sandbox
-    st::mtheft::Install(cfg);      // round 43 (M9 G73): a MULE's grab steals her proxy into his MULE post; her mirrors never steal (after handover::Install)
+    st::mtheft::Install(cfg);      // round 43 (M9 G73): a MULE's grab steals her proxy into his MULE post; the guest's MULE guard (after handover::Install)
     st::botshare::Install(cfg);    // round 44 (M10 G75): her copies of the host's bots held / mirrored, her bot dispatch refused
     st::carshare::Install(cfg);    // round 44 (M10 G76): the floating carriers shared (CAR1 type 53; after vshare::Install)
     st::vbattery::Install(cfg);    // round 44 (M10 G83): the VOWN owner's battery (VBT1 type 54; after vshare / vdrive::Install)

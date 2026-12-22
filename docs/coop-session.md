@@ -4882,16 +4882,16 @@ sent: no wire message, no scene CAPS bit (an older partner build is not involved
 ### MULE cargo theft (round 43, M9 G73)
 
 A MULE of the host's that grabs the guest steals one of her hand-over proxies (G69) the way the game robs Sam: his piece goes into
-his MULE post in his world, her proxy is removed. Her own pack is never stolen into his world (log only). Inside his camps her
-sandbox's MULEs (host-owned mirrors) never move her cargo into a MULE or a MULE post. Code: `native/mod/mule_theft.{hpp,cpp}`
+his MULE post in his world, her proxy is removed. Her own pack is never stolen into his world (log only). In her sandbox a MULE
+that is the host's frozen mirror is told no when it asks to take a piece (r21, below). Code: `native/mod/mule_theft.{hpp,cpp}`
 (installed from dllmain after the store guard, ticked from player_sync after `vcargo::Tick`), the pure part `mule_theft_rules.hpp`
-(`st_mule_theft_rules_tests`, 90 checks: the two gates, the hold and post picks, the decision order, the camp flag, the THEFT
-wire, the lines). **The theft needs the user's confirmation; off by default:** session.ini `mule_theft=0|1` (default **0** since
+(`st_mule_theft_rules_tests`: the two gates, the hold and post picks, the decision order, the detour sites and the guard's rule
+(r21), the THEFT wire, the lines). **The theft needs the user's confirmation; off by default:** session.ini `mule_theft=0|1` (default **0** since
 the round 43 review fix; `[config] mule_theft=N`; set on both games; the launcher never writes it) turns it on for a host_save=1
 session (the host also needs the hand-over). Off: no grab detour for it on the host, a MULE's grab at her body changes nothing in
 his world (log only: `[mtheft] host: MULE theft off (mule_theft=0, the default: opt-in, ...) (a MULE's grab at her body changes
 nothing in his world: log only)`), the dev op answers `no theft: the MULE theft is off`, and the guest says no `kCap2MuleTheft`.
-The guest's suppression in his camps is independent and stays on by default: `mule_guard=0|1` (default 1, `[config]
+The guest's MULE guard is independent and on by default: `mule_guard=0|1` (default 1, `[config]
 mule_guard=N`; her sandbox only, it never touches his world). The scene CAPS bit `kCap2MuleTheft` = 32 (caps2 `0x3F` with the
 theft on in both games, `0x1F` by default): an older or theft-off guest gets no THEFT, so nothing is stolen (`no theft: the
 partner's build does not take THEFT`). No custom UI: one line in each game's own info log.
@@ -4912,11 +4912,39 @@ partner's build does not take THEFT`). No custom UI: one line in each game's own
   in time: `did NOT go through`, nothing else changes, the hand-over goes on.
 * **Her side:** THEFT deletes her proxy with the game's DeleteBaggage (`handover::ProxyStolen`) and her info log says "A MULE stole
   <host>'s cargo from you: it is in their MULE post". A lost THEFT: her census check (the grant ended) or a link drop removes it.
-* **Her camps:** a byte-checked detour on the game's baggage can-move check 0x142CD2390 (the cargo menu 0x142D1A590 and the MULE
-  pack code 0x142AA48E0 / 0x142AA4980 ask it before they move; 0x142CD21D0 is the same under the baggage lock) returns the game's
-  own refusal (reason 3 in [0x147BF4950], return 0) for a move into a MULE (carrier 8) or a MULE post (carrier 9) while any of her
-  enemies is a host-owned frozen mirror (enemy_sync; held 5 s after the last). Every read under SEH; a fault leaves the check to
-  the game. Her own moves elsewhere are never touched.
+* **The guard's place (r21, v1.0.17; `mule_guard=1`).** A byte-checked detour on 0x142AA48E0 (MULE actor, piece), the game's own
+  question "may this MULE take this piece": it asks the can-move check for the MULE's slots 0x18, 2 and 3 and answers 0 when all
+  three are refused. The detour answers 0 itself when that MULE is a host-owned frozen mirror (its entity, actor +0x68 - 0x20, in
+  `esync::IsFrozenMirror`), so the pick-up task gives the piece up before it touches it. Left to the game: her own MULEs (a camp
+  she owns, or no mirror), a MULE whose entity is not read, a MULE storing what it already holds, posts, spawns, loads and menus.
+  One caller, 0x142ACC050 (the camp-wide resolve 0x142B57F90 gives a MULE a piece back), asks after it took the piece out of its
+  post: it is let through by its return address, so the guard never answers about a piece that has no slot.
+  * *Why it moved.* Until v1.0.16 the guard sat on the can-move check 0x142CD2390 and refused every move into carrier 8 or 9 while
+    any mirror was frozen (5 s more after the last). It was **off on every guest from v1.0.11 to v1.0.16**: `cargo_story_lock` (r15)
+    installs the one detour there first, then the guard's byte check read our own jump and turned it off. Only accepting our own
+    jump would have been wrong (read in the code, not run): the game's real add 0x142C7E280 and the slot rebuild 0x142CA6D40 ask
+    that same check with the pieces already out of their slots, so the guard would have refused a camp's own spawn and post cargo
+    and could have left a piece with no slot, the shape of the v1.0.16 crash. Logs from before v1.0.11 fit: in the enemy test
+    runs where the camp never became hers the old guard refused about 217 to 244 moves while the camp loaded, the first 20 of them
+    into a MULE post (240 in `20261206-030559-two-games-enemy-melee`), and in r21 no MULE asked its question in that time, so those were most likely the
+    camp's own cargo. The run with 1605 (`20261206-201457-two-games-enemy-camp`) is another case: 240 before the camp was handed to
+    her, the other 1365 after it, its totals from 402 on all multiples of three, so most likely her own MULEs' questions (three slots
+    each) refused by the camp-wide flag. Both are read from the totals; the logs do not name the caller.
+  * *The install rule* (`mtrules::UseSite`): a site this module already hooked is shared; one it did not hook must have the game's
+    bytes. The guard and the story lock now have a site each, so their order and `cargo_story_lock=0` cannot matter. The unit test
+    covers the rule only, not the two installers; runs had the story lock first (the shipped order) and the story lock off.
+  * *What the runs showed* (two-games-mule-guard four times at one camp, every key at its default; docs/hidden-testing.md "r21"): a
+    frozen mirror **never asked by itself**, in about 45 s a run with a real piece of hers 8 m from one for 20 s, nor in the 15 s after
+    the host's camp was alerted (two runs). Asked by the debug op for a real mirror and a real piece, the game's own answer is yes and
+    the guard's no; for a MULE she owns it stays yes.
+  * *Does the freeze alone stop the theft?* It seems so, but these runs do not prove it: MULEs she owned asked 131 times by
+    themselves in about 10 s in one run (132 with the debug op's question) and not once in the other three. The older logs point the
+    same way: with the old guard on, the refusals often went on after a camp became hers, and in the runs where it never did, none
+    passed the next log mark (300) at the camp after its load. So treat the guard as a second lock that no run has seen needed.
+  * *Piece counts:* on MULEs, in MULE posts and with no slot, hers were his at all three counts of `20261222-075215`; in the other runs
+    the posts differed by 0 to 2 pieces, either way, with no question asked and none refused, so the guard did not cause that.
+  * *Given up:* the camp-wide sweep of loose or vehicle cargo into a MULE post, and a MULE already past its last question when it
+    becomes a mirror, are not refused.
 * **Never-lose:** the mod never makes or deletes a piece of his; his game moves it once; the hold ends only after the move is seen.
   A failed move changes nothing; a late one (after 5 s) leaves the piece once, in his post, and the hold returns as G69 does. A link
   drop during the move returns the hold (her proxy deleted); no THEFT follows. A crash or a save at any moment finds his piece once
@@ -4924,12 +4952,12 @@ partner's build does not take THEFT`). No custom UI: one line in each game's own
   what the gap asks for, but it is outside G67 / G69 / G63: it needs the user's confirmation, so it is off by default
   (`mule_theft=1` on both games turns it on).
 * **Review fix (round 43):** the theft was on by default with no gate on the real-grab path; it is now opt-in (`mule_theft=0`
-  default; `mtrules::GateOf`), the guest's suppression got its own switch (`mule_guard`, `mtrules::GuardGateOf`, default 1: her
+  default; `mtrules::GateOf`), the guest's guard got its own switch (`mule_guard`, `mtrules::GuardGateOf`, default 1: her
   sandbox only), and the guest takes THEFT (says `kCap2MuleTheft`) only with `mule_theft=1` on her side too. The status line says
-  both: `[mtheft] status (<role>: <theft gate>; suppression <guard gate>; byte checks ...)`. `mule_theft` / `mule_guard` are
+  both: `[mtheft] status (<role>: <theft gate>; MULE guard <guard gate>; byte checks ...)`. `mule_theft` / `mule_guard` are
   allow-listed scenario `ini` keys (also on top of `launcherini`).
-* **Proof:** `20261205-043657-two-games-mule-theft` (story pack, point 11; `ini mule_theft=1`; PASS, 127 steps): her suppression
-  check (`mule_theft 3`) refused (3, the piece did not move); `mule_theft 2`: his morphine #34 (state 1) into MULE post #540 (303 m
+* **Proof:** `20261205-043657-two-games-mule-theft` (story pack, point 11; `ini mule_theft=1`; PASS, 127 steps): her old suppression
+  check (`mule_theft 3`, replaced in r21) refused (3, the piece did not move); `mule_theft 2`: his morphine #34 (state 1) into MULE post #540 (303 m
   from her) after 15 ms, the post 0 -> 1 piece, his world 1 piece (0 on Sam, 0 on the ground, 1 elsewhere), the hold ended once
   (stolen), THEFT sent, her proxy deleted, both lines queued; E: his count 1 (elsewhere), hers 0, the hand-over status `1 stolen`,
   a second `mule_theft 2`: `her own pack ... (log only)`, both status lines (thefts 1, refused 0, moves failed 0; her refused moves
@@ -4938,7 +4966,8 @@ partner's build does not take THEFT`). No custom UI: one line in each game's own
   first build's run `20261205-033214` proved D only.) The default-off path is unit-tested (the gates) and read in the code; no run
   with `mule_theft=0` was made for it.
 * **Not done:** a real MULE grab at her body never engages (her capsule on layer 10, a MULE's melee filters layer 0x1D) and no enemy
-  test op forces one. Whether her sandbox MULEs' own theft goes through 0x142CD2390 is not seen in a game. Her own pack: log only.
+  test op forces one. r21: in the
+  one camp tested her frozen mirrors never asked to take a piece ("The guard's place" above). Her own pack: log only.
   After his save loads, her sandbox copy of his post holds her copy of the piece (her count after F: 1, elsewhere); a pick-up of it
   in her sandbox is not tested.
   Skipped (native-UI rule): none needed (info-log lines).
