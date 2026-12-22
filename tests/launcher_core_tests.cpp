@@ -1338,8 +1338,19 @@ void UiLogic() {
         CHECK(!ui::ParseCommandLine({L"--write-session", L"host", L"--second-guest"}).error.empty());
         CHECK(!ui::ParseCommandLine({L"--second-guest"}).error.empty());
     }
-    CHECK(ui::SceneCount() == static_cast<int>(ui::Scene::count) && ui::SceneCount() == 47);
+    CHECK(ui::SceneCount() == static_cast<int>(ui::Scene::count) && ui::SceneCount() == 62);
     CHECK(std::string(ui::SceneName(ui::Scene::play_host_fragile)) == "47-play-host-fragile");
+    CHECK(std::string(ui::SceneName(ui::Scene::play_split)) == "48-play-split" && std::string(ui::SceneName(ui::Scene::fun)) == "57-fun" &&
+          std::string(ui::SceneName(ui::Scene::play_host_players_many)) == "62-play-host-players-many");
+    // --window-size: the screenshots in another window, never smaller than the real one can be
+    {
+        const ui::Options w = ui::ParseCommandLine({L"--screenshot-all", L"C:\\x", L"--window-size", L"1280x800"});
+        CHECK(w.error.empty() && w.window_w == 1280 && w.window_h == 800);
+        for (const wchar_t* bad : {L"1280", L"819x580", L"820x579", L"4001x800", L"x", L"axb", L"1280x800x2"})
+            CHECK(!ui::ParseCommandLine({L"--screenshot-all", L"C:\\x", L"--window-size", bad}).error.empty());
+        CHECK(!ui::ParseCommandLine({L"--screenshot-all", L"C:\\x", L"--window-size"}).error.empty());
+        CHECK(!ui::ParseCommandLine({L"--window-size", L"1280x800"}).error.empty());
+    }
     CHECK(std::string(ui::SceneName(ui::Scene::debug_options_coop)) == "41-debug-options-coop" &&
           std::string(ui::SceneName(ui::Scene::debug_local_test_off)) == "42-debug-local-test-off");
     CHECK(std::string(ui::SceneName(ui::Scene::debug_test_saves)) == "36-debug-test-saves" &&
@@ -1349,6 +1360,77 @@ void UiLogic() {
           std::string(ui::SceneName(ui::Scene::debug_options_characters)) == "40-debug-options-characters");
     CHECK(std::string(ui::DebugTabLabel(ui::DebugTab::saves)) == "Test saves" && ui::kDebugTabCount == 3);
     for (int i = 0; i < ui::SceneCount(); ++i) CHECK(*ui::SceneName(static_cast<ui::Scene>(i)) != '\0');
+}
+
+// Play > Split screen and the Fun page: what the pages say, and where they can be reached.
+void SplitAndFunPages() {
+    CHECK(ui::kPageCount == 6 && ui::kPlayTabCount == 4);
+    CHECK(std::string(ui::PageLabel(ui::Page::fun)) == "Fun" && std::string(ui::PlayTabLabel(ui::PlayTab::split)) == "Split screen");
+    CHECK(ui::PageEnabled(Phase::ready, ui::Page::fun) && ui::PageEnabled(Phase::in_game, ui::Page::fun) &&
+          !ui::PageEnabled(Phase::not_in_game_folder, ui::Page::fun));
+    CHECK(ui::PageAfterPhaseChange(Phase::ready, Phase::launching, ui::Page::fun) == ui::Page::fun);
+    CHECK(ui::PageAfterPhaseChange(Phase::in_game, Phase::ready, ui::Page::fun) == ui::Page::fun);
+
+    // The line under a player's controller
+    const std::vector<SplitDevice> pads = {{"kbm", "Keyboard and mouse", true, false},
+                                           {"xinput:0", "Xbox controller 1", true, false},
+                                           {"xinput:1", "Xbox controller 2", true, true},
+                                           {"xinput:2", "Xbox controller 3 (not connected)", false, false},
+                                           {"ps:1", "PlayStation controller 1", true, false}};
+    CHECK(ui::SplitDeviceView(pads, "kbm", false).text == "Only one of you can use it");
+    CHECK(ui::SplitDeviceView(pads, "xinput:0", false).tone == ui::Tone::neutral);
+    CHECK(ui::SplitDeviceView(pads, "xinput:1", true).tone == ui::Tone::good);
+    const ui::DeviceView gone = ui::SplitDeviceView(pads, "xinput:2", false);
+    CHECK(gone.tone == ui::Tone::warn && gone.label == "Xbox controller 3" && gone.text == "Not connected");
+    CHECK(ui::SplitDeviceView(pads, "xinput:9", false).tone == ui::Tone::warn);
+    // A PlayStation controller cannot be read before a game runs: the page must not ask for a button then.
+    CHECK(ui::SplitDeviceView(pads, "ps:1", false).text == "Connected" && ui::SplitDeviceView(pads, "ps:1", true).text != "Connected");
+
+    // The texts under the drawing
+    SplitView v;
+    CHECK(ui::SplitSizeText(v).empty() && ui::SplitRenderText(v).empty() && ui::SplitBandsText(v).empty());
+    v.areas = {{0, 0, 2560, 1440}};
+    v.panes = {{0, 360, 1280, 720, 1280, 720}, {1280, 360, 1280, 720, 1280, 720}};
+    CHECK(ui::SplitSizeText(v) == "1280 x 720 each" && ui::SplitRenderText(v).empty());
+    CHECK(ui::SplitBandsText(v).find("above and below") != std::string::npos);
+    v.panes = {{440, 0, 1680, 720, 1680, 720}, {440, 720, 1680, 720, 1680, 720}};
+    CHECK(ui::SplitBandsText(v).find("left and right") != std::string::npos);
+    v.areas = {{0, 0, 2560, 1440}, {2560, 0, 1920, 1080}};
+    v.panes = {{0, 0, 2560, 1440, 1280, 720}, {2560, 0, 1920, 1080, 1280, 720}};
+    CHECK(ui::SplitSizeText(v) == "2560 x 1440 and 1920 x 1080" && ui::SplitRenderText(v) == "drawn at 1280 x 720" && ui::SplitBandsText(v).empty());
+
+    // Every state the page draws comes with a sentence, and a start with an unmet check stays shut.
+    MockModel m(MockOptions{});
+    m.use_manual_clock(0.0);
+    CHECK(m.split().can_start && !m.split_running());
+    m.set_scenario(MockScenario::steam_offline);
+    CHECK(!m.split().can_start && !m.split().checks.empty());
+    m.set_scenario(MockScenario::ready);
+    for (SplitView::State s : {SplitView::State::starting_guest, SplitView::State::playing, SplitView::State::guest_lost}) {
+        m.set_split_state(s);
+        CHECK(m.split_running() && m.split().state == s && !m.split().headline.empty() && !m.split().detail.empty());
+    }
+    CHECK(m.split().can_restart_guest);
+    m.set_split_state(SplitView::State::playing);
+    m.set_split_pressed("xinput:0");
+    CHECK(ui::SplitDeviceView(m.split().devices, "xinput:0", true).tone == ui::Tone::good);
+    m.set_split_state(SplitView::State::ended);
+    CHECK(!m.split_running() && !m.split().headline.empty());
+
+    // The Fun page is built from the table: exactly one large card, and every option can be drawn.
+    std::size_t count = 0;
+    const fun::Mode* modes = fun::Modes(&count);
+    int top = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        top += modes[i].top ? 1 : 0;
+        CHECK(*modes[i].title && *modes[i].line);
+        for (int k = 0; k < modes[i].option_count; ++k) {
+            const fun::Option& o = modes[i].options[k];
+            CHECK(*o.label && o.min < o.max && o.def >= o.min && o.def <= o.max && fun::ClampOption(o, o.def) == o.def);
+            if (o.type == fun::OptType::choice) CHECK(o.min == 0 && o.choices && o.choices[o.max]);
+        }
+    }
+    CHECK(top == 1);
 }
 
 void MockFlow() {
@@ -2147,10 +2229,12 @@ void HostPlayersSettings() {
         bad.host_players = n;
         CHECK(ClampDebugOptions(bad).host_players == 2);
     }
-    // The notes: nothing for two, the upload from five on, and never more than one paragraph of the same
-    CHECK(ui::PlayersNote(2).empty() && ui::PlayersLabel(2) == "2 players" && ui::PlayersLabel(4) == "4 players");
-    CHECK(ui::PlayersNote(4).find("upload") == std::string::npos && ui::PlayersNote(5).find("Mbit/s") != std::string::npos &&
-          ui::PlayersLabel(5).find("experimental") != std::string::npos);
+    // The notes: nothing for two, what later guests miss from three on, the upload from five on
+    const ui::PlayersNote two = ui::PlayersNoteFor(2), four = ui::PlayersNoteFor(4), five = ui::PlayersNoteFor(5);
+    CHECK(two.everyone.empty() && two.first_only.empty() && two.later.empty() && two.upload.empty() && two.untested.empty());
+    CHECK(!four.everyone.empty() && !four.first_only.empty() && !four.later.empty() && !four.untested.empty() && four.upload.empty());
+    CHECK(five.upload.find("Mbit/s") != std::string::npos && five.later == four.later);
+    CHECK(ui::PlayersLabel(2) == "2 players" && ui::PlayersLabel(4) == "4 players" && ui::PlayersLabel(5).find("experimental") != std::string::npos);
     SessionIni plain;
     ApplyDebugOptions(three, plain);
     CHECK(plain.max_players == 2);
@@ -4797,6 +4881,7 @@ int main() {
     RedactionCollect();
     JoinRequestFile();
     UiLogic();
+    SplitAndFunPages();
     MockFlow();
     SessionRoundTrip();
     WithFakeSaveRoot(&RealModelFlow);

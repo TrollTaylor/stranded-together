@@ -165,6 +165,7 @@ public:
     // screenshot driver: split screen in a given state (idle: not running); `small_pc`: a PC with 8 GB of graphics memory and little
     // free memory, player 2's controller not connected
     void set_split_state(SplitView::State state, bool small_pc = false);
+    void set_split_pressed(const std::string& device) { split_pressed_ = device; }   // a button is held on this controller
     // Tools > Fragile's textures: a simulated extraction (6 s on the mock clock) into a placeholder folder.
     TexturesView textures() const override;
     bool extract_textures(std::string& error_out) override;
@@ -251,6 +252,7 @@ private:
     double split_start_ = -1.0, split_close_ = -1.0;        // mock clock; < 0: not running, not closing
     SplitView::State split_forced_ = SplitView::State::idle;   // set_split_state's (idle: the clock decides)
     bool split_small_pc_ = false, split_ended_ = false;
+    std::string split_pressed_;
     std::string tex_folder_;          // "" = the default placeholder
     bool tex_boots_own_ = true;       // her boots: her own, painted / Sam's boots
     bool tex_room_black_ = true;      // Fragile in the private room: her black suit / her porter suit

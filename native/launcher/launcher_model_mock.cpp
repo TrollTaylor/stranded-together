@@ -686,6 +686,7 @@ bool MockModel::end_split_guest(std::string& error_out) {
 
 void MockModel::set_split_state(SplitView::State state, bool small_pc) {
     split_small_pc_ = small_pc;
+    split_pressed_.clear();
     split_forced_ = state;
     split_ended_ = state == SplitView::State::ended;
     split_close_ = -1.0;
@@ -703,6 +704,7 @@ SplitView MockModel::split() const {
         f.memory.ram_free = 6ull << 30;
         f.memory.vram = 8ull << 30;
     }
+    for (core::PadRow& p : pads) p.active = p.id == split_pressed_;
     f.steam = checks().steam_running;
     if (phase_ != Phase::ready) f.not_ready = ui::SessionActive(phase_) ? "A game is already running. Close it first." : last_error_;
     else if (local_start_ >= 0.0) f.not_ready = "The local two-player test is still running. Close both test games first.";

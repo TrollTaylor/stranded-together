@@ -1,5 +1,5 @@
 #pragma once
-// Stranded Together: the GUI pages (Play, In game, Tools, Debug, About) drawn with
+// Stranded Together: the GUI pages (Play, In game, Fun, Tools, Debug, About) drawn with
 // Dear ImGui over a LauncherModel. The Win32/DX11 shell (launcher_main.cpp)
 // owns the window and calls Frame() once per redraw. Adapted from Diamond Dogs
 // Together's launcher_app (same layout and widgets; DS pages and texts).
@@ -15,6 +15,9 @@ struct ImGuiWindow;   // imgui_internal.h (the page's window, launcher_app.cpp)
 namespace st {
 
 class MockModel;
+namespace fun {
+struct Mode;
+}
 
 // What the window shell does for the pages (Explorer, the shell).
 struct ShellServices {
@@ -64,6 +67,20 @@ private:
     void JoinTab(Phase phase);
     void VisitBlockList(bool session);   // friendly visits: the block list field (Host and Join)
     void SoloTab(Phase phase);
+    // Play > Split screen (launcher_split_page.cpp).
+    void SplitTab();
+    void SplitStatusCard(const SplitView& view);             // both games run (or start, or close)
+    void SplitPlayers(const SplitView& view);                // one tile per player: character, controller, volume
+    void SplitScreenCard(const SplitView& view);             // where the pictures go, the picture's quality
+    // The Fun page (launcher_fun_page.cpp), drawn from native/mod/fun_table.cpp.
+    void FunPage(Phase phase);
+    void FunTopCard(const fun::Mode& mode, bool locked);
+    void FunTile(const fun::Mode& mode, float logical_width, float logical_height, bool locked);
+    void FunOptions(const fun::Mode& mode, float logical_width, int columns, bool locked);
+    void FunSwitch(const fun::Mode& mode, bool on);
+    FunSettings FunShown() const;                            // the saved choices, or the ones a slider is changing now
+    void FunLine(int players);                               // Host and Split screen: which modes are on, with a way to the page
+    void ScrollHere(const char* mark);                       // screenshot scenes: scene_scroll_ names the place
     void AdvancedSection(bool session);
     void SessionNote(Phase phase);
     void CodeCard(bool compact);
@@ -119,8 +136,20 @@ private:
     bool scroll_to_partner_body_ = false;   // screenshot scene: Debug > Options scrolled to PARTNER BODY
     bool scroll_to_coop_save_ = false;      // screenshot scene: Debug > Options scrolled to CO-OP SAVE
     ::ImGuiWindow* page_window_ = nullptr;   // the scrolling page (this frame)
+    std::string scene_scroll_;               // screenshot scenes: the page scrolled to this place (ScrollHere)
+    int shown_view_ = -1;                    // the page and tab of the last frame: another one starts at its top
 
     LinkView link_;   // this frame's link status (sessions only)
+
+    // Split screen
+    bool split_confirm_close_ = false;       // Close both games pressed: the question is shown
+    int split_volume_edit_ = -1;             // the player whose volume is being dragged (saved when it is released)
+    int split_volume_ = 0;
+
+    // Fun
+    FunSettings fun_edit_;                   // an option being dragged (saved when it is released)
+    bool fun_editing_ = false;
+    std::string fun_note_;                   // after a switch: which modes went off because of it
 
     // Tools
     Result tool_result_;

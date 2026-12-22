@@ -87,6 +87,7 @@ target_compile_options(st_launcher_core PRIVATE /W4 /WX /utf-8 /permissive-)
 add_executable(st_launcher WIN32
   native/launcher/launcher_main.cpp
   native/launcher/launcher_app.cpp
+  native/launcher/launcher_parts.cpp
   native/launcher/launcher_split_page.cpp
   native/launcher/launcher_fun_page.cpp
   native/launcher/launcher_theme.cpp

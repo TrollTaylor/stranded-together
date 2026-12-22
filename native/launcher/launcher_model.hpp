@@ -105,7 +105,7 @@ struct DebugOptions {
     bool friendly_fire = false;
     // More than two players (Play > Host, "Players"; docs/coop-session.md "More than two players"): 2 (default) up to
     // core::kOfferedSessionPlayers, written for a host only as session.ini max_players=N (nothing for 2). Every guest joins with the
-    // same code. What is shared with everyone and what only with the first guest: ui::PlayersNote.
+    // same code. What is shared with everyone and what only with the first guest: ui::PlayersNoteFor.
     int host_players = 2;
     // Friendly visits (docs/coop-session.md "Friendly visits"). allow_visitors (Play > Host, "Allow friendly visitors", default
     // off): a Host session also takes one random Stranded Together visitor at a time with no prompt while no friend is linked
