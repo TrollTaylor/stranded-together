@@ -7010,6 +7010,10 @@ no hook and no log line.
 * Lines: `[fun] start (host): modes ...`, `[fun] rule #n: ... (the host's setting; epoch 0x.., from the host | this game is the
   host)`, `[fun] rule sent to the guest`. Debug action `fun` (docs/debug-actions.md "Fun"). Code: `fun_rules.hpp` (pure),
   `fun.cpp` (the rule, the frames, the gate), `fun_modes.cpp`, `tether.cpp`, `rope_view.cpp`.
+* The rope's rules are `tether_rules.hpp` (pure): the strength presets, the pull, the wall, the hang and the let-down, and each
+  side's state (`LinkSide`). `st_tether_rules_tests -v` plays two to eight players over a bad network, on slopes and at a cliff, and
+  prints the speeds and gaps; `-s <n>` gives the network another run of luck. Its players are a model: how the game's own legs
+  behave on the rope is measured in the game, not there.
 
 ### Friendly fire (the host's launcher toggle)
 
