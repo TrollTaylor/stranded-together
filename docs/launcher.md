@@ -52,7 +52,12 @@ On start the launcher checks, in this order:
   die: the guest reloads and is put back beside the host, the host dies by the game's own rules). Vehicles keep their own
   per-player box (**Partner's vehicles can knock me down**). Saved as `"debug"` `"friendly_fire": true|false`. The Join
   tab only says "Friendly fire is the host's choice."; the guest's game follows the host's rule (coop-session.md
-  "Friendly fire").
+  "Friendly fire"). Under it, **Players** (2 to 8, default 2; `core::kOfferedSessionPlayers`): `max_players` in the host's
+  ini, from 3 on. From 5 on the list says "experimental: needs a fast upload". From 3 on the lines under it say what
+  everyone gets, what only the first guest gets, how later guests differ, and that three or more players over Steam have not
+  been tested (`ui::PlayersNoteFor`; screenshots `61-play-host-players`, `62-play-host-players-many`). These sentences
+  describe the mod: change them together with what later guests can do. When Fun modes are on, a line above **Host game**
+  names them, and those that stay off with this many players (`LauncherUi::FunLine`, also on Split screen).
 * **Join**: the field accepts a pasted code or a Steam invite string
   (`+stranded_join <code>`), validated live with the same parser the mod uses
   (`stcoop::steam_code::Parse`: blanks, case, dashes, O->0, I/L->1 tolerated;
@@ -214,6 +219,11 @@ gets is `split_view.hpp`.
   The launcher does this ten times a second, also while it is minimised, so it must stay open for it; without it the games go on.
 * `stranded_together\split\record.json` names the two games. A launcher that is closed and opened again takes the session over
   (`AdoptSplit`, before `AdoptSession`, which would take player 1's game for an online host).
+* **The tab** (Play > Split screen, `launcher_split_page.cpp`; screenshots `48-play-split` to `56-play-split-ended`): a card per
+  player (character, controls, volume), the screen with a small drawing of where the two pictures go, the checks, and the start
+  button, which stays grey while a check blocks. A controller's line turns green while a button on it is held. While the games
+  run the tab shows their state and the buttons of that state, the other Play tabs are locked, and the sidebar says "Split
+  screen". Close both games asks once first when player 1's game runs, because what he did since his last save is lost.
 * Choices: `launcher-settings.json` `"split"` (absent while they are the defaults: Sam on keyboard and mouse, Fragile on the
   first controller).
 
@@ -227,6 +237,12 @@ the choices are in `launcher-settings.json` `"fun"` (only what is not the defaul
 player 1 and the Local test's host get the `fun_` keys, with every option of a mode that is on. A mode that is not for this many
 players is left out (`core::FunIni`) and stays picked. A guest started on this PC gets `fun_expected=<bits>`; an online guest
 gets nothing and follows the link.
+
+**The Fun page** (`launcher_fun_page.cpp`, sidebar, between In game and Tools; screenshots `57-fun` to `60-fun-in-game`) is drawn
+from that table: the mode marked `top` as the large card with the picture (drawn in code: two porters and a rope, amber when the
+mode is on), the others two in a row. A mode's options show while it is on. A new mode or option needs no launcher code; without
+an icon in `LookOf` a mode gets the spark. Switching a mode on switches off those it does not work with, and a line says so
+(`core::SwitchFun`). While a game runs everything is greyed out: a session reads the choices when it starts.
 
 ## Debug page
 
@@ -337,7 +353,7 @@ Three tabs (`ui::DebugTab`):
 * **Players** (Play > Host; launcher-settings.json `"debug"` `"host_players"`, 2 by default and saved only when another
   number): 2 up to `core::kOfferedSessionPlayers` (8), from 5 on marked "(experimental: needs a fast upload)". Above 2 the
   host's session.ini gets `max_players=<n>` (`--write-session host` too); the join code is the same for all guests. The note
-  under it (`ui::PlayersNote`) says what everybody shares, what only the first guest gets, what the host pays and, from 5
+  under it (`ui::PlayersNoteFor`) says what everybody shares, what only the first guest gets, what the host pays and, from 5
   on, the upload. `core::kMaxSessionPlayers` is what a file may say; lowering `kOfferedSessionPlayers` alone takes numbers
   out of the list (a stored higher one then reads as the highest offered). docs/coop-session.md "More than two players".
 * **Never silent when they are off.** With Host holds the save off, Host and the local test card say what that
@@ -897,7 +913,8 @@ StrandedTogether.exe                      the window (real model)
   --scale <f>                             force a UI scale
   --selftest                              built-in checks (exit 0 = passed); reports, but does not
                                           fail on, a folder without ds.exe
-  --screenshot-all <dir> [--scale 1]      render every page hidden and save PNGs (47 scenes)
+  --screenshot-all <dir> [--scale 1]      render every page hidden and save PNGs (62 scenes)
+    --window-size <w>x<h>                 with it: a larger window than 820x580, the default and smallest size
   --watch <session>                       the hidden helper
   --after-update <pid>                    (the updater) the new window waits for the old one to close
 Developer only (no window, no Steam launch, no helper):
@@ -970,7 +987,8 @@ with faint drip lines, like the logo. `--check` compares pixels (tolerance 2).
 |---|---|
 | `launcher_main.cpp` (window, DX11 + WARP, WIC logo, screenshot driver, DPI, dark title bar, single instance per folder, update hand-off) | Kept; rebranded; file dialogs and folder picker removed; `SetDefaultDllDirectories`; 820x580. |
 | `launcher_theme.*` (widgets: Button, Segmented, RadioRow, Checkbox, ProgressBar, Spinner, StatusDot, cards, drawn icons) | Kept; Death Stranding palette (amber `#E8A33A` accent, LED blue `#5BB8FF` secondary, blue-grey panels); Bahnschrift titles; Segoe UI Light spaced title; icons `cable`, `echo`, `network`, `steam`, `stop`. |
-| `launcher_app.*` | Same structure (sidebar, pages, cards, code card, join field, screenshot scenes); pages are Play (Host / Join / Solo test + Advanced), In game, Tools, About. Character picker, HUD, Settings, saves, uninstall and local test removed; the update card on Play and the Updates section on About kept. |
+| `launcher_app.*` | Same structure (sidebar, pages, cards, code card, join field, screenshot scenes); pages are Play (Host / Join / Split screen / Solo test + Advanced), In game, Fun, Tools, Debug, About. Character picker, HUD, Settings, saves, uninstall and local test removed; the update card on Play and the Updates section on About kept. |
+| `launcher_parts.*`, `launcher_split_page.cpp`, `launcher_fun_page.cpp` | New here: the small pieces several pages use (messages, lists, sliders, tiles of one height), Play > Split screen, the Fun page. |
 | `launcher_ui_logic.*` | Same ideas (page rules, join field, code split, ping tone, pacing, command line); new tabs, LAN checks, scenes, options. |
 | `launcher_model.hpp`, `launcher_model_mock.*` | Trimmed interface; added install checks, transport/LAN, solo test, end session; mock builds its link view with the real `StatusViewOf`. |
 | `launcher_join_code.*` | Same, on `stcoop::steam_code` (DST1, `+stranded_join`). |
@@ -986,8 +1004,8 @@ with faint drip lines, like the logo. `--check` compares pixels (tolerance 2).
 
 ### Screenshots
 
-`st_launcher_screens` renders 47 scenes into `build-launcher\launcher-shots\`
-(`01-play-host` ... `47-play-host-fragile`), among them `36-debug-test-saves`, `37-debug-local-test`,
+`st_launcher_screens` renders 62 scenes into `build-launcher\launcher-shots\`
+(`01-play-host` ... `62-play-host-players-many`), among them `36-debug-test-saves`, `37-debug-local-test`,
 `38-play-join-characters` (the character list open), `39-play-join-hologram` (the character row greyed out),
 `47-play-host-fragile` (the Host tab with Fragile (porter suit) picked), `40-debug-options-characters`
 (Debug > Options scrolled to PARTNER BODY; there is no "Allow other characters" box any more), `41-debug-options-coop`
@@ -996,7 +1014,10 @@ with faint drip lines, like the logo. `--check` compares pixels (tolerance 2).
 `11-play-mod-mismatch`, `13-mod-foreign`, `14-mod-disabled`,
 `20-ingame-solo`, `27-debug-options`, `28-debug-files`, `29-debug-in-game`,
 and the updater's `31-play-update-available`, `32-play-update-downloading`,
-`33-play-update-failed`, `34-play-updated` and `35-about-updates`.
+`33-play-update-failed`, `34-play-updated` and `35-about-updates`. Split screen has `48-play-split` ... `56-play-split-ended`,
+the Fun page `57-fun` ... `60-fun-in-game`, the player choice `61-play-host-players` and `62-play-host-players-many`.
+A scene can scroll to a place on its page: `scene_scroll_` names a `ScrollHere` mark. Look at new pages with `--scale 1.5` and
+with `--window-size 1280x800` too.
 
 ## Not done / not verified
 
