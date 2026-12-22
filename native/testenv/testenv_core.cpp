@@ -12,6 +12,7 @@
 #include <sstream>
 
 #include "automation.hpp"
+#include "fun_table.hpp"
 #include "steam_stats_rules.hpp"
 
 namespace st::testenv {
@@ -365,7 +366,16 @@ bool HiddenIniFromLauncher(const std::string& launcher_text, const SessionOption
     return true;
 }
 
+// v1.5.0: every Fun mode's keys (the table the mod and the launcher share) and the split screen keys, in both lists.
+static bool FunOrSplitKey(const std::string& key) {
+    if (key == "fun_expected" || key == "fun_dev_tune" || fun::FindByKey(key, nullptr)) return true;
+    for (const char* k : {"split_player", "split_rect", "split_input", "split_pad", "split_volume", "split_control"})  // (split_settings: the real save only)
+        if (key == k) return true;
+    return false;
+}
+
 bool LauncherIniOverrideAllowed(const std::string& key) {
+    if (FunOrSplitKey(key)) return true;
     static const char* const kAllowed[] = {"fragile_suit_colour", "fragile_textures", "textures_send", "textures_receive", "textures_hot_reload", "textures_free",
                                            "textures_defaults", "boots_look", "boots_own_porter", "held_items", "room_outfit",
                                            "fragile_hood", "hood_hair", "hood_colour", "hood_fold_hide", "shots_sync", "shots_friendly_fire", "shots_partner_aim",
@@ -438,6 +448,7 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
 }
 
 bool ScenarioIniKeyAllowed(const std::string& key) {
+    if (FunOrSplitKey(key)) return true;
     static const char* const kAllowed[] = {"partner_body", "partner_character", "my_character", "self_character", "partner_holo",
                                            "partner_marker", "partner_voice", "partner_activate", "pose_hook", "echo_delay_s",
                                            "echo_offset_m", "send_hz", "interp_delay_ms", "name", "name_tags", "partner_collision",

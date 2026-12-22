@@ -1068,6 +1068,12 @@ void SandboxRules() {
           "scenario ini: the round 32 E section keys");
     Check(te::ScenarioIniKeyAllowed("section_follow_area"), "scenario ini: section_follow_area allowed (round 33 S2 area follow)");
     Check(te::ScenarioIniKeyAllowed("cut_follow"), "scenario ini: cut_follow allowed (round 33 S3 cut follow)");
+    Check(te::ScenarioIniKeyAllowed("fun_tether") && te::ScenarioIniKeyAllowed("fun_moon_gravity") && te::ScenarioIniKeyAllowed("fun_expected") &&
+              te::LauncherIniOverrideAllowed("fun_tether_length") && te::LauncherIniOverrideAllowed("fun_dev_tune") && !te::ScenarioIniKeyAllowed("fun_hey") &&
+              !te::LauncherIniOverrideAllowed("fun_"),
+          "scenario ini: the Fun modes' keys, as fun_table.cpp has them");
+    Check(te::ScenarioIniKeyAllowed("split_player") && te::LauncherIniOverrideAllowed("split_rect") && !te::LauncherIniOverrideAllowed("split_settings"),
+          "scenario ini: split screen's keys, but split_settings (it redirects the real save's settings.cfg)");
     Check(te::ScenarioIniKeyAllowed("cut_pull") && te::ScenarioIniKeyAllowed("cut_pull_fire_s") && te::ScenarioIniKeyAllowed("cut_pull_lead_m") &&
               te::ScenarioIniKeyAllowed("cut_pull_max_m") && te::ScenarioIniKeyAllowed("cut_follow_stream_s") && te::LauncherIniOverrideAllowed("cut_pull") &&
               te::LauncherIniOverrideAllowed("cut_pull_fire_s") && te::LauncherIniOverrideAllowed("cut_follow_stream_s") && !te::ScenarioIniKeyAllowed("cut_pull_x"),

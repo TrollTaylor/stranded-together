@@ -214,6 +214,12 @@ void VehicleCounts(std::uint64_t* sent, std::uint64_t* received) noexcept;
 bool SendDrive(const std::uint8_t* bytes, std::size_t size) noexcept;
 bool PopDrive(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
 void DriveCounts(std::uint64_t* sent, std::uint64_t* received, std::uint64_t* dropped) noexcept;
+// The Fun modes' state (STF1, fun_rules.hpp; only while the host's rule has a mode on): one FRAME message in a datagram of its own
+// (a presence frame: with more than two players the host relays it); received ones as raw bytes, oldest first (a queue of 32, the
+// oldest dropped when full; `out` needs fun::kStfMax bytes), with the player they are from (0 the host, 1.. the guests) and that
+// link session's generation. fun.cpp decodes them.
+bool SendFun(const std::uint8_t* bytes, std::size_t size) noexcept;
+bool PopFun(std::uint8_t* out, std::size_t cap, std::size_t* size, unsigned* p, std::uint32_t* generation) noexcept;
 // Partner voice (docs/audio-research.md section 15). Game thread: one STS1 frame queued on the link's
 // reliable ordered channel (wire::kSpeechChannel; resent until acknowledged, in order). False when not
 // connected, the frame does not encode, or the channel's window (32 unacknowledged messages) is full.
