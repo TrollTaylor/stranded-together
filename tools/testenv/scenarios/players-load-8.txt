@@ -1,5 +1,5 @@
 # The load gate for eight players (v1.5.0; docs/hidden-testing.md "Fake guests"): one real host, one real guest and six fakes
-# (st_fakepeer), each with another character, in a row 5 m before the host. Hidden:
+# (st_fakepeer), each with another character, in a row 6 m before the host. Hidden:
 #   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios players-load-8 -SeedSaves complete-100
 #   python tools\testenv\players-load.py <run folder>
 # About 14 minutes: longer than one 10 minute tool call. One minute of cost with no fakes, then 2, 4 and 6 of them; the last for five
@@ -13,7 +13,7 @@ graphics low 240
 timeout 1200
 launcherini local-test
 players 8
-fakes 6 --path stand --offset -5,5 --gap 2
+fakes 6 --path stand --offset -1,6 --gap 1.6
 start control 200
 waitlog 10 \[config\] max_players=8
 waitlog 120 \[link\] CONNECTED

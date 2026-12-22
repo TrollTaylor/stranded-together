@@ -1694,11 +1694,16 @@ fakes stop
 * Inline steps: `Start-TestRun.ps1 -LauncherIni -Players 5 -Fakes 3 -FakeArgs '--path walk' -Steps '...'`. A held session takes
   `@fakes` steps too.
 
-**The load gate.** `players-load-8` puts 0, 2, 4 and then 6 fakes (five minutes) in a row 5 m before the host, with no frame cap, and
+**The load gate.** `players-load-8` puts 0, 2, 4 and then 6 fakes (five minutes) in a row 6 m before the host, with no frame cap, and
 `python tools\testenv\players-load.py <run>` sets the phases side by side: the mod's tick (median and p99, `[perf] 60 s spread`, a line
 only hidden runs write), the frame times, the host's upload, GPU and private memory, the bodies. It says whether the gate holds: a median
 at most 2.0 ms above no fakes, a p99 under 8 ms, at most 1.5 GB more GPU memory, every body live and clean, nobody lost. The run takes
 about 14 minutes. `players-fakes-4` proves the tools themselves with two fakes. `action perf 2` starts a new window for the cost line.
+
+Proof: `20261222-172612-players-fakes-4` (two real games and two fakes, seed `complete-100`): both fakes took the host's save and were in his
+world 14 s after they started; Fake 1's body live on both screens, 0 torn / rejected / failed writes; hide, leave and join, a new
+character, the way behind him; the Fun state of both on both games. The host's tick 1.5 ms (p99 5.3) without fakes, 1.6 (6.2) with two; his upload
+187 KB/s for four players. Not run yet: `players-load-8`, which needs a body for every player.
 
 ## Fragile's textures: the extraction check (`Test-TextureExtract.ps1`, round 6)
 
