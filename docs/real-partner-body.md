@@ -9531,6 +9531,24 @@ driver is `player_sync.cpp` `ExtraTick` (a `Partner` of its own: pose ring, hidd
 `players_rules.hpp` `ShowDecide`) and its tag is `nametags::SetExtra` (the overlay's `kMaxTags` is 3). docs/coop-session.md
 "More than two players (stage 1: presence)".
 
+**v1.5.0: a slot for each of seven.** `g_slots` has nine entries: the partner, the self view, then one per player number
+(`players_rules.hpp` `BodySlotOf(p)` = p + 1, so `real2` is what it was). Every `...Extra` function takes the player's number.
+What changed with it:
+
+- The published frames are `g_apply_x[p]`, the rings `g_xring[p]`. The detour looks at `g_extra_live`, one bit per published body, first: 0
+  in a two-player game, so its cost there is one load. A bit is set after the model's address is stored (`Validate`) and cleared
+  before it is taken back (`Unpublish`); the check inside `g_inflight` is unchanged.
+- `ResetSlot`, the trap: the suit colour, texture and hood arrays have two entries (partner, self view) and were kept from a third slot
+  by `&b != &g_slots[2]`. With more slots that test would have let slot 3 index past them. It asks `ExtraOfSlot(b)` now.
+- The destroy guard has ten watch slots: `kWatchExtra` + p - 1 for player p (`rmhook::WatchOfPlayer`).
+- A Sam body wears the outfit of that player's joint frames (`BodySlot::dress`, `DressExtras`, the same rate limit and checks as
+  `DressPartner`). `ResetSlot` forgets what was done to it, a new link session of hers forgets the outfit.
+- `HeadWorld`, `JointWorld` and `JointFrameWorld` know every slot's joint map (a name tag stands over a Fragile's head, not over Sam's
+  joint number of it).
+
+Still not on a further body: gear props, suit colours of a Fragile, own textures, the hood, the collision capsule, the enemy stimulus, the
+face, and poses made in the model's own update (she moves at the tick rate).
+
 ## 52. A friendly visitor's body (2026-12-10; docs/coop-session.md "Friendly visits")
 
 A visitor is the host's partner for the visit: the same partner body path (its own character pick, its name tag), nothing

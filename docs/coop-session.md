@@ -7152,7 +7152,7 @@ ordered messages of every channel, both ways, with a transcript recorded from v1
   kept ones go to her again and `link::ResyncEpoch(slot)` moves: only she gets the whole state again. `SendWorldTo`, `SendVehicleTo`,
   `SendCombatTo` and `SendCombatFrameTo` reach one guest.
 * **Presence.** One queue per player (`PopExtraPose(p)`, `PopExtraJoints(p)`, `PopExtraRaw(p)` for the gear frames, `GetExtraInfo(p)`).
-  While only one further body is drawn, `FirstExtra()` names the player.
+  `FirstExtra()` says whether there is one at all (0 in every two-player game).
 * **Thinned relay** (`relay_thin`, default 1; five or more players): guests more than 60 m apart get every 4th of each other's joint
   frames, past 250 m every 16th, and no gear frames past 100 m. Poses always go. The body then plays 1.5 joint periods late instead of
   `interp_delay_ms`, reached at a quarter of real time, so it does not stop and jump.
@@ -7164,6 +7164,28 @@ ordered messages of every channel, both ways, with a transcript recorded from v1
   kind against the tables, the masks, the thinning, the queues), `st_link_star_tests` `two` / `three` / `open` / `eight` (the real
   `link.cpp` over loopback UDP), `st_steam_transport_tests` (768 forwarded datagrams out of one pass). Not proven: more than three real
   games, and more than two players over Steam.
+
+### More than two players: everybody's body (v1.5.0)
+
+Every screen shows every other player. The first partner is drawn by the code of a two-player game, unchanged. Each further player
+(numbers 1 to 7; the host is every guest's first partner, so 0 is never one) has her own `Partner` in `player_sync.cpp` `ExtraTick`,
+her own real body (`real_body.cpp`, slots 2 to 8, logged as `real1` to `real7`), her own watch slot in the destroy guard and her own
+name tag. All of it goes by the player's number, so nobody's body changes hands when somebody joins or leaves.
+
+* **One body loads at a time** (`players_rules.hpp` `SpawnGate`): a load costs a long frame, so the next one starts a second after the
+  last one came up or failed, the nearest player's first. None starts while this game loads, is paused or removes its echoes.
+* **When a body shows** is `ShowDecide`, as before: our Sam is up and not in a cutscene, her poses are newer than 5 s, live, and come with
+  joint frames.
+* **Outfits.** A body that is Sam wears the outfit in that player's joint frames (`partner_outfit.cpp`, as the first partner's does). A
+  Fragile's suit colours and own textures are still drawn on the first partner only.
+* **Late frames.** With five or more players a far guest's joint frames are thinned (above); her body then plays later, by
+  `players::ExtraDelayMs`, reached slowly (`SlewDelay`).
+* **For other modules:** `extra_bodies.hpp`. `Body(p)` and `Place(p)`; `PlaceOfSlot(slot)` on the host, for a message whose `link::RxSlot()`
+  is known; `OnBodyGoing(fn)`, called before a further player's live body goes, to give back what was hung on it.
+* **Logs.** The first further player a game hears of is still called "second partner" in the lines below, whatever her number; the
+  others are "player N": `[players] player 4 body: real 'sam' is live for '<name>'`, `[players] player 4 10s: ...`, `[tags] player 4 label: ...`.
+* **The destroy guard on a guest.** `rmhook` was installed by the host's enemy target or the boss puppet only. Now the first further body
+  that comes up installs it too, on every game with three or more players.
 
 ### More than two players (stage 1: presence, 2026-12-10)
 
@@ -7193,14 +7215,14 @@ with a host's `max_players=3`; at the default 2 no line of it runs (the two-play
   guest 2; a guest's other guest, whose frames the host relays) has its own presence queues in the link
   (`link::PopExtraPose` / `PopExtraJoints`, newer-seq filters, an epoch per source), its own `Partner` in `player_sync.cpp`
   (`ExtraTick`: its pose ring, hidden state, character debounce) and its own real body (`real_body.cpp` slot `real2`)
-  with its name tag (name only; the overlay draws up to 3 tags). It shows while our Sam is up, not in our cutscene, and
+  with its name tag (name only). It shows while our Sam is up, not in our cutscene, and
   its poses are fresh (5 s), live and come with joint frames (`players_rules.hpp` `ShowDecide`). Logs: `[players]
   second partner '<name>': shown`, `[players] second partner body: real '<body>' is live for '<name>'`, every 10 s
   `[players] second partner 10s: '<name>' body '<body>' live at (x, y, z), N m from its newest pose, N m from our Sam |
   poses +N joints +N | applies +N updates +N forced +N | torn +0 rejects +0 aba +0 wpm +0 faults 0`, `[tags] second
   partner label`; the host's second `[link] star 10s` line carries `g2 save sent=N received=N` and `scene to further guests=N`.
 * **What stage 1 does not do** (said on the Host tab's "3 players" note): the second partner's voice, sounds, gear
-  props, look, outfit, suit colour, textures and collision capsule are not drawn, and no NPC-double guard runs for it;
+  props, look, outfit (drawn since v1.5.0), suit colour, textures and collision capsule are not drawn, and no NPC-double guard runs for it;
   enemies, BTs, vehicles, deliveries, handing over, world cargo, orders, subtitles, pings, Hey, likes and the ledger stay
   between the host and the first guest (the second guest's enemies, BTs and vehicles run in her own game, and her
   deliveries count only in her throwaway copy of the host's world). No slot promotion when the first guest leaves.

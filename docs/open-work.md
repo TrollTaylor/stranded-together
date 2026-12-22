@@ -784,9 +784,11 @@ cutscene-mirror, body-load-time PASS at max_players=2): every guest gets the hos
 per guest), the host's story / section / cutscene follow goes to both guests, every screen draws the second partner (real
 body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2 / 3, default 2). Open:
 
-- The second partner body has no gear props, outfit, suit colour, textures, hood, look, face, collision capsule, NPC-double
+- v1.5.0 draws up to seven other players (docs/coop-session.md "More than two players: everybody's body"), with Sam's outfit. Where this
+  list says "second partner" it holds for each of them.
+- The second partner body has no gear props, suit colour, textures, hood, look, face, collision capsule, NPC-double
   guard or enemy stimulus; no hologram fallback (a body that cannot load leaves her undrawn). player_sync's first-partner
-  singletons are not yet a per-slot `Partner` (the second partner is a separate, smaller path: `ExtraTick`).
+  singletons are not a `Partner` per player (the further players are a separate, smaller path: `ExtraTick`).
 - Speech (STS1 talk) is not relayed yet; the relayed sound frames (STA1) play for one partner only (no voice or sound
   emitter for the second partner).
 - A cutscene the second guest starts first does not pull the host (her SCN1 messages are acked and dropped at the host), so
@@ -803,8 +805,8 @@ body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2
     guest's link or lets her go down, so the routing is checked by reading only.
   - The relay's seq restart (`players_rules.hpp TakeSeq`): unit-tested; no run restarts a guest's game or swaps the player
     in a slot. After a restart the second partner's name is dropped until its next STN1 (a few seconds without a name).
-  - `real2`'s destroy guard (`rmhook::kWatchBody2`) and its echo-removal / DB-change teardown: no run removed it that way.
-    The destroy guard is armed only where `rmhook` is installed (the host's enemy target, the boss puppet), as for slot 0.
+  - `real2`'s destroy guard (now `rmhook::WatchOfPlayer`) and its echo-removal / DB-change teardown: no run removed it that way.
+    Since v1.5.0 the first further body that comes up installs the guard, on guests too.
   - The Local test text no longer says the second guest hears the others (her voice and sounds are not relayed).
 
 ## Friendly visits (both halves built, 2026-12-10)
