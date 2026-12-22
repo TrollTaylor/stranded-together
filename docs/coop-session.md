@@ -7015,6 +7015,31 @@ no hook and no log line.
   prints the speeds and gaps; `-s <n>` gives the network another run of luck. Its players are a model: how the game's own legs
   behave on the rope is measured in the game, not there.
 
+#### The rope and the mover
+
+Measured with `fun-probe-solo` (the numbers of each run: docs/debug-actions.md "Tether" says how to read the lines).
+
+* `tether.cpp` hooks one function, `0x142689A10`, the step in which the game holds a walking or falling player's speed (mover+0x410)
+  against ledges and walls. It runs once a frame on one of the game's job threads, never the game tick's and not always the same
+  one, never twice at once; dt is 1/120 s and up. The tick hands it a snapshot and reads samples back; nothing in it locks or logs.
+* His movement mode (vtable +0x158): 1 on foot (slopes, ledges, held by the rope), 2 a jump's way down and the free fall after a
+  jump, 3 a jump's start and the fall after a step off an edge. mover+0x110 is 1 on the ground; on rough ground it drops to 0 for a few
+  updates, so it is debounced (150 ms).
+* The walk is an animation. Held by the rope or by a wall his legs go on, and mover+0x410 keeps 1.7 to 3 m/s, so his speed does not
+  say what the player wants. The stick does: DSPlayerController+0x2F00 (x right, y forward of the camera).
+* A push goes through the game's own move: 1 m/s for 2 s is 2 m, into a wall 0 m, and over an edge the game's ledge guard stops it.
+* The two trigger bits of param+0x5BC are L2 0x100 and R2 0x80: braced is both.
+* Falls run at 39.2 m/s2, four times the earth's. In mode 2 the fall keeps its own speed and hands it to the mover new each
+  update, so MOON BOOTS keeps a second, slower fall speed (`tether_rules.hpp MoonFall`) and gives the mover that one. The way up of a
+  jump is an animation and stays as it is.
+* Hanging holds: the fall is braked by the rope before the game's step, so the game never sees him land; held for 24 s his health
+  does not change. A let-down does end in a landing the game counts as a fall from the edge, so `ride_together`'s fall guard drops the
+  decreases of his health while he hangs and 2.5 s after (`[ride] fall guard: our Sam's health kept at ...`).
+* The bend of the rope at the edge is looked for once and again only when the one on top has walked half a metre. Looking all the
+  time let it follow the swing, and he wandered along the edge.
+* The levers of the other modes: the head's scale in the pose of our Sam and of the partners' bodies (`real_body::SetHeadScale`,
+  `SetOwnHeadScale`), the game's own time scale entries for the player (`fun_modes.cpp Pace`).
+
 ### Friendly fire (the host's launcher toggle)
 
 The host decides once, in the launcher: **Friendly fire** on Play > Host and on the Local test card, default off. Ticked, the

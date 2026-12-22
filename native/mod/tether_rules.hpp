@@ -199,7 +199,9 @@ inline Loads Weigh(const Tune& t, const Me& me, const Side (&s)[2], int hung_on 
         if (!a.on) continue;
         L.e[i] = std::clamp((a.d - a.len) / t.band, 0.0f, 1.0f);
         if (a.hung) {
-            L.tight[i] = std::clamp(L.e[i] / t.hangfrac, 0.0f, 1.0f);
+            // All of his weight a little before the place where he comes to rest: were it only there, a few centimetres up would let a
+            // runner's legs through and he would creep away with one who is too heavy for him.
+            L.tight[i] = std::clamp(L.e[i] / (0.9f * t.hangfrac), 0.0f, 1.0f);
         } else {
             // In a tow the two do not see the same distance: each sees the other where he was. The one behind sees the rope less taut
             // than the one in front, by twice the delay, and would be dragged ever slower the worse the network is. So he takes the
@@ -403,11 +405,16 @@ inline bool FindEdge(const double (&upper)[3], const double (&lower)[3], double 
 
 // The bend while one of the two is in the air on the rope. A new look at the edge finds it a little elsewhere, and a look may find
 // none: the bend glides to the new place and stays when there is none, so the way along the rope never jumps.
+//
+// Once found, the rope lies where it lies: a new look is only for a partner who walked. The hanging one swings, and a bend that went
+// after him along the edge would never let him come to rest (in the game he wandered four metres sideways and under the road).
 class Bend {
 public:
-    void Look(bool found, const double (&at)[3]) noexcept {
+    bool Wants(const double (&upper)[3]) const noexcept { return !have_ || Dist(upper, from_) > 0.5; }
+    void Look(bool found, const double (&at)[3], const double (&upper)[3]) noexcept {
         if (!found || !Finite(at, 3)) return;
         std::memcpy(to_, at, sizeof(to_));
+        std::memcpy(from_, upper, sizeof(from_));
         if (!have_) std::memcpy(at_, at, sizeof(at_));
         have_ = true;
     }
@@ -422,7 +429,7 @@ public:
 
 private:
     bool have_ = false;
-    double at_[3] = {}, to_[3] = {};
+    double at_[3] = {}, to_[3] = {}, from_[3] = {};
 };
 
 struct HangRope {
@@ -460,6 +467,26 @@ inline bool HangClip(const Tune& t, const HangRope& r, const double (&me)[3], fl
     for (int i = 0; i < 3; ++i) v[i] += u[i] * (away - most);
     return true;
 }
+
+// ---------------------------------------------------------------- moon boots
+// The fall under a share of the gravity. The game's falls keep their own speed and hand it to the mover new each update (39.2 m/s2,
+// four times the earth's), so what is given back in one update is gone in the next: this keeps a fall speed of its own, and the
+// slower of the two counts. `in_z`: the game's vertical speed for this update. Only ever makes a fall slower.
+inline constexpr float kGameFall = 39.2f;
+class MoonFall {
+public:
+    float Step(float in_z, float share, float dt) noexcept {
+        if (!std::isfinite(in_z) || !std::isfinite(share) || !(dt > 0.0f) || dt > kMaxDt || !(in_z < 0.0f)) return on_ = false, in_z;
+        z_ = on_ ? std::max(in_z, z_ - std::clamp(share, 0.0f, 1.0f) * kGameFall * dt) : in_z;
+        on_ = true;
+        return z_;
+    }
+    void Reset() noexcept { on_ = false; }  // he stands, or something else moves him
+
+private:
+    bool on_ = false;
+    float z_ = 0.0f;
+};
 
 // ---------------------------------------------------------------- one rope, as one of its two players runs it
 enum class Link : std::uint8_t {  // on the wire (STF1 link)

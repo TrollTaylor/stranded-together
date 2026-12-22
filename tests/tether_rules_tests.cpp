@@ -270,8 +270,45 @@ void TestEdge() {
     CHECK(FindEdge({0, 0, 11}, {5, 0, 7}, 10, blind, w) && w[0] <= 0.41);  // no ground known: the edge is at his feet
     CHECK(FindEdge({0, 0, 11}, {0, 0, 7}, 10, blind, w) && w[0] == 0.0);
     CHECK(!FindEdge({0, 0, 11}, {500, 0, 7}, 10, blind, w));
+    // The bend stays where it was found while he swings; it is looked for again when the one on top has walked, and glides there.
+    Bend b;
+    const double up[3] = {0, 0, 11}, near_up[3] = {0.4, 0, 11}, far_up[3] = {0, 3, 11}, one[3] = {4, 0, 10}, two[3] = {4, 2, 10};
+    CHECK(b.Wants(up) && !b.At(0.1f));
+    b.Look(false, one, up);
+    CHECK(b.Wants(up) && !b.At(0.1f));
+    b.Look(true, one, up);
+    CHECK(!b.Wants(up) && !b.Wants(near_up) && b.Wants(far_up) && b.At(0.1f) && Near(b.At(0.1f)[1], 0.0, 1e-9));
+    b.Look(true, two, far_up);
+    CHECK(!b.Wants(far_up) && b.Wants(up) && Near(b.At(0.1f)[1], 0.1, 1e-6));
+    b.Reset();
+    CHECK(b.Wants(far_up) && !b.At(0.1f));
 }
 
+void TestMoon() {
+    // the game's fall: its own speed, new each update, whatever we made of the last one
+    const auto fall = [](float share, double fps, double drop) {
+        MoonFall m;
+        double z = 0, t = 0;
+        float game = 0, v = 0;
+        const float dt = static_cast<float>(1 / fps);
+        while (z < drop && t < 60) game -= kGameFall * dt, v = m.Step(game, share, dt), z -= v * dt, t += dt;
+        return t;
+    };
+    for (double fps : {30., 60., 144.}) {
+        // the first update already has a whole step of the game's gravity in it, so few pictures a second make the fall a little shorter
+        CHECK(Near(fall(1.0f, fps, 12.5), 0.80, 0.05));
+        CHECK(Near(fall(0.4f, fps, 12.5), 1.26, 0.09) && Near(fall(0.2f, fps, 12.5), 1.79, 0.17));
+    }
+    MoonFall m;
+    CHECK(m.Step(2.0f, 0.4f, 0.01f) == 2.0f && m.Step(0.0f, 0.4f, 0.01f) == 0.0f);  // on the way up, nothing
+    CHECK(m.Step(-5.0f, 0.4f, 0.01f) == -5.0f);                                    // it starts at the speed he has
+    const float v = m.Step(-5.4f, 0.4f, 0.01f);
+    CHECK(v > -5.4f && v < -5.0f && m.Step(-0.3f, 0.4f, 0.01f) == -0.3f);  // never faster than the game
+    m.Step(-10.0f, 0.4f, 0.01f);
+    m.Reset();
+    CHECK(m.Step(-20.0f, 0.4f, 0.01f) == -20.0f && m.Step(-20.3f, 1.0f, 0.01f) == -20.3f);
+    CHECK(m.Step(-30.0f, 0.4f, 0.0f) == -30.0f && std::isnan(m.Step(NAN, 0.4f, 0.01f)));
+}
 void TestHangSteps() {
     g_name = "hang steps";
     const Tune t = Preset(1, 6.0f);
@@ -696,7 +733,7 @@ struct Play {
                 const double(&up)[3] = above ? me.p : p.seen;
                 const double(&low)[3] = above ? p.seen : me.p;
                 double at[3];
-                if (FindEdge(up, low, up[2], [&](double x, double, double* z) { return *z = w.Z(x), true; }, at)) me.bend[i].Look(true, at), me.look[i] = now + 200;
+                if (me.bend[i].Wants(up) && FindEdge(up, low, up[2], [&](double x, double, double* z) { return *z = w.Z(x), true; }, at)) me.bend[i].Look(true, at, up), me.look[i] = now + 200;
             }
             const double* const bend = me.bend[i].At(dt);
             Aim(s[i], me.p, p.seen, bend);
@@ -1185,6 +1222,7 @@ int main(int argc, char** argv) {
     TestSolve();
     TestFeel();
     TestEdge();
+    TestMoon();
     TestHangSteps();
     TestLink();
     PlayTwo();
