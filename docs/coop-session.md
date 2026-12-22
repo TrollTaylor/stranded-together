@@ -7187,18 +7187,41 @@ ordered messages of every channel, both ways, with a transcript recorded from v1
   `link.cpp` over loopback UDP), `st_steam_transport_tests` (768 forwarded datagrams out of one pass). Not proven: more than three real
   games, and more than two players over Steam.
 
+### More than two players: everybody's save, one world, and who is there (v1.5.0)
+
+* **A save session per guest.** `coop_session.cpp` `GuestSession g_gs[slot]` (slot 0 is still `g_sender`, `g_hw`, `g_ui`). A load of the
+  host's is offered to every guest; a late join, her answers and her version are hers alone. A guest who was away or at her title while
+  something went to everybody (`missed`) gets the newest save by a late join of her own.
+* **The world's number.** The vehicles, structures and BTs of two games belong together only when both say the same world number
+  (`coop::WorldReady`). A guest took it from her offer, and the host moved his with the first guest's late join only, so after any other
+  late join somebody was in "another world": guest 2 after her own, guest 2 again when guest 1 came back. Now a late join never moves the
+  host's number, and the STORY before the OFFER names it (`rules::GuestWorldCounter`). The OFFER waits until its STORY is queued, and in a
+  new link session the STORY goes again before it. A guest of three or more who gets no STORY says so with `[coop] ERROR`. With two
+  players nothing changed: no STORY comes with a late join and both count the offer.
+* **One transfer of data at a time.** `rules::XferTurn`: the guests' save data takes turns, and a guest whose data stands still for 10 s
+  loses hers. OFFER, WANT, STATE and ABORT never wait.
+* **The story follow** goes to whoever can take it (`rules::StoryTargetsOf`): not to a guest who is not in the world, and not one she has already
+  because she joined after it was written. A guest who is loading is waited for up to 45 s, then she counts as missed. The host's wait for
+  "a partner" is over as soon as any guest is there, so guests 2 and up follow when guest 1 is gone.
+* **The saved guest states** (`guest_state.cpp`) have a slot per guest.
+* **The roster.** SCN1 type 24 (`player_roster.hpp`), host to each guest over her own channel 6, on a change, at the start of her link session and
+  every 5 s: her number, `max_players`, who is connected, who is in the world, and the line. The line is the order of joining: who leaves is
+  taken out, who comes back goes to the end. `roster::Get`, `roster::Neighbours`. With two players nothing is sent and both sides know the answer.
+  Log: `[roster] from the host: 3 of 3 players, this game is p2, line 0 1 2, in the world 0x07 (epoch 5)`.
+* **Proof.** `st_player_roster_tests`, `st_save_xfer_tests` (the world number, the turns, the story's targets); the game run is named below.
+
 ### More than two players (stage 1: presence, 2026-12-10)
 
 The user's choices hold (at most three, presence first, the host as the hub, late join, two players may play the same
 character). Stage 1 makes the second guest a player of the session, not only a linked game. Everything here runs only
 with a host's `max_players=3`; at the default 2 no line of it runs (the two-player path is the same code as before).
 
-* **Every guest gets the host's save.** The host keeps one STX1 sender per guest (`coop_session.cpp` `Guest2`): every
+* **Every guest gets the host's save.** The host keeps one STX1 sender per guest (`coop_session.cpp` `GuestSession`): every
   load of the host's (title Continue / Load, New Game's first save, in-world Load, Retry, the story follow) is offered
   to both guests, the second over her own channel 4 (`link::SendSaveTo(1)` / `PopSaveFrom(1)`, sealed with her own
   session's keys in UDP mode, her own window and receive queue). Her WANT / RESULT / GSTATE / STATE are hers only; the
-  late-join rule runs for her apart (her own offer from the shared load counter; the host's world counter stays the
-  first guest's). A story-follow offer she already has (same sha256) is skipped for her. (Review, round 11:) a guest's
+  late-join rule runs for her apart (her own offer from the shared load counter; the host's world counter does not
+  move, see above). A story-follow offer she already has (same sha256) is skipped for her. (Review, round 11:) a guest's
   own late join and the first guest's down ask (`HostEvent::to` 1 / 2) go to that guest only: the other guest never
   reloads because of them. Logs: `[coop] host: guest 2
   connected (link session #N): her own save session (STX1 sender 2) starts`, `[coop] host: guest 2: offer #N (xfer

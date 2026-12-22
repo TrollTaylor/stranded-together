@@ -58,6 +58,8 @@ bool WorldReady(std::uint32_t* load_counter) noexcept;
 // ---- Friendly visits (visit.cpp; docs/coop-session.md "Friendly visits"). Game thread.
 // The host: its partner's GSTATE says "in the world" (fresh: under 3 s old) on a connected link.
 bool PartnerInWorld() noexcept;
+// More than two players: the same for the guest of link slot `slot` (0: the first guest). A two-player host: always false.
+bool GuestInWorld(unsigned slot) noexcept;
 // The host: the first reason this is no safe point for a save now (the follow save's FollowSaveBlock: a cutscene, menu,
 // terminal, boss fight, load, ride, drive, ...), nullptr when safe; "no session" off the host of a running session.
 const char* HostSafeBlock() noexcept;

@@ -157,7 +157,7 @@ struct Slot {
     std::string retry_key;  // r14 fixer: a key answered RETRY (not known yet / not readable): no write for it until answered properly
     unsigned writes = 0, asks = 0, puts = 0, refused = 0;
 };
-Slot g_slot[2];
+Slot g_slot[link::kMaxGuests];  // a host: one per guest's link slot; a guest: [0], the host
 
 const char* RoleName() { return g_role == 1 ? "host" : "guest"; }
 
@@ -178,7 +178,8 @@ std::string KeyOf(const char* prefix, std::uint32_t account) {
 }
 
 void Queue(unsigned slot, G::Kind kind, const std::string& payload) {
-    Slot& s = g_slot[slot & 1];
+    if (slot >= link::kMaxGuests) return;
+    Slot& s = g_slot[slot];
     const std::size_t parts = payload.empty() ? 1 : (payload.size() + G::kChunk - 1) / G::kChunk;
     if (parts > G::kMaxParts) {
         Log("[gstate] %s: a GST1 %s of %zu bytes is too large: not sent", RoleName(), G::KindName(kind), payload.size());
@@ -194,12 +195,13 @@ void Queue(unsigned slot, G::Kind kind, const std::string& payload) {
 }
 
 void Flush(unsigned slot) {
-    Slot& s = g_slot[slot & 1];
+    if (slot >= link::kMaxGuests) return;
+    Slot& s = g_slot[slot];
     while (!s.tx.empty()) {
-        const bool guest2 = g_role == 1 && slot == 1;
-        if ((guest2 ? link::SaveQueuedTo(1) : link::SaveQueued()) >= 24) return;
+        const bool later = g_role == 1 && slot > 0;  // a further guest has a save channel of her own
+        if ((later ? link::SaveQueuedTo(slot) : link::SaveQueued()) >= 24) return;
         const std::vector<std::uint8_t>& m = s.tx.front();
-        const bool ok = guest2 ? link::SendSaveTo(1, m.data(), m.size()) : link::SendSave(m.data(), m.size());
+        const bool ok = later ? link::SendSaveTo(slot, m.data(), m.size()) : link::SendSave(m.data(), m.size());
         if (!ok) return;
         s.tx.pop_front();
     }
@@ -271,7 +273,8 @@ bool WriteFileAtomic(const std::wstring& path, const std::string& text, const ch
 }
 
 void HostWrite(unsigned slot, double now) {
-    Slot& s = g_slot[slot & 1];
+    if (slot >= link::kMaxGuests) return;
+    Slot& s = g_slot[slot];
     s.last_write = now;
     if (!s.retry_key.empty() && s.key == s.retry_key) {  // r14 fixer: she never had a real answer for this key here
         s.dirty = false;
@@ -322,7 +325,8 @@ void HostWrite(unsigned slot, double now) {
 }
 
 void HostOnComplete(unsigned slot, G::Kind kind, const std::string& all, double now) {
-    Slot& s = g_slot[slot & 1];
+    if (slot >= link::kMaxGuests) return;
+    Slot& s = g_slot[slot];
     if (kind == G::Kind::ask) {
         ++s.asks;
         if (!G::IsKey(all.data(), all.size())) {
@@ -1803,7 +1807,7 @@ bool IsWire(const std::uint8_t* b, std::size_t n) noexcept { return G::IsGst(b, 
 
 void OnWire(unsigned slot, const std::uint8_t* b, std::size_t n, double now_ms) noexcept {
     G::Msg m;
-    if (!g_on || slot > 1) return;
+    if (!g_on || slot >= link::kMaxGuests) return;
     if (!G::DecodeMsg(b, n, &m)) {
         ++g_slot[slot].refused;
         return;
@@ -1817,9 +1821,9 @@ void OnWire(unsigned slot, const std::uint8_t* b, std::size_t n, double now_ms) 
 void WorkerTick(double now_ms, bool connected) noexcept {
     if (!g_on) return;
     if (g_role == 1) {
-        for (unsigned i = 0; i < 2; ++i) {
+        for (unsigned i = 0; i < link::Slots() && i < link::kMaxGuests; ++i) {
             Slot& s = g_slot[i];
-            const bool up = i == 0 ? connected : link::GuestSlotConnected(1);
+            const bool up = i == 0 ? connected : link::GuestSlotConnected(i);
             if (s.dirty && ((!up && s.was_connected) || now_ms - s.last_write >= 10000)) HostWrite(i, now_ms);  // at the drop, else every 10 s
             if (!up && s.was_connected) s.tx.clear();
             s.was_connected = up;
@@ -1864,7 +1868,13 @@ bool Command(const double (&v)[3], double x0, char* msg, std::size_t cap) noexce
         Log("[gstate] host: status: guest_state=%d; guest 1: %u ask(s), %u put(s), %u write(s), %u refused%s; guest 2: %u ask(s), %u put(s), %u write(s)", g_on ? 1 : 0,
             g_slot[0].asks, g_slot[0].puts, g_slot[0].writes, g_slot[0].refused, g_slot[0].dirty ? " (a write pending)" : "", g_slot[1].asks, g_slot[1].puts,
             g_slot[1].writes);
-        return std::snprintf(msg, cap, "guest_state: host, %u write(s)", g_slot[0].writes + g_slot[1].writes), true;
+        unsigned writes = 0;
+        for (unsigned i = 0; i < link::kMaxGuests; ++i) {
+            const Slot& s = g_slot[i];
+            writes += s.writes;
+            if (i > 1 && (s.asks || s.puts)) Log("[gstate] host: status: guest %u: %u ask(s), %u put(s), %u write(s), %u refused", i + 1, s.asks, s.puts, s.writes, s.refused);
+        }
+        return std::snprintf(msg, cap, "guest_state: host, %u write(s)", writes), true;
     }
     Log("[gstate] guest: status: guest_state=%d pos=%d; key %s; %s; stored %s rev %u; world #%u %s, verdict: %s; %s; %u put(s), acked rev %u; %u retr%s", g_on ? 1 : 0,
         g_pos_on ? 1 : 0, g_g.key.empty() ? "unknown" : "known", g_g.answered ? "answered" : "not answered", g_g.have_stored ? "yes" : "no", g_g.stored.rev, g_g.serial,

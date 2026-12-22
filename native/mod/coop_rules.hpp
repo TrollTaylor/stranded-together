@@ -72,6 +72,105 @@ inline bool StaleOnReconnect(stx::HostPhase host_phase, bool offered_unanswered,
            (reason == stx::Reason::title_continue || reason == stx::Reason::title_load || reason == stx::Reason::late_join);
 }
 
+// ---------------------------------------------------------------- more than two players (docs/coop-session.md "More than two players")
+// Each guest has a save session of her own on the host (coop_session.cpp GuestSession). These rules are not used with two players.
+inline constexpr unsigned kGuestSlots = 7;  // link slots (link::kMaxGuests)
+
+// Which world a guest is in after she loaded a save of the host's. Everything both games keep apart by world (the vehicles, the
+// structures, the BTs) compares this number with the host's own. It is the number of the host's load, and a guest's late join gets
+// an offer number of its own; so the host says with the STORY before the offer which world that is, and every guest ends up with
+// the same number. With two players no STORY comes with a late join: the offer's number is the world's, as the host counts it too.
+inline std::uint32_t GuestWorldCounter(stx::Reason reason, std::uint32_t offer_counter, const stx::Story* story) noexcept {
+    if (reason == stx::Reason::late_join && story && story->load_counter == offer_counter && story->world_counter) return story->world_counter;
+    return offer_counter;
+}
+// The host's last STORYs: one can come for a newer offer while an older offer's save still loads. The newest with a number counts
+// (a restarted host's numbers start over).
+class StoryBook {
+public:
+    void Put(const stx::Story& s) noexcept {
+        s_[at_] = s;
+        at_ = (at_ + 1) % kKeep;
+        if (n_ < kKeep) ++n_;
+    }
+    const stx::Story* Find(std::uint32_t load_counter) const noexcept {
+        for (unsigned i = 1; i <= n_; ++i)
+            if (const stx::Story& s = s_[(at_ + kKeep - i) % kKeep]; s.load_counter == load_counter) return &s;
+        return nullptr;
+    }
+
+private:
+    static constexpr unsigned kKeep = 8;
+    stx::Story s_[kKeep];
+    unsigned at_ = 0, n_ = 0;
+};
+
+// Whose save data goes out now. A save is some megabytes: two at once would halve the speed of both, so they take turns, the next
+// one after the last holder's. The holder keeps the turn while its data flows; 10 s without any (her line is dead, or she takes
+// nothing) hand it on, so one guest never holds up the others.
+class XferTurn {
+public:
+    static constexpr unsigned kNone = 0xFF;
+    static constexpr double kStallMs = 10000;
+    struct In {
+        bool streaming = false;
+        std::uint64_t sent = 0;  // any number that moves with every chunk
+    };
+    unsigned Step(const In (&in)[kGuestSlots], double now_ms) noexcept {
+        if (holder_ != kNone && in[holder_].streaming) {
+            if (in[holder_].sent != sent_) sent_ = in[holder_].sent, since_ = now_ms;
+            if (now_ms - since_ < kStallMs) return holder_;
+        }
+        const unsigned from = last_;
+        holder_ = kNone;
+        for (unsigned i = 1; i <= kGuestSlots; ++i) {
+            const unsigned k = (from + i) % kGuestSlots;
+            if (!in[k].streaming) continue;
+            holder_ = last_ = k;
+            sent_ = in[k].sent;
+            since_ = now_ms;
+            break;
+        }
+        return holder_;
+    }
+
+private:
+    unsigned holder_ = kNone, last_ = kGuestSlots - 1;
+    std::uint64_t sent_ = 0;
+    double since_ = 0;
+};
+
+// Who gets a story save of the host's (round 32 D) when there are several guests.
+struct StoryGuestIn {
+    bool connected = false, have_gstate = false, mismatch = false;
+    bool busy = false;                                  // a transfer of hers runs
+    stx::GuestPhase phase = stx::GuestPhase::waiting;
+    double late_ms = -1e18;                             // her last late join's offer: the newest save there was then
+};
+struct StoryTargets {
+    std::uint8_t to = 0;    // slots that can take it now
+    std::uint8_t wait = 0;  // slots that load or receive something: the offer waits for them (kStoryBusyWaitMs)
+    std::uint8_t has = 0;   // slots that need nothing: a late join after the save was written gave them that save or a newer one
+    std::uint8_t connected = 0;
+    bool NobodyNeedsIt() const noexcept { return connected && has == connected; }
+};
+inline constexpr double kStoryBusyWaitMs = 45000;
+// `only`: a save offered again because the story of these slots differs after a load (0: everybody). A guest at her title is left
+// to her late join, which brings the newest save.
+inline StoryTargets StoryTargetsOf(const StoryGuestIn (&g)[kGuestSlots], double queued_ms, std::uint8_t only) noexcept {
+    StoryTargets t;
+    for (unsigned k = 0; k < kGuestSlots; ++k) {
+        const std::uint8_t bit = static_cast<std::uint8_t>(1u << k);
+        if (!g[k].connected) continue;
+        t.connected |= bit;
+        if ((only && !(only & bit)) || g[k].mismatch || g[k].late_ms >= queued_ms) t.has |= bit;
+        else if (!g[k].have_gstate || g[k].phase == stx::GuestPhase::waiting) continue;
+        else if (g[k].busy || g[k].phase != stx::GuestPhase::world) t.wait |= bit;
+        else t.to |= bit;
+    }
+    return t;
+}
+
 // The guest's GSTATE phase as its game really is: a save loaded earlier but the game back at its title = waiting.
 inline stx::GuestPhase GuestPhaseOf(stx::GuestPhase receiver_phase, bool at_title, bool in_world) noexcept {
     return receiver_phase == stx::GuestPhase::world && at_title && !in_world ? stx::GuestPhase::waiting : receiver_phase;

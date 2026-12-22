@@ -226,6 +226,7 @@ native/mod/config_values.hpp           none
 native/mod/config.*                    boot
 native/mod/status.*                    link
 native/mod/players_rules.hpp           players3
+native/mod/star_queue.hpp              players3
 native/mod/visit_rules.hpp             visits
 native/mod/visit.*                     visits host-save
 native/mod/steam_lobby.*               visits
@@ -1013,7 +1014,7 @@ native/mod/player_sync.*    ~ExtraTick|[Ee]xtra|g_x\.|Partner\s                 
 native/mod/real_body.*      ~[Ee]xtra|g_p2|g_apply2|g_ring2|slots\[3\]|g_slots\[2\]          players3 partner-body
 native/mod/nametags.*       ~SetExtra|g_extra|second\spartner                                 players3 name-tags
 native/mod/overlay/overlay_tags.hpp ~kMaxTags                                                players3 name-tags
-native/mod/coop_session.*   ~Guest2|g_g2|ev\.to|\bto\s=                                     players3 host-save
+native/mod/coop_session.*   ~GuestSession|g_gs|Star\(|XferTurn|StoryTargets|ev\.to|\bto\s=                               players3 host-save
 native/launcher/*           ~host_players|kPlayersThreeNote|hostplayers                       launcher-ui
 native/net/link_session.cpp ~SessionSet                                                      players3
 native/testenv/supervisor.cpp ~g2\.|guest2                                                    players3

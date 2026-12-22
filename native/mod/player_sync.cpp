@@ -59,6 +59,7 @@
 #include "game_api.hpp"
 #include "game_actions.hpp"
 #include "link.hpp"
+#include "player_roster.hpp"
 #include "players_rules.hpp"
 #include "log.hpp"
 #include "bt_markers.hpp"
@@ -2670,6 +2671,7 @@ static void TickBody() noexcept {
         fin.net = g_net;
         fin.host = g_cfg.role == Role::host;
         fin.now_ms = now;
+        roster::Tick(now);  // more than two players: who is there and in which order (player_roster.hpp)
         ST_PERF("fun::Tick", fun::Tick(fin));
     }
 

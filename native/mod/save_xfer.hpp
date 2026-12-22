@@ -300,6 +300,9 @@ public:
     AbortCode abort_code() const noexcept { return abort_code_; }
     bool busy() const noexcept { return phase_ == Phase::offered || phase_ == Phase::streaming || phase_ == Phase::ended; }
     bool has_output() const noexcept;   // Build would return a message
+    // The next message is an OFFER or an ABORT, no data. With several guests the data of one save goes out at a time
+    // (coop_rules.hpp XferTurn); these always go, so every guest hears of her offer and answers it at once.
+    bool control_pending() const noexcept { return !control_.empty(); }
     // Counters for the log and the metrics.
     std::uint64_t chunks_sent = 0, bytes_sent = 0, resumes = 0, restarts = 0, stale = 0;
     void set_next_xfer_id(std::uint32_t id) noexcept { next_id_ = id ? id : 1; }   // tests

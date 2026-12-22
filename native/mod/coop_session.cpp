@@ -35,6 +35,7 @@
 #include "overlay/overlay.hpp"
 #include "overlay/overlay_input.hpp"
 #include "partner_source.hpp"
+#include "player_roster.hpp"
 #include "player_sync.hpp"
 #include "rescue_rules.hpp"
 #include "ride_together.hpp"
@@ -231,10 +232,11 @@ struct HostEvent {
     std::uint64_t ft = 0;  // the wall clock (FILETIME) at detection: compared with the slots' write times
     stx::Story story;      // reason story_follow: the host's story at the save's start (sent as STORY before the OFFER)
     bool down = false;     // round 38 (G31): the partner is down and asked for the newest save: offered even when she has it
-    // More than two players, stage 1: who gets the offer (bit 0 the first guest, bit 1 the second). Every load of the host's
-    // (title / in-world loads, New Game's first save, the story follow, the debug "offer now") goes to both; a guest's own late
-    // join and the first guest's down ask go to that guest only (to = 2 / to = 1: the other guest keeps her place).
-    std::uint8_t to = 3;
+    // More than two players: who gets the offer (bit k: guest k + 1, link slot k). Every load of the host's (title / in-world loads,
+    // New Game's first save, the debug "offer now") goes to everybody; the story follow to those who need it; a guest's own late
+    // join and the first guest's down ask to that guest only: the others keep their places. `skip`: guests left out because they
+    // need nothing; anybody else not in `to` gets the newest save by a late join of her own (GuestSession::missed).
+    std::uint8_t to = 0xFF, skip = 0;
 };
 // The host's current world: the slot it was loaded from and when (title Continue / Load, in-world Load, New Game). "The
 // newest save" (Retry, late join) is only ever a slot written since that load, else this slot itself
@@ -331,10 +333,20 @@ struct Ui {
 Ui g_ui;
 
 // Round 32 D, story follow (docs/coop-session.md "Story follow"). Worker <-> game thread under g_mx:
-stx::Story g_story_rx;           // guest: the host's last STORY (its load_counter names the offer)
-bool g_story_rx_valid = false;
+rules::StoryBook g_story_rx;     // guest: the host's last STORYs (load_counter names the offer)
 unsigned g_story_mismatch_n = 0; // guest, game thread -> worker: a verify found the story differs (GSTATE refused 7 for 3 s)
-bool g_story_rearm = false;      // host, worker -> game thread: the partner's GSTATE said story_mismatch
+std::uint8_t g_story_rearm = 0;  // host, worker -> game thread: these guests' (bit k: link slot k) GSTATE said story_mismatch
+// More than two players: what the game thread needs of each guest's save session (GuestSession; slot 0's from g_ui). Worker -> game
+// thread. A two-player host does not read it.
+struct SlotUi {
+    bool connected = false, have_gstate = false, mismatch = false, busy = false;
+    stx::GuestPhase phase = stx::GuestPhase::waiting;
+    double gstate_ms = 0;
+    double late_ms = -1e18;  // her last late join's offer
+};
+SlotUi g_slot_ui[link::kMaxGuests];
+static_assert(rules::kGuestSlots == link::kMaxGuests);
+bool Star() noexcept { return link::Players() > 2; }  // a host of more than two players
 // Game thread only:
 struct StoryHost {
     int ready = -1;               // -1 not checked yet, 0 off (a byte check failed), 1 on
@@ -346,7 +358,16 @@ struct StoryHost {
     sr::Summary snap, queued, last;
     std::uint32_t salt = 0;       // hidden tests (story_follow 9): a fake story change
     unsigned fakes = 0;
-    int rearms = 0;               // re-arms after the partner's story_mismatch since the last real change (at most 2)
+    // Re-arms after a guest's story_mismatch since the last real change (at most 2 each; two players: [0]). `only`: the arm (or the
+    // save waiting) is for these guests alone, the others have that story (0: for everybody, any real change).
+    std::uint8_t rearms[link::kMaxGuests] = {};
+    std::uint8_t only = 0;
+    void RealArm() noexcept {
+        for (std::uint8_t& n : rearms) n = 0;
+        only = 0;
+    }
+    double queued_ms = 0;         // more than two players: when the save that waits was written
+    double held_since = 0;        // ... and since when it waits for a guest who is busy (0: it does not)
     double note_until = 0;        // the host's banner: the partner follows at the next save
     std::uint32_t last_offer = 0; // the last story-follow offer's load counter
     bool told_wait = false;
@@ -1077,7 +1098,11 @@ struct HostWorker {
     stx::Sender::Phase last_phase = stx::Sender::Phase::idle;
     double gen_ms = 0;
     bool told_no_reply = false;
-    std::vector<std::uint8_t> story_msg;   // the STORY of the current story-follow offer (sent again before a reannounce)
+    std::vector<std::uint8_t> story_msg;   // the STORY of the current offer (sent again before a reannounce)
+    bool story_pending = false;            // more than two players: not queued yet; the OFFER waits for it (GuestSession)
+    bool missed = false;                   // more than two players: GuestSession::missed of the first guest
+    rules::XferTurn turn;                  // more than two players: whose save data goes out
+    unsigned turn_slot = rules::XferTurn::kNone;
 };
 HostWorker g_hw;
 
@@ -1086,12 +1111,12 @@ void SetOfferProblem(const char* text) {
     std::snprintf(g_ui.offer_problem, sizeof(g_ui.offer_problem), "%s", text);
 }
 
-// ---- More than two players, stage 1 (docs/coop-session.md "More than two players"): the host's second guest (link slot 1) gets
-// the host's save too, with an STX1 sender of her own on her own channel 4: every load of the host's (title Continue / Load, New
-// Game's first save, in-world Load, Retry, the story follow) is offered to her as to the first guest, and the late-join rule
-// runs for her apart (her own load counter, from the shared g_load_counter; the host's world counter is the first guest's).
-// Her other save-channel messages (GSTATE, STATE, WANT / RESULT) are hers only; the first guest's g_ui stays the first guest's.
-struct Guest2 {
+// ---- More than two players (docs/coop-session.md "More than two players"): every further guest (link slot 1 and up) gets the host's
+// save too, with an STX1 sender of her own on her own channel 4: every load of the host's (title Continue / Load, New Game's first
+// save, in-world Load, Retry, the story follow) is offered to her as to the first guest, and the late-join rule runs for her apart.
+// The offers share one counter (g_load_counter); a late join never moves the host's world counter (rules::GuestWorldCounter). Her
+// other save-channel messages (GSTATE, STATE, WANT / RESULT) are hers only; the first guest's g_ui stays the first guest's.
+struct GuestSession {
     stx::Sender sender;
     std::uint32_t gen = 0;
     bool was_connected = false;
@@ -1103,80 +1128,111 @@ struct Guest2 {
     bool have_version = false, version_mismatch = false;
     double last_late_ms = -1e18;
     double offer_ms = 0;
+    // The STORY that goes before the current offer (the story follow's, or the one that names the world of a late join). Without it
+    // she would count herself into another world, so her OFFER is held back until it was queued, and it goes again before every
+    // OFFER of a new link session, which lost whatever was on its way.
     std::vector<std::uint8_t> story_msg;
+    bool story_pending = false;
+    bool missed = false;  // an offer for everybody went out without her (she was away or at her title): the newest save is offered to her
     stx::Sender::Phase last_phase = stx::Sender::Phase::idle;
     unsigned offers = 0, results_ok = 0;
 };
-Guest2 g_g2;
+GuestSession g_gs[link::kMaxGuests];  // [0] unused: the first guest's session is g_sender, g_hw and g_ui
 
-bool Guest2On() { return link::Players() > 2; }
+// More than two players: the STORY for this offer ({}: it needs none). A late join's says only which world the host is in.
+std::vector<std::uint8_t> StoryMessage(const HostEvent& ev, std::uint32_t xfer) {
+    stx::Story st;
+    if (ev.reason == stx::Reason::story_follow) {
+        st = ev.story;
+    } else if (ev.reason == stx::Reason::late_join) {
+        Lock l;
+        st.world_counter = g_world_counter;
+    } else {
+        return {};  // a load of the host's own: the offer's number is the world's
+    }
+    st.load_counter = ev.load_counter;
+    std::uint8_t b[stx::kHeaderSize + stx::kStoryBody];
+    const std::size_t n = stx::EncodeStory(xfer, st, b, sizeof(b));
+    if (!n) Log("[coop] host: load #%u: no STORY could be made for it (xfer %u, episode %u): the guest takes the offer's number for her world", ev.load_counter, xfer,
+                static_cast<unsigned>(st.episode));
+    return std::vector<std::uint8_t>(b, b + n);
+}
 
-void Guest2Offer(const HostEvent& ev, const std::string& slot, const std::vector<std::uint8_t>& bytes, double now) {
-    if (!Guest2On() || !link::GuestSlotConnected(1)) return;
-    if (ev.reason == stx::Reason::story_follow && !ev.down && g_g2.have_gstate && g_g2.gstate.phase == stx::GuestPhase::world &&
-        g_g2.gstate.loaded_sha == stx::Sha256Of(bytes.data(), bytes.size())) {
-        Log("[coop] host: load #%u: guest 2 has %s already (same sha256): no story follow offer to her", ev.load_counter, slot.c_str());
+void GuestOffer(unsigned slot, const HostEvent& ev, const std::string& name, const std::vector<std::uint8_t>& bytes, double now) {
+    GuestSession& g = g_gs[slot];
+    const unsigned who = slot + 1;
+    if (!link::GuestSlotConnected(slot)) {
+        g.missed = true;
+        return;
+    }
+    if (ev.reason == stx::Reason::story_follow && !ev.down && g.have_gstate && g.gstate.phase == stx::GuestPhase::world &&
+        g.gstate.loaded_sha == stx::Sha256Of(bytes.data(), bytes.size())) {
+        g.missed = false;
+        Log("[coop] host: load #%u: guest %u has %s already (same sha256): no story follow offer to her", ev.load_counter, who, name.c_str());
         return;
     }
     stx::Offer o;
     o.load_counter = ev.load_counter;
     o.slot_type = static_cast<std::uint8_t>(ev.type);
     o.slot_index = static_cast<std::int8_t>(ev.index);
-    stx::SetSlotName(o, slot.c_str());
+    stx::SetSlotName(o, name.c_str());
     o.approx = ev.approx;
     o.reason = ev.reason;
     {
         Lock l;
         o.version = g_version;
     }
-    if (!g_g2.sender.Offer(o, bytes.data(), bytes.size())) {
-        Log("[coop] host: load #%u: guest 2's transfer refused the offer of %s (an older load counter than #%u?)", ev.load_counter, slot.c_str(),
-            g_g2.sender.load_counter());
+    if (!g.sender.Offer(o, bytes.data(), bytes.size())) {
+        Log("[coop] host: load #%u: guest %u's transfer refused the offer of %s (an older load counter than #%u?)", ev.load_counter, who, name.c_str(),
+            g.sender.load_counter());
         return;
     }
-    g_g2.story_msg.clear();
-    if (ev.reason == stx::Reason::story_follow) {
-        stx::Story st = ev.story;
-        st.load_counter = ev.load_counter;
-        std::uint8_t sb[stx::kHeaderSize + stx::kStoryBody];
-        const std::size_t sn = stx::EncodeStory(g_g2.sender.xfer_id(), st, sb, sizeof(sb));
-        if (sn) g_g2.story_msg.assign(sb, sb + sn);
-        const bool sent = sn && link::SendSaveTo(1, sb, sn);
-        Log("[coop] host: STORY for guest 2's offer #%u (xfer %u)%s", ev.load_counter, g_g2.sender.xfer_id(), sent ? "" : " (NOT sent)");
-    }
-    g_g2.offer_ms = now;
-    ++g_g2.offers;
-    Log("[coop] host: guest 2: offer #%u (xfer %u): %s for %s, %u bytes, sha256 %s", ev.load_counter, g_g2.sender.xfer_id(), slot.c_str(),
-        ReasonText(ev.reason), g_g2.sender.offer().size, Hex8(g_g2.sender.offer().sha).c_str());
+    g.missed = false;
+    g.story_msg = StoryMessage(ev, g.sender.xfer_id());
+    g.story_pending = !g.story_msg.empty();
+    g.offer_ms = now;
+    ++g.offers;
+    Log("[coop] host: guest %u: offer #%u (xfer %u): %s for %s, %u bytes, sha256 %s", who, ev.load_counter, g.sender.xfer_id(), name.c_str(),
+        ReasonText(ev.reason), g.sender.offer().size, Hex8(g.sender.offer().sha).c_str());
 }
 
-void Guest2OnMessage(const stx::Message& m, double now) {
+void SessionOnMessage(unsigned slot, const stx::Message& m, double now) {
+    GuestSession& g = g_gs[slot];
+    const unsigned who = slot + 1;
     switch (m.h.kind) {
         case stx::Kind::want:
         case stx::Kind::result:
         case stx::Kind::abort:
-            g_g2.sender.OnMessage(m);
+            g.sender.OnMessage(m);
             if (m.h.kind == stx::Kind::want)
-                Log("[coop] host: guest 2 wants xfer %u from byte %u%s", m.h.xfer_id, m.want.next_offset, m.want.next_offset ? " (resume)" : "");
-            if (m.h.kind == stx::Kind::result && m.h.xfer_id == g_g2.sender.xfer_id()) {
-                if (m.result.ok) ++g_g2.results_ok;
-                Log("[coop] host: guest 2's RESULT for load #%u: %s (%s); %.1f s since the offer", g_g2.sender.load_counter(), m.result.ok ? "ok" : "FAILED",
-                    stx::ResultCodeName(m.result.code), (now - g_g2.offer_ms) / 1000.0);
+                Log("[coop] host: guest %u wants xfer %u from byte %u%s", who, m.h.xfer_id, m.want.next_offset, m.want.next_offset ? " (resume)" : "");
+            if (m.h.kind == stx::Kind::result && m.h.xfer_id == g.sender.xfer_id()) {
+                if (m.result.ok) ++g.results_ok;
+                Log("[coop] host: guest %u's RESULT for load #%u: %s (%s); %.1f s since the offer", who, g.sender.load_counter(), m.result.ok ? "ok" : "FAILED",
+                    stx::ResultCodeName(m.result.code), (now - g.offer_ms) / 1000.0);
             }
-            if (m.h.kind == stx::Kind::abort) Log("[coop] host: guest 2 aborted xfer %u: %s", m.h.xfer_id, stx::AbortCodeName(m.abort.code));
+            if (m.h.kind == stx::Kind::abort) Log("[coop] host: guest %u aborted xfer %u: %s", who, m.h.xfer_id, stx::AbortCodeName(m.abort.code));
             return;
         case stx::Kind::gstate: {
-            const bool changed = !g_g2.have_gstate || g_g2.gstate.phase != m.gstate.phase || g_g2.gstate.loaded_load_counter != m.gstate.loaded_load_counter;
-            g_g2.have_gstate = true;
-            g_g2.gstate = m.gstate;
-            g_g2.last_gstate_ms = now;
+            const bool changed = !g.have_gstate || g.gstate.phase != m.gstate.phase || g.gstate.loaded_load_counter != m.gstate.loaded_load_counter;
+            const auto differs = [](const stx::GState& s) {
+                return s.phase == stx::GuestPhase::refused && s.refuse_reason == static_cast<std::uint16_t>(stx::ResultCode::story_mismatch);
+            };
+            if (differs(m.gstate) && !(g.have_gstate && differs(g.gstate))) {
+                Lock l;
+                g_story_rearm = static_cast<std::uint8_t>(g_story_rearm | (1u << slot));  // HostStoryTick re-arms
+            }
+            g.have_gstate = true;
+            g.gstate = m.gstate;
+            g.last_gstate_ms = now;
             if (changed)
-                Log("[coop] host: guest 2 is %s (loaded #%u)", m.gstate.phase == stx::GuestPhase::waiting     ? "waiting"
-                                                              : m.gstate.phase == stx::GuestPhase::receiving ? "receiving"
-                                                              : m.gstate.phase == stx::GuestPhase::loading   ? "loading"
-                                                              : m.gstate.phase == stx::GuestPhase::world     ? "in the world"
-                                                                                                             : "REFUSED",
-                    m.gstate.loaded_load_counter);
+                Log("[coop] host: guest %u is %s (loaded #%u%s%s)", who, m.gstate.phase == stx::GuestPhase::waiting     ? "waiting"
+                                                                          : m.gstate.phase == stx::GuestPhase::receiving ? "receiving"
+                                                                          : m.gstate.phase == stx::GuestPhase::loading   ? "loading"
+                                                                          : m.gstate.phase == stx::GuestPhase::world     ? "in the world"
+                                                                                                                         : "REFUSED",
+                    m.gstate.loaded_load_counter, m.gstate.refuse_reason ? ", reason " : "",
+                    m.gstate.refuse_reason ? stx::ResultCodeName(static_cast<stx::ResultCode>(m.gstate.refuse_reason)) : "");
             return;
         }
         case stx::Kind::state: {
@@ -1185,112 +1241,149 @@ void Guest2OnMessage(const stx::Message& m, double now) {
                 Lock l;
                 mine = g_version;
             }
-            const bool first = !g_g2.have_version;
-            g_g2.have_version = true;
-            g_g2.version_mismatch = !stx::SameVersion(m.state.version, mine);
+            const bool first = !g.have_version;
+            g.have_version = true;
+            g.version_mismatch = !stx::SameVersion(m.state.version, mine);
             if (first)
-                Log("[coop] host: guest 2's game: build '%s': %s", m.state.version.build,
-                    g_g2.version_mismatch ? "DIFFERS from ours: nothing is offered to her (update both games)" : "same as ours");
+                Log("[coop] host: guest %u's game: build '%s': %s", who, m.state.version.build,
+                    g.version_mismatch ? "DIFFERS from ours: nothing is offered to her (update both games)" : "same as ours");
             return;
         }
-        default: return;   // New Game together and the rest: the first guest's only (stage 1)
+        default: return;   // New Game together and the rest: the first guest's only
     }
 }
 
 void HostOffer(const HostEvent& ev, double now);
 
-// HostWork's tail (the worker thread): guest 2's link session, messages, late join, STATE and the sender's output.
-void Guest2Work(stx::HostPhase phase, bool new_game, double now) {
-    if (!Guest2On()) return;
-    std::uint32_t gen = 0;
-    const bool connected = link::GuestSlotConnected(1, &gen);
-    if (connected && (gen != g_g2.gen || !g_g2.was_connected)) {
-        const bool new_session = gen != g_g2.gen;
-        g_g2.gen = gen;
-        const stx::Reason r = g_g2.sender.offer().reason;
-        if (rules::StaleOnReconnect(phase, g_g2.sender.phase() == stx::Sender::Phase::offered, r)) {
-            g_g2.sender.Cancel(stx::AbortCode::superseded);
-        } else if (g_g2.sender.busy()) {
-            if (r == stx::Reason::story_follow && !g_g2.story_msg.empty()) link::SendSaveTo(1, g_g2.story_msg.data(), g_g2.story_msg.size());
-            g_g2.sender.Reannounce();
-        }
-        g_g2.last_state_ms = 0;
-        g_g2.last_state = stx::State{};
-        g_g2.last_state.phase = stx::HostPhase::quitting;  // forces a STATE now
-        g_g2.have_gstate = false;
-        g_g2.have_version = false;
-        g_g2.last_late_ms = -1e18;
-        Log("[coop] host: guest 2 %s (link session #%u): her own save session (STX1 sender 2) starts", new_session ? "connected" : "is back", gen);
+// A late join's offer of the newest save to one guest. `late` is never none.
+void OfferLateJoin(unsigned slot, rules::LateJoin late, double now) {
+    HostEvent ev;
+    ev.type = 4;
+    ev.index = -1;
+    ev.newest = true;
+    ev.reason = stx::Reason::late_join;
+    ev.to = static_cast<std::uint8_t>(1u << slot);   // her own: the other guests keep their places
+    {
+        Lock l;
+        ev.load_counter = ++g_load_counter;
+        // With two players the host counts himself into the joining guest's world. With more that would split the others from him: his
+        // world keeps its number and her STORY names it (StoryMessage). 0: he is in no world he counted yet.
+        if (!Star() || !g_world_counter) g_world_counter = g_load_counter;
+        g_slot_ui[slot].late_ms = link::NowMsPrecise();
     }
-    g_g2.was_connected = connected;
+    char who[24];
+    std::snprintf(who, sizeof(who), slot ? "guest %u" : "the partner", slot + 1);
+    Log("[coop] host: %s %s: offering %sthe newest save (late join, load #%u)", who,
+        late == rules::LateJoin::older_world ? "is in an older world" : "is waiting while you are in the world", slot ? "her " : "", ev.load_counter);
+    HostOffer(ev, now);
+}
+
+// More than two players: the STORY of a held offer first. True: the sender may send.
+bool StoryGoesFirst(unsigned slot, const std::vector<std::uint8_t>& msg, bool& pending, const stx::Sender& sender) {
+    if (!pending) return true;
+    if (!link::SendSaveTo(slot, msg.data(), msg.size())) return false;  // no room or no line: tried again on the next pass
+    pending = false;
+    Log("[coop] host: STORY for guest %u's offer #%u (xfer %u) sent before it", slot + 1, sender.load_counter(), sender.xfer_id());
+    return true;
+}
+
+// HostWork's tail (the worker thread): a further guest's link session, messages, late join, STATE and the sender's output.
+void SessionWork(unsigned slot, stx::HostPhase phase, bool new_game, double now) {
+    GuestSession& g = g_gs[slot];
+    const unsigned who = slot + 1;
+    std::uint32_t gen = 0;
+    const bool connected = link::GuestSlotConnected(slot, &gen);
+    if (connected && (gen != g.gen || !g.was_connected)) {
+        const bool new_session = gen != g.gen;
+        g.gen = gen;
+        const stx::Reason r = g.sender.offer().reason;
+        if (rules::StaleOnReconnect(phase, g.sender.phase() == stx::Sender::Phase::offered, r)) {
+            g.sender.Cancel(stx::AbortCode::superseded);
+            g.story_msg.clear();
+            g.story_pending = false;
+        } else if (g.sender.busy()) {
+            g.story_pending = !g.story_msg.empty();
+            g.sender.Reannounce();
+        }
+        g.last_state_ms = 0;
+        g.last_state = stx::State{};
+        g.last_state.phase = stx::HostPhase::quitting;  // forces a STATE now
+        g.have_gstate = false;
+        g.have_version = false;
+        g.last_late_ms = -1e18;
+        Log("[coop] host: guest %u %s (link session #%u): her own save session (STX1 sender %u) starts", who, new_session ? "connected" : "is back", gen, who);
+    }
+    g.was_connected = connected;
     std::uint8_t buf[stx::kMaxMessage];
     std::size_t size = 0;
     std::uint32_t mgen = 0;
-    while (link::PopSaveFrom(1, buf, sizeof(buf), size, mgen)) {
+    while (link::PopSaveFrom(slot, buf, sizeof(buf), size, mgen)) {
         if (gstate::IsWire(buf, size)) {  // round 50 (r14): GST1 (the guest's saved state) shares the save channel
-            gstate::OnWire(1, buf, size, now);
+            gstate::OnWire(slot, buf, size, now);
             continue;
         }
         stx::Message m;
-        if (mgen == g_g2.gen && stx::Decode(buf, size, m)) Guest2OnMessage(m, now);
+        if (mgen == g.gen && stx::Decode(buf, size, m)) SessionOnMessage(slot, m, now);
     }
-    if (!connected) return;
+    const auto show = [&] {
+        Lock l;
+        SlotUi& u = g_slot_ui[slot];
+        u.connected = connected;
+        u.have_gstate = connected && g.have_gstate;
+        u.mismatch = g.version_mismatch;
+        u.busy = g.sender.busy();
+        u.phase = g.gstate.phase;
+        u.gstate_ms = g.last_gstate_ms;
+    };
+    if (!connected) return show();
     rules::LateJoinIn lj;
     lj.connected = connected;
-    lj.have_gstate = g_g2.have_gstate;
-    lj.gstate_age_ms = now - g_g2.last_gstate_ms;
+    lj.have_gstate = g.have_gstate;
+    lj.gstate_age_ms = now - g.last_gstate_ms;
     lj.host_phase = phase;
     lj.new_game_pending = new_game;
-    lj.sender_busy = g_g2.sender.busy();
-    lj.sender_done = g_g2.sender.phase() == stx::Sender::Phase::done;
-    lj.current_counter = g_g2.sender.load_counter();
-    lj.current_sha = g_g2.sender.offer().sha;
-    lj.version_mismatch = g_g2.version_mismatch;
-    lj.gstate = g_g2.gstate;
-    lj.since_last_offer_ms = now - g_g2.last_late_ms;
-    const rules::LateJoin late = rules::WantLateJoin(lj);
-    if (late != rules::LateJoin::none) {
-        g_g2.last_late_ms = now;
-        HostEvent ev;
-        ev.type = 4;
-        ev.index = -1;
-        ev.newest = true;
-        ev.reason = stx::Reason::late_join;
-        ev.to = 2;
-        {
-            Lock l;
-            ev.load_counter = ++g_load_counter;   // her own offer counter; the host's world counter stays the first guest's
-        }
-        Log("[coop] host: guest 2 %s: offering her the newest save (late join, load #%u)",
-            late == rules::LateJoin::older_world ? "is in an older world" : "is waiting while you are in the world", ev.load_counter);
-        HostOffer(ev, now);
+    lj.sender_busy = g.sender.busy();
+    lj.sender_done = g.sender.phase() == stx::Sender::Phase::done && !g.missed;
+    lj.current_counter = g.sender.load_counter();
+    lj.current_sha = g.sender.offer().sha;
+    lj.version_mismatch = g.version_mismatch;
+    lj.gstate = g.gstate;
+    lj.since_last_offer_ms = now - g.last_late_ms;
+    if (const rules::LateJoin late = rules::WantLateJoin(lj); late != rules::LateJoin::none) {
+        g.last_late_ms = now;
+        OfferLateJoin(slot, late, now);
     }
     stx::State st;
     st.phase = phase;
-    st.load_counter = g_g2.sender.phase() == stx::Sender::Phase::idle ? 0 : g_g2.sender.load_counter();
-    st.current_save_sha = g_g2.sender.offer().sha;
-    st.offer_xfer_id = g_g2.sender.busy() ? g_g2.sender.xfer_id() : 0;
+    st.load_counter = g.sender.phase() == stx::Sender::Phase::idle ? 0 : g.sender.load_counter();
+    st.current_save_sha = g.sender.offer().sha;
+    st.offer_xfer_id = g.sender.busy() ? g.sender.xfer_id() : 0;
     {
         Lock l;
         st.version = g_version;
     }
     st.new_game_pending = new_game;
-    const bool changed = st.phase != g_g2.last_state.phase || st.load_counter != g_g2.last_state.load_counter ||
-                         st.offer_xfer_id != g_g2.last_state.offer_xfer_id || st.new_game_pending != g_g2.last_state.new_game_pending;
-    if (changed || now - g_g2.last_state_ms >= 1000) {
+    const bool changed = st.phase != g.last_state.phase || st.load_counter != g.last_state.load_counter ||
+                         st.offer_xfer_id != g.last_state.offer_xfer_id || st.new_game_pending != g.last_state.new_game_pending;
+    if (changed || now - g.last_state_ms >= 1000) {
         const std::size_t n = stx::EncodeState(st, buf, sizeof(buf));
-        if (n && link::SendSaveTo(1, buf, n)) {
-            g_g2.last_state = st;
-            g_g2.last_state_ms = now;
+        if (n && link::SendSaveTo(slot, buf, n)) {
+            g.last_state = st;
+            g.last_state_ms = now;
         }
     }
-    std::size_t n = 0;
-    while (link::SaveQueuedTo(1) < 32 && (n = g_g2.sender.Build(buf, sizeof(buf))) != 0 && link::SendSaveTo(1, buf, n)) g_g2.sender.Advance();
-    if (g_g2.sender.phase() != g_g2.last_phase) {
-        if (g_g2.sender.phase() == stx::Sender::Phase::ended)
-            Log("[coop] host: guest 2: xfer %u sent completely in %.1f s; waiting for her RESULT", g_g2.sender.xfer_id(), (now - g_g2.offer_ms) / 1000.0);
-        g_g2.last_phase = g_g2.sender.phase();
+    if (StoryGoesFirst(slot, g.story_msg, g.story_pending, g.sender)) {
+        std::size_t n = 0;
+        while ((g.sender.control_pending() || g_hw.turn_slot == slot) && link::SaveQueuedTo(slot) < 32 && (n = g.sender.Build(buf, sizeof(buf))) != 0 &&
+               link::SendSaveTo(slot, buf, n))
+            g.sender.Advance();
     }
+    if (g.sender.phase() != g.last_phase) {
+        if (g.sender.phase() == stx::Sender::Phase::ended)
+            Log("[coop] host: guest %u: xfer %u sent completely in %.1f s; waiting for her RESULT", who, g.sender.xfer_id(), (now - g.offer_ms) / 1000.0);
+        g.last_phase = g.sender.phase();
+    }
+    show();
 }
 
 void HostOffer(const HostEvent& ev, double now) {
@@ -1351,7 +1444,15 @@ void HostOffer(const HostEvent& ev, double now) {
         return;
     }
     SetOfferProblem("");
-    if (ev.to & 2) Guest2Offer(ev, slot, bytes, now);  // more than two players, stage 1
+    if (Star()) {
+        // An event for one guest alone (her late join, the first guest's down ask) concerns nobody else.
+        const bool single = ev.reason == stx::Reason::late_join ? ev.to != 0xFF : ev.down;
+        for (unsigned k = 1; k < link::Slots(); ++k) {
+            if (ev.to >> k & 1u) GuestOffer(k, ev, slot, bytes, now);
+            else if (!single && !(ev.skip >> k & 1u)) g_gs[k].missed = true;
+        }
+        if (!(ev.to & 1) && !single && !(ev.skip & 1)) g_hw.missed = true;
+    }
     if (!(ev.to & 1)) return;
     if (ev.reason == stx::Reason::story_follow) {
         bool known = false;
@@ -1365,6 +1466,7 @@ void HostOffer(const HostEvent& ev, double now) {
         }
         // round 38 (G31): the partner is down: the same save is offered again (its load is her way back)
         if (known && !ev.down && have == stx::Sha256Of(bytes.data(), bytes.size())) {
+            g_hw.missed = false;
             Log("[coop] host: load #%u: the partner has %s already (same sha256): no story follow offer", ev.load_counter, slot.c_str());
             return;
         }
@@ -1389,8 +1491,13 @@ void HostOffer(const HostEvent& ev, double now) {
             g_sender.load_counter());
         return;
     }
+    g_hw.missed = false;
     g_hw.story_msg.clear();
-    if (ev.reason == stx::Reason::story_follow) {
+    g_hw.story_pending = false;
+    if (Star()) {
+        g_hw.story_msg = StoryMessage(ev, g_sender.xfer_id());  // the late join's too; HostWork sends it before the OFFER
+        g_hw.story_pending = !g_hw.story_msg.empty();
+    } else if (ev.reason == stx::Reason::story_follow) {
         // STORY right after Offer() and before the sender's OFFER goes out (HostWork's Build loop runs after this): the same
         // ordered channel, so the guest has it before the OFFER.
         stx::Story s = ev.story;
@@ -1447,7 +1554,7 @@ void HostOnMessage(const stx::Message& m, double now) {
             const std::uint16_t kMismatch = static_cast<std::uint16_t>(stx::ResultCode::story_mismatch);
             if (m.gstate.phase == stx::GuestPhase::refused && m.gstate.refuse_reason == kMismatch &&
                 !(g_ui.have_gstate && g_ui.gstate.phase == stx::GuestPhase::refused && g_ui.gstate.refuse_reason == kMismatch))
-                g_story_rearm = true;   // the partner's story differs after a story-follow load (HostStoryTick re-arms)
+                g_story_rearm |= 1;   // the partner's story differs after a story-follow load (HostStoryTick re-arms)
             g_ui.have_gstate = true;
             g_ui.gstate = m.gstate;
             g_ui.last_gstate_ms = now;
@@ -1574,7 +1681,7 @@ void HostWork(double now) {
     lj.host_phase = phase;
     lj.new_game_pending = new_game;
     lj.sender_busy = g_sender.busy();
-    lj.sender_done = g_sender.phase() == stx::Sender::Phase::done;
+    lj.sender_done = g_sender.phase() == stx::Sender::Phase::done && !g_hw.missed;
     lj.current_counter = g_sender.load_counter();
     lj.current_sha = g_sender.offer().sha;
     lj.version_mismatch = ui.guest_version_mismatch;
@@ -1582,25 +1689,9 @@ void HostWork(double now) {
     lj.since_last_offer_ms = now - g_hw.last_late_ms;
     // friendly visits: the late join waits for the visit's fresh autosave (visit.cpp, HoldLateJoin)
     const rules::LateJoin late = g_hold_late_join.load() ? rules::LateJoin::none : rules::WantLateJoin(lj);
-    {
-        const bool in_older_world = late == rules::LateJoin::older_world;
-        if (late != rules::LateJoin::none) {
-            g_hw.last_late_ms = now;
-            HostEvent ev;
-            ev.type = 4;
-            ev.index = -1;
-            ev.newest = true;
-            ev.reason = stx::Reason::late_join;
-            ev.to = 1;   // the first guest's own late join (more than two players: never the second guest's)
-            {
-                Lock l;
-                ev.load_counter = ++g_load_counter;
-                g_world_counter = g_load_counter;
-            }
-            Log("[coop] host: the partner %s: offering the newest save (late join, load #%u)",
-                in_older_world ? "is in an older world" : "is waiting while you are in the world", ev.load_counter);
-            HostOffer(ev, now);
-        }
+    if (late != rules::LateJoin::none) {
+        g_hw.last_late_ms = now;
+        OfferLateJoin(0, late, now);
     }
     // STATE on change and at 1 Hz.
     stx::State st;
@@ -1624,10 +1715,24 @@ void HostWork(double now) {
         }
     }
     link::SetSaveBurst(phase != stx::HostPhase::world);
+    const bool star = Star();
+    if (star) {  // whose save data goes out now
+        rules::XferTurn::In in[rules::kGuestSlots];
+        in[0].streaming = ui.connected && g_sender.phase() == stx::Sender::Phase::streaming;
+        in[0].sent = g_sender.chunks_sent;
+        for (unsigned k = 1; k < link::Slots(); ++k) {
+            in[k].streaming = g_gs[k].was_connected && g_gs[k].sender.phase() == stx::Sender::Phase::streaming;
+            in[k].sent = g_gs[k].sender.chunks_sent;
+        }
+        g_hw.turn_slot = g_hw.turn.Step(in, now);
+    }
     // The sender's output (flow control: the channel's window).
     std::uint8_t buf[stx::kMaxMessage];
     std::size_t n = 0;
-    while (link::SaveQueued() < 32 && (n = g_sender.Build(buf, sizeof(buf))) != 0 && link::SendSave(buf, n)) g_sender.Advance();
+    if (!star || StoryGoesFirst(0, g_hw.story_msg, g_hw.story_pending, g_sender))
+        while ((!star || g_sender.control_pending() || g_hw.turn_slot == 0) && link::SaveQueued() < 32 && (n = g_sender.Build(buf, sizeof(buf))) != 0 &&
+               link::SendSave(buf, n))
+            g_sender.Advance();
     if (g_sender.phase() != g_hw.last_phase) {
         if (g_sender.phase() == stx::Sender::Phase::ended)
             Log("[coop] host: xfer %u sent completely (%llu chunks, %llu bytes for this offer) in %.1f s; waiting for the partner's RESULT",
@@ -1641,7 +1746,19 @@ void HostWork(double now) {
         g_ui.sent = g_sender.send_offset();
         g_ui.offer_size = g_sender.offer().size;
     }
-    Guest2Work(phase, new_game, now);  // more than two players, stage 1: the second guest's own sender
+    if (star) {
+        {
+            Lock l;
+            SlotUi& u = g_slot_ui[0];
+            u.connected = g_ui.connected;
+            u.have_gstate = g_ui.connected && g_ui.have_gstate;
+            u.mismatch = g_ui.guest_version_mismatch;
+            u.busy = g_sender.busy();
+            u.phase = g_ui.gstate.phase;
+            u.gstate_ms = g_ui.last_gstate_ms;
+        }
+        for (unsigned k = 1; k < link::Slots(); ++k) SessionWork(k, phase, new_game, now);
+    }
     if (ui.connected && !ui.have_gstate && !ui.have_guest_version && now - g_hw.gen_ms > kNoReplyMs && !g_hw.told_no_reply) {
         g_hw.told_no_reply = true;
         Log("[coop] host: connected for %.0f s without a word from the partner's save session: is 'Host holds the save' off on their side?",
@@ -1728,8 +1845,7 @@ void GuestOnMessage(const stx::Message& m, double now) {
     }
     if (m.h.kind == stx::Kind::story) {
         Lock l;
-        g_story_rx = m.story;
-        g_story_rx_valid = true;
+        g_story_rx.Put(m.story);
         g_ui.last_host_msg_ms = now;
         Log("[coop] guest: the host's story for offer #%u (xfer %u): episode %d, main %u, sub %u done, done crc 0x%08X, world #%u", m.story.load_counter,
             m.h.xfer_id, m.story.episode == 0xFF ? -1 : static_cast<int>(m.story.episode), m.story.main_done, m.story.sub_done, m.story.done_crc,
@@ -1927,9 +2043,11 @@ void OnLinkSession(double now) {
             Log("[coop] host: the unanswered offer #%u (%s) is stale now that you are in the world: the newest save is offered instead",
                 g_sender.load_counter(), ReasonText(r));
             g_sender.Cancel(stx::AbortCode::superseded);
+            g_hw.story_pending = false;
         } else if (g_sender.busy()) {
             Log("[coop] host: offer #%u announced again (the partner resumes it)", g_sender.load_counter());
-            if (r == stx::Reason::story_follow && !g_hw.story_msg.empty()) link::SendSave(g_hw.story_msg.data(), g_hw.story_msg.size());
+            if (Star()) g_hw.story_pending = !g_hw.story_msg.empty();  // whatever the reason; HostWork sends it before the OFFER
+            else if (r == stx::Reason::story_follow && !g_hw.story_msg.empty()) link::SendSave(g_hw.story_msg.data(), g_hw.story_msg.size());
             g_sender.Reannounce();
         }
         g_hw.last_state_ms = 0;
@@ -2245,6 +2363,25 @@ const char* StoryGateRecheck() {
     return why;
 }
 
+// The world she is in after a load that is no story follow (rules::GuestWorldCounter: the host's STORY names it for a late join in a
+// session of more than two players).
+std::uint32_t LoadedWorld(const stx::Offer& offer) {
+    std::uint32_t w = 0;
+    bool named = false;
+    {
+        Lock l;
+        const stx::Story* st = g_story_rx.Find(offer.load_counter);
+        named = st && st->world_counter;
+        w = rules::GuestWorldCounter(offer.reason, offer.load_counter, st);
+    }
+    if (offer.reason != stx::Reason::late_join) return w;
+    if (named) Log("[coop] guest: in the host's world #%u (save #%u)", w, offer.load_counter);
+    else if (roster::Get().max > 2)
+        Log("[coop] guest: ERROR: the host did not say which world his save #%u is in: #%u is taken, and the shared world may stay apart until his next load",
+            offer.load_counter, w);
+    return w;
+}
+
 // The story-follow load reached the world: the host's world counter kept (its STORY; the host's world did not change), the
 // teleport to the host, then the verify.
 void StoryFollowLoaded(double now, const stx::Offer& offer) {
@@ -2252,9 +2389,9 @@ void StoryFollowLoaded(double now, const stx::Offer& offer) {
     bool have = false;
     {
         Lock l;
-        if (g_story_rx_valid && g_story_rx.load_counter == offer.load_counter) {
+        if (const stx::Story* st = g_story_rx.Find(offer.load_counter)) {
             have = true;
-            s.want = g_story_rx;
+            s.want = *st;
         }
     }
     if (have && s.want.world_counter) g_ts.loaded_counter = s.want.world_counter;
@@ -2714,7 +2851,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
                     Log("[coop] guest: in-world load request #%u (%s): the host's save #%u is loaded instead; the teleport to the host follows",
                         t.redirect_n, t.redirect_kind, t.job.offer.load_counter);
                 if (t.job.offer.reason == stx::Reason::story_follow) StoryFollowLoaded(now, t.job.offer);
-                else if (!redirect || t.redirect_pending) t.loaded_counter = t.job.offer.load_counter;
+                else if (!redirect || t.redirect_pending) t.loaded_counter = LoadedWorld(t.job.offer);
                 if (ngt::GuestCoStarted()) {
                     // GitHub issue #3: the host's save in her co-started world: one world again; the teleport to the host (he played on
                     // since the save)
@@ -3012,7 +3149,7 @@ void HostResyncTick(StoryHost& h, double now, bool connected) {
     h.resync_pending = false;
     const StoryKeys k = KeysOf(s);
     rules::StorySectionArm(h.trig, now, k.full, rules::SectionArm::cut_resync, k.major);
-    h.rearms = 0;
+    h.RealArm();
     const char* fsw = nullptr;
     if (!connected) fsw = "no partner linked: no save is asked for";
     if (!fsw) {
@@ -3159,19 +3296,29 @@ void HostStoryTick(double now) {
     if (h.ready != 1) return;
     stx::HostPhase phase = stx::HostPhase::title;
     std::uint32_t world = 0, retry = 0;
-    bool rearm = false, connected = false, partner_world = false, sender_busy = false, mismatch = false;
+    std::uint8_t rearm = 0;
+    bool connected = false, partner_world = false, sender_busy = false, mismatch = false;
+    const bool star = Star();
+    rules::StoryGuestIn guests[rules::kGuestSlots];
+    bool any = false;  // a guest is linked
     {
         Lock l;
         phase = g_host_phase;
         world = g_world_counter;
         retry = g_retry_counter;
         rearm = g_story_rearm;
-        g_story_rearm = false;
+        g_story_rearm = 0;
         connected = g_ui.connected;
         partner_world = g_ui.have_gstate && g_ui.gstate.phase == stx::GuestPhase::world;
         sender_busy = g_ui.sender_phase == stx::Sender::Phase::offered || g_ui.sender_phase == stx::Sender::Phase::streaming ||
                       g_ui.sender_phase == stx::Sender::Phase::ended;
         mismatch = g_ui.guest_version_mismatch;
+        any = connected;
+        for (unsigned k = 0; star && k < link::Slots(); ++k) {
+            const SlotUi& u = g_slot_ui[k];
+            guests[k] = {u.connected, u.have_gstate, u.mismatch, u.busy, u.phase, u.late_ms};
+            any = any || u.connected;
+        }
     }
     if (world != h.world) {   // a real host load: the partner gets that world anyway; the baseline is taken again in it
         if (h.trig.armed || h.trig.queued) Log("[coop] host: story follow: a new world (#%u): the pending story follow is dropped", world);
@@ -3180,7 +3327,7 @@ void HostStoryTick(double now) {
         h.trig = rules::StoryTrigger{};
         h.trig.last_offer_ms = last;
         h.was_busy = false;
-        h.rearms = 0;
+        h.RealArm();
         h.seen = saveguard::FinishedCount();
         h.section_seen = scene::GetSectionEvents().edges;  // the new world's own section is its load's (the M1 offer)
         h.have_ord = false;   // round 39 (G42): the new world's orders are its baseline; a waiting follow save goes with the trigger
@@ -3203,7 +3350,7 @@ void HostStoryTick(double now) {
         if (story::ReadNow(&s) && s.valid) {
             const StoryKeys k = KeysOf(s);
             rules::StorySectionArm(h.trig, now, k.full, rules::SectionArm::repatriation, k.major);
-            h.rearms = 0;
+            h.RealArm();
             h.note_until = now + 15000;
             Log("[coop] host: story follow: repatriation (load #%u): back in the world after your Retry: the game's next save is offered to the "
                 "partner at once (none is forced; it brings her the mission state of your retry)",
@@ -3233,7 +3380,7 @@ void HostStoryTick(double now) {
             } else {
                 const StoryKeys k = KeysOf(s);
                 rules::StorySectionArm(h.trig, now, k.full, kind, k.major);
-                h.rearms = 0;
+                h.RealArm();
                 if (kind != rules::SectionArm::end && st::scenerules::NoSaveArea(area))
                     Log("[coop] host: story follow: %s (%s, area %d): the game never saves there: the guest follows by the same area change; the game's "
                         "next save out of it is offered at once (none is forced)",
@@ -3259,11 +3406,11 @@ void HostStoryTick(double now) {
         } else {
             const StoryKeys k = KeysOf(s);
             rules::StorySectionArm(h.trig, now, k.full, rules::SectionArm::postgame, k.major);
-            h.rearms = 0;
+            h.RealArm();
             const char* fsw = nullptr;
             if (!g_cfg.story_follow_quicksave) fsw = "story_follow_quicksave=0: no save is asked for";
             else if (h.fs_off) fsw = "the follow save is off this run";
-            else if (!connected) fsw = "no partner linked: no save is asked for";
+            else if (!any) fsw = "no partner linked: no save is asked for";
             if (!fsw) {
                 const bool running = h.fs.pending;
                 rules::FollowSaveEdge(h.fs, now);
@@ -3276,16 +3423,28 @@ void HostStoryTick(double now) {
                 after, s.episode, s.completed_count, fsw);
         }
     }
-    HostResyncTick(h, now, connected);   // GitHub issue #2 r5 stage 3
+    HostResyncTick(h, now, any);   // GitHub issue #2 r5 stage 3
     if (rearm) {
+        std::uint8_t again = 0;
+        int most = 0;
+        for (unsigned k = 0; k < link::kMaxGuests; ++k) {
+            if (!(rearm >> k & 1u)) continue;
+            if (h.rearms[k] < 2) again = static_cast<std::uint8_t>(again | (1u << k));
+            if (h.rearms[k] > most) most = h.rearms[k];
+        }
         sr::Summary s;
-        if (h.rearms < 2 && story::ReadNow(&s) && s.valid) {
-            ++h.rearms;
+        if (again && story::ReadNow(&s) && s.valid) {
+            for (unsigned k = 0; k < link::kMaxGuests; ++k)
+                if (again >> k & 1u) ++h.rearms[k];
+            // more than two players: for these guests only, unless a change for everybody waits already
+            const bool idle = !h.trig.armed && !h.trig.queued;
+            if (star && (idle || h.only)) h.only = static_cast<std::uint8_t>((idle ? 0 : h.only) | again);
             const StoryKeys k = KeysOf(s);
             rules::StoryRearm(h.trig, now, k.full, k.major);
-            Log("[coop] host: the partner's story differs after the story-follow load: armed again (%d of 2): the next save is offered", h.rearms);
+            Log("[coop] host: the partner's story differs after the story-follow load: armed again (%d of 2): the next save is offered%s", most + 1,
+                h.only ? " to that guest" : "");
         } else {
-            Log("[coop] host: the partner's story still differs after %d story follows: it waits for the next story change", h.rearms);
+            Log("[coop] host: the partner's story still differs after %d story follows: it waits for the next story change", most);
         }
     }
     const bool busy = saveguard::Busy();
@@ -3295,7 +3454,8 @@ void HostStoryTick(double now) {
         if (story::ReadNow(&s) && s.valid) {
             const StoryKeys k = KeysOf(s);
             const rules::StoryEvent e = rules::StorySaveStarted(h.trig, now, k.full, k.major);
-            if (e == rules::StoryEvent::armed) h.rearms = 0;
+            if (e == rules::StoryEvent::armed) h.RealArm();
+            else if (e == rules::StoryEvent::coalesced) h.only = 0;
             LogStoryEvent(e, s, " at a save's start");
             if (h.trig.snap) h.snap = s;
         }
@@ -3321,6 +3481,8 @@ void HostStoryTick(double now) {
         }
         if (rules::StorySaveFinished(h.trig, ok, type, index)) {
             h.queued = h.snap;
+            h.queued_ms = link::NowMsPrecise();
+            h.held_since = 0;
             h.told_wait = false;
             h.low_told = false;
             char lowb[96] = {};
@@ -3341,20 +3503,38 @@ void HostStoryTick(double now) {
             ngt::HostStoryCrc(s.done_crc);   // GitHub issue #3: FIRST_SAVE carries it (the guest's adoption check)
             const StoryKeys k = KeysOf(s);
             const rules::StoryEvent e = rules::StoryObserve(h.trig, now, k.full, k.major);
-            if (e == rules::StoryEvent::armed) h.rearms = 0;
+            if (e == rules::StoryEvent::armed) h.RealArm();
+            else if (e == rules::StoryEvent::coalesced) h.only = 0;
             LogStoryEvent(e, s, "");
-            HostOrderEdge(h, now, s, e, connected);
-            HostRoadEdge(h, now, e, connected);   // round 44 (M10 G80)
+            HostOrderEdge(h, now, s, e, any);
+            HostRoadEdge(h, now, e, any);   // round 44 (M10 G80)
         }
     }
-    HostFollowSaveTick(h, now, connected);
+    HostFollowSaveTick(h, now, any);
     if (!rules::StoryLow(h.trig) && rules::StoryNoSave(h.trig, now)) {   // round 39 (G44): not for the world progress alone
         Log("[coop] host: story follow: the story changed %.0f s ago and no save of it was written since: your partner follows at your next save "
             "(none is forced)",
             (now - h.trig.armed_ms) / 1000.0);
         h.note_until = now + 15000;
     }
-    const bool can = connected && partner_world && !sender_busy && !mismatch;
+    bool can = connected && partner_world && !sender_busy && !mismatch;
+    std::uint8_t to = 0xFF, skip = 0;
+    bool waits_busy = sender_busy;
+    if (star && h.trig.queued) {
+        const rules::StoryTargets t = rules::StoryTargetsOf(guests, h.queued_ms, h.only);
+        if (t.NobodyNeedsIt()) {
+            Log("[coop] host: story follow: every guest joined with this save or a newer one: nothing to offer");
+            h.trig.queued = false;
+            h.only = 0;
+        }
+        // One offer for all: a guest who loads something is waited for, but not for ever.
+        waits_busy = t.wait != 0;
+        if (!t.to || !t.wait) h.held_since = 0;
+        else if (h.held_since <= 0) h.held_since = now;
+        can = t.to && (!t.wait || now - h.held_since >= rules::kStoryBusyWaitMs);
+        to = static_cast<std::uint8_t>(t.to | t.wait);
+        skip = t.has;
+    }
     // Round 38 (G31, docs/coop-session.md "The guest down in the open world"): the partner is down in the open world and asks
     // for your newest save (her SCN1 DOWN): a story save of yours already queued answers it; else your newest save of this world
     // is offered as a story follow (even when she has it: its load is her way back; your world stays), loaded in her Seam and
@@ -3402,10 +3582,10 @@ void HostStoryTick(double now) {
     }
     if (h.trig.queued && !can && !h.told_wait) {
         h.told_wait = true;
-        Log("[coop] host: story follow: the save waits (%s)", !connected ? "not linked"
-                                                             : mismatch ? "game versions differ"
-                                                             : sender_busy ? "a transfer runs"
-                                                                           : "the partner is not in the world");
+        Log("[coop] host: story follow: the save waits (%s)", !any ? "not linked"
+                                                             : mismatch && !star ? "game versions differ"
+                                                             : waits_busy ? (star ? "a guest loads or receives something" : "a transfer runs")
+                                                                          : "the partner is not in the world");
     }
     const bool low = h.trig.q_low;   // round 39 (G44): StoryDue clears it
     if (!rules::StoryDue(h.trig, now, can, g_cfg.story_progress_gap_s * 1000.0)) return;
@@ -3414,6 +3594,9 @@ void HostStoryTick(double now) {
     ev.index = h.trig.q_index;
     std::snprintf(ev.slot, sizeof(ev.slot), "%s%d", ev.type == 4 ? "autosave" : "manualsave", ev.index);
     ev.reason = stx::Reason::story_follow;
+    ev.to = to;
+    ev.skip = skip;
+    if (!h.trig.armed) h.only = 0;  // spent (a change that armed again meanwhile keeps its own)
     ev.t = now;
     const sr::Summary& q = h.queued;
     ev.story.episode = q.episode >= 0 && q.episode <= 15 ? static_cast<std::uint8_t>(q.episode) : 0xFF;
@@ -4019,6 +4202,14 @@ bool WorldReady(std::uint32_t* load_counter) noexcept {
     return true;
 }
 
+bool GuestInWorld(unsigned slot) noexcept {
+    if (!g_active.load() || g_role != 1 || slot >= link::kMaxGuests) return false;
+    const double now = link::NowMsPrecise();
+    Lock l;
+    const SlotUi& u = g_slot_ui[slot];
+    return u.connected && u.have_gstate && now - u.gstate_ms < 3000 && u.phase == stx::GuestPhase::world;
+}
+
 bool PartnerInWorld() noexcept {
     if (!g_active.load() || g_role != 1) return false;
     const double now = link::NowMsPrecise();
@@ -4374,7 +4565,7 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             ev.t = now;
             Lock l;
             ev.load_counter = ++g_load_counter;
-            g_world_counter = g_load_counter;
+            if (!Star() || !g_world_counter) g_world_counter = g_load_counter;  // as in OfferLateJoin
             g_events.push_back(ev);
             std::snprintf(msg, cap, "the newest save is offered as load #%u", ev.load_counter);
             return true;

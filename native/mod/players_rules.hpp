@@ -14,7 +14,7 @@ namespace st::players {
 inline constexpr std::uint8_t kScnHello = 0, kScnCut = 1, kScnPause = 2, kScnResume = 3, kScnSkip = 4, kScnArea = 5, kScnStoryTag = 6,
                               kScnCutPlan = 7, kScnDown = 8, kScnNode = 9, kScnFast = 10, kScnCaps = 11, kScnLike = 12, kScnLook = 13,
                               kScnSets = 14, kScnCutAsk = 15, kScnCutAns = 16, kScnCaps3 = 17, kScnFacts = 18, kScnFactReq = 19,
-                              kScnResync = 20, kScnMovie = 21, kScnFhit = 22, kScnFun = 23;
+                              kScnResync = 20, kScnMovie = 21, kScnFhit = 22, kScnFun = 23, kScnRoster = 24;
 
 // The message's SCN1 type, or -1 when it is not an SCN1 message (other channel 6 traffic: enemies, BTs, orders, ...).
 inline int SceneType(const std::uint8_t* d, std::size_t n) {
@@ -27,7 +27,8 @@ inline int SceneType(const std::uint8_t* d, std::size_t n) {
 // cutscene plan and cut facts (the 1:1 cutscenes and the pull), the mission node, the fast travel follow, the movie follow, and
 // his Fun modes' rule.
 // Not: what answers or concerns the first guest only (CUTANS to her CUTASK, the friendly-fire hit, her likes and looks, the
-// resync of her state), nor what only a guest sends (DOWN, CUTASK, FACTREQ). Those stay between the host and the first guest.
+// resync of her state), nor what only a guest sends (DOWN, CUTASK, FACTREQ). Those stay between the host and the first guest. Nor
+// the roster (ROSTER): every guest gets one of her own, by her slot (player_roster.cpp).
 inline bool ToEveryGuest(int type) {
     switch (type) {
         case kScnHello:
