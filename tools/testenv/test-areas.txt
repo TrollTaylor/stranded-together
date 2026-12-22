@@ -221,6 +221,8 @@ native/mod/config_values.hpp           none
 native/mod/config.*                    boot
 native/mod/status.*                    link
 native/mod/players_rules.hpp           players3
+native/mod/star_queue.hpp              players3
+native/mod/extra_*                     players3
 native/mod/visit_rules.hpp             visits
 native/mod/visit.*                     visits host-save
 native/mod/steam_lobby.*               visits
@@ -996,9 +998,10 @@ native/mod/player_sync.*    ~TakeSendPose                                       
 native/mod/link.*           ~kKQueue                                                          odradek-pose
 native/mod/link.*           ~g_star|Star|[Rr]elayed|max_players|g_players                      players3
 native/mod/link.*           ~[Ee]xtra|SaveTo|SaveFrom|GuestSlot|KeptScene|g_kept_scene|ToEveryGuest players3
-native/mod/player_sync.*    ~ExtraTick|[Ee]xtra|g_x\.|Partner\s                             players3 partner-body
-native/mod/real_body.*      ~[Ee]xtra|g_p2|g_apply2|g_ring2|slots\[3\]|g_slots\[2\]          players3 partner-body
-native/mod/nametags.*       ~SetExtra|g_extra|second\spartner                                 players3 name-tags
+native/mod/player_sync.*    ~ExtraTick|[Ee]xtra|g_x|Partner\s                              players3 partner-body
+native/mod/real_body.*      ~[Ee]xtra|g_apply_x|g_xring|BodySlotOf|WatchOf                players3 partner-body
+native/mod/entity_remove_hook.* ~kWatchExtra|WatchOfPlayer                             players3 partner-body
+native/mod/nametags.*       ~[Ee]xtra|further\splayer                                         players3 name-tags
 native/mod/overlay/overlay_tags.hpp ~kMaxTags                                                players3 name-tags
 native/mod/coop_session.*   ~Guest2|g_g2|ev\.to|\bto\s=                                     players3 host-save
 native/launcher/*           ~host_players|kPlayersThreeNote|hostplayers                       launcher-ui

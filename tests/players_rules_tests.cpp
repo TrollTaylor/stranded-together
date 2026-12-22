@@ -1,6 +1,7 @@
 // More than two players, stage 1, the pure part (native/mod/players_rules.hpp): which of the host's scene messages go to every
 // guest, which a late second guest gets again, and when the second partner's body shows; and for the further guests of a larger
-// game: what passes between them and the host, what is masked, the thinned relay, and their queues (star_queue.hpp). No game.
+// game: whose body is in which slot (real_body, the destroy guard) and which one loads next, what passes between them and the host,
+// what is masked, the thinned relay, and their queues (star_queue.hpp). No game.
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
@@ -8,6 +9,7 @@
 
 #include "bt_rules.hpp"
 #include "enemy_wire.hpp"
+#include "entity_remove_hook.hpp"
 #include "ledger_rules.hpp"
 #include "players_rules.hpp"
 #include "scene_rules.hpp"
@@ -110,6 +112,69 @@ void TestShow() {
     in.since_local_ms = kSettleMs - 1;
     CHECK(ShowDecide(in) == Show::settling);
     for (int s = 0; s <= static_cast<int>(Show::settling); ++s) CHECK(std::strcmp(ShowText(static_cast<Show>(s)), "?") != 0);
+}
+
+// whose body is in which slot of real_body and under which watch slot of the destroy guard: every further player her own, none of
+// them the partner's (0) or the self view's (1), whose arrays have two entries
+void TestBodySlots() {
+    static_assert(kBodySlots == 9 && kMaxPlayers == 8);
+    bool slot_used[kBodySlots] = {true, true};
+    bool watch_used[st::rmhook::kWatchSlots] = {true, true, true};  // the partner, the stimulus, the puppet
+    static_assert(st::rmhook::kWatchBody == 0 && st::rmhook::kWatchStim == 1 && st::rmhook::kWatchPuppet == 2 && st::rmhook::kWatchSlots == 10);
+    for (unsigned p = 1; p < kMaxPlayers; ++p) {
+        const unsigned s = BodySlotOf(p);
+        CHECK(s >= 2 && s < kBodySlots && !slot_used[s] && PlayerOfBodySlot(s) == p);
+        slot_used[s] = true;
+        const int w = st::rmhook::WatchOfPlayer(p);
+        CHECK(w >= 0 && w < st::rmhook::kWatchSlots && !watch_used[w]);
+        watch_used[w] = true;
+    }
+    for (const bool u : slot_used) CHECK(u);
+    for (const bool u : watch_used) CHECK(u);
+    // the partner's and the self view's slots are nobody's, and there is no slot for the host (every guest's first partner) or a ninth player
+    CHECK(PlayerOfBodySlot(kPartnerSlot) == 0 && PlayerOfBodySlot(kSelfSlot) == 0 && PlayerOfBodySlot(kBodySlots) == 0);
+    CHECK(BodySlotOf(0) == 0 && BodySlotOf(kMaxPlayers) == 0 && BodySlotOf(~0u) == 0);
+    CHECK(st::rmhook::WatchOfPlayer(0) == -1 && st::rmhook::WatchOfPlayer(kMaxPlayers) == -1);
+}
+
+// one further body loads at a time, a second between them, the nearest player's first
+void TestSpawnGate() {
+    SpawnWant w[kMaxPlayers];
+    SpawnGate g;
+    CHECK(g.Next(w, false, 5000) == 0);  // nobody wants
+    w[2] = {true, 40};
+    CHECK(g.Next(w, false, 5000) == 2);  // the first one at once
+    w[2].want = false;
+    w[3] = {true, 30}, w[5] = {true, 3}, w[7] = {true, 12};
+    CHECK(g.Next(w, true, 5016) == 0 && g.Next(w, true, 9000) == 0);  // 2 loads
+    CHECK(g.Next(w, false, 9016) == 0 && g.Next(w, false, 10015) == 0);  // done at 9016: a second of quiet
+    CHECK(g.Next(w, false, 10016) == 5);
+    // it could not be started: the next tick asks again without a wait, and the caller's own wait takes 5 out
+    w[5].want = false;
+    CHECK(g.Next(w, false, 10032) == 7);
+    CHECK(g.Next(w, true, 10048) == 0);
+    w[7].want = false;
+    CHECK(g.Next(w, false, 11000) == 0 && g.Next(w, false, 11999) == 0 && g.Next(w, false, 12000) == 3);
+    // the same distance: the lower number; entry 0 (the host, never a further player) is not looked at
+    SpawnWant e[kMaxPlayers];
+    e[0] = {true, 0}, e[4] = {true, 8}, e[6] = {true, 8};
+    CHECK(SpawnGate().Next(e, false, 1) == 4);
+    // seven at once (after a world load), each half a second to load: one after the other, nearest first, never two
+    SpawnWant all[kMaxPlayers];
+    for (unsigned p = 1; p < kMaxPlayers; ++p) all[p] = {true, 100.0 - p};
+    SpawnGate s;
+    double now = 0, done = -1, last = -1e9;
+    unsigned expect = 7, started = 0;
+    for (; now < 20000; now += 16) {
+        const bool loading = done >= 0 && now < done;
+        if (const unsigned p = s.Next(all, loading, now)) {
+            CHECK(!loading && p == expect && now - last >= (started ? 1500 : 0));
+            all[p].want = false;
+            last = now, done = now + 500;
+            --expect, ++started;
+        }
+    }
+    CHECK(started == 7);
 }
 
 void TestPlayTime() {
@@ -402,6 +467,8 @@ int main() {
     TestToEveryGuest();
     TestKept();
     TestShow();
+    TestBodySlots();
+    TestSpawnGate();
     TestPlayTime();
     TestTakeSeq();
     TestTables();

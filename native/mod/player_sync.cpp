@@ -103,6 +103,7 @@
 #include "texture_share.hpp"
 #include "automation.hpp"
 #include "body_chain_rules.hpp"
+#include "extra_bodies.hpp"
 #include "actor_index.hpp"
 #include "perf_cost.hpp"
 
@@ -222,17 +223,19 @@ private:
     std::uint32_t last_sender_ = 0, wraps_ = 0;
 };
 
-// ---------------------------------------------------------------- the second partner (stage 1)
-// More than two players, stage 1 (docs/coop-session.md "More than two players"): each screen shows the other two players. The
-// first partner is everything below (unchanged); the second one (a host's guest 2, a guest's other guest: link::PopExtraPose /
-// PopExtraJoints) gets this Partner of its own: its pose ring, hidden state, character debounce and real body (realbody slot
-// "real2"), moved and posed on its own timeline, and its name tag. Presence only: its sounds, voice, gear, look, outfit, colours
-// and collision are not drawn yet, and nothing else (enemies, vehicles, cargo) is shared with it.
+// ---------------------------------------------------------------- the players past the first partner
+// More than two players (docs/coop-session.md "More than two players"): every screen shows every other player. The first partner is
+// everything below (unchanged); each further one (a host's guests 2..7, a guest's other guests: link::PopExtraPose /
+// PopExtraJoints) gets a Partner of its own, by player number: its pose ring, hidden state, character debounce and real body
+// (realbody's slot of that number), moved and posed on its own timeline, its Sam's outfit and its name tag. Not drawn: its sounds,
+// voice, gear, look, and a Fragile suit's colours.
 struct Partner {
     std::uint32_t gen = 0;          // link::ExtraInfo epoch
     Ring ring;
-    double last_any_ms = 0;         // our clock at the newest pose (live or hidden)
+    double last_any_ms = 0;         // our clock at the newest pose (live or hidden); 0: none from this source
     double last_live_ms = 0;        // ... the newest live one
+    double delay_ms = 0, tick_ms = 0;  // its playback delay (players::ExtraDelayMs) and when it was last moved
+    char who[24] = {};              // what the logs call it: "second partner" (the first one there was) or "player N"
     bool hidden = false;
     std::uint32_t hidden_seq = 0;
     double pos[3] = {};             // the newest live pose's position
@@ -1372,199 +1375,231 @@ void LocalCutUpdate(double now, bool own_not_sam, bool partner_not_sam) {
     g_local_cut = cut;
 }
 
-// Tear the body down whenever the world it lives in may be going away.
-Partner g_x;  // the second partner (stage 1): the player link::FirstExtra names
-double g_x_delay = 0, g_x_tick_ms = 0;  // its playback delay (players::ExtraDelayMs) and when it was last moved
+Partner g_x[players::kMaxPlayers];  // by player number, 1..7 ([0] unused: the host is every guest's first partner)
+static_assert(players::kMaxPlayers == link::kMaxPlayers, "players_rules.hpp's player count is the link's");
+players::SpawnGate g_x_gate;  // one body loads at a time
+unsigned g_x_second = 0;      // the player the logs call "second partner": the first one whose frames came (three players: the only one)
 
-const char* ExtraName(char (&out)[48]) {
-    const link::ExtraInfo xi = link::GetExtraInfo(link::FirstExtra());
-    std::snprintf(out, sizeof(out), "%s", xi.have_name ? xi.name : "");
-    return out;
+// Modules that hang something on a further player's body (extra_bodies.hpp OnBodyGoing).
+constexpr unsigned kGoingMax = 8;
+void (*g_x_going[kGoingMax])(unsigned p, game::Entity* e) = {};
+void ExtraGoing(unsigned p, game::Entity* e) {
+    for (auto* fn : g_x_going)
+        if (fn) fn(p, e);
 }
 
-void ExtraRemove(const char* why) {
-    if (realbody::ExtraPhase() == realbody::Phase::idle) return;
-    realbody::RemoveExtra(why);
-    Log("[players] second partner body removed (%s)", why);
+void ExtraRemove(unsigned p, const char* why) {
+    if (realbody::ExtraPhase(p) == realbody::Phase::idle) return;
+    realbody::RemoveExtra(p, why);
+    Log("[players] %s body removed (%s)", g_x[p].who, why);
 }
 
-// Every tick (host and guest), after the first partner: the second partner's poses and joint frames, its body and its tag.
-void ExtraTick(double now) {
-    if (!g_net) return;
-    const unsigned who = link::FirstExtra();
-    if (!who) return;
-    wire::Pose p;
+// Player p's poses and joint frames since the last tick.
+void ExtraTakeFrames(unsigned p) {
+    Partner& x = g_x[p];
+    wire::Pose pose;
     std::uint64_t recv = 0;
     std::uint32_t gen = 0;
     auto source = [&](std::uint32_t g) {
-        if (g == g_x.gen) return;
-        g_x.gen = g;
-        g_x.ring.Reset();
-        g_x.hidden = false;
-        g_x.body_id = bodies::StableId();
-        g_x_delay = 0;
-        realbody::ResetExtraFrames();
-        ExtraRemove("a new link session of the second partner");
-        Log("[players] second partner: a new source (#%u): its pose ring starts over", g);
+        if (g == x.gen) return;
+        if (!x.who[0]) {
+            if (!g_x_second) g_x_second = p;
+            if (p == g_x_second) std::snprintf(x.who, sizeof(x.who), "second partner");
+            else std::snprintf(x.who, sizeof(x.who), "player %u", p);
+        }
+        x.gen = g;
+        x.ring.Reset();
+        x.hidden = false;
+        x.last_any_ms = x.last_live_ms = 0;  // the place of whoever was behind this number before is not hers
+        x.body_id = bodies::StableId();
+        x.delay_ms = 0;
+        realbody::ResetExtraFrames(p);
+        ExtraRemove(p, "a new link session of hers");
+        Log("[players] %s: a new source (#%u, player %u): its pose ring starts over", x.who, g, p);
     };
-    while (link::PopExtraPose(who, p, recv, gen)) {
+    while (link::PopExtraPose(p, pose, recv, gen)) {
         source(gen);
         const double r = static_cast<double>(recv);
-        g_x.last_any_ms = r;
-        if ((p.flags & wire::kPoseHidden) && !(p.flags & wire::kPoseValid)) {
-            if (!g_x.hidden) Log("[players] second partner hidden (%s)", (p.flags & wire::kPoseRoom) ? "its private room" : "a cutscene, a load or its Sam asleep");
-            g_x.hidden = true;
-            g_x.hidden_seq = p.seq;
+        x.last_any_ms = r;
+        if ((pose.flags & wire::kPoseHidden) && !(pose.flags & wire::kPoseValid)) {
+            if (!x.hidden) Log("[players] %s hidden (%s)", x.who, (pose.flags & wire::kPoseRoom) ? "its private room" : "a cutscene, a load or its Sam asleep");
+            x.hidden = true;
+            x.hidden_seq = pose.seq;
             continue;
         }
-        if (!(p.flags & wire::kPoseValid)) continue;
-        if (g_x.hidden && p.seq > g_x.hidden_seq) {
-            g_x.hidden = false;
-            if (g_x.next_spawn_ms < r + 1000) g_x.next_spawn_ms = r + 1000;
-            Log("[players] second partner live again: its body may come back in 1 s");
+        if (!(pose.flags & wire::kPoseValid)) continue;
+        if (x.hidden && pose.seq > x.hidden_seq) {
+            x.hidden = false;
+            if (x.next_spawn_ms < r + 1000) x.next_spawn_ms = r + 1000;
+            Log("[players] %s live again: its body may come back in 1 s", x.who);
         }
-        g_x.pos[0] = p.x, g_x.pos[1] = p.y, g_x.pos[2] = p.z;
-        if (g_x.ring.Push(p.sender_ms, r, p.x, p.y, p.z, p.rot)) g_x.last_live_ms = r;
+        x.pos[0] = pose.x, x.pos[1] = pose.y, x.pos[2] = pose.z;
+        if (x.ring.Push(pose.sender_ms, r, pose.x, pose.y, pose.z, pose.rot)) x.last_live_ms = r;
     }
     static wire::JointFrame jf;
-    while (link::PopExtraJoints(who, jf, recv, gen)) {
+    while (link::PopExtraJoints(p, jf, recv, gen)) {
         source(gen);
-        if (!realbody::PushExtraFrame(jf, g_x.ring.Unwrapped(jf.sender_ms))) continue;
-        const bool first = !g_x.body_id.Known();
-        if (g_x.body_id.Push(jf.body_id)) {
-            const bodies::PartnerChoice c = bodies::ChoosePartner("", true, g_x.body_id.Shown());
-            Log("[players] second partner character: '%s' (body_id %u, %s)", c.body->key, jf.body_id, first ? "first frame" : "changed");
+        if (!realbody::PushExtraFrame(p, jf, x.ring.Unwrapped(jf.sender_ms))) continue;
+        const bool first = !x.body_id.Known();
+        if (x.body_id.Push(jf.body_id)) {
+            const bodies::PartnerChoice c = bodies::ChoosePartner("", true, x.body_id.Shown());
+            Log("[players] %s character: '%s' (body_id %u, %s)", x.who, c.body->key, jf.body_id, first ? "first frame" : "changed");
         }
     }
-    g_x.ring.Settle();
-    // The first partner's teardown triggers (TeardownTriggers) for the second partner's body too: the game removing its echoes,
-    // or the collectors DB freed or replaced, take it down (never left for the game's own removal; no spawn meanwhile).
-    // (Only read while it has a body: the two-player path never gets here with one.)
-    if (realbody::ExtraPhase() != realbody::Phase::idle) {
-        const bool echoes_going = partner::GameRemovingEchoes();
-        if (echoes_going || holo::DbChanged()) {
-            ExtraRemove(echoes_going ? "the game is removing its echoes" : "collectors DB freed or replaced");
-            g_x.next_spawn_ms = now + 2000;
-        }
-    }
+    x.ring.Settle();
+}
 
+// The character player p's body should be: hers, or Sam when hers could not be used; nullptr: neither can.
+const bodies::Body* ExtraWanted(unsigned p) {
+    const bodies::PartnerChoice c = bodies::ChoosePartner("", true, g_x[p].body_id.Shown());
+    return !realbody::ExtraRefused(p, c.body->id) ? c.body : !realbody::ExtraRefused(p, bodies::Default().id) ? &bodies::Default() : nullptr;
+}
+
+void ExtraStatus(unsigned p, const link::ExtraInfo& xi, game::Entity* body, double now) {
+    Partner& x = g_x[p];
+    if (now < x.next_status_ms) return;
+    x.next_status_ms = now + 10000;
+    realbody::ExtraStats st;
+    realbody::ExtraCounters(p, &st);
+    WorldTransform bwt{}, lwt{};
+    const bool have_b = body && game::TryGetTransform(body, &bwt);
+    const bool have_l = g_local && game::TryGetTransform(g_local, &lwt);
+    const double ex = have_b ? bwt.pos.x - x.pos[0] : 0, ey = have_b ? bwt.pos.y - x.pos[1] : 0, ez = have_b ? bwt.pos.z - x.pos[2] : 0;
+    const double lx = have_b && have_l ? bwt.pos.x - lwt.pos.x : 0, ly = have_b && have_l ? bwt.pos.y - lwt.pos.y : 0,
+                 lz = have_b && have_l ? bwt.pos.z - lwt.pos.z : 0;
+    Log("[players] %s 10s: '%s' body '%s' %s at (%.1f, %.1f, %.1f), %.2f m from its newest pose, %.1f m from our Sam | poses +%llu "
+        "joints +%llu | applies +%u updates +%u forced +%u | torn +%u rejects +%u aba +%u wpm +%u faults %u",
+        x.who, xi.have_name ? xi.name : "", realbody::ExtraBody(p) ? realbody::ExtraBody(p)->key : "-", body ? "live" : "none", have_b ? bwt.pos.x : 0.0,
+        have_b ? bwt.pos.y : 0.0, have_b ? bwt.pos.z : 0.0, std::sqrt(ex * ex + ey * ey + ez * ez), std::sqrt(lx * lx + ly * ly + lz * lz),
+        static_cast<unsigned long long>(xi.poses - x.prev_poses), static_cast<unsigned long long>(xi.joints - x.prev_joints),
+        st.applies - x.prev.applies, st.updates - x.prev.updates, st.forced - x.prev.forced, st.torn - x.prev.torn,
+        st.rejects - x.prev.rejects, st.aba - x.prev.aba, st.wpm_fail - x.prev.wpm_fail, st.faults);
+    x.prev = st;
+    x.prev_poses = xi.poses;
+    x.prev_joints = xi.joints;
+}
+
+// One further player this tick: whether her body shows, her live body moved and posed. True when a body of hers wants to load, at `at`.
+bool ExtraTickOne(unsigned p, const link::ExtraInfo& xi, double now, WorldTransform* at) {
+    Partner& x = g_x[p];
     players::ShowIn in;
     in.feature = g_cfg.partner_body == PartnerBody::real && realbody::Available();
     in.local_active = g_local && g_local_active && g_local_valid;
     in.local_cut = g_local_cut;
-    in.have_pose = g_x.last_any_ms > 0;
-    in.pose_age_ms = now - g_x.last_any_ms;
-    in.pose_hidden = g_x.hidden;
-    in.joints_known = g_x.body_id.Known();
+    in.have_pose = x.last_any_ms > 0;
+    in.pose_age_ms = now - x.last_any_ms;
+    in.pose_hidden = x.hidden;
+    in.joints_known = x.body_id.Known();
     in.since_local_ms = now - g_local_since_ms;
     const players::Show show = in.have_pose ? players::ShowDecide(in) : players::Show::no_pose;
-    if (in.have_pose && (show != g_x.shown || !g_x.logged_show)) {
-        char name[48];
-        Log("[players] second partner '%s': %s", ExtraName(name), players::ShowText(show));
-        g_x.logged_show = true;
+    if (in.have_pose && (show != x.shown || !x.logged_show)) {
+        Log("[players] %s '%s': %s", x.who, xi.have_name ? xi.name : "", players::ShowText(show));
+        x.logged_show = true;
     }
-    g_x.shown = show;
+    x.shown = show;
     if (show != players::Show::yes) {
-        if (show != players::Show::settling) ExtraRemove(players::ShowText(show));
-        nametags::SetExtra(nullptr, false);
-        return;
+        if (show != players::Show::settling) ExtraRemove(p, players::ShowText(show));
+        return false;
     }
     // interp_delay_ms, unless the host sends us fewer of its joint frames (five or more players, far away): then later
-    g_x_delay = players::SlewDelay(g_x_delay, players::ExtraDelayMs(static_cast<double>(g_cfg.interp_delay_ms), link::GetExtraInfo(who).joint_period_ms),
-                                   g_x_tick_ms > 0 ? now - g_x_tick_ms : 0);
-    g_x_tick_ms = now;
-    const double delay = g_x_delay;
+    x.delay_ms = players::SlewDelay(x.delay_ms, players::ExtraDelayMs(static_cast<double>(g_cfg.interp_delay_ms), xi.joint_period_ms),
+                                    x.tick_ms > 0 ? now - x.tick_ms : 0);
+    x.tick_ms = now;
     double pos[3] = {};
     wire::Quat q;
-    if (!g_x.ring.Sample(now, delay, pos, q)) {
-        nametags::SetExtra(nullptr, false);
-        return;
-    }
-    WorldTransform target{};
-    ComposeTransform(pos, q, target);
-    const bodies::PartnerChoice c = bodies::ChoosePartner("", true, g_x.body_id.Shown());
-    const bodies::Body* want = !realbody::ExtraRefused(c.body->id) ? c.body : !realbody::ExtraRefused(bodies::Default().id) ? &bodies::Default() : nullptr;
+    if (!x.ring.Sample(now, x.delay_ms, pos, q)) return false;
+    ComposeTransform(pos, q, *at);
+    const bodies::Body* want = ExtraWanted(p);
     char why[200] = {};
-    switch (realbody::ExtraPhase()) {
-        case realbody::Phase::idle: {
-            if (!want || now < g_x.next_spawn_ms) break;
-            // As the first partner's TrySpawn: no load while this game is loading or paused (a body streamed then times out;
-            // 20261210-011806-three-games-presence: guest 2's 'sam_child' load ran into her 60 s world load) or while the
-            // game removes its echoes.
-            if (g_local_stop || partner::GameRemovingEchoes() || holo::DbChanged()) break;
-            if (UiLoadHeld(now)) break;  // round 17 (R1, body_ui_hold=1): as the first partner's TrySpawn
-            const realbody::BeginResult r = realbody::BeginExtra(*want, target, now, why, sizeof(why));
-            if (r == realbody::BeginResult::started) {
-                ++g_x.spawns;
-                Log("[players] second partner body: loading '%s' (spawn #%u)", want->key, g_x.spawns);
-            } else {
-                Log("[players] second partner body not started: %s", why);
-                g_x.next_spawn_ms = now + (++g_x.fails < 3 ? 2000 : 30000);
-            }
-            break;
-        }
+    bool load = false;
+    switch (realbody::ExtraPhase(p)) {
+        case realbody::Phase::idle: load = want && now >= x.next_spawn_ms; break;
         case realbody::Phase::loading: {
-            const realbody::PollResult r = realbody::PollExtra(now, why, sizeof(why));
+            const realbody::PollResult r = realbody::PollExtra(p, now, why, sizeof(why));
             if (r == realbody::PollResult::became_live) {
-                g_x.fails = 0;
-                char name[48];
-                Log("[players] second partner body: real '%s' is live for '%s'", realbody::ExtraBody() ? realbody::ExtraBody()->key : "?", ExtraName(name));
-            } else if (r == realbody::PollResult::failed && realbody::ExtraLastFailLocal()) {
+                x.fails = 0;
+                Log("[players] %s body: real '%s' is live for '%s'", x.who, realbody::ExtraBody(p) ? realbody::ExtraBody(p)->key : "?", xi.have_name ? xi.name : "");
+            } else if (r == realbody::PollResult::failed && realbody::ExtraLastFailLocal(p)) {
                 // round 17 (R1): realized while our Sam slept: not a failure of the body (no count), again once he is up
-                Log("[players] second partner body realized while our Sam was asleep: loaded again when he is up (%s)", why);
-                g_x.next_spawn_ms = now + 1000;
+                Log("[players] %s body realized while our Sam was asleep: loaded again when he is up (%s)", x.who, why);
+                x.next_spawn_ms = now + 1000;
             } else if (r == realbody::PollResult::failed) {
-                Log("[players] second partner body failed: %s", why);
-                g_x.next_spawn_ms = now + (++g_x.fails < 3 ? 2000 : 30000);
+                Log("[players] %s body failed: %s", x.who, why);
+                x.next_spawn_ms = now + (++x.fails < 3 ? 2000 : 30000);
             }
             break;
         }
         case realbody::Phase::live: {
-            if (realbody::PollExtra(now, why, sizeof(why)) == realbody::PollResult::failed) {
-                Log("[players] second partner body lost: %s", why);
-                g_x.next_spawn_ms = now + 2000;
+            if (realbody::PollExtra(p, now, why, sizeof(why)) == realbody::PollResult::failed) {
+                Log("[players] %s body lost: %s", x.who, why);
+                x.next_spawn_ms = now + 2000;
                 break;
             }
-            if (want && realbody::ExtraBody() && want != realbody::ExtraBody()) {
-                ExtraRemove("the second partner's character changed");
-                g_x.next_spawn_ms = now;
+            if (want && realbody::ExtraBody(p) && want != realbody::ExtraBody(p)) {
+                ExtraRemove(p, "its character changed");
+                x.next_spawn_ms = now;
                 break;
             }
-            if (!realbody::MoveExtra(target)) {
-                ExtraRemove("set transform fault");
-                g_x.next_spawn_ms = now + 5000;
+            if (!realbody::MoveExtra(p, *at)) {
+                ExtraRemove(p, "set transform fault");
+                x.next_spawn_ms = now + 5000;
                 break;
             }
-            realbody::SampleExtra(g_x.ring.PlayTime(now, delay));
+            realbody::SampleExtra(p, x.ring.PlayTime(now, x.delay_ms));
             break;
         }
     }
-    game::Entity* body = realbody::ExtraEntity();
-    nametags::SetExtra(body, body && now - g_x.last_live_ms < 10000);
-    if (now >= g_x.next_status_ms) {
-        g_x.next_status_ms = now + 10000;
-        realbody::ExtraStats st;
-        realbody::ExtraCounters(&st);
-        const link::ExtraInfo xi = link::GetExtraInfo(who);
-        WorldTransform bwt{}, lwt{};
-        const bool have_b = body && game::TryGetTransform(body, &bwt);
-        const bool have_l = g_local && game::TryGetTransform(g_local, &lwt);
-        const double ex = have_b ? bwt.pos.x - g_x.pos[0] : 0, ey = have_b ? bwt.pos.y - g_x.pos[1] : 0, ez = have_b ? bwt.pos.z - g_x.pos[2] : 0;
-        const double lx = have_b && have_l ? bwt.pos.x - lwt.pos.x : 0, ly = have_b && have_l ? bwt.pos.y - lwt.pos.y : 0,
-                     lz = have_b && have_l ? bwt.pos.z - lwt.pos.z : 0;
-        Log("[players] second partner 10s: '%s' body '%s' %s at (%.1f, %.1f, %.1f), %.2f m from its newest pose, %.1f m from our Sam | poses +%llu "
-            "joints +%llu | applies +%u updates +%u forced +%u | torn +%u rejects +%u aba +%u wpm +%u faults %u",
-            xi.have_name ? xi.name : "", realbody::ExtraBody() ? realbody::ExtraBody()->key : "-", body ? "live" : "none", have_b ? bwt.pos.x : 0.0,
-            have_b ? bwt.pos.y : 0.0, have_b ? bwt.pos.z : 0.0, std::sqrt(ex * ex + ey * ey + ez * ez), std::sqrt(lx * lx + ly * ly + lz * lz),
-            static_cast<unsigned long long>(xi.poses - g_x.prev_poses), static_cast<unsigned long long>(xi.joints - g_x.prev_joints),
-            st.applies - g_x.prev.applies, st.updates - g_x.prev.updates, st.forced - g_x.prev.forced, st.torn - g_x.prev.torn,
-            st.rejects - g_x.prev.rejects, st.aba - g_x.prev.aba, st.wpm_fail - g_x.prev.wpm_fail, st.faults);
-        g_x.prev = st;
-        g_x.prev_poses = xi.poses;
-        g_x.prev_joints = xi.joints;
+    game::Entity* body = realbody::ExtraEntity(p);
+    nametags::SetExtra(p, body, body && now - x.last_live_ms < 10000, xi.have_name ? xi.name : nullptr, x.who);
+    ExtraStatus(p, xi, body, now);
+    return load;
+}
+
+// Every tick (host and guest), after the first partner: the further players' poses and joint frames, their bodies and tags.
+void ExtraTick(double now) {
+    if (!g_net || !link::FirstExtra()) return;  // no further player's frame ever came: every two-player game stops here
+    // The first partner's teardown triggers (TeardownTriggers) for the further players' bodies too: the game removing its echoes,
+    // or the collectors DB freed or replaced, take them down (never left for the game's own removal; no spawn meanwhile).
+    bool any = false;
+    for (unsigned p = 1; p < players::kMaxPlayers; ++p) any = any || realbody::ExtraPhase(p) != realbody::Phase::idle;
+    const char* going = !any ? nullptr : partner::GameRemovingEchoes() ? "the game is removing its echoes" : holo::DbChanged() ? "collectors DB freed or replaced" : nullptr;
+    players::SpawnWant want[players::kMaxPlayers];
+    WorldTransform at[players::kMaxPlayers] = {};
+    bool loading = false;
+    for (unsigned p = 1; p < players::kMaxPlayers; ++p) {
+        ExtraTakeFrames(p);
+        if (!g_x[p].gen) continue;  // nobody of that number yet
+        if (going && realbody::ExtraPhase(p) != realbody::Phase::idle) {
+            ExtraRemove(p, going);
+            g_x[p].next_spawn_ms = now + 2000;
+        }
+        nametags::SetExtra(p, nullptr, false, nullptr, g_x[p].who);  // (ExtraTickOne sets it while her body stands)
+        want[p].want = ExtraTickOne(p, link::GetExtraInfo(p), now, &at[p]);
+        const double dx = at[p].pos.x - g_local_wt.pos.x, dy = at[p].pos.y - g_local_wt.pos.y, dz = at[p].pos.z - g_local_wt.pos.z;
+        want[p].dist_m = std::sqrt(dx * dx + dy * dy + dz * dz);
+        loading = loading || realbody::ExtraPhase(p) == realbody::Phase::loading;
+    }
+    const unsigned p = g_x_gate.Next(want, loading, now);
+    if (!p) return;
+    // As the first partner's TrySpawn: no load while this game is loading or paused (a body streamed then times out;
+    // 20261210-011806-three-games-presence: guest 2's 'sam_child' load ran into her 60 s world load) or while the
+    // game removes its echoes.
+    if (g_local_stop || partner::GameRemovingEchoes() || holo::DbChanged()) return;
+    if (UiLoadHeld(now)) return;  // round 17 (R1, body_ui_hold=1): as the first partner's TrySpawn
+    Partner& x = g_x[p];
+    const bodies::Body* body = ExtraWanted(p);
+    if (!body) return;
+    char why[200] = {};
+    if (realbody::BeginExtra(p, *body, at[p], now, why, sizeof(why)) == realbody::BeginResult::started) {
+        ++x.spawns;
+        Log("[players] %s body: loading '%s' (spawn #%u)", x.who, body->key, x.spawns);
+    } else {
+        Log("[players] %s body not started: %s", x.who, why);
+        x.next_spawn_ms = now + (++x.fails < 3 ? 2000 : 30000);
     }
 }
 
+// Tear the body down whenever the world it lives in may be going away.
 void TeardownTriggers(double now) {
     // Loads, cutscenes and knot space put Sam to sleep first: take the partner
     // down then, so nothing of ours is outstanding when the game changes worlds.
@@ -2672,7 +2707,7 @@ static void TickBody() noexcept {
     }
 
     // Name tags (nametags.hpp): the partner's name above their head, our own name to the link.
-    ST_PERF("ExtraTick", ExtraTick(now));  // more than two players, stage 1: the second partner (its tag goes with the first one's)
+    ST_PERF("ExtraTick", ExtraTick(now));  // more than two players: the others (their tags go with the first partner's)
     ST_PERF("nametags::Tick", nametags::Tick(g_local, g_local_active && g_local_valid, BodyEntity(), remote_fresh, now));
     // Round 30 BT S1 (bt_markers.hpp): the partner's BT trouble as small marks, under the same gates.
     ST_PERF("btmarks::Tick", btmarks::Tick(g_local, g_local_active && g_local_valid, BodyEntity(), remote_fresh, now));
@@ -3091,3 +3126,37 @@ bool PartnerNewestPose(double (&pos)[3], float* yaw, bool* riding, double* rx_ms
 }
 
 }  // namespace st::sync
+
+// The players past the first partner (extra_bodies.hpp).
+namespace st::extras {
+
+game::Entity* Body(unsigned p) noexcept {
+    if (!p || p >= players::kMaxPlayers || sync::g_x[p].shown != players::Show::yes) return nullptr;
+    return realbody::ExtraEntity(p);
+}
+bool Place(unsigned p, double (&pos)[3], double* age_ms) noexcept {
+    if (!p || p >= players::kMaxPlayers || sync::g_x[p].last_live_ms <= 0) return false;
+    for (int k = 0; k < 3; ++k) pos[k] = sync::g_x[p].pos[k];
+    if (age_ms) *age_ms = link::NowMsPrecise() - sync::g_x[p].last_live_ms;
+    return true;
+}
+bool PlaceOfSlot(unsigned slot, double (&pos)[3]) noexcept {
+    if (slot == 0) return sync::PartnerPosePlace(pos, players::kStaleMs);
+    double at[3] = {}, age = 0;
+    if (!Place(slot + 1, at, &age) || age > players::kStaleMs) return false;
+    for (int k = 0; k < 3; ++k) pos[k] = at[k];
+    return true;
+}
+void OnBodyGoing(void (*fn)(unsigned p, game::Entity* e)) noexcept {
+    if (!fn) return;
+    for (auto*& slot : sync::g_x_going) {
+        if (slot == fn) return;
+        if (slot) continue;
+        slot = fn;
+        realbody::SetExtraGoing(&sync::ExtraGoing);
+        return;
+    }
+    Log("[players] OnBodyGoing: no room for another module (at most %u)", sync::kGoingMax);
+}
+
+}  // namespace st::extras

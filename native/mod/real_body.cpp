@@ -26,6 +26,7 @@
 #include "ride_together.hpp"
 #include "self_predict.hpp"
 #include "pelvis_scale.hpp"
+#include "players_rules.hpp"
 #include "suit_colour.hpp"
 #include "coop_session.hpp"
 #include "fragile_textures.hpp"
@@ -198,7 +199,7 @@ struct InterpBuf {
 
 SeqLock<Capture> g_capture;
 SeqLock<ApplyBuf> g_apply;  // the partner slot's published frame
-SeqLock<ApplyBuf> g_apply2;  // the second partner slot's published frame (stage 1)
+SeqLock<ApplyBuf> g_apply_x[players::kMaxPlayers];  // ... of each player past the first partner, by player number (1..7)
 SeqLock<InterpBuf> g_interp;  // the partner slot's bracketing frames (smooth bit kSmoothDetourInterp)
 std::atomic<bool> g_interp_on{false};  // the newest publish was an InterpBuf (a mirror frame clears it)
 
@@ -314,15 +315,22 @@ struct BodySlot {
     // once-a-second check found it on again since
     bool coll_off = false;
     unsigned coll_again = 0;
+    outfit::Dress dress;  // the players past the first partner: what was done to this body (the partner's own is g_dress)
 };
-// More than two players, stage 1 (docs/coop-session.md "More than two players"): slot 2 is the second partner (extra_partner.cpp:
-// a host's second guest, a guest's other guest). Its pose comes from its own ring and published frame (g_apply2, no per-update
-// interpolation); no gear props, outfit, colours, textures, collision or enemy stimulus on it yet. Never used in a two-player
-// session (nothing begins it there).
-BodySlot g_slots[3];
-BodySlot& g_p = g_slots[0];   // partner / debug
-BodySlot& g_me = g_slots[1];  // self view
-BodySlot& g_p2 = g_slots[2];  // the second partner (stage 1)
+// More than two players (docs/coop-session.md "More than two players"): slots 2..8 are the players past the first partner, by player
+// number (players::BodySlotOf: a player's slot never changes when somebody joins or leaves). Their poses come from a ring and a
+// published frame of their own (g_xring, g_apply_x; no per-update interpolation); no gear props, suit colours of a Fragile body,
+// textures or enemy stimulus on them. Never used in a two-player session (nothing begins one there).
+constexpr unsigned kBodySlots = players::kBodySlots;
+BodySlot g_slots[kBodySlots];
+BodySlot& g_p = g_slots[players::kPartnerSlot];  // partner / debug
+BodySlot& g_me = g_slots[players::kSelfSlot];    // self view
+// The player past the first partner whose slot this is (1..7), 0 for the partner's and the self view's.
+unsigned ExtraOfSlot(const BodySlot& b) { return players::PlayerOfBodySlot(static_cast<unsigned>(&b - g_slots)); }
+BodySlot* ExtraSlot(unsigned p) { return players::BodySlotOf(p) ? &g_slots[players::BodySlotOf(p)] : nullptr; }
+// Bit p: that player's body is published to the detour. 0 in every two-player game: the detour then looks at none of them.
+std::atomic<std::uint32_t> g_extra_live{0};
+void (*g_extra_going)(unsigned p, game::Entity* e) = nullptr;  // SetExtraGoing (game thread)
 Counters& g_ct = g_slots[0].ct;  // also counts Sam's captures and every detour call
 
 // Self view, detour side.
@@ -2368,7 +2376,8 @@ bool ComposePartner(BodySlot& b, Joint (&cur)[kJ], bool stats) {
         if (stats) g_last_play.store(play < ib.key[0] ? ib.key[0] : play > ib.key[ib.n - 1] ? ib.key[ib.n - 1] : play, std::memory_order_relaxed);
     } else {
         ApplyBuf a;
-        if (!(&b == &g_slots[2] ? g_apply2 : g_apply).Read(a)) {
+        const unsigned xp = ExtraOfSlot(b);
+        if (!(xp ? g_apply_x[xp] : g_apply).Read(a)) {
             if (stats) b.ct.torn.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
@@ -3089,6 +3098,16 @@ void ApplyEnemyPose(EnemySlot& es, std::uintptr_t sm) {
     }
 }
 
+// The further player's body `s` is the model of (nullptr: of none). Relaxed: the detour's first look; seq_cst: inside g_inflight.
+BodySlot* ExtraBodyOf(std::uintptr_t s, std::memory_order o) {
+    const std::uint32_t live = g_extra_live.load(o);
+    for (unsigned p = 1; live >> p; ++p) {
+        BodySlot* b = (live >> p) & 1u ? ExtraSlot(p) : nullptr;
+        if (b && b->sm.load(o) == s) return b;
+    }
+    return nullptr;
+}
+
 // The detour's enemy part (after g_orig): true when `s` is an enemy slot's model (handled).
 bool EnemyDetour(std::uintptr_t s) {
     if (!s || !g_et_any.load(std::memory_order_relaxed)) return false;
@@ -3151,7 +3170,7 @@ void Detour(void* sm, float dt) {
     }
     if (!s || (s != g_sam_sm.load(std::memory_order_relaxed) && s != g_p.sm.load(std::memory_order_relaxed) &&
                s != g_me.sm.load(std::memory_order_relaxed) && s != g_menu_sm.load(std::memory_order_relaxed) &&
-               s != g_p2.sm.load(std::memory_order_relaxed)))
+               !ExtraBodyOf(s, std::memory_order_relaxed)))
         return;
     g_inflight.fetch_add(1, std::memory_order_seq_cst);
     g_ct.calls.fetch_add(1, std::memory_order_relaxed);
@@ -3183,10 +3202,10 @@ void Detour(void* sm, float dt) {
         }
         ApplyBody(g_me, s, true);
         t_pred_cand_ok = false;
-    } else if (s == g_p2.sm.load(std::memory_order_seq_cst)) {
-        if (!t_forcing) g_p2.game_updates.fetch_add(1, std::memory_order_relaxed);
-        g_p2.updates.fetch_add(1, std::memory_order_relaxed);
-        ApplyBody(g_p2, s, false);
+    } else if (BodySlot* x = ExtraBodyOf(s, std::memory_order_seq_cst)) {
+        if (!t_forcing) x->game_updates.fetch_add(1, std::memory_order_relaxed);
+        x->updates.fetch_add(1, std::memory_order_relaxed);
+        ApplyBody(*x, s, false);
     }
     g_inflight.fetch_sub(1, std::memory_order_seq_cst);
 }
@@ -3527,7 +3546,9 @@ bool g_hood_row_look[2] = {};       // the row is a bound look's (edited / ready
 double g_now = 0;                  // the tick's clock (link::NowMsPrecise), for debug-started spawns
 
 void ResetSlot(BodySlot& b) {
-    if (&b != &g_slots[2]) {  // stage 1: the second partner slot has no outfit, colours, textures or hood of its own yet
+    if (ExtraOfSlot(b)) {  // (the arrays below have two entries: the partner's and the self view's)
+        outfit::Forget(b.dress);
+    } else {
         if (&b == &g_slots[0]) outfit::Forget(g_dress);
         suitcol::Forget(&b == &g_slots[0] ? g_suit_p : g_suit_me);
         ftex::Forget(&b == &g_slots[0] ? g_tex_p : g_tex_me);
@@ -3634,8 +3655,16 @@ void CollCensus(game::Entity* e, char* out, std::size_t cap) {
         std::snprintf(out + o, cap - static_cast<std::size_t>(o), "; %u child entities (%u with the collision flag, %u physics instances)", n, coll, ci);
 }
 
+// The destroy guard's watch slot of this body (entity_remove_hook.hpp); -1: none (the self view).
+int WatchOf(const BodySlot& b) {
+    if (&b == &g_p) return rmhook::kWatchBody;
+    const unsigned p = ExtraOfSlot(b);
+    return p ? rmhook::WatchOfPlayer(p) : -1;
+}
+
 // Unpublish the body's model and wait until no detour is inside it.
 void Unpublish(BodySlot& b) {
+    if (const unsigned p = ExtraOfSlot(b)) g_extra_live.fetch_and(~(1u << p), std::memory_order_seq_cst);
     b.apply_on.store(false, std::memory_order_seq_cst);
     b.sm.store(0, std::memory_order_seq_cst);
     b.e.store(0, std::memory_order_seq_cst);
@@ -3657,11 +3686,12 @@ bool Teardown(BodySlot& b, const char* why) {
         return false;
     }
     // round 27 M4: the destroy guard no longer watches it
-    if (&b == &g_p) rmhook::Watch(rmhook::kWatchBody, 0);
-    if (&b == &g_p2) rmhook::Watch(rmhook::kWatchBody2, 0);  // more than two players: the second partner's body
+    rmhook::Watch(WatchOf(b), 0);  // (-1, the self view: nothing)
     // Player collision: the partner body's capsule leaves the world while the body is still live
     // (a teardown that cannot remove the entity must not leave an invisible wall).
     if (&b == &g_p && b.spawn.e) collision::BodyGoing(b.spawn.e);
+    // The same for whatever other modules hung on a further player's body. No entity: the game took it, there is nothing to undo.
+    if (const unsigned p = ExtraOfSlot(b); p && b.phase == Phase::live && g_extra_going) g_extra_going(p, b.spawn.e);
     // her folded hood (section 37.8): our view masks and LOD pin written back while the body is still live
     if (b.spawn.e) hoodfold::BodyGoing(reinterpret_cast<std::uintptr_t>(b.spawn.e));
     Unpublish(b);
@@ -3738,6 +3768,7 @@ const char* Validate(BodySlot& b, std::uintptr_t e) {
     b.e_vt = Q(e);
     b.e.store(e, std::memory_order_release);
     b.sm.store(sm, std::memory_order_seq_cst);
+    if (const unsigned p = ExtraOfSlot(b)) g_extra_live.fetch_or(1u << p, std::memory_order_seq_cst);
     return nullptr;
 }
 
@@ -3872,8 +3903,8 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
         // round 27 M4 (docs/enemy-sync.md 16.2): the destroy guard saw the game begin removing the partner entity (its
         // RemoveEntityNow detour, before the entity can be freed): the slot is dropped without touching the entity (the game is
         // removing it already: no remove of ours, no collision or hood write-back)
-        // (more than two players: the second partner's slot the same, on its own watch slot kWatchBody2)
-        const int watch = &slot == &g_p ? rmhook::kWatchBody : &slot == &g_p2 ? rmhook::kWatchBody2 : -1;
+        // (more than two players: every further player's slot the same, on a watch slot of its own)
+        const int watch = WatchOf(slot);
         if (watch >= 0 && rmhook::Removed(watch, reinterpret_cast<std::uintptr_t>(slot.spawn.e))) {
             Set(why, cap, "the real body entity %p is being removed by the game (seen before the free)", slot.spawn.e);
             Log("[%s] the real body entity %p is being removed by the game (seen before the free): its slot dropped, the entity not touched", slot.tag,
@@ -4099,8 +4130,17 @@ PollResult PollSlot(BodySlot& slot, double now_ms, char* why, std::size_t cap) {
     selfload::Forget(slot.fails);  // issue #1: a body that loads starts its failure count anew
     slot.local_row = 0;            // round 17 review (finding 4)
     // round 27 M4: the destroy guard watches the partner entity (the game's removal seen before the free; PollSlot drops it)
-    if (&slot == &g_p) rmhook::Watch(rmhook::kWatchBody, reinterpret_cast<std::uintptr_t>(e));
-    if (&slot == &g_p2) rmhook::Watch(rmhook::kWatchBody2, reinterpret_cast<std::uintptr_t>(e));  // the second partner (its own slot)
+    if (ExtraOfSlot(slot)) {
+        // More bodies, more removals: a game that has a further player's body gets the guard too. (The host's enemy_target and the
+        // boss puppet put it in otherwise, so a guest may not have it yet. Once per run; it checks its bytes first.)
+        static bool s_guard = false;
+        if (!s_guard) {
+            s_guard = true;
+            rmhook::Install();
+            Log("[real] destroy guard for the further players' bodies: RemoveEntityNow hook %s", rmhook::State());
+        }
+    }
+    rmhook::Watch(WatchOf(slot), reinterpret_cast<std::uintptr_t>(e));  // (each its own watch slot; -1, the self view: nothing)
     slot.logged_latch = false;
     // Without a body the stats ran every 10 s; a body removed within that wait (a debug tour
     // spends about 6 s on each) never got its latch line (run 20261116-194441: 9 of 16 missing).
@@ -5669,6 +5709,10 @@ void DrivePoseTargets(bool local_active) {
     }
 }
 
+// The further players' Sam bodies wear the outfit that came with their joint frames (PushExtraFrame), as DressPartner does for the
+// first partner's. Defined beside those frames.
+void DressExtras(game::Entity* local, bool local_active, double now_ms);
+
 // Game thread: the partner slot's Sam body (demo_sam_clean, id 1) wears the outfit the other player
 // sent (or, debug, our own / an explicit one). Only while our player is up, 0.5 s after the body
 // became live; partner_outfit rate-limits and logs every step.
@@ -6340,7 +6384,9 @@ void Meter(double now_ms) {
 bool InstallHook() noexcept {
     if (g_hook) return true;
     g_me.tag = "self";
-    g_p2.tag = "real2";
+    // (the first partner's slot logs as [real])
+    static const char* const kExtraTags[players::kMaxPlayers] = {"", "real1", "real2", "real3", "real4", "real5", "real6", "real7"};
+    for (unsigned p = 1; p < players::kMaxPlayers; ++p) ExtraSlot(p)->tag = kExtraTags[p];
     LARGE_INTEGER f;
     if (QueryPerformanceFrequency(&f) && f.QuadPart > 0) g_qpc_per_ms = static_cast<double>(f.QuadPart) / 1000.0;
     if (!CheckHookSites()) {
@@ -6387,12 +6433,18 @@ unsigned CountBits(const selfload::BodyBits& b) {
 }
 }  // namespace
 bool ForgetLoadRefusals() noexcept { return ForgetSlotLoadRefusals(g_p); }
-bool ForgetExtraLoadRefusals() noexcept { return ForgetSlotLoadRefusals(g_p2); }
+bool ForgetExtraLoadRefusals() noexcept {
+    bool any = false;
+    for (unsigned p = 1; p < players::kMaxPlayers; ++p) any = ForgetSlotLoadRefusals(*ExtraSlot(p)) || any;
+    return any;
+}
 // Round 17 (R1 F1b, body_recover=1, body_chain_rules.hpp RefusedAfterNewSession): a new link session forgets every refusal of
-// both partner slots (also Validate's), so no fallback outlives a reconnect.
+// every other player's slot (also Validate's), so no fallback outlives a reconnect.
 bool ForgetSessionRefusals() noexcept {
     bool any = false;
-    for (BodySlot* s : {&g_p, &g_p2}) {
+    for (BodySlot& b : g_slots) {
+        if (&b == &g_me) continue;
+        BodySlot* s = &b;
         any = any || s->refused.Any() || s->fails.n;
         s->refused = bodychain::RefusedAfterNewSession(true, s->refused, s->refused_transient);
         s->refused_transient = selfload::BodyBits{};
@@ -6401,7 +6453,10 @@ bool ForgetSessionRefusals() noexcept {
     return any;
 }
 bool LastFailLocal() noexcept { return g_p.last_local; }
-bool ExtraLastFailLocal() noexcept { return g_p2.last_local; }
+bool ExtraLastFailLocal(unsigned p) noexcept {
+    const BodySlot* b = ExtraSlot(p);
+    return b && b->last_local;
+}
 void TestHoldRealize(double until_ms) noexcept { g_test_hold_until_ms = until_ms; }
 void ConfigureBodyChain(bool pause_defer, bool recover, int tries) noexcept {
     g_chain_pause_defer = pause_defer;
@@ -6437,71 +6492,118 @@ bool Move(const game::WorldTransform& at) noexcept {
 
 bool Remove(const char* why) noexcept { return Teardown(g_p, why); }
 
-// ---- More than two players, stage 1: the second partner's body (slot 2, "real2"; extra_partner.cpp).
+// ---- More than two players: the bodies of the players past the first partner (slots 2..8, by player number; player_sync's ExtraTick).
 namespace {
-constexpr unsigned kRing2 = 64;
-RingSlot g_ring2[kRing2];
-unsigned g_ring2_head = 0, g_ring2_count = 0;
-std::uint32_t g_apply2_seq = 0;
-RingSlot& Ring2At(unsigned i) { return g_ring2[(g_ring2_head + i) % kRing2]; }
+constexpr unsigned kXRing = 64;
+struct ExtraFrames {
+    RingSlot q[kXRing];
+    unsigned head = 0, count = 0;
+    std::uint32_t seq = 0;       // the published frames' counter (g_apply_x)
+    wire::Outfit outfit;         // the newest that came with her joint frames
+    bool have_outfit = false;
+    RingSlot& At(unsigned i) { return q[(head + i) % kXRing]; }
+};
+ExtraFrames g_xring[players::kMaxPlayers];
+ExtraFrames* FramesOf(unsigned p) { return players::BodySlotOf(p) ? &g_xring[p] : nullptr; }
+
+void DressExtras(game::Entity* local, bool local_active, double now_ms) {
+    if (!local || !local_active) return;
+    for (unsigned p = 1; p < players::kMaxPlayers; ++p) {
+        BodySlot& b = *ExtraSlot(p);
+        if (b.phase != Phase::live || !b.body || b.body->id != bodies::Default().id || !g_xring[p].have_outfit) continue;
+        if (GetTickCount64() - b.live_tick < 500) continue;
+        if (game::Entity* e = ExtraEntity(p))
+            outfit::Apply(b.dress, reinterpret_cast<std::uintptr_t>(e), g_xring[p].outfit, reinterpret_cast<std::uintptr_t>(local), now_ms);
+    }
+}
 }  // namespace
 
-BeginResult BeginExtra(const bodies::Body& body, const game::WorldTransform& at, double now_ms, char* why, std::size_t cap) noexcept {
-    return BeginSlot(g_p2, body, at, Owner::partner, now_ms, why, cap);
+BeginResult BeginExtra(unsigned p, const bodies::Body& body, const game::WorldTransform& at, double now_ms, char* why, std::size_t cap) noexcept {
+    BodySlot* b = ExtraSlot(p);
+    if (!b) {
+        Set(why, cap, "no player %u", p);
+        return BeginResult::failed;
+    }
+    return BeginSlot(*b, body, at, Owner::partner, now_ms, why, cap);
 }
-PollResult PollExtra(double now_ms, char* why, std::size_t cap) noexcept { return PollSlot(g_p2, now_ms, why, cap); }
-bool MoveExtra(const game::WorldTransform& at) noexcept {
-    game::Entity* e = ExtraEntity();
+PollResult PollExtra(unsigned p, double now_ms, char* why, std::size_t cap) noexcept {
+    BodySlot* b = ExtraSlot(p);
+    return b ? PollSlot(*b, now_ms, why, cap) : PollResult::idle;
+}
+bool MoveExtra(unsigned p, const game::WorldTransform& at) noexcept {
+    game::Entity* e = ExtraEntity(p);
     return e && game::TrySetTransform(e, at);
 }
-bool RemoveExtra(const char* why) noexcept { return Teardown(g_p2, why); }
-Phase ExtraPhase() noexcept { return g_p2.phase; }
-const bodies::Body* ExtraBody() noexcept { return g_p2.body; }
-bool ExtraRefused(std::uint8_t id) noexcept { return g_p2.refused.Has(id); }
-game::Entity* ExtraEntity() noexcept {
-    if (g_p2.phase != Phase::live || !holo::SpawnAlive(g_p2.spawn)) return nullptr;
-    return g_p2.spawn.e;
+bool RemoveExtra(unsigned p, const char* why) noexcept {
+    BodySlot* b = ExtraSlot(p);
+    return b && Teardown(*b, why);
 }
-bool PushExtraFrame(const wire::JointFrame& f, double key_ms) noexcept {
-    if (f.joint_count != kJ || f.layout_hash != wire::kSamLayoutHash) return false;
-    if (g_ring2_count && key_ms <= Ring2At(g_ring2_count - 1).key_ms) return false;
-    RingSlot& r = g_ring2[(g_ring2_head + g_ring2_count) % kRing2];
+Phase ExtraPhase(unsigned p) noexcept {
+    const BodySlot* b = ExtraSlot(p);
+    return b ? b->phase : Phase::idle;
+}
+const bodies::Body* ExtraBody(unsigned p) noexcept {
+    const BodySlot* b = ExtraSlot(p);
+    return b ? b->body : nullptr;
+}
+bool ExtraRefused(unsigned p, std::uint8_t id) noexcept {
+    const BodySlot* b = ExtraSlot(p);
+    return !b || b->refused.Has(id);
+}
+game::Entity* ExtraEntity(unsigned p) noexcept {
+    BodySlot* b = ExtraSlot(p);
+    if (!b || b->phase != Phase::live || !holo::SpawnAlive(b->spawn)) return nullptr;
+    // as LiveEntity: none once the game began removing it (PollSlot drops the slot on its next poll)
+    if (rmhook::Removed(WatchOf(*b), reinterpret_cast<std::uintptr_t>(b->spawn.e))) return nullptr;
+    return b->spawn.e;
+}
+void SetExtraGoing(void (*fn)(unsigned p, game::Entity* e)) noexcept { g_extra_going = fn; }
+bool PushExtraFrame(unsigned p, const wire::JointFrame& f, double key_ms) noexcept {
+    ExtraFrames* x = FramesOf(p);
+    if (!x || f.joint_count != kJ || f.layout_hash != wire::kSamLayoutHash) return false;
+    if (x->count && key_ms <= x->At(x->count - 1).key_ms) return false;
+    RingSlot& r = x->q[(x->head + x->count) % kXRing];
     r.key_ms = key_ms;
     r.f = f;
-    if (g_ring2_count < kRing2) ++g_ring2_count;
-    else g_ring2_head = (g_ring2_head + 1) % kRing2;
+    if (x->count < kXRing) ++x->count;
+    else x->head = (x->head + 1) % kXRing;
+    if (f.flags & wire::kJointsOutfit) x->outfit = f.outfit, x->have_outfit = true;
     return true;
 }
-void ResetExtraFrames() noexcept { g_ring2_head = g_ring2_count = 0; }
-bool ExtraFrameSpan(double* oldest_ms, double* newest_ms) noexcept {
-    if (!g_ring2_count) return false;
-    if (oldest_ms) *oldest_ms = Ring2At(0).key_ms;
-    if (newest_ms) *newest_ms = Ring2At(g_ring2_count - 1).key_ms;
+void ResetExtraFrames(unsigned p) noexcept {
+    if (ExtraFrames* x = FramesOf(p)) x->head = x->count = 0, x->have_outfit = false;  // another player may be behind the number now
+}
+bool ExtraFrameSpan(unsigned p, double* oldest_ms, double* newest_ms) noexcept {
+    ExtraFrames* x = FramesOf(p);
+    if (!x || !x->count) return false;
+    if (oldest_ms) *oldest_ms = x->At(0).key_ms;
+    if (newest_ms) *newest_ms = x->At(x->count - 1).key_ms;
     return true;
 }
 // The frame at play_ms (blended between the two around it), published for the slot's own model update: PublishFrame's
-// translations (the received root / pelvis, else the local Sam's), into g_apply2.
-bool SampleExtra(double play_ms) noexcept {
-    if (!g_ring2_count) return false;
-    static wire::JointFrame out;
-    const RingSlot& newest = Ring2At(g_ring2_count - 1);
-    const RingSlot& oldest = Ring2At(0);
-    if (play_ms >= newest.key_ms || g_ring2_count == 1) {
+// translations (the received root / pelvis, else the local Sam's), into g_apply_x.
+bool SampleExtra(unsigned p, double play_ms) noexcept {
+    ExtraFrames* x = FramesOf(p);
+    if (!x || !x->count) return false;
+    static wire::JointFrame out;  // (written whole below, for whichever player it is)
+    const RingSlot& newest = x->At(x->count - 1);
+    const RingSlot& oldest = x->At(0);
+    if (play_ms >= newest.key_ms || x->count == 1) {
         out = newest.f;
     } else if (play_ms <= oldest.key_ms) {
         out = oldest.f;
     } else {
-        unsigned i = g_ring2_count - 1;
-        while (i > 0 && Ring2At(i - 1).key_ms > play_ms) --i;
-        const RingSlot& a = Ring2At(i - 1);
-        const RingSlot& b = Ring2At(i);
+        unsigned i = x->count - 1;
+        while (i > 0 && x->At(i - 1).key_ms > play_ms) --i;
+        const RingSlot& a = x->At(i - 1);
+        const RingSlot& b = x->At(i);
         const double span = b.key_ms - a.key_ms;
         wire::BlendJoints(a.f, b.f, span > 0 ? static_cast<float>((play_ms - a.key_ms) / span) : 1.0f, out);
     }
     static ApplyBuf a;
     Capture c;
     if (!g_capture.Read(c)) return false;  // no local Sam pose for the fallback translations yet
-    a.seq = ++g_apply2_seq;
+    a.seq = ++x->seq;
     a.play = play_ms;
     for (unsigned j = 0; j < kJ; ++j) a.q[j] = j < out.joint_count ? out.q[j] : wire::Quat{};
     std::memcpy(a.fb, c.j, sizeof(a.fb));
@@ -6511,20 +6613,21 @@ bool SampleExtra(double play_ms) noexcept {
         if (out.t_joint[i] == kSamRoot) std::memcpy(a.troot, out.t[i], sizeof(a.troot));
         if (out.t_joint[i] == kSamPelvis) std::memcpy(a.tpelvis, out.t[i], sizeof(a.tpelvis));
     }
-    g_apply2.Write(a);
+    g_apply_x[p].Write(a);
     return true;
 }
-void ExtraCounters(ExtraStats* out) noexcept {
-    if (!out) return;
-    out->applies = g_p2.ct.applies.load(std::memory_order_relaxed);
-    out->updates = g_p2.updates.load(std::memory_order_relaxed);
-    out->torn = g_p2.ct.torn.load(std::memory_order_relaxed);
-    out->rejects = g_p2.ct.rejects.load(std::memory_order_relaxed);
-    out->aba = g_p2.ct.aba.load(std::memory_order_relaxed);
-    out->wpm_fail = g_p2.ct.wpm_fail.load(std::memory_order_relaxed);
-    out->faults = g_p2.ct.faults.load(std::memory_order_relaxed);
-    out->forced = g_p2.forced;
-    out->latched = g_p2.latch_state.load(std::memory_order_relaxed) != 0;
+void ExtraCounters(unsigned p, ExtraStats* out) noexcept {
+    const BodySlot* b = ExtraSlot(p);
+    if (!out || !b) return;
+    out->applies = b->ct.applies.load(std::memory_order_relaxed);
+    out->updates = b->updates.load(std::memory_order_relaxed);
+    out->torn = b->ct.torn.load(std::memory_order_relaxed);
+    out->rejects = b->ct.rejects.load(std::memory_order_relaxed);
+    out->aba = b->ct.aba.load(std::memory_order_relaxed);
+    out->wpm_fail = b->ct.wpm_fail.load(std::memory_order_relaxed);
+    out->faults = b->ct.faults.load(std::memory_order_relaxed);
+    out->forced = b->forced;
+    out->latched = b->latch_state.load(std::memory_order_relaxed) != 0;
 }
 
 void PublishGear(GearSlot slot, const GearProp* props, unsigned n) noexcept {
@@ -7377,12 +7480,19 @@ bool JointWorldN(game::Entity* e, unsigned j, unsigned n, double (&pos)[3]) noex
     return true;
 }
 
+namespace {
+// Where Sam's joint is on this entity: one of our bodies by its joint map, anything else (Sam himself) as it is.
+unsigned JointOn(game::Entity* e, unsigned sam_joint) {
+    for (const BodySlot& b : g_slots)
+        if (b.phase == Phase::live && b.spawn.e == e) return b.inv[sam_joint];
+    return sam_joint;
+}
+}  // namespace
+
 bool HeadWorld(game::Entity* e, double (&pos)[3]) noexcept {
     constexpr unsigned kSamHead = 31;  // the head joint of the 77-joint layout (1.59 m above the root standing)
     if (!e) return false;
-    unsigned j = kSamHead;
-    for (BodySlot* b : {&g_p, &g_me})
-        if (b->phase == Phase::live && b->spawn.e == e) j = b->inv[kSamHead];
+    const unsigned j = JointOn(e, kSamHead);
     float m[4][4];
     double jp[3];
     float jr[3][3];
@@ -7397,9 +7507,7 @@ bool HeadWorld(game::Entity* e, double (&pos)[3]) noexcept {
 
 bool JointWorld(game::Entity* e, unsigned sam_joint, double (&pos)[3]) noexcept {
     if (!e || sam_joint >= kJ) return false;
-    unsigned j = sam_joint;
-    for (BodySlot* b : {&g_p, &g_me})
-        if (b->phase == Phase::live && b->spawn.e == e) j = b->inv[sam_joint];
+    const unsigned j = JointOn(e, sam_joint);
     float m[4][4];
     double jp[3];
     float jr[3][3];
@@ -7736,9 +7844,7 @@ void FeetCounters(std::uint32_t* self_writes, std::uint32_t* partner_writes) noe
 }
 bool JointFrameWorld(game::Entity* e, unsigned sam_joint, double (&p)[3], float (&r)[3][3]) noexcept {
     if (!e || sam_joint >= kJ) return false;
-    unsigned j = sam_joint;
-    for (BodySlot* b : {&g_p, &g_me})
-        if (b->phase == Phase::live && b->spawn.e == e) j = b->inv[sam_joint];
+    const unsigned j = JointOn(e, sam_joint);
     float m[4][4];
     double jp[3];
     float jr[3][3];
@@ -7768,9 +7874,7 @@ void EmergencyStop() noexcept {
     g_xt[1].sm.store(0, std::memory_order_seq_cst);
     g_pfeet_on.store(false, std::memory_order_seq_cst);
     g_hms_n.store(0, std::memory_order_seq_cst);  // Sam's update stops correcting head items (partner_gear puts the movers back)
-    Unpublish(g_p);
-    Unpublish(g_me);
-    Unpublish(g_p2);
+    for (BodySlot& b : g_slots) Unpublish(b);
     // Sam first (fault-free checked), then the body.
     std::uint64_t m = 0;
     const bool cleared = g_self_sam && SetOurReason(g_self_sam, false, &m);
@@ -8000,15 +8104,18 @@ void Tick(game::Entity* local, bool local_active, double now_ms) noexcept {
     DriveModel(g_me, local_active || g_menu_active);
     DriveFreq(g_p, local_active);
     DriveFreq(g_me, local_active);
-    if (g_p2.phase != Phase::idle) {  // stage 1: the second partner's body (a three-player session only)
-        DriveModel(g_p2, local_active);
-        DriveFreq(g_p2, local_active);
+    for (unsigned p = 1; p < players::kMaxPlayers; ++p) {  // more than two players: the further players' bodies
+        BodySlot& b = *ExtraSlot(p);
+        if (b.phase == Phase::idle) continue;
+        DriveModel(b, local_active);
+        DriveFreq(b, local_active);
     }
     DriveGearFreq(local_active, now_ms);
     DrivePoseTargets(local_active);
     DriveBootsTarget(local_active);
     DriveExoTargets(local_active);
     DressPartner(local, local_active, now_ms);
+    DressExtras(local, local_active, now_ms);
     WardrobeTick(local, local_active, now_ms);
     DressFragile(local, local_active, now_ms);
     if (g_hook) Stats(now_ms);

@@ -782,7 +782,7 @@ struct Config {
     // ways, saves unchanged); that proves the link, not a playable third player, so the default is not flipped.
     // Stage 1 (presence, 2026-12-10): with 3 the second guest also gets the host's save (an STX1 sender of her own,
     // coop_session.cpp Guest2), the host's story / section / cutscene follow (his SCN1 follow messages to every guest,
-    // players_rules.hpp ToEveryGuest) and every screen draws the second partner (real_body slot real2, player_sync ExtraTick,
+    // players_rules.hpp ToEveryGuest) and every screen draws the second partner (real_body slot real<number>, player_sync ExtraTick,
     // a second name tag). Its hidden run passed: 20261210-012331-three-games-presence (both guests load the host's save and
     // his story follow, every screen draws the other two players named and moving, saves unchanged, 0 uploads); the two-player
     // runs story-follow / cutscene-mirror / body-load-time passed at 2 after it. So the launcher offers 3 (Play > Host,
