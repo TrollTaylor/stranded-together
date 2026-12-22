@@ -141,6 +141,9 @@ inline constexpr std::uint32_t kRayLayerHearing = 0x34;  // "vs AI hearing": the
 // raycast's byte checks failed or the probes are off after a fault, -4 another negative return.
 int WorldRay(const double (&from)[3], const double (&to)[3], double trim_m, double (&hit)[3], double* len,
              std::uint32_t layer = kRayLayerEye) noexcept;
+// The same ray without the probes' latch, for a caller that is only a picture (rope_view.cpp): a fault in it must not turn the enemies'
+// sight off. `fault` (set to true, never to false): the caller casts no more. Results as WorldRay's.
+int RawRay(const double (&from)[3], const double (&to)[3], double (&hit)[3], std::uint32_t layer, bool* fault) noexcept;
 
 // Round 25 (docs/enemy-sync.md 14.18), her game, game thread (enemy_sync.cpp): her take of an enemy (TakeBefore before the member's
 // SetPhase, TakeAfter after the unfreeze; alone: a forced take with no other member of its camp hers) and its refreeze when given
