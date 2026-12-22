@@ -1,6 +1,7 @@
 // Split screen, the pure part: the split_* keys of session.ini (one game per player, both on this PC) parsed and checked, for the
-// mod's config and for the values the launcher changes while the games run. No Windows, no game code: unit-tested in
-// tests/split_rules_tests.cpp.
+// mod's config and for the values the launcher changes while the games run (stcoop/split_control.hpp), which picture sizes ds.exe
+// takes at start-up, and which window may have the keyboard. No Windows, no game code: used by the mod and by the launcher,
+// unit-tested in tests/split_rules_tests.cpp.
 //
 //   split_player=1..4            this game belongs to a split session, and to that player. Absent: every split branch is off
 //   split_rect=x,y,w,h           the window's exact place in physical pixels of the virtual desktop (x and y may be negative)
@@ -14,6 +15,8 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+
+#include "stcoop/split_control.hpp"
 
 namespace st::split {
 
@@ -150,5 +153,77 @@ inline bool Check(const Raw& r, SplitConfig* out, const char** why) noexcept {
     *why = w;
     return true;
 }
+
+// ---- the picture sizes ds.exe takes (its boot check 0x14262E760 of <game>\settings.cfg, and the size rule 0x1419A7020)
+struct Size {
+    int w = 0, h = 0;
+    bool operator==(const Size& o) const { return w == o.w && h == o.h; }
+};
+// 0x1419A7020, with its own single-precision arithmetic: 16:9 up to 21:9, and one of six heights.
+inline bool RenderSizeOk(Size r) noexcept {
+    if (r.w <= 0 || r.h <= 0) return false;
+    const float aspect = static_cast<float>(r.w) / static_cast<float>(r.h);
+    if (!(1.7777778f <= aspect && aspect <= 2.3333333f)) return false;
+    for (int h : {720, 900, 1080, 1440, 2160, 4320})
+        if (h == r.h && static_cast<int>(static_cast<float>(h) * aspect) == r.w) return true;
+    return false;
+}
+// The whole boot check for a windowed game (window_mode 1). `window` is what settings.cfg says (window_left, window_top and the
+// size up to window_right / window_bottom); `desktop` is the size of the whole virtual desktop (SM_CXVIRTUALSCREEN and
+// SM_CYVIRTUALSCREEN). When this says no, the game shows "Invalid Graphics Configration. Window Setting Ignore" for ten seconds
+// and starts with its own defaults, in fullscreen, over the other player's window.
+// So the window in the file must not be smaller than the picture: a pane of 960x540 with a 1280x720 picture must not be written
+// there (SettingsWindow; the mod shrinks the window to split_rect once it runs).
+inline bool BootAccepts(Size render, const Rect& window, Size desktop) noexcept {
+    if (!RenderSizeOk(render)) return false;
+    // -1 is the game's own "not set": one such edge and it ignores all four
+    if (window.x == -1 || window.y == -1 || window.x + window.w == -1 || window.y + window.h == -1) return false;
+    if (render.w > desktop.w || render.h > desktop.h || window.w > desktop.w || window.h > desktop.h) return false;
+    if (render.w > window.w || render.h > window.h) return false;
+    return !(render == desktop);
+}
+// The window for settings.cfg: the pane's place with the picture's size, moved back inside the virtual desktop when it would hang
+// over the edge. BootAccepts still has the last word (a picture as large as the whole desktop fits nowhere).
+inline Rect SettingsWindow(const Rect& pane, Size render, const Rect& desktop) noexcept {
+    const auto fit = [](int at, int len, int lo, int span) {
+        if (at + len > lo + span) at = lo + span - len;
+        if (at < lo) at = lo;
+        // off the -1 that means "not set" (BootAccepts); a pixel does not matter, the mod places the window at split_rect
+        for (int i = 0; i < 2 && (at == -1 || at + len == -1); ++i) ++at;
+        return at;
+    };
+    return {fit(pane.x, render.w, desktop.x, desktop.w), fit(pane.y, render.h, desktop.y, desktop.h), render.w, render.h};
+}
+
+// ---- the values the launcher changes while the games run
+struct Live {
+    Input input = Input::kbm;
+    Pad pad;
+    int volume = 100;
+    bool mute = false;
+    bool operator==(const Live& o) const { return input == o.input && pad == o.pad && volume == o.volume && mute == o.mute; }
+};
+inline Live FromCmd(const SplitPlayerCmd& c) noexcept {
+    Live l;
+    l.input = c.input == 1 ? Input::pad : Input::kbm;
+    l.pad.kind = c.pad_kind == 1 ? PadKind::ps : c.pad_kind == 3 ? PadKind::xinput : PadKind::none;
+    l.pad.index = static_cast<std::uint8_t>(c.pad_index & 3);
+    l.volume = static_cast<int>(c.volume);
+    l.mute = (c.flags & kCmdMute) != 0;
+    return l;
+}
+inline SplitPlayerCmd ToCmd(const Live& l) noexcept {
+    SplitPlayerCmd c{};
+    c.input = l.input == Input::pad ? 1u : 0u;
+    c.pad_kind = static_cast<std::uint32_t>(l.pad.kind);
+    c.pad_index = l.pad.kind == PadKind::none ? 0u : l.pad.index;
+    c.volume = static_cast<std::uint32_t>(l.volume);
+    c.flags = l.mute ? kCmdMute : 0u;
+    return c;
+}
+
+// ---- the keyboard's window. Only one window has the keyboard at a time. With one player on keyboard and mouse it must be hers:
+// a pad player's window then never becomes the active one, not by a click and not by opening. With pads only, both are plain windows.
+inline bool NeverActivate(Input mine, bool other_has_kbm) noexcept { return mine == Input::pad && other_has_kbm; }
 
 }  // namespace st::split
