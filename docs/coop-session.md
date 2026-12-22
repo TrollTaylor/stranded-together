@@ -7210,7 +7210,7 @@ name tag. All of it goes by the player's number, so nobody's body changes hands 
   that comes up installs it too, on every game with three or more players.
 * **Proof.** `st_players_rules_tests` (the slot and watch numbers, `SpawnGate` with seven players who all want a body at once). Hidden runs with
   three games: `20261222-162243-three-games-presence` PASS (both guests' bodies on every screen, walking, `torn +0 rejects +0`, `faults 0`,
-  taken down and back over the story follow's load) and `20261222-174033-three-games-outfit` PASS (three Sams; guest 2 takes suit colour 9 and
+  taken down and back over the story follow's load) and `20261222-174526-three-games-outfit` PASS (three Sams; guest 2 takes suit colour 9 and
   his body on the other two screens follows, the first partner's does not). Not proven: more than two bodies of others in one game.
 
 ### More than two players (stage 1: presence, 2026-12-10)
