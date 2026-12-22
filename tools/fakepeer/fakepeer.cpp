@@ -19,6 +19,7 @@
 
 #include "config.hpp"
 #include "fake_guest.hpp"
+#include "fun_rules.hpp"
 #include "link.hpp"
 #include "log.hpp"
 #include "stcoop/link_crypto.hpp"
@@ -433,7 +434,7 @@ int SelfTest(unsigned n) {
         CHECK(L::PeerName(p - 1, name, sizeof(name)) && fake::NameOf(o, p) == name);
         CHECK(g[p - 1]->report().of(0).called == "The host" && g[p - 1]->dropped() == 0);
     }
-    // The first guest's script reached the host's game; his Fun rule makes her pull on the rope.
+    // The first guest's script reached the host's game; his Fun rule makes them all pull on the rope.
     CHECK(run(3000, [&] { return host.spends_ == 1; }));
     std::uint8_t w[1200];
     std::size_t size = 0;
@@ -445,7 +446,22 @@ int SelfTest(unsigned n) {
     }));
     std::uint8_t rule[32] = {'S', 'C', 'N', '1', 1, 23, 1, 0, 1, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 6, 1};
     CHECK(L::SendCombat(rule, sizeof(rule)));
-    CHECK(run(5000, [&] { return g[0]->fun_sent() >= 20; }));
+    unsigned pulls[fake::kMaxFakes + 1] = {}, bad_fun = 0;
+    CHECK(run(5000, [&] {
+        std::uint8_t f[st::fun::kStfMax];
+        std::size_t fn = 0;
+        unsigned p = 0;
+        std::uint32_t fgen = 0;
+        while (L::PopFun(f, sizeof(f), &fn, &p, &fgen)) {
+            st::fun::StfFrame x;
+            if (st::fun::DecodeStf(f, fn, x) && x.epoch == 9 && x.prev.exert == 1280 && p <= n) ++pulls[p];
+            else ++bad_fun;
+        }
+        for (unsigned q = 1; q <= n; ++q)
+            if (pulls[q] < 20) return false;
+        return true;
+    }));
+    CHECK(bad_fun == 0 && pulls[0] == 0);
     // The last one hides, then goes and comes back: a new link session, and the save again.
     fake::FakeGuest& last = *g.back();
     fake::Action a;
