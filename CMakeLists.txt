@@ -1116,6 +1116,15 @@ target_compile_options(st_fakepeer PRIVATE ${ST_WARNINGS})
 target_link_libraries(st_fakepeer PRIVATE st_net st_minhook)
 add_test(NAME st_fakepeer_selftest COMMAND st_fakepeer --selftest)
 
+# ---- st_link_star_tests: the real link.cpp as a host over loopback UDP, one run per number of players (one host per process)
+add_executable(st_link_star_tests tests/link_star_tests.cpp native/mod/link.cpp native/mod/steam_owner.cpp
+               native/mod/log.cpp native/mod/pose_wire.cpp)
+target_include_directories(st_link_star_tests PRIVATE native/mod)
+target_compile_definitions(st_link_star_tests PRIVATE "ST_BUILD_ID=\"${ST_BUILD_ID}\"" _CRT_SECURE_NO_WARNINGS)
+target_compile_options(st_link_star_tests PRIVATE ${ST_WARNINGS})
+target_link_libraries(st_link_star_tests PRIVATE st_net st_minhook bcrypt ws2_32)
+add_test(NAME st_link_star_tests_two COMMAND st_link_star_tests two)
+
 # ---- devdash (tools/devdash): parser and API tests, only when a Python 3 is found (never needed to build)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
