@@ -33,6 +33,7 @@
 #include "launcher_model_mock.hpp"
 #include "launcher_ui_logic.hpp"
 #include "zip.hpp"
+#include "mod/split_block_map.hpp"   // how a game opens the split screen control block
 #include "mod/sandbox.hpp"   // the mod's side of the coop-guest folder name
 #include "mod/fun_table.hpp"   // the Fun modes the launcher offers
 #include "mod/body_table.hpp"   // the character list's source (compiled into the launcher)
@@ -2726,6 +2727,29 @@ void SplitSteps() {
     for (int i = 0; i < 100 && a == SplitAct::none; ++i) a = step(100);
     CHECK(a == SplitAct::finish);
 
+    // Player 2's game hangs without a window: player 1's is asked after a while all the same, and hers can be ended then
+    r = SplitRun{};
+    n = SplitNow{};
+    n.host_alive = n.guest_alive = true;
+    r.guest_started_ms = t;
+    step(100);
+    r.closing = true;
+    CHECK(step(100) == SplitAct::close_guest);
+    SplitDid(r, SplitAct::close_guest, false, t);
+    const std::int64_t first = t;
+    int tries = 0, host_at = 0;
+    for (int i = 0; i < 400 && !host_at; ++i) {
+        const SplitAct did = step(100);
+        if (did == SplitAct::close_guest) ++tries, SplitDid(r, did, false, t);
+        if (did == SplitAct::close_host) host_at = static_cast<int>(t - first), SplitDid(r, did, true, t);
+        if (!host_at && t - first < kSplitStuckMs) CHECK(!SplitCanEndGuest(r, n, t));
+    }
+    CHECK(tries > 5 && host_at >= kSplitStuckMs && host_at < kSplitStuckMs + 2000 && SplitCanEndGuest(r, n, t));
+    step(100);
+    CHECK(step(2000) == SplitAct::close_guest);   // hers is still asked: the window may come back
+    SplitDid(r, SplitAct::start_guest, true, t);
+    CHECK(!SplitCanEndGuest(r, n, t));            // another game of hers starts from zero
+
     // Steam never started the game: Close both games, or the helper gave up
     for (bool helper : {false, true}) {
         r = SplitRun{};
@@ -2977,6 +3001,91 @@ void SplitSessionModel() {
     RemoveTree(dir);
 }
 
+// Split screen on the default choices: the second controller is only plugged in while both games run. What the games were given stays,
+// in the tab, for a change of the volume, for a launcher that is opened again and for a restart of player 2.
+void SplitGivenDevices() {
+    wchar_t root[1024]{};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", root, 1024);   // (WithFakeSaveRoot)
+    const std::wstring acct = JoinPath2(JoinPath2(root, L"KojimaProductions"), L"DeathStrandingDC\\104729");
+    const std::wstring dir = NewTempDir(L"st-launcher-given-");
+    std::string error, text;
+    CHECK(WriteAtomic(JoinPath2(dir, L"ds.exe"), std::string(), true, error));
+    const InstancePaths paths = GetInstancePaths(dir);
+    CHECK(WriteAtomic(paths.mod_dll, FakeOurDll(), true, error));
+    WriteFile(JoinPath2(dir, L"settings.cfg"), "\"window_mode\" \"2\"\r\n");
+    WriteFile(JoinPath2(acct, L"profile\\profile.dat"), "own profile");
+    auto env = std::make_shared<FakeEnv>();
+    env->steam = true;
+    env->monitors = OneScreen(2560, 1440);
+    env->pads = {{"xinput:1", false}};
+    env->memory = {32ull << 30, 20ull << 30, 16ull << 30};
+    env->game.pid = 9;
+    env->game.path = JoinPath2(dir, L"ds.exe");
+    auto m = MakeRealModelWithEnv(dir, env);
+    const auto tick = [&](std::int64_t ms) {
+        for (std::int64_t left = ms; left > 0; left -= 100) {
+            env->now += 100;
+            m->tick();
+            (void)m->split();   // the page is open
+        }
+    };
+
+    // The mod ends player 1's game while it loads, before the launcher ever saw it: said at once, not after three minutes of Steam
+    CHECK(m->start_split(error));
+    tick(2000);
+    CHECK(m->split_running());
+    WriteFile(JoinPath2(paths.mod, L"sandbox-refused.txt"), "reason=the settings file could not be redirected\r\n");
+    tick(200);
+    CHECK(!m->split_running() && m->split().tone == SplitView::Tone::bad && m->split().detail.find("could not be redirected") != std::string::npos);
+
+    env->blocks.clear();
+    CHECK(m->start_split(error) && m->split_options().player[1].device == "xinput:1");
+    env->game_running = true;
+    env->start_times[9] = env->now;
+    tick(kSplitGuestAfterMs + 1000);
+    CHECK(env->started.size() == 1 && env->block()->cmd[1].pad_kind == 3 && env->block()->cmd[1].pad_index == 1);
+    env->pads = {{"xinput:0", false}, {"xinput:1", false}};   // now the default would be another one
+    tick(2000);
+    CHECK(m->split_options().player[1].device == "xinput:1");
+    SplitOptions o = m->split_options();
+    o.player[0].volume = 30;
+    m->set_split_options(o);
+    CHECK(env->block()->cmd[0].volume == 30 && env->block()->cmd[1].pad_index == 1 && env->block()->cmd[1].volume == 60);
+
+    // The saved choices are gone (another launcher window, a reset): the block still knows what the games play with
+    const std::uint32_t was = env->block()->launcher_pid;
+    env->block()->launcher_pid = was + 1;   // the launcher that is closed now
+    m.reset();
+    o = SplitDefaults(env->pads, env->memory);
+    for (const std::wstring& f : {paths.session_ini, JoinPath2(paths.mod, L"instances\\split-guest\\session.ini")})
+        if (IsFile(f)) CHECK(MoveFileExW(f.c_str(), (f.substr(0, f.size() - 3) + L"last.ini").c_str(), MOVEFILE_REPLACE_EXISTING) != 0);
+    const st::split::SplitPlayerCmd swapped[2] = {SplitCmd({"", "xinput:1", 25}), SplitCmd({"", "kbm", 45})};
+    CHECK(st::split::WriteCmds(env->block(), swapped));
+    m = MakeRealModelWithEnv(dir, env);
+    CHECK(m->split_running() && env->block()->launcher_pid == was);
+    CHECK(m->split_options().player[0].device == "xinput:1" && m->split_options().player[0].volume == 25);
+    CHECK(m->split_options().player[1].device == "kbm" && m->split_options().player[1].volume == 45);
+    // No block any more: the files the games were started with
+    m.reset();
+    env->blocks.clear();
+    m = MakeRealModelWithEnv(dir, env);
+    CHECK(m->split_running() && !m->split().live && m->split_options().player[0].device == "kbm" && m->split_options().player[1].device == "xinput:1");
+    m->close_split();
+    tick(500);
+    env->alive.clear();
+    env->game_running = false;
+    tick(kSplitHostSettleMs + kSplitGoneMs + 1000);
+    CHECK(!m->split_running());
+    m.reset();
+    RemoveTree(dir);
+
+    SplitPlayer p{"sam", "ps:2", 70};
+    CHECK(SplitPlayerFollows(p, st::split::FromCmd(SplitCmd({"", "xinput:3", 10}))) && p.device == "xinput:3" && p.volume == 10 && p.character == "sam");
+    st::split::Live none;
+    none.input = st::split::Input::pad;   // a controller, but none given
+    CHECK(!SplitPlayerFollows(p, none) && p.device == "xinput:3" && p.volume == 10);
+}
+
 // The Windows side as far as it can be tried without a game, a second screen or a window on the user's desktop.
 void SplitWindowsCalls() {
     SplitWin w;
@@ -3005,7 +3114,21 @@ void SplitWindowsCalls() {
         CHECK(st::split::BlockOk(static_cast<st::split::SplitBlock*>(b)) && static_cast<st::split::SplitBlock*>(b)->cmd[1].volume == 60);
     }
     game.UnmapBlock(b);
+    // A game opened it, and the launcher is closed: the next launcher finds the same block, as long as the game runs.
+    CHECK(!st::split::OpenBlockByName(st::split::ControlName(RandomHex(4))).block);
+    const st::split::BlockMap mod = st::split::OpenBlockByName(name);
+    CHECK(mod.block && mod.map && st::split::BlockOk(mod.block));
     w.UnmapBlock(a);
+    SplitWin next;
+    void* again = next.MapBlock(name, sizeof(st::split::SplitBlock), false);
+    CHECK(again && st::split::BlockOk(static_cast<st::split::SplitBlock*>(again)));
+    if (again && mod.block) {
+        st::split::TakeBlock(static_cast<st::split::SplitBlock*>(again), 77);
+        CHECK(mod.block->launcher_pid == 77);
+    }
+    next.UnmapBlock(again);
+    if (mod.block) UnmapViewOfFile(mod.block);
+    if (mod.map) CloseHandle(mod.map);
     CHECK(!w.MapBlock(name, sizeof(st::split::SplitBlock), false));
     // Ending a process: only the one that was started then. Our own child, without a window.
     wchar_t line[] = L"ping.exe -n 60 127.0.0.1";
@@ -4905,6 +5028,7 @@ int main() {
     SplitUi();
     SplitWriteFiles();
     WithFakeSaveRoot(&SplitSessionModel);
+    WithFakeSaveRoot(&SplitGivenDevices);
     VisitSettings();
     VisitEpisodePick();
     TexturesSettings();

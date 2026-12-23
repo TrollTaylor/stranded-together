@@ -2239,11 +2239,16 @@ private:
             }
         }
         pc.defaults = SplitDefaults(pc.pads, pc.facts.memory);
-        const SplitOptions options = SplitOptionsFromSettings(settings_, pc.defaults);
+        SplitOptions options = SplitOptionsFromSettings(settings_, pc.defaults);
+        // While the games run the tab shows what they were given: a default that followed a controller plugged in since would be wrong.
+        for (int i = 0; split_.running && i < kSplitPlayers; ++i) {
+            options.player[i].device = split_.options.player[i].device;
+            options.player[i].volume = split_.options.player[i].volume;
+        }
         pc.facts.not_ready = SplitNotReady();
         pc.facts.test_save_on = test_use_;
         pc.facts.options = options;
-        pc.facts.devices = SplitDevices(pc.pads, split_.running ? split_.options : options);
+        pc.facts.devices = SplitDevices(pc.pads, options);
         pc.facts.plan = PlanSplit(pc.monitors, options.layout, options.monitor, options.quality);
         // A PlayStation controller answers to a running game only; its report says which one a button is held on.
         if (split_.running)
@@ -2496,6 +2501,8 @@ private:
             }
         }
         s.now.guest_alive = SplitAlive(1);
+        // The mod ended player 1's game while it loaded, maybe before we ever saw it: no reason to wait for Steam.
+        if (!s.now.host_alive && !s.now.guest_alive && !s.run.guest_started_ms && IsFile(SandboxRefusedPath())) return FinishSplit();
         const bool alive[kSplitPlayers] = {s.now.host_alive, s.now.guest_alive};
         for (int i = 0; i < kSplitPlayers; ++i) {
             split::SplitReport r{};
@@ -2628,9 +2635,29 @@ private:
         split::Rect rect[kSplitPlayers];
         if (have && split::ParseRect(host_ini.split_rect, &rect[0]) && split::ParseRect(split_.guest_ini.split_rect, &rect[1]))
             split_.plan = PlanFromRects(split_pc_.monitors, rect[0], rect[1], split_.options.quality);
-        if (split_.guest_ini.split_player == 2) SplitGuestFollowsOptions();
         split_.block = static_cast<split::SplitBlock*>(env_->MapBlock(split::ControlName(r.control), sizeof(split::SplitBlock), false));
         if (split_.block && !split::BlockOk(split_.block)) CloseSplitBlock();
+        split::TakeBlock(split_.block, env_->CurrentPid());
+        // What the games play with now: the last commands, else what they were started with (the saved choices may say something else).
+        SplitOptions given = split_.options;
+        split::SplitPlayerCmd cmd[split::kSplitSlots] = {};
+        std::uint32_t players = 0;
+        const SessionIni* const ini[kSplitPlayers] = {&host_ini, &split_.guest_ini};
+        const bool told = split_.block && split::ReadAllCmds(split_.block, cmd, &players) == split::ReadCmds::ok;
+        bool known = told || have;
+        for (int i = 0; known && i < kSplitPlayers; ++i) {
+            split::Live live = split::FromCmd(cmd[i]);
+            if (!told) {
+                live = split::Live{};
+                live.input = ini[i]->split_input == "kbm" ? split::Input::kbm : split::Input::pad;
+                if (live.input == split::Input::pad) split::ParsePad(ini[i]->split_pad, &live.pad);
+                live.volume = ini[i]->split_volume;
+            }
+            known = SplitPlayerFollows(given.player[i], live);
+        }
+        if (known && given.player[0].device != given.player[1].device) split_.options = given;
+        if (split_.guest_ini.split_player == 2) SplitGuestFollowsOptions();
+        RefreshSplitPc(false);   // the tab shows them too
         if (split_.run.shown && host && guest) env_->SplitBackdrop(split_.plan.screens);
         LauncherLog(*env_, paths_, std::string("split=adopted host=") + (host ? "1" : "0") + " guest=" + (guest ? "1" : "0") + " control=" + (split_.block ? "1" : "0") +
                                        " restart=" + (split_.plan.ok() ? "1" : "0"));

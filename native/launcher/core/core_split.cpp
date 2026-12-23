@@ -289,6 +289,14 @@ split::SplitPlayerCmd SplitCmd(const SplitPlayer& player) {
     return split::ToCmd(live);
 }
 
+bool SplitPlayerFollows(SplitPlayer& player, const split::Live& live) {
+    const std::string device = live.input == split::Input::kbm ? "kbm" : split::PadName(live.pad);
+    if (!IsSplitDevice(device) || live.volume < 0 || live.volume > 100) return false;
+    player.device = device;
+    player.volume = live.volume;
+    return true;
+}
+
 // ---- The two session.ini ------------------------------------------------------------------------
 void MakeSplitInis(const SplitIniParts& p, SessionIni& host, SessionIni& guest) {
     host = SessionIni{};
@@ -405,7 +413,9 @@ SplitAct SplitAdvance(SplitRun& run, const SplitNow& now, std::int64_t t) {
         run.state = run.closing ? State::closing : State::host_lost;
         // Player 2 first: her game has nothing to save, and it would only wait for the host.
         const bool guest_due = run.closing || t - run.host_gone_ms >= kSplitGuestAloneMs;
-        if (now.guest_alive && !run.guest_close_ms) return guest_due && t >= run.next_close_ms ? SplitAct::close_guest : SplitAct::none;
+        // A game of hers without a window holds player 1's close up only for a while.
+        const bool guest_stuck = run.guest_asked_ms && t - run.guest_asked_ms >= kSplitStuckMs && run.closing && now.host_alive && !run.host_close_ms;
+        if (now.guest_alive && !run.guest_close_ms && !guest_stuck) return guest_due && t >= run.next_close_ms ? SplitAct::close_guest : SplitAct::none;
         if (run.closing && now.host_alive && !run.host_close_ms && t >= run.next_close_ms) return SplitAct::close_host;
         return SplitAct::none;
     }
@@ -432,9 +442,10 @@ void SplitDid(SplitRun& run, SplitAct act, bool ok, std::int64_t t) {
         run.guest_started_ms = t;
         run.guest_seen = ok;
         run.guest_failed = !ok;
-        run.guest_close_ms = 0;
+        run.guest_close_ms = run.guest_asked_ms = 0;
         break;
     case SplitAct::close_guest:
+        if (!run.guest_asked_ms) run.guest_asked_ms = t;
         if (ok) run.guest_close_ms = t;
         else run.next_close_ms = t + 1000;   // no window yet: again in a second
         break;
@@ -453,7 +464,8 @@ bool SplitCanRestartGuest(const SplitRun& run, const SplitNow& now) {
 }
 
 bool SplitCanEndGuest(const SplitRun& run, const SplitNow& now, std::int64_t t) {
-    return now.guest_alive && run.guest_close_ms && t - run.guest_close_ms >= kSplitStuckMs;
+    const std::int64_t since = run.guest_close_ms ? run.guest_close_ms : run.guest_asked_ms;
+    return now.guest_alive && since && t - since >= kSplitStuckMs;
 }
 
 void SplitTexts(SplitView& v, const SplitRun& run, const SplitNow& s, std::int64_t now, const std::string& guest_why) {
