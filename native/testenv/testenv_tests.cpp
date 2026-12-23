@@ -699,6 +699,42 @@ bool CenterIs(const std::wstring& png, int r, int g, int b, std::string* got) {
     return std::abs(p[2] - r) <= 2 && std::abs(p[1] - g) <= 2 && std::abs(p[0] - b) <= 2;
 }
 
+// Starts the fake game without the supervisor, on a private desktop in a kill-on-close job (never on the user's desktop), waits for
+// its end and gives its exit code. False: the desktop or the job could not be made.
+bool RunOnPrivateDesktop(const std::wstring& game, const wchar_t* what, DWORD wait_ms, DWORD* code) {
+    *code = 0;
+    wchar_t name[64];
+    std::swprintf(name, 64, L"StTestEnv%s_%lu", what, GetCurrentProcessId());
+    HDESK desk = CreateDesktopW(name, nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim{};
+    lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    const bool setup = desk && job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof(lim));
+    if (setup) {
+        std::wstring desktop = std::wstring(L"WinSta0\\") + name;
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.lpDesktop = desktop.data();
+        PROCESS_INFORMATION pi{};
+        std::wstring exe = game + L"\\ds.exe", cmd = L"\"" + exe + L"\"";
+        if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, game.c_str(), &si, &pi)) {
+            if (AssignProcessToJobObject(job, pi.hProcess)) {
+                ResumeThread(pi.hThread);
+                if (WaitForSingleObject(pi.hProcess, wait_ms) != WAIT_OBJECT_0) TerminateJobObject(job, 1);
+                WaitForSingleObject(pi.hProcess, 5000);
+                GetExitCodeProcess(pi.hProcess, code);
+            } else {
+                TerminateProcess(pi.hProcess, 1);
+            }
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+    }
+    if (job) CloseHandle(job);
+    if (desk) CloseDesktop(desk);
+    return setup;
+}
+
 // automation=1 left behind (an interrupted run) and the game started by something else
 // than the supervisor (Steam): the mod must end it in DllMain, before it runs. The fake
 // game is started on a private desktop in a kill-on-close job, never on the user's.
@@ -710,37 +746,8 @@ void RefusedOutsideSupervisor(const std::wstring& game, const std::wstring& mod)
     // A stale --seed-saves session.ini (interrupted run): refused before the foreign-saves bypass too.
     Put(mod_dir + L"\\session.ini", "one_shot=1\nautomation=1\nautomation_foreign_saves=1\n");
     SetEnvironmentVariableW(au::saves::kSupervisedEnv, nullptr);
-    wchar_t name[64];
-    std::swprintf(name, 64, L"StTestEnvRefusal_%lu", GetCurrentProcessId());
-    HDESK desk = CreateDesktopW(name, nullptr, nullptr, 0, GENERIC_ALL, nullptr);
-    HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION lim{};
-    lim.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
-    const bool setup = desk && job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &lim, sizeof(lim));
-    Check(setup, "refusal: private desktop and job");
     DWORD code = 0;
-    if (setup) {
-        std::wstring desktop = std::wstring(L"WinSta0\\") + name;
-        STARTUPINFOW si{};
-        si.cb = sizeof(si);
-        si.lpDesktop = desktop.data();
-        PROCESS_INFORMATION pi{};
-        std::wstring exe = game + L"\\ds.exe", cmd = L"\"" + exe + L"\"";
-        if (CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, game.c_str(), &si, &pi)) {
-            if (AssignProcessToJobObject(job, pi.hProcess)) {
-                ResumeThread(pi.hThread);
-                if (WaitForSingleObject(pi.hProcess, 15000) != WAIT_OBJECT_0) TerminateJobObject(job, 1);
-                WaitForSingleObject(pi.hProcess, 5000);
-                GetExitCodeProcess(pi.hProcess, &code);
-            } else {
-                TerminateProcess(pi.hProcess, 1);
-            }
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-        }
-    }
-    if (job) CloseHandle(job);
-    if (desk) CloseDesktop(desk);
+    Check(RunOnPrivateDesktop(game, L"Refusal", 15000, &code), "refusal: private desktop and job");
     const std::string refused = Get(mod_dir + L"\\automation\\" + au::saves::kRefusedFile);
     char hex[32];
     std::snprintf(hex, sizeof(hex), "0x%08lX", code);
@@ -751,6 +758,51 @@ void RefusedOutsideSupervisor(const std::wstring& game, const std::wstring& mod)
           "refusal: no redirect and no foreign-saves bypass (stale automation_foreign_saves=1 ignored)");
     te::RemoveTree(mod_dir + L"\\automation");
     DeleteFileW((mod_dir + L"\\session.ini").c_str());
+    Put(game + L"\\winhttp.dll", "original winhttp.dll (not a DLL)");
+}
+
+// Split screen's player 1 on the real save (split_settings=1; sandbox.hpp Mode::settings_only): the game's own settings.cfg goes to
+// the split file, through a read, a temporary name and a rename, and nothing else does: a save written in the same start is the real one.
+void SplitSettingsOnly(const std::wstring& game, const std::wstring& mod, const std::wstring& saves) {
+    const std::wstring mod_dir = game + L"\\stranded_together", split = mod_dir + L"\\split\\host-settings.cfg", own = game + L"\\settings.cfg";
+    Check(CopyFileW(mod.c_str(), (game + L"\\winhttp.dll").c_str(), FALSE) != FALSE, "split settings: mod deployed into the fake game folder");
+    te::EnsureDir(mod_dir + L"\\split");
+    const std::string ini =
+        "one_shot=1\nrole=host\nsplit_player=1\nsplit_rect=0,0,960,540\nsplit_input=kbm\nsplit_settings=1\n";
+    SetEnvironmentVariableW(au::saves::kSupervisedEnv, nullptr);
+    SetEnvironmentVariableW(L"ST_FAKEGAME_SAVE_ROOT", saves.c_str());
+    SetEnvironmentVariableW(L"ST_FAKEGAME_SETTINGS", L"1");
+    Put(own, "the player's own settings");
+    Put(split, "the split settings");
+    Put(mod_dir + L"\\session.ini", ini);
+    const std::wstring a1 = saves + L"\\DeathStrandingDC\\1\\autosave1\\checkpoint.dat";
+    DWORD code = 1;
+    Check(RunOnPrivateDesktop(game, L"Split", 30000, &code) && code == 0, "split settings: the fake game ran and ended by itself", std::to_string(code));
+    const std::string fake = Get(mod_dir + L"\\fakegame.log"), log = Get(mod_dir + L"\\stranded_together.log");
+    Check(fake.find("settings.cfg read: 'the split settings'") != std::string::npos, "split settings: the game read the split file as its settings.cfg");
+    Check(fake.find("settings.cfg read again: 'written by the game'") != std::string::npos && Get(split) == "written by the game",
+          "split settings: its write (a temporary name, then a rename) landed in the split file");
+    Check(Get(own) == "the player's own settings" && !te::FileExists(own + L"temp"), "split settings: the player's own settings.cfg is untouched, no temporary file next to it");
+    Check(Get(a1) == "fake checkpoint" && fake.find("save read profile.dat: 'seed-profile'") != std::string::npos,
+          "split settings: the saves are the real ones, read and written where the game asked");
+    Check(log.find("saves redirected: no, this game plays the real save") != std::string::npos && log.find("[split] settings: ") != std::string::npos &&
+              log.find("saves=redirected") == std::string::npos,
+          "split settings: the mod's log says what is redirected and what is not", log.substr(0, 400));
+    Check(!te::FileExists(mod_dir + L"\\sandbox-refused.txt") && !te::FileExists(mod_dir + L"\\sandbox-active.txt"),
+          "split settings: neither a refusal nor a test-save marker");
+    // Without the launcher's file the game must not start: it would open on the player's own fullscreen settings.
+    DeleteFileW(split.c_str());
+    DeleteFileW((mod_dir + L"\\fakegame.log").c_str());
+    Put(mod_dir + L"\\session.ini", ini);
+    Check(RunOnPrivateDesktop(game, L"SplitNoFile", 15000, &code) && code == st::sandbox::kRefusedExitCode &&
+              Get(mod_dir + L"\\sandbox-refused.txt").find("host-settings.cfg") != std::string::npos && !te::FileExists(mod_dir + L"\\fakegame.log"),
+          "split settings: no split file: refused in DllMain with the reason", std::to_string(code));
+    Check(Get(own) == "the player's own settings", "split settings: the refusal left the player's settings.cfg as it was");
+    SetEnvironmentVariableW(L"ST_FAKEGAME_SETTINGS", nullptr);
+    te::RemoveTree(mod_dir + L"\\split");
+    DeleteFileW((mod_dir + L"\\sandbox-refused.txt").c_str());
+    DeleteFileW((mod_dir + L"\\session.ini").c_str());
+    DeleteFileW(own.c_str());
     Put(game + L"\\winhttp.dll", "original winhttp.dll (not a DLL)");
 }
 
@@ -870,6 +922,7 @@ int EndToEnd(const std::wstring& supervisor, const std::wstring& fakegame, const
           "--seed-saves: automation_foreign_saves=1 sent; the byte check refused on a non-ds.exe image (nothing patched)");
     Check(Get(game + L"\\stranded_together\\session.ini").find("foreign") == std::string::npos, "restored session.ini has no foreign-saves key");
     RefusedOutsideSupervisor(game, mod);
+    SplitSettingsOnly(game, mod, saves);  // last: it writes the scratch "real" saves on purpose
     return g_fail ? 1 : 0;
 }
 
@@ -948,6 +1001,29 @@ void SandboxRules() {
     r.guest = true;
     r.appdir_settings = true;
     Check(sb::Decide(r) == sb::Mode::refuse_host_save, "role=guest host_save=0 with appdir_settings but no redirect: refused as a guest");
+    // Split screen's player 1 on the real save: only a plain host; every redirect wins and every refusal stays a refusal.
+    r = sb::Request{};
+    r.host = r.split_settings = true;
+    Check(sb::Decide(r) == sb::Mode::settings_only, "role=host split_settings=1: the graphics file alone");
+    r.sandbox = "local-host";
+    Check(sb::Decide(r) == sb::Mode::sandbox, "split_settings with a test save: the test save's redirect (it has settings.cfg already)");
+    r.sandbox.clear();
+    r.automation = true;
+    Check(sb::Decide(r) == sb::Mode::automation, "split_settings in a hidden run: the hidden run's redirect");
+    r = sb::Request{};
+    r.split_settings = true;
+    Check(sb::Decide(r) == sb::Mode::none, "split_settings without role=host: nothing");
+    r.guest = true;
+    Check(sb::Decide(r) == sb::Mode::refuse_host_save, "split_settings never lets a guest on the real saves");
+    r = sb::Request{};
+    r.host = r.split_settings = r.second_instance = true;
+    Check(sb::Decide(r) == sb::Mode::refuse_orphan, "split_settings never lets a second game on the real saves");
+    r = sb::Request{};
+    r.host = r.split_settings = r.instance_env = true;
+    Check(sb::Decide(r) == sb::Mode::refuse_instance, "split_settings with an instance folder: refused");
+    r = sb::Request{};
+    r.host = r.split_settings = r.appdir_settings = true;
+    Check(sb::Decide(r) == sb::Mode::refuse_orphan, "split_settings with appdir_settings but no redirect: refused");
     // A guest ini without host_save is a host-held save guest; the host's default stays off; an explicit key wins.
     Check(sb::EffectiveHostSave(true, false, false) && !sb::EffectiveHostSave(false, false, false),
           "host_save absent: on for role=guest, off for every other role");

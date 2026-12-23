@@ -311,5 +311,9 @@ bool SendFunRule(const fun::Rule& r, const char** why) noexcept;
 // 2 [mode] open the cutscene pause (DemoPause, mode default 3), 3 close it (OnContinue), 4 skip (OnSkip, while it is open);
 // 5 / 6 pause / resume (Stage C); 7 the linear section state once (Stage E, any mode).
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
+// Split screen (any thread; split_player set, else 0): what this player is in now, as stcoop/split_control.hpp kScene* bits, for the
+// other game on this PC. Worked out once a game tick; when the game thread has not run for a while (a load that stops it), the last
+// cutscene stands and control does not.
+std::uint32_t SplitWord() noexcept;
 
 }  // namespace st::scene

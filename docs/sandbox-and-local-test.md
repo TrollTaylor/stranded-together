@@ -84,6 +84,60 @@ it is clear (hidden-testing.md "Pad input in gameplay"), so both games keep runn
 their pads unfocused. Not isolated: PlayStation (HID) pads and Steam Input, which ds.exe reads
 itself: such a pad drives both games.
 
+### Split screen (`split_*`, v1.5.0; the game's side)
+
+Two players on one PC, each in a game of his own (`split_rules.hpp` lists and checks the keys; one bad value turns the whole of it off with
+`[config] split screen off: ...`). The input split above is used as it is: the keyboard player's game is `host`, a controller player's
+`guest`. Without `split_player` none of this is installed. With it the Local test's `local_input` and `local_window` are ignored;
+`mouse_lock=1` still works.
+
+* **Settings.** Player 2 runs on a test save, whose own `settings.cfg` is redirected as ever (`appdir_settings=1`). Player 1 on his REAL save
+  has `split_settings=1`: in DllMain `<game>\settings.cfg` (and the `temp` / `.tmp` names next to it) goes to
+  `<game>\stranded_together\split\host-settings.cfg`, which the launcher writes first. Nothing else is redirected and `SavesRedirected()`
+  stays false. No such file, or a failed self-test: the game ends in DllMain, the reason in `sandbox-refused.txt`. Log: `[split] settings.cfg
+  of the game folder is redirected ... saves redirected: no, this game plays the real save`.
+* **Boot rule** (ds.exe 0x14262E760, `split_rules.hpp` `BootAccepts`): the window in `settings.cfg` must be at least as large as the picture,
+  or the game shows "Invalid Graphics Configration" for ten seconds and starts fullscreen. So the file holds the pane's place with the
+  PICTURE's size (`SettingsWindow`), and only `split_rect` holds the pane.
+* **Window** (`overlay/split_window.*`): on the window's thread, a plain popup at `split_rect`; the game and Windows cannot move, resize or
+  maximise it, and Alt+Enter cannot make it fullscreen. The swap chain's scaling is logged at the first Present (`the picture is WxH, scaling
+  stretch`: ds.exe asks for it itself, the mod changes nothing). While another player has the keyboard, a controller player's window never
+  becomes the active one: a click on it is eaten, and if it opened in front it gives the front back. ds.exe reads controllers only while it
+  takes itself for the active program, so it is told so when the window is found, and again whenever the flag is off.
+* **Controllers** (`split_pads.*`): a detour on the game's pad reader 0x1419B3090 (`uint8_t(controller, state, last, stamp*)`) sets the device
+  and the index before each read, for XInput and PlayStation pads alike. Only the first player slot gets one; `none` answers "no pad" and
+  device 0, which also keeps rumble off the other player's controller. The menu's, the waiting screen's and the passenger's blocks are applied
+  to the state it read, and its buttons go to `RidePadButtons`. Other code bytes: one line, `kErrPad`, and XInput pads are still kept apart
+  through `XInputGetState`.
+* **Volume** (`split_audio.*`, `split_gain.hpp`): the samples are scaled in `IAudioRenderClient::ReleaseBuffer` (float, 16, 24 and 32 bit).
+  Windows' own volume of the program is not touched: Windows would remember it for the next normal game.
+* **Live changes**: `split_control=<8 hex>` names a 512-byte shared block (`stcoop/split_control.hpp`). The game takes controller and volume
+  from it ten times a second and writes its report four times a second. No block: the start values stay.
+* **One screen in cutscenes** (`split_rules.hpp` "one screen": `OneStep`, `OneRect`, `UnderRect`; no key, it is how split screen works). While
+  both players are in the same story cutscene, or a full-screen story movie, player 1's window covers the monitor in front of player 2's
+  window and player 2's game is silent. When it ends or is skipped both windows go back to `split_rect` and player 2's volume counts again.
+  * *Who decides.* Each game writes one word about its own player into the block (`SplitBlock::scene`, `kScene*`, from `scene::SplitWord`: in a
+    cutscene, the story's by its root's class, a cut-in / death / room one, linked or planned with the other game, on the way, held, loading, black
+    fade, has control). Player 1's game decides and sets `kSceneOne`; player 2's game follows that bit. The launcher neither writes nor reads
+    these words, so the block's version stays 1.
+  * *In:* player 1 is in a story cutscene (or one known to be shared) for 0.2 s and player 2 is not playing on: in it too, late, on the way,
+    held, loading or dead. Player 2 alone in one: nothing happens until player 1 is in it. Terminal and delivery cut-ins, deaths and the
+    private room of one player never do it.
+  * *Out:* at once when player 1 has control, or when the link, the block or the other game is gone (its window closed, or no report for 4 s);
+    after 1 s when player 2 plays on. Between two cutscenes it stays: 1 s without control, 4 s under a black fade, at most 45 s in a load. After a
+    lost link or a stale report 3 quiet seconds must pass before it comes back.
+  * *The place.* The largest rectangle of the picture's shape on the monitor of both windows, in the middle (the picture is stretched to its
+    window). The swap chain is not touched: ds.exe sizes it by its own setting, not by the window. Player 2's window keeps its place, cut to what
+    player 1's covers. The window in front takes no focus; player 2's covered game drops mouse presses and the wheel, while the keyboard and the
+    controllers go on (pause, skip). A covered `Present` is answered as shown, so her game keeps running.
+  * *Two monitors:* the windows stay, only player 2's sound stops.
+  * Log: `[split] one screen: on|off (<why>): player N ...; words 0x.. 0x..`, `[split] sound: silent while one screen ...` / `volume N% again`.
+
+A hidden run has no launcher: with `split_control` set, player 1's game makes the block itself there (`two-games-split-cutscene`).
+
+Not isolated: Steam Input. Not proven by any hidden run: real controllers (in what order two games see two PlayStation pads above all), clicks
+and the front window, the taskbar, and what one hears.
+
 ### Graphics
 
 Two games share the GPU, so the launcher caps both (v0.23: at 60 fps by default, the Local test's **Frame rate** choice

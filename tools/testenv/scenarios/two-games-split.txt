@@ -1,0 +1,92 @@
+# Split screen's game side between two games (docs/sandbox-and-local-test.md "Split screen"; split_window, split_pads, split_audio), on
+# the launcher's Local test files plus the split_ keys: two 960x540 panes side by side with the low preset's 1280x720 picture.
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-split -SeedSaves complete-100 -Id split-base
+# A. Each window is exactly its pane without a border and stays there, the picture is stretched to it, and both games boot (settings.cfg
+#    says 1280x720, the picture's size: ds.exe refuses a window smaller than the picture; the mod shrinks it later).
+# B. The host plays on keyboard and mouse, the guest on XInput pad 0 (each game's own virtual pad). The host's pad moves nothing, the
+#    guest's walks her, and does nothing while her menu is open (the rule is applied in the pad reader's hook). Then, live, the other way round; then pad 1, which nobody has: nothing moves.
+# C. The volume changes live and the sound code scales real buffers (silent here: a hidden run).
+# Not proven here: real controllers (a PlayStation pad above all), clicks and the keyboard's window, what one hears.
+# covers: split
+role host
+graphics low
+timeout 330
+launcherini local-test
+ini split_player=1
+ini split_rect=0,0,960,540
+ini split_input=kbm
+ini split_volume=80
+@guest ini split_player=2
+@guest ini split_rect=960,0,960,540
+@guest ini split_input=pad
+@guest ini split_pad=xinput:0
+@guest ini split_volume=60
+start control 200
+# ---- A. the windows
+waitlog 5 \[config\] split player=1 rect=0,0,960,540 input=kbm pad=none volume=80
+@guest waitlog 5 \[config\] split player=2 rect=960,0,960,540 input=pad pad=xinput:0 volume=60
+waitlog 5 \[split\] pads: this game takes no controller \(keyboard and mouse\) only
+@guest waitlog 5 \[split\] pads: this game takes xinput:0 only
+waitlog 30 \[split\] window: player 1 at 0,0 960x540, client 960x540 \(
+@guest waitlog 30 \[split\] window: player 2 at 960,0 960x540, client 960x540 \(
+waitlog 30 \[split\] window: the picture is [0-9]+x[0-9]+, scaling stretch
+@guest waitlog 30 \[split\] window: the picture is [0-9]+x[0-9]+, scaling stretch
+@guest waitlog 30 \[split\] window: the other player's window [0-9A-Fa-fx]+ has the keyboard
+@guest waitlog 30 \[split\] window: a click does not make this window the active one
+waitlog 90 \[link\] CONNECTED
+@guest waitlog 90 \[link\] CONNECTED
+# ---- B. the controllers
+@guest until 90 1500 ly=32760 -> ok: .*player moved ([1-9]|[1-9][0-9]+)\.[0-9]+ m.* slot0\(player=0 state=1 device=3 => pad none 1000 ly=32760
+pad none 1000 ly=32750
+waitlog 5 ly=32750 -> ok: .*the game read the pad 0 times; player moved 0\.[0-9]+ m
+@both action split 0
+waitlog 5 \[split\] status: pad none, reader hooked, no pad; reads 0,
+@guest waitlog 5 \[split\] status: pad xinput:0, reader hooked, answers; reads [1-9][0-9]*,
+waitlog 5 \[split\] status: window 0,0 960x540 in place, scaling stretch, plain, active 1
+@guest waitlog 5 \[split\] status: window 960,0 960x540 in place, scaling stretch, never the active one, active 1
+@both screenshot 01-split
+@guest menu open
+wait 500
+@guest pad none 1000 ly=32745
+@guest waitlog 5 ly=32745 -> ok: .*player moved 0\.[0-9]+ m.* sticks=0\.00,0\.00,0\.00,0\.00
+@guest menu close
+@guest action split 0
+@guest waitlog 5 \[split\] status: pad xinput:0, reader hooked, answers; reads [1-9][0-9]*, without a controller 0, other slots [0-9]+, kept from the game [1-9]
+# the other way round while the games run
+@guest action split 1 0 0
+action split 1 3 0
+@guest waitlog 5 \[split\] control: the debug action: input kbm, controller none
+waitlog 5 \[split\] control: the debug action: input pad, controller xinput:0
+waitlog 10 \[split\] window: a click does not make this window the active one
+@guest waitlog 10 \[split\] window: a plain window: a click makes it the active one
+until 30 1500 ly=32740 -> ok: .*player moved ([1-9]|[1-9][0-9]+)\.[0-9]+ m.* slot0\(player=0 state=1 device=3 => pad none 1000 ly=32740
+@guest pad none 1000 ly=32730
+@guest waitlog 5 ly=32730 -> ok: .*the game read the pad 0 times; player moved 0\.[0-9]+ m
+action split 1 3 1
+waitlog 5 \[split\] pads: this game takes xinput:1 from now on \(xinput:0 before\)
+waitlog 5 \[split\] pads: xinput:1 is not connected
+wait 1000
+pad none 1000 ly=32720
+# "keys_down=0 (": no slot listed, so the game itself has no pad left (it reads an index nobody ever had as a pad at rest)
+waitlog 5 ly=32720 -> ok: .*the game read the pad 0 times; player moved 0\.[0-9]+ m .*keys_down=0 \(
+# ---- C. the sound
+waitlog 5 \[split\] sound: this game's volume is 80%
+@guest waitlog 5 \[split\] sound: this game's volume is 60%
+@guest action split 2 30 0
+@guest waitlog 5 \[split\] sound: volume 30%
+wait 1000
+@both action split 0
+waitlog 5 \[split\] status: sound hooked, volume 80%, buffers [1-9][0-9]*, scaled [1-9][0-9]*, of an unknown format 0,
+@guest waitlog 5 \[split\] status: sound hooked, volume 30%, buffers [1-9][0-9]*, scaled [1-9][0-9]*, of an unknown format 0,
+@both screenshot 02-split-end
+nolog \[split\] .*byte check FAILED
+@guest nolog \[split\] .*byte check FAILED
+nolog NOT where split_rect asks
+@guest nolog NOT where split_rect asks
+nolog \[ride\] byte check FAILED
+@guest nolog \[ride\] byte check FAILED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

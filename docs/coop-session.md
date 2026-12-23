@@ -2584,6 +2584,15 @@ the host (his world is still never written).
   `-113248-two-games-cutscene-pull-guest-first`, `-113419-two-games-story-follow`, `-113553-two-games-cutscene-mirror` and
   `-113749-two-games-cutscene-force-follow` PASS; all with saves unchanged and 0 game-server writes.
 
+### Split screen: one screen in a shared cutscene (v1.5.0)
+
+Two games on one PC (docs/sandbox-and-local-test.md "Split screen") would show and play a shared cutscene twice, side by side. So while both
+are in it, player 1's picture fills the screen and player 2's game is silent; afterwards both halves are back. It rests on what this section's
+machinery already knows: `linked`, the host's plan for this cut and the guest's followed copy (`cutfollow::SplitState`), the pull, the hold,
+the root's class (`storycat::RootClassOf`), either player down, a load, a black fade. `scene::SplitWord` makes one word of it each tick, only
+with `split_player` set; the rule is `split::OneStep` (tests/split_rules_tests.cpp). Nothing goes over the link and nothing in the cutscenes
+themselves changes. Scenario `two-games-split-cutscene`.
+
 ### After a followed cutscene (round 39, M5 G47)
 
 What the guest's own copy of the mission graph does around a cutscene she follows (`cut_diff.cpp`, the pure part

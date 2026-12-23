@@ -37,6 +37,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "split_pad_rules.hpp"
+
 namespace st::overlay::input {
 
 enum class EventType : std::uint8_t { key, character, mouse_move, mouse_button, wheel };
@@ -119,14 +121,27 @@ void SetVirtualPad(const PadState& pad) noexcept;  // any thread
 // sets its app-active flag only from that message (window procedure 0x141A19BE0, case
 // 0x1C -> platform+0x68) and its pad reader (FUN_1419B3090) returns an empty pad while the
 // flag is clear: sticks and buttons are ignored in gameplay. The subclass also hands every
-// WM_ACTIVATEAPP(FALSE) to the game as TRUE. False when not attached / not automation.
+// WM_ACTIVATEAPP(FALSE) to the game as TRUE. Split screen games are told the same way. False when not attached / neither.
 bool AssertActive() noexcept;
 PadState VirtualPad() noexcept;
+
+// Split screen (split_pads.cpp): the one controller this game may have. Its XInput index alone is "connected" (kind_xinput; none
+// otherwise). With the game's pad reader hooked the mod's rules for the pad are applied there, to every kind of controller, so
+// XInputGetState answers as it is and SplitPadSeen gives the rules; without that hook the game reads index 0, which then stands for
+// the assigned one, under the same rules as ever.
+void SetSplitPad(bool active, bool kind_xinput, int index, bool reader_hooked) noexcept;
+// The game read its controller: publishes the buttons (RidePadButtons, under this index) and says what the game may have of them.
+splitpads::PadVerdict SplitPadSeen(int index, std::uint16_t buttons) noexcept;
+bool XInputSaidNoPad(int index) noexcept;       // split screen: the last answer the game got for this index was "not connected"
+bool RealXInputConnected(int index) noexcept;  // the system's answer, whoever the pad belongs to (false in a hidden run)
+void StopRumble(int index) noexcept;           // a real XInput pad's motors off (nothing in a hidden run)
+// The window that really is in front, whatever the game is told.
+HWND RealForegroundWindow() noexcept;
 
 // Bootstrap thread: create (not enable) the process-wide API hooks:
 // SetCursorPos, ClipCursor (user32), XInputGetState (xinput1_4.dll and XINPUTUAP.dll,
 // optional) and, in automation, GetForegroundWindow and XInputSetState (the game's rumble
-// for the virtual pad never reaches a real controller).
+// for the virtual pad never reaches a real controller); in split screen both too, whatever the player starts with.
 // Appends each created target to `targets`. False if a required one failed.
 bool CreateApiHooks(void** targets, std::size_t* count, std::size_t cap) noexcept;
 void RemoveApiHooks() noexcept;

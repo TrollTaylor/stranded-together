@@ -2710,6 +2710,18 @@ model`. Hidden runs or dev_tools=1 only: `1 <m>` a test rope that long to the pa
 the hips, 3 the knot in front of it, 4 the thickness, 5 the loose tail; metres, 4 a factor); `3 <0|1>` as if the model could not be
 used: the plain line; `4 <0|1>` the ends moved on to where the bodies will be when the frame is drawn (default 1).
 
+### Split (`split`; split screen, docs/sandbox-and-local-test.md "Split screen")
+
+Tools tab; refused in a game without `split_player`. `0` the status, three `[split] status:` lines: the controller (`pad <none|xinput:n|ps:n>,
+reader hooked|NOT hooked, answers|waits|no pad|never read; reads n, without a controller n, other slots n, kept from the game n; buttons
+0x..`), the window (`window x,y wxh in place|NOT in place, scaling stretch|NONE|not known, never the active one|plain, active 1|0|-1 ...`)
+and the sound (`sound hooked|NOT hooked|not yet hooked, volume n%, buffers n, scaled n, of an unknown format n, streams n, gain 0.nn`, with
+`(silent: one screen)` on player 2 during a shared cutscene). The window line ends with `one screen off|on, in front|on, behind it|on, own
+monitor (n times, words 0x.. 0x.., clicks dropped n)`: this game's word and the other one's (`kScene*` in stcoop/split_control.hpp).
+`1 <kind 0|1|3> <index 0..3>` this game's controller from now on (0 none: keyboard and mouse, 1 PlayStation, 3 XInput), `2 <percent>
+<mute 0|1>` its volume, both exactly as if the launcher had asked (`[split] control: the debug action: ...`); the launcher's next change wins.
+Proven: `two-games-split`, `two-games-split-cutscene`, `two-games-split-cutscene-quit`.
+
 ### Move fade (`move_fade`; GitHub issue #27, docs/coop-session.md "Fewer teleports (issue #27)")
 
 Tools tab. `0` the status line (any session): `move fade: move_fade=N, byte checks ok|FAILED, the fade object up|not up, its state

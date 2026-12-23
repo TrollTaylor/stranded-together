@@ -149,6 +149,30 @@ void SaveExercise(const std::wstring& root) {
     Log("save exercise: %d/%d ok, %d entries", ok, total, entries);
 }
 
+// The first 64 KB of a file another part of this process still writes to.
+bool FileHas(const std::wstring& path, const char* text) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    std::string buf(64u << 10, '\0');
+    DWORD got = 0;
+    ReadFile(f, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr);
+    CloseHandle(f);
+    buf.resize(got);
+    return buf.find(text) != std::string::npos;
+}
+
+// Like ds.exe's "appdir:settings.cfg" (ST_FAKEGAME_SETTINGS=1, the e2e's split screen leg): read, write a temporary file, rename it
+// over the old one, read again. Then wait for the mod to have written its own start lines, and end.
+void SettingsExercise(const std::wstring& dir) {
+    const std::wstring cfg = dir + L"\\settings.cfg";
+    Log("settings.cfg read: '%s'", ReadAll(cfg).c_str());
+    const bool wrote = WriteAll(cfg + L"temp", "written by the game") && MoveFileExW((cfg + L"temp").c_str(), cfg.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+    Log("settings.cfg written: %s (error %lu)", wrote ? "ok" : "FAILED", wrote ? 0ul : GetLastError());
+    Log("settings.cfg read again: '%s'", ReadAll(cfg).c_str());
+    const ULONGLONG end = GetTickCount64() + 10000;
+    while (GetTickCount64() < end && !FileHas(dir + L"\\stranded_together\\stranded_together.log", "[split] settings: ")) Sleep(100);
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
@@ -164,6 +188,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wchar_t save_root[1024] = {};
     const DWORD sr = GetEnvironmentVariableW(L"ST_FAKEGAME_SAVE_ROOT", save_root, 1024);
     if (sr > 0 && sr < 1024) SaveExercise(save_root);
+    if (GetEnvironmentVariableW(L"ST_FAKEGAME_SETTINGS", nullptr, 0) > 0) {
+        SettingsExercise(dir);
+        Log("settings exercise done: exiting");
+        return 0;
+    }
     Sleep(1500);  // a real game takes a while before its swapchain; the mod's overlay hooks are in by then
 
     using GetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);

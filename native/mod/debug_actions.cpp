@@ -35,6 +35,7 @@
 #include "fun.hpp"
 #include "tether.hpp"
 #include "rope_view.hpp"
+#include "split_pads.hpp"
 #include "cut_follow.hpp"
 #include "move_fade.hpp"
 #include "save_guard.hpp"
@@ -320,6 +321,7 @@ bool DoPerf(const Request& r, char* msg, std::size_t cap) { return perfcost::Com
 bool DoEnemyTarget(const Request& r, char* msg, std::size_t cap) { return ecombat::TargetProbe(r.v, msg, cap); }
 bool DoFriendlyFire(const Request& r, char* msg, std::size_t cap) { return ff::Command(r.v, msg, cap); }
 bool DoFun(const Request& r, char* msg, std::size_t cap) { return fun::Command(r.v, msg, cap); }
+bool DoSplit(const Request& r, char* msg, std::size_t cap) { return splitpads::Command(r.v, msg, cap); }
 bool DoTether(const Request& r, char* msg, std::size_t cap) { return tether::Command(r.v, msg, cap); }
 bool DoRope(const Request& r, char* msg, std::size_t cap) { return ropeview::Command(r.v, msg, cap); }
 bool DoMoveFade(const Request& r, char* msg, std::size_t cap) { return movefade::DevCommand(r.v, msg, cap); }
@@ -1009,6 +1011,11 @@ constexpr Row kRows[] = {
       "loose tail); 3 <0|1> as if the model could not be used (the plain line); 4 <0|1> the ends moved on to where the bodies will be.",
       false},
      &DoRope},
+    {{Action::split, Tab::tools, "Split",
+      "Split screen (split_pads.hpp): 0 the status (the controller, the window, the sound); 1 <kind 0 none (keyboard and mouse) | 1 PlayStation | "
+      "3 XInput> <index> this game's controller from now on; 2 <percent> <mute 0|1> its volume, as if the launcher had asked.",
+      false},
+     &DoSplit},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 static_assert(kRowCount == static_cast<std::size_t>(Action::count), "every Action needs exactly one registry row");

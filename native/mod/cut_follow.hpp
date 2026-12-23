@@ -103,4 +103,12 @@ bool DeadHostSkip(std::uint32_t cut_no, double now_ms, double* ago_s) noexcept;
 // stand-in is already raised (2) / not raised (3).
 bool CutReqCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
+// Split screen (game thread, scene_sync's word for the other game): what this game knows about its own copy of a shared cutscene.
+// shared: the host's plan for cut `cut_no` went out / the guest's copy of the host's cut runs here. coming: this game's Sam is on the way
+// into the partner's cutscene (the host's plan waits for its place, or a pull has put him at its trigger).
+struct SplitCut {
+    bool shared = false, coming = false;
+};
+SplitCut SplitState(std::uint32_t cut_no) noexcept;
+
 }  // namespace st::cutfollow

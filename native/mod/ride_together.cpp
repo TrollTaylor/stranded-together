@@ -32,6 +32,7 @@
 #include "ride_camera.hpp"
 #include "ride_wire.hpp"
 #include "save_guard.hpp"
+#include "split_pads.hpp"
 #include "vehicle_drive.hpp"
 #include "vehicle_share.hpp"
 #include "vehicle_sync.hpp"
@@ -2927,7 +2928,7 @@ void Install(const Config& config) noexcept {
     // the game's pad state (our own reads: getting off, the ImGui fallback); off alone on a mismatch
     unsigned pad_bad = 0;
     for (const Site& s : kPadSites)
-        if (!mem::CodeMatches(A(s.va), s.sig)) {
+        if (!(s.va == kPadSites[0].va && splitpads::ReaderHooked()) && !mem::CodeMatches(A(s.va), s.sig)) {  // split screen checked the reader, then hooked it
             ++pad_bad;
             Log("[ride] byte check FAILED: %s at 0x%llX: the game's pad state is not read (XInput and the F key only)", s.name, static_cast<unsigned long long>(s.va));
         }

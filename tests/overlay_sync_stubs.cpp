@@ -481,6 +481,9 @@ bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return 
 namespace st::ropeview {  // the drawn rope: the rope action
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "rope (stub)"), true; }
 }  // namespace st::ropeview
+namespace st::splitpads {  // split screen: the split action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "split (stub)"), true; }
+}  // namespace st::splitpads
 namespace st::bpuppet {
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss puppet (stub)"), true; }
 }  // namespace st::bpuppet

@@ -7253,3 +7253,19 @@ Not run in a game: holds across a link drop and across his reload, her PICK whil
 the ledger full, the table-place PICK binding (the final leg D's PICK came while her census still listed her slot), the nearest
 256 with more than 256 pieces near her, the CARRY memo's saving in a late-game save. All passing runs: saves unchanged, 0
 game-server writes; they are in tools/testenv/protected-runs.txt.
+
+## v1.5.0: one screen in a shared cutscene (split screen; devdash `split-cut`; the launcher's Local test files plus the split_ keys)
+
+Hidden scenarios for docs/sandbox-and-local-test.md "One screen in cutscenes". A hidden run has no launcher, so player 1's game makes the
+control block itself (`split_control`, hidden runs only). Panes 960x540 side by side, picture 1280x720, the hidden desktop's monitor 2560x1440.
+
+| run | scenario | result |
+|---|---|---|
+| `20261222-185931-two-games-split-cutscene` | two-games-split-cutscene | PASS (103 steps, 144 s). A, row 19 chained into row 48, ended by itself: player 1's window 960x540 -> 2560x1440 0.27 s after his cutscene began, once for the whole 23 s, back at 0,0 960x540 with his control; player 2's gain 0.80 -> 0.00, her volume set to 40% meanwhile, 0.40 afterwards; her window never left 960,0 960x540. B, row 40 with her far away: one screen 1.5 s before her own copy began (her word: on the way, held, loading, black), and out with the host's skip for both. No `ResizeBuffers`, no "kept at", player 1's settings.cfg not written; she ran at 60 fps behind it. |
+| `20261222-191242-two-games-split-cutscene-quit` | two-games-split-cutscene-quit | PASS (41 steps, 71 s): player 1's game is quit 3.7 s into the shared cutscene; player 2's game, covered and silent until then, says `off (player 1's game is gone or does not answer)`, is at 960,0 960x540 and at gain 0.80 again by itself. |
+| `20261222-192254-two-games-split` | two-games-split | PASS (65 steps, 74 s, the same build): the gate without a cutscene is as before. |
+
+The screenshots are the games' own pictures (1280x720), not the desktop: the window sizes are proven by `GetWindowRect` / `GetClientRect` in the log
+and by `scaling stretch` (GetDesc1), not by a photo of the monitor. Not proven by any hidden run: the order of the two windows on a real
+desktop and beside the launcher's black window, clicks and the keyboard's window, how Windows treats a covered game, what one hears, two
+monitors, movies, a game that hangs (its report grows old: unit-tested).

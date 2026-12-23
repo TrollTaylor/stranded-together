@@ -1642,6 +1642,12 @@ Config LoadConfig(const std::wstring& dir) {
                 c.split.rect.w, c.split.rect.h, split::InputName(c.split.input), split::PadName(c.split.pad).c_str(), c.split.volume,
                 c.split.control[0] ? c.split.control : "-", c.split.settings ? 1 : 0);
             if (why) Log("[config] split_settings ignored: %s", why);
+            if (!c.local_input.empty() || !c.local_window.empty()) {
+                // One place for the window and one rule for the input: the Local test's keys give way (mouse_lock works with both).
+                Log("[config] local_input and local_window ignored: split screen places the window and shares out the input");
+                c.local_input.clear();
+                c.local_window.clear();
+            }
         }
     } else if (split.settings || !split.rect.empty() || !split.input.empty() || !split.pad.empty() || !split.control.empty()) {
         Log("[config] split_ keys ignored: no split_player");

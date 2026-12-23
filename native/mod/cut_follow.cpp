@@ -3206,6 +3206,19 @@ int CutRows() noexcept { return g_cfg.rows; }
 bool ArmScript() noexcept { return g_cfg.on && g_cfg.relay && g_cfg.role == 2 && g_cfg.arm_script; }
 bool ArmBeats() noexcept { return ArmScript() && g_cfg.pull_beats && g_cfg.arm_beats; }
 bool ActiveGate() noexcept { return g_cfg.active_gate; }
+SplitCut SplitState(std::uint32_t cut_no) noexcept {
+    SplitCut c;
+    if (!g_cfg.on) return c;
+    c.coming = g_pull.st == PullSt::placed;
+    if (g_cfg.role == 1) {
+        c.shared = cut_no != 0 && g_host.plan_sent && g_host.plan_cut_no == cut_no;
+    } else if (g_cfg.role == 2) {
+        c.shared = (g_guest.on && g_guest.started) || storyjump::FollowCutsceneRunning();
+        c.coming = c.coming || (g_guest.on && !g_guest.started);
+    }
+    return c;
+}
+
 bool RowFollowBusy(int row, double now_ms) noexcept {
     if (!g_cfg.on || g_cfg.role != 2 || row < 0) return false;
     if (PlanRowNow() == row) return true;
