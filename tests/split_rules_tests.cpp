@@ -345,6 +345,156 @@ void TestGain() {
     CHECK(!Scale(reinterpret_cast<std::uint8_t*>(s32), 1, Format{}, 0.5f, 0.5f) && s32[0] == -536870912);
     CHECK(!Scale(nullptr, 1, FormatOf(1, 0, 32, 1, 4), 0.5f, 0.5f));
 }
+// A small clock for the one screen rule: both words stand for `ms`, stepped every 50 ms.
+struct OneRun {
+    OneState s;
+    OneIn in;
+    int changes = 0;
+    OneRun() { in.now = 1000, in.block = in.peer = true; }
+    bool For(std::uint32_t p1, std::uint32_t p2, int ms) {
+        in.p1 = p1, in.p2 = p2;
+        for (int at = 0; at < ms; at += 50) {
+            in.now += 50;
+            if (OneStep(&s, in)) ++changes;
+        }
+        return s.on;
+    }
+};
+void TestOneScreen() {
+    constexpr std::uint32_t kUp = kSceneKnown | kSceneLink, kPlay = kUp | kScenePlaying, kStory = kUp | kSceneIn | kSceneStory, kOther = kUp | kSceneIn,
+                            kLinked = kStory | kSceneShared, kLoad = kUp | kSceneLoading, kFade = kUp | kSceneBlack;
+    const auto why = [](const OneRun& r, const char* w) { return std::string_view(r.s.why).find(w) != std::string_view::npos; };
+    // both in it, and out together
+    {
+        OneRun r;
+        CHECK(!r.For(kPlay, kPlay, 5000) && !r.For(kLinked, kLinked, 100) && r.For(kLinked, kLinked, 300) && r.changes == 1);
+        CHECK(r.For(kLinked, kLinked, 600000) && r.changes == 1);  // as long as it lasts
+        CHECK(!r.For(kPlay, kLinked, 50) && why(r, "control"));    // his control: at once, whatever hers does
+        CHECK(!r.For(kPlay, kPlay, 60000) && r.changes == 2);
+    }
+    // a state of one frame (or a few) moves nothing
+    {
+        OneRun r;
+        for (int i = 0; i < 20; ++i) r.For(kLinked, kLinked, 100), r.For(kPlay, kPlay, 50);
+        CHECK(!r.s.on && r.changes == 0);
+        CHECK(r.For(kLinked, kLinked, 300));
+        for (int i = 0; i < 20; ++i) r.For(kLinked, kPlay, 100), r.For(kLinked, kLinked, 50);  // her word flickers: she has not left
+        CHECK(r.s.on && r.changes == 1);
+    }
+    // player 2 is late, on the way, held, loading, dead: still one screen
+    for (const std::uint32_t p2 : {kUp | kSceneComing, kUp | kSceneComing | kSceneLoading, kUp | kSceneHeld, kLoad, kFade, kUp, kUp | kSceneIn | kSceneDeath, kOther}) {
+        OneRun r;
+        CHECK(r.For(kStory, p2, 1000));
+        CHECK(r.For(kStory, p2, 30000) && r.changes == 1);
+    }
+    {
+        OneRun r;  // she stands in the open, dead, in a game that says she plays: player 1's game knows it better
+        CHECK(!r.For(kStory, kPlay, 5000) && r.For(kStory | kScenePartnerDown, kPlay, 1000));
+    }
+    // only player 1 is in it and player 2 plays: his cutscene alone, no matter how long; then she comes
+    {
+        OneRun r;
+        CHECK(!r.For(kStory, kPlay, 60000) && !r.For(kLinked, kPlay, 60000));
+        CHECK(r.For(kLinked, kUp | kSceneComing, 1000));
+    }
+    // only player 2 is in it: nothing until player 1 is in it too
+    {
+        OneRun r;
+        CHECK(!r.For(kPlay, kStory, 60000) && !r.For(kUp | kSceneComing, kStory, 3000) && !r.For(kLoad, kStory, 3000) && r.For(kStory, kStory, 1000));
+    }
+    // what is one player's own never takes the other half
+    for (const std::uint32_t own : {kOther | kSceneOwn, kOther | kSceneDeath, kOther | kSceneRoom, kOther | kSceneOwn | kSceneShared, kOther | kSceneDeath | kSceneShared}) {
+        OneRun r;
+        CHECK(!r.For(own, kPlay, 20000) && !r.For(own, kLoad, 20000) && !r.For(own, kOther, 20000));
+    }
+    {
+        OneRun r;  // the other way round: she is at a terminal or alone in her room while his story cutscene plays unlinked
+        CHECK(!r.For(kStory, kOther | kSceneOwn, 20000) && !r.For(kStory, kOther | kSceneRoom, 20000));
+        CHECK(r.For(kOther | kSceneRoom | kSceneShared, kOther | kSceneRoom | kSceneShared, 1000));  // the private room with both in it
+    }
+    // a cutscene no table knows: one screen only with a reason to take it for a shared one
+    {
+        OneRun r;
+        CHECK(!r.For(kOther, kOther, 10000) && !r.For(kOther, kLoad, 10000));
+        CHECK(r.For(kOther, kOther | kSceneShared, 1000));
+        CHECK(r.For(kOther, kOther, 10000));  // the rest of the chain
+    }
+    // chained cutscenes: a short gap, a black fade, a load
+    {
+        OneRun r;
+        CHECK(r.For(kLinked, kLinked, 5000) && r.For(kUp, kUp, 900) && r.For(kStory, kLinked, 5000));
+        CHECK(r.For(kFade, kFade, 3500) && r.For(kStory, kLinked, 5000));
+        CHECK(r.For(kFade, kUp, 1000) && r.For(kLoad, kLoad, 30000) && r.For(kUp, kUp, 800) && r.For(kFade, kUp, 1500) && r.For(kStory, kLinked, 5000));
+        CHECK(r.changes == 1);
+        CHECK(!r.For(kUp, kUp, 1200) && why(r, "over"));  // nothing comes
+    }
+    {
+        OneRun r;  // a load that ends in play: out with his control, not before
+        CHECK(r.For(kLinked, kLinked, 1000) && r.For(kLoad, kLoad, 20000) && !r.For(kPlay, kLoad, 50));
+    }
+    {
+        OneRun r;  // neither a load nor a change of causes keeps it for ever
+        CHECK(r.For(kLinked, kLinked, 1000) && !r.For(kLoad, kLoad, 46000));
+        CHECK(r.For(kLinked, kLinked, 1000));
+        for (int i = 0; i < 200; ++i) r.For(kUp, kUp, 300), r.For(kFade, kUp, 300);
+        CHECK(!r.s.on);
+    }
+    // she plays on (Keep playing, a refused follow): her half comes back after a second; so it does for a moment of his own
+    {
+        OneRun r;
+        CHECK(r.For(kStory, kUp | kSceneHeld, 5000) && r.For(kStory, kPlay, 900) && !r.For(kStory, kPlay, 200) && why(r, "player 2"));
+        CHECK(!r.For(kStory, kPlay, 60000) && r.changes == 2);
+        OneRun q;
+        CHECK(q.For(kLinked, kLinked, 1000) && !q.For(kOther | kSceneOwn, kUp, 1200) && why(q, "alone"));
+        OneRun g;  // also in a gap: his load must not keep her half
+        CHECK(g.For(kLinked, kLinked, 1000) && !g.For(kLoad, kPlay, 1200));
+    }
+    // the link, the block, the other game, a game that does not know: at once, and back only after three quiet seconds
+    for (int i = 0; i < 5; ++i) {
+        OneRun r;
+        CHECK(r.For(kLinked, kLinked, 1000));
+        std::uint32_t p1 = kLinked, p2 = kLinked;
+        if (i == 0) r.in.block = false;
+        else if (i == 1) r.in.peer = false;
+        else if (i == 2) p1 &= ~kSceneLink;
+        else if (i == 3) p2 &= ~kSceneLink;
+        else p2 = 0;
+        CHECK(!r.For(p1, p2, 50) && !r.For(p1, p2, 20000) && r.changes == 2);
+        r.in.block = r.in.peer = true;
+        CHECK(!r.For(kLinked, kLinked, 2900) && r.For(kLinked, kLinked, 500) && r.changes == 3);
+    }
+    {
+        OneRun r;  // reports that come and go do not make the picture jump
+        CHECK(r.For(kLinked, kLinked, 1000));
+        for (int i = 0; i < 20; ++i) r.in.peer = (i & 1) != 0, r.For(kLinked, kLinked, 1000);
+        CHECK(!r.s.on && r.changes == 2);
+    }
+    // the place
+    const Size hd{1280, 720};
+    CHECK((OneRect({0, 270, 960, 540}, {0, 0, 1920, 1080}, hd) == Rect{0, 0, 1920, 1080}));    // side by side
+    CHECK((OneRect({480, 0, 960, 540}, {0, 0, 1920, 1080}, hd) == Rect{0, 0, 1920, 1080}));    // one above the other
+    CHECK((OneRect({-2560, 0, 1280, 720}, {-2560, 0, 2560, 1440}, hd) == Rect{-2560, 0, 2560, 1440}));
+    CHECK((OneRect({0, 180, 1280, 720}, {0, 0, 2560, 1080}, hd) == Rect{320, 0, 1920, 1080}));  // 21:9 monitor, 16:9 picture: black beside it
+    CHECK((OneRect({0, 0, 1920, 600}, {0, 0, 1920, 1200}, hd) == Rect{0, 60, 1920, 1080}));     // 16:10
+    CHECK((OneRect({0, 0, 683, 384}, {0, 0, 1366, 768}, hd) == Rect{0, 0, 1366, 768}));
+    CHECK((OneRect({480, 0, 960, 405}, {0, 0, 1920, 1080}, {2560, 1080}) == Rect{0, 135, 1920, 810}));       // a wide picture on a 16:9 monitor
+    CHECK((OneRect({0, 0, 1920, 1080}, {0, 0, 1920, 1080}, hd) == Rect{0, 0, 1920, 1080}));     // his own monitor: nothing changes
+    CHECK((OneRect({5, 6, 960, 540}, {0, 0, 1920, 1080}, {}) == Rect{5, 6, 960, 540}));         // the picture's size is not known
+    CHECK((UnderRect({960, 270, 960, 540}, {0, 0, 1920, 1080}) == Rect{960, 270, 960, 540}));
+    CHECK((UnderRect({1280, 180, 1280, 720}, {320, 0, 1920, 1080}) == Rect{1280, 180, 960, 720}));
+    CHECK((UnderRect({1920, 0, 1920, 1080}, {0, 0, 1920, 1080}) == Rect{1920, 0, 1920, 1080}));  // another monitor
+    // the words in the block
+    auto b = std::make_unique<SplitBlock>();
+    std::memset(static_cast<void*>(b.get()), 0, sizeof(SplitBlock));
+    WriteScene(b.get(), 1, 5);
+    CHECK(b->scene[0] == 0);  // no block yet: nothing is written
+    const SplitPlayerCmd two[2] = {Cmd(Input::kbm, PadKind::none, 0, 100), Cmd(Input::pad, PadKind::xinput, 0, 100)};
+    InitBlock(b.get(), 1, 2, nullptr, two);
+    CHECK(ReadScene(b.get(), 1) == 0 && ReadScene(b.get(), 2) == 0);
+    WriteScene(b.get(), 1, kSceneOne | 1u), WriteScene(b.get(), 2, 7), WriteScene(b.get(), 0, 9), WriteScene(b.get(), 5, 9);
+    CHECK(ReadScene(b.get(), 1) == (kSceneOne | 1u) && ReadScene(b.get(), 2) == 7 && ReadScene(b.get(), 3) == 0 && ReadScene(b.get(), 0) == 0 && ReadScene(b.get(), 5) == 0);
+    CHECK(b->reserved[0] == 0 && b->report[1].pid == 0);
+}
 }  // namespace
 
 int main() {
@@ -358,6 +508,7 @@ int main() {
     TestKeyboardWindow();
     TestPadState();
     TestGain();
+    TestOneScreen();
     std::printf("split_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

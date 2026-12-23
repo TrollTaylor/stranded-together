@@ -917,7 +917,11 @@ void OnPresent(IDXGISwapChain* chain, UINT flags) noexcept {
 // The hidden game is told its frames are shown; the frames are still rendered and
 // paced by vsync (the probe measured 144 Hz with Present(1, 0)).
 HRESULT MaskOcclusion(HRESULT hr) noexcept {
-    if (hr != DXGI_STATUS_OCCLUDED || !input::Automation()) return hr;
+    // Split screen: player 2's window behind the shared cutscene. Her game must go on (its half comes back at any moment), but nobody
+    // sees its frames: a covered Present may return at once, so the frames get a pace here.
+    const bool covered = splitwin::Covered();
+    if (hr != DXGI_STATUS_OCCLUDED || (!input::Automation() && !covered)) return hr;
+    if (covered) Sleep(8);
     UpdateStats([](Stats& s, const void*) { ++s.occluded_masked; }, nullptr);
     return S_OK;
 }

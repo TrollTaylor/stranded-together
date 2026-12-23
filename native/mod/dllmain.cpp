@@ -406,6 +406,8 @@ DWORD WINAPI Bootstrap(LPVOID) {
             st::splitaudio::FillReport(r);
         };
         parts.app_active = &st::splitpads::AppActive;
+        parts.scene = &st::scene::SplitWord;
+        parts.cover = &st::splitaudio::SetCovered;
         st::overlay::splitwin::Configure(cfg.split, parts);
         st::splitpads::Install(cfg.split);
         st::splitaudio::Install(cfg.split);

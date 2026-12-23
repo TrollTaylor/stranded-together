@@ -17,6 +17,9 @@ namespace st::splitaudio {
 
 void Install(const split::SplitConfig& cfg) noexcept;       // dllmain, before the overlay; the hooks go in on a thread of their own
 void SetVolume(int percent, bool mute) noexcept;            // any thread
+// Any thread: while one screen shows player 1's picture, player 2's game is silent, whatever its volume is; the volume itself is kept
+// (and may change meanwhile) and counts again afterwards.
+void SetCovered(bool covered) noexcept;
 // Hidden runs (automation.cpp InstallMute): waits for the hooks at most `ms`; true: they are on and every buffer is silent.
 bool WaitSilent(unsigned long ms) noexcept;
 unsigned long Silenced() noexcept;  // buffers made silent in a hidden run

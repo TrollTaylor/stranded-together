@@ -276,7 +276,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
     if (op == 0) {
         const split::Pad p = Unpack(g_choice.load());
         const int read = g_read.load();
-        char window[200], sound[160];
+        char window[360], sound[240];
         overlay::splitwin::Describe(window, sizeof(window));
         splitaudio::Describe(sound, sizeof(sound));
         Log("[split] status: pad %s, reader %s, %s; reads %lu, without a controller %lu, other slots %lu, kept from the game %lu; buttons 0x%04X", split::PadName(p).c_str(),

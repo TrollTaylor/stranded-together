@@ -235,6 +235,7 @@ struct Cfg {
     bool area_early = false;      // GitHub issue #2 r5 stage 6: cut_follow_area_early=1, cut_follow_area_s > 0, the cut follow on (the early section follow)
     bool move_room_guard = false; // GitHub issue #27: move_room_guard=1 (no automatic move near a private room; R::MoveGuardWhy)
     bool tp_beside = false;       // r16 fixer: follow_tp_beside=1 (the area follow on foot and the arrival snap land at his side)
+    int split = 0;                 // split screen (split_player, 0 off): SplitWord for the other game on this PC
 } g_cfg;
 // ---------------------------------------------------------------- GitHub issue #27: the move guard (move_room_guard)
 // This game's and the partner's private room state and the room passages (the lift, the room's own cutscenes), each tick;
@@ -3714,6 +3715,7 @@ void Install(const Config& cfg) noexcept {
     g_cfg.frange_follow = cfg.frange_follow;
     g_cfg.move_room_guard = cfg.move_room_guard;
     g_cfg.tp_beside = cfg.follow_tp_beside;
+    g_cfg.split = cfg.split.player;
     Log("[scene] move guard %s", g_cfg.move_room_guard ? "on (move_room_guard=1: no automatic move while either player is in a private room, under 10 s after one was left, or in a room passage cutscene)" : "off (move_room_guard=0)");
     InstallChecks();
     if (g_cfg.probes || g_cfg.stage_c) InstallHooks();
@@ -3873,6 +3875,53 @@ void CutRootTick(game::Entity* local, double now) {
     }
 }
 
+// ---- split screen: one word about this player's moment for the other game on this PC (split_rules.hpp "one screen")
+namespace {
+constexpr std::uint32_t kSplitTickMs = 1500;      // no game tick for this long: the game loads
+std::atomic<std::uint64_t> g_split_word{0};       // the word << 32 | GetTickCount of that tick
+struct SplitCutClass {
+    std::uint32_t cut_no = 0;
+    int cls = -1;  // the running cutscene's last known root class (-1 none): a root is zero for moments inside one cutscene
+} g_split_cls;
+
+void SplitTick(const Local& l, bool have_player) noexcept {
+    const std::uint64_t gs = l.gs_ok ? (l.cur | l.req) : 0;
+    const CutSync cs = GetCutSync();
+    const cutfollow::SplitCut cf = cutfollow::SplitState(cs.cut_no);
+    std::uint32_t w = split::kSceneKnown;
+    if (cs.link_up) w |= split::kSceneLink;
+    if (cs.kind != 0) {
+        w |= split::kSceneIn;
+        if (g_split_cls.cut_no != cs.cut_no) g_split_cls = {cs.cut_no, -1};
+        if (const storycat::RootRow* r = R::GuidZero(cs.guid) ? nullptr : storycat::Root(storycat::FindRoot(cs.guid))) g_split_cls.cls = storycat::RootClassOf(*r);
+        const int c = g_split_cls.cls;
+        constexpr std::uint64_t kAtTerminal = 0x3;  // TerminalOperation, TerminalOperationSimple
+        const bool in_room = (gs & game::kGameStatePrivateRoom) != 0;
+        if (c == storycat::kRootCutin || c == storycat::kRootBB || (c < 0 && (gs & kAtTerminal))) w |= split::kSceneOwn;
+        else if (c == storycat::kRootDeath) w |= split::kSceneDeath;
+        else if (c == storycat::kRootRoom || c == storycat::kRootSpecial || (c != storycat::kRootStory && in_room)) w |= split::kSceneRoom;
+        else if (c == storycat::kRootStory || (c < 0 && cs.kind == R::kMovie)) w |= split::kSceneStory;
+        if (cs.linked || cf.shared) w |= split::kSceneShared;
+    } else if (cf.shared) {
+        w |= split::kSceneShared;  // her copy of the host's cutscene is started and not on the screen yet
+    }
+    constexpr std::uint64_t kDown = (1ull << 13) | (1ull << 14) | (1ull << 17);  // GameOver, Faint, Annihilation
+    if (gs & kDown) w |= split::kSceneDeath;
+    if (cf.coming) w |= split::kSceneComing;
+    if (g_ep.held) w |= split::kSceneHeld;
+    if (LocalLoading(l) || !have_player) w |= split::kSceneLoading;
+    const int fade = movefade::FadeState();
+    if (fade == 1 || fade == 2) w |= split::kSceneBlack;
+    if (cs.guest_down || cs.host_down) w |= split::kScenePartnerDown;
+    // Player 1 bound to a sequence without a cutscene state: an entry or an exit the game plays, he has no control yet (it counts for a
+    // second at most). Player 2's counts as play: she may sit and rest, and her half is hers.
+    const bool bound = g_cfg.split == 1 && l.seq_ok && l.bound;
+    if (cs.kind == 0 && !bound && !(w & (split::kSceneDeath | split::kSceneComing | split::kSceneHeld | split::kSceneLoading | split::kSceneBlack)))
+        w |= split::kScenePlaying;
+    g_split_word.store((static_cast<std::uint64_t>(w) << 32) | GetTickCount(), std::memory_order_release);
+}
+}  // namespace
+
 void Tick(double now_ms, game::Entity* local) noexcept {
     if (!g_installed) return;
     const bool want_local = g_cfg.sync || g_probe.on;
@@ -3972,6 +4021,15 @@ void Tick(double now_ms, game::Entity* local) noexcept {
     FollowTick(now_ms);
     cutmirror::MirrorTick(now_ms);  // GitHub issue #2 r5 stage 4: the fact mirror (before the guest's follow start reads her Scenes)
     if (g_cfg.cut_follow) cutfollow::Tick(now_ms);  // round 33 S3: the host's plan, the guest's start and its drift line
+    if (g_cfg.split && want_local) SplitTick(l, local != nullptr);
+}
+
+std::uint32_t SplitWord() noexcept {
+    const std::uint64_t v = g_split_word.load(std::memory_order_acquire);
+    const auto word = static_cast<std::uint32_t>(v >> 32);
+    if (!(word & split::kSceneKnown)) return 0;
+    if (GetTickCount() - static_cast<std::uint32_t>(v) <= kSplitTickMs) return word;
+    return (word & ~split::kScenePlaying) | split::kSceneLoading;
 }
 
 const char* MoveGuard() noexcept { return g_mg_why.load(); }

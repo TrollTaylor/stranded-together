@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "log.hpp"
 #include "overlay_input.hpp"
@@ -22,7 +23,7 @@ constexpr wchar_t kProp[] = L"StrandedTogether.Split";
 constexpr std::uintptr_t kPropKeyboard = 0x100;
 
 // What our message asks of the window's thread (wParam).
-enum Ask : WPARAM { kPlace = 0, kActivation = 1, kHandOver = 2, kNotTopmost = 3 };
+enum Ask : WPARAM { kPlace = 0, kActivation = 1, kHandOver = 2, kNotTopmost = 3, kMove = 4, kAbovePeer = 5 };
 
 split::SplitConfig g_cfg;  // written once, before the overlay's threads
 Parts g_parts;
@@ -35,6 +36,14 @@ std::atomic<unsigned long> g_kept{0}, g_eaten_clicks{0}, g_handovers{0}, g_asser
 
 SRWLOCK g_live_lock = SRWLOCK_INIT;
 Live g_live;
+// Where the window belongs now: split_rect, or while one screen shows a cutscene the larger place (split_rules.hpp "one screen").
+SRWLOCK g_want_lock = SRWLOCK_INIT;
+Rect g_want;
+std::atomic<bool> g_one{false};      // one screen now
+std::atomic<bool> g_covered{false};  // ... and this is player 2's window behind it
+std::atomic<HWND> g_other{nullptr};  // the other player's window (its report)
+std::atomic<split::SplitBlock*> g_shared{nullptr};  // g_block, for the window's thread
+std::atomic<unsigned long> g_ones{0}, g_dropped_clicks{0};
 
 // Render thread only
 split::SplitBlock* g_block = nullptr;
@@ -49,7 +58,16 @@ HWND g_peer = nullptr;
 ULONGLONG g_next_cmd = 0, g_next_report = 0, g_next_slow = 0, g_next_place = 0;
 int g_place_tries = 0;
 IDXGISwapChain* g_chain_seen = nullptr;
+split::OneState g_one_state;     // player 1's game
+ULONGLONG g_moved_at = 0, g_next_above = 0;
+std::uint32_t g_word_own = 0, g_word_other = 0;
 
+Rect Want() noexcept {
+    AcquireSRWLockShared(&g_want_lock);
+    const Rect r = g_want;
+    ReleaseSRWLockShared(&g_want_lock);
+    return r;
+}
 UINT Message() noexcept {
     static const UINT msg = RegisterWindowMessageW(L"StrandedTogether.SplitPlace");
     return msg;
@@ -61,7 +79,7 @@ bool Ask_(WPARAM what) noexcept {
 
 bool Iconic(HWND hwnd) noexcept { return IsIconic(hwnd) != FALSE; }
 bool AtPlace(HWND hwnd, RECT* now) noexcept {
-    const Rect& r = g_cfg.rect;
+    const Rect r = Want();
     return GetWindowRect(hwnd, now) && now->left == r.x && now->top == r.y && now->right - now->left == r.w && now->bottom - now->top == r.h &&
            (GetWindowLongPtrW(hwnd, GWL_STYLE) & (WS_CAPTION | WS_THICKFRAME)) == 0;
 }
@@ -80,7 +98,7 @@ void SetProp_(HWND hwnd) noexcept {
 
 // Window thread.
 void PlaceNow(HWND hwnd) noexcept {
-    const Rect& r = g_cfg.rect;
+    const Rect r = Want();
     const DPI_AWARENESS_CONTEXT before = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const DWORD style = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE)), ex = static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
     RECT was{}, now{};
@@ -96,9 +114,12 @@ void PlaceNow(HWND hwnd) noexcept {
     RECT client{};
     GetClientRect(hwnd, &client);
     static std::atomic<unsigned> logged{0};
-    if (logged.fetch_add(1) < 6)
+    static Rect logged_for;  // this thread's: a new place is always worth a line, the same one again a few times
+    const bool other_place = !(logged_for == r);
+    logged_for = r;
+    if (logged.fetch_add(1) < 6 || other_place)
         Log("[split] window: player %d at %ld,%ld %ldx%ld, client %ldx%ld%s (was %ld,%ld %ldx%ld; window DPI %u, awareness %d)%s", g_cfg.player, now.left, now.top,
-            now.right - now.left, now.bottom - now.top, client.right, client.bottom, at ? "" : ": NOT where split_rect asks", was.left, was.top, was.right - was.left,
+            now.right - now.left, now.bottom - now.top, client.right, client.bottom, at ? "" : ": NOT where it belongs (NOT where split_rect asks)", was.left, was.top, was.right - was.left,
             was.bottom - was.top, GetDpiForWindow(hwnd), static_cast<int>(GetAwarenessFromDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd))),
             ok ? "" : ", SetWindowPos failed");
     if (!ok) Log("[split] window: SetWindowPos error %lu", error);
@@ -140,11 +161,52 @@ void Reactivation() noexcept {
     Ask_(kActivation);
 }
 
+// ---- the order of the two windows (one screen)
+bool Topmost(HWND w) noexcept { return (GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
+bool IsAbove(HWND a, HWND b) noexcept {
+    HWND w = b;
+    for (int i = 0; i < 2000 && w; ++i) {
+        w = GetWindow(w, GW_HWNDPREV);
+        if (w == a) return true;
+    }
+    return false;
+}
+// Window thread: this window right above the other player's, and no higher: when another program is in front, both stay behind it.
+void AbovePeer(HWND hwnd) noexcept {
+    const HWND other = g_other.load();
+    if (!other || !IsWindow(other) || !IsAbove(other, hwnd)) return;
+    const HWND before = GetWindow(other, GW_HWNDPREV);
+    const HWND after = Topmost(other) && !Topmost(hwnd) ? HWND_TOPMOST : before && Topmost(before) == Topmost(other) ? before : HWND_TOP;
+    SetWindowPos(hwnd, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
 // ---- the control block (render thread)
+// Hidden runs have no launcher: player 1's game makes the block with the scenario's own values, so what the games say to each other
+// through it runs there too. Never outside a hidden run.
+HANDLE CreateForHiddenRun(const std::string& name) noexcept {
+    if (!input::Automation() || g_cfg.player != 1) return nullptr;
+    HANDLE map = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(split::SplitBlock), name.c_str());
+    if (!map || GetLastError() == ERROR_ALREADY_EXISTS) return map;
+    if (auto* b = static_cast<split::SplitBlock*>(MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(split::SplitBlock)))) {
+        // Player 2: a controller, and player 1's volume (player 1 does not know her keys: a scenario with split_control uses these).
+        Live two;
+        two.input = Input::pad;
+        two.pad.kind = split::PadKind::xinput;
+        two.pad.index = g_cfg.pad.kind == split::PadKind::xinput && g_cfg.pad.index == 0 ? 1 : 0;
+        two.volume = g_cfg.volume;
+        const split::SplitPlayerCmd cmd[2] = {split::ToCmd(CurrentLive()), split::ToCmd(two)};
+        split::InitBlock(b, GetCurrentProcessId(), 2, nullptr, cmd);
+        UnmapViewOfFile(b);
+        Log("[split] control: hidden run: this game made the control block itself");
+    }
+    return map;
+}
 void OpenBlock() noexcept {
     if (g_block || !g_cfg.control[0]) return;
     const std::string name = split::ControlName(g_cfg.control);
     HANDLE map = OpenFileMappingA(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, name.c_str());
+    bool made = false;
+    if (!map) map = CreateForHiddenRun(name), made = map != nullptr;
     if (!map) {
         if (!g_block_logged) Log("[split] control: the launcher's block is not there (error %lu): the start values stay until it is", GetLastError());
         g_block_logged = true;
@@ -152,7 +214,8 @@ void OpenBlock() noexcept {
     }
     g_block = static_cast<split::SplitBlock*>(MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(split::SplitBlock)));
     const DWORD error = GetLastError();
-    CloseHandle(map);  // the view keeps the memory
+    if (!made) CloseHandle(map);  // the view keeps the memory (a block of our own needs the handle: its name goes with it)
+    g_shared.store(g_block);
     if (g_block) Log("[split] control: connected to the launcher (player %d)", g_cfg.player);
     else if (!g_block_logged) Log("[split] control: the launcher's block could not be opened (error %lu): the start values stay", error);
     g_block_logged = true;
@@ -192,7 +255,7 @@ void Report(HWND hwnd) noexcept {
     r.hwnd = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(hwnd));
     r.beat_ms = GetTickCount();
     if (at) r.state |= split::kRepPlaced;
-    else if (g_placed.load() && !Iconic(hwnd)) r.errors |= split::kErrWindow;
+    else if (g_placed.load() && !Iconic(hwnd) && GetTickCount64() - g_moved_at > 1000) r.errors |= split::kErrWindow;
     if (g_scaling_known.load()) {
         if (g_scaled.load()) r.state |= split::kRepStretch;
         else r.errors |= split::kErrScaling;
@@ -216,27 +279,136 @@ void WatchLauncher(HWND hwnd) noexcept {
     Ask_(kNotTopmost);
 }
 
+bool ChainDesc(IDXGISwapChain* chain, DXGI_SWAP_CHAIN_DESC1* d) noexcept {
+    IDXGISwapChain1* c1 = nullptr;
+    if (!chain || FAILED(chain->QueryInterface(IID_PPV_ARGS(&c1))) || !c1) return false;
+    const HRESULT hr = c1->GetDesc1(d);
+    c1->Release();
+    return SUCCEEDED(hr);
+}
 // The picture is rendered at the game's own size and Windows stretches it to the window; without that it would be cut off.
 void LookAtChain(IDXGISwapChain* chain) noexcept {
     if (!chain || chain == g_chain_seen) return;
     g_chain_seen = chain;
-    IDXGISwapChain1* c1 = nullptr;
     DXGI_SWAP_CHAIN_DESC1 d{};
-    if (FAILED(chain->QueryInterface(IID_PPV_ARGS(&c1))) || !c1) return;
-    const HRESULT hr = c1->GetDesc1(&d);
-    c1->Release();
-    if (FAILED(hr)) return;
+    if (!ChainDesc(chain, &d)) return;
     g_scaled.store(d.Scaling == DXGI_SCALING_STRETCH);
     g_scaling_known.store(true);
     Log("[split] window: the picture is %ux%u, scaling %s", d.Width, d.Height,
         d.Scaling == DXGI_SCALING_STRETCH ? "stretch (it fills the window)" : d.Scaling == DXGI_SCALING_NONE ? "NONE (it does not follow the window)" : "aspect ratio stretch");
 }
 
+// ---- one screen (render thread; split_rules.hpp "one screen")
+void GoTo(const Rect& r) noexcept {
+    if (Want() == r) return;
+    AcquireSRWLockExclusive(&g_want_lock);
+    g_want = r;
+    ReleaseSRWLockExclusive(&g_want_lock);
+    g_moved_at = GetTickCount64();
+    g_place_tries = 0;
+    Ask_(kMove);
+}
+HMONITOR MonitorOf(const Rect& r) noexcept {
+    const RECT w{r.x, r.y, r.x + r.w, r.y + r.h};
+    return MonitorFromRect(&w, MONITOR_DEFAULTTONEAREST);
+}
+void SetOne(bool on, const char* why, const split::SplitReport& peer, IDXGISwapChain* chain) noexcept {
+    const bool first = g_cfg.player == 1;
+    g_one.store(on);
+    if (!on) {
+        g_covered.store(false);
+        if (!first) {
+            // Her half again: right above his window, which may still be large (a game that hangs cannot move it).
+            Ask_(kAbovePeer);
+            if (g_parts.cover) g_parts.cover(false);
+        }
+        GoTo(g_cfg.rect);
+        const Rect& r = g_cfg.rect;
+        Log("[split] one screen: off (%s): player %d back at %d,%d %dx%d; words 0x%X 0x%X", why, g_cfg.player, r.x, r.y, r.w, r.h, g_word_own, g_word_other);
+        return;
+    }
+    g_ones.fetch_add(1);
+    // Two monitors: each game fills its own, and only the sound is doubled.
+    const HMONITOR monitor = MonitorOf(g_cfg.rect);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    DXGI_SWAP_CHAIN_DESC1 d{};
+    const bool together = monitor == MonitorOf({peer.rect[0], peer.rect[1], peer.rect[2], peer.rect[3]}) && GetMonitorInfoW(monitor, &mi) && ChainDesc(chain, &d);
+    Rect place = g_cfg.rect;
+    if (together) {
+        const RECT& m = mi.rcMonitor;
+        const Rect full = split::OneRect(g_cfg.rect, {m.left, m.top, m.right - m.left, m.bottom - m.top}, {static_cast<int>(d.Width), static_cast<int>(d.Height)});
+        place = first ? full : split::UnderRect(g_cfg.rect, full);
+        if (!first) g_covered.store(true);
+    }
+    GoTo(place);
+    if (first && together) Ask_(kAbovePeer);
+    if (!first && g_parts.cover) g_parts.cover(true);
+    Log("[split] one screen: on (%s): player %d %s %d,%d %dx%d%s; words 0x%X 0x%X", why, g_cfg.player,
+        !together ? "keeps his own monitor at" : first ? "fills" : "is behind it at", place.x, place.y, place.w, place.h, first ? "" : ", silent", g_word_own, g_word_other);
+}
+void OneTick(HWND hwnd, IDXGISwapChain* chain) noexcept {
+    if (!g_block || g_cfg.player > 2 || !g_parts.scene) return;
+    const split::OneTimes times;
+    const int other = 3 - g_cfg.player;
+    split::SplitReport peer{};
+    const bool block = split::BlockOk(g_block) && g_block->players == 2;
+    const bool there = block && split::ReadReport(g_block, other, &peer);
+    const HWND window = there ? reinterpret_cast<HWND>(static_cast<std::uintptr_t>(peer.hwnd)) : nullptr;
+    // A program that ended takes its window with it: no need to wait for its report to grow old. (The two clocks are one; a report
+    // written after we asked for the time is not an old one.)
+    const bool fresh = window && IsWindow(window) && static_cast<std::int32_t>(GetTickCount() - peer.beat_ms) <= static_cast<std::int32_t>(times.stale);
+    g_other.store(window);
+    const std::uint32_t word = g_parts.scene() & ~split::kSceneOne, theirs = block ? split::ReadScene(g_block, other) : 0;
+    g_word_own = word, g_word_other = theirs;
+    if (g_cfg.player == 1) {
+        split::OneIn in;
+        in.now = GetTickCount64();
+        in.block = block, in.peer = fresh, in.p1 = word, in.p2 = theirs;
+        const bool changed = split::OneStep(&g_one_state, in, times);
+        split::WriteScene(g_block, 1, word | (g_one_state.on ? split::kSceneOne : 0u));
+        if (changed) SetOne(g_one_state.on, g_one_state.why, peer, chain);
+    } else {
+        split::WriteScene(g_block, g_cfg.player, word);
+        const bool on = fresh && (theirs & split::kSceneOne) != 0;
+        if (on != g_one.load())
+            SetOne(on, on ? "player 1's game says so" : !block ? "the control block is gone" : !fresh ? "player 1's game is gone or does not answer" : "player 1's game says so", peer, chain);
+    }
+    // The launcher puts player 2's window above player 1's whenever one of the games comes to the front.
+    if (g_cfg.player != 1 || !g_one.load() || Want() == g_cfg.rect) return;
+    const ULONGLONG now = GetTickCount64();
+    if (now < g_next_above) return;
+    g_next_above = now + 100;
+    if (window && IsAbove(window, hwnd)) Ask_(kAbovePeer);
+}
+
+// Window thread: a mouse button pressed or a wheel turned, which player 2's covered window must not hand to its game (nobody sees what
+// it would hit). Releases, the keyboard and the controllers pass: they pause and skip as ever.
+bool ClickMessage(UINT msg, LPARAM lp) noexcept {
+    switch (msg) {
+        case WM_LBUTTONDOWN: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
+        case WM_LBUTTONDBLCLK: case WM_RBUTTONDBLCLK: case WM_MBUTTONDBLCLK: case WM_XBUTTONDBLCLK:
+        case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: return true;
+        case WM_INPUT: {
+            RAWINPUT ri;
+            UINT size = sizeof(ri);
+            if (GetRawInputData(reinterpret_cast<HRAWINPUT>(lp), RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) == static_cast<UINT>(-1)) return false;
+            constexpr USHORT kPress = RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_MIDDLE_BUTTON_DOWN | RI_MOUSE_BUTTON_4_DOWN | RI_MOUSE_BUTTON_5_DOWN |
+                                      RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL;
+            return ri.header.dwType == RIM_TYPEMOUSE && (ri.data.mouse.usButtonFlags & kPress) != 0;
+        }
+        default: return false;
+    }
+}
+
 }  // namespace
+
+bool Covered() noexcept { return g_covered.load(std::memory_order_relaxed); }
 
 void Configure(const split::SplitConfig& cfg, const Parts& parts) noexcept {
     if (!cfg.player || g_on.load()) return;
     g_cfg = cfg;
+    g_want = cfg.rect;
     g_parts = parts;
     g_live.input = cfg.input;
     g_live.pad = cfg.pad;
@@ -280,6 +452,9 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* out) noexcept
     *out = 0;
     if (msg != 0 && msg == Message()) {
         if (wp == kPlace) PlaceNow(hwnd);
+        else if (wp == kMove) {
+            if (!Iconic(hwnd)) PlaceNow(hwnd);  // one that a player minimised stays so; WM_WINDOWPOSCHANGING gives it the place later
+        } else if (wp == kAbovePeer) AbovePeer(hwnd);
         else if (wp == kActivation) {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, static_cast<LONG_PTR>(ExStyleFor(static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)))));
             SetProp_(hwnd);
@@ -294,6 +469,7 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* out) noexcept
         case WM_NCDESTROY:
             RemovePropW(hwnd, kProp);
             g_hwnd.store(nullptr);
+            if (split::SplitBlock* const b = g_shared.load()) split::WriteScene(b, g_cfg.player, 0);  // the other game has its half back at once
             return false;
         case WM_MOUSEACTIVATE:
             if (!g_never.load(std::memory_order_relaxed)) return false;
@@ -301,6 +477,11 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* out) noexcept
             *out = MA_NOACTIVATEANDEAT;
             return true;
         default: break;
+    }
+    if (g_covered.load(std::memory_order_relaxed) && ClickMessage(msg, lp)) {
+        g_dropped_clicks.fetch_add(1, std::memory_order_relaxed);
+        *out = DefWindowProcW(hwnd, msg, wp, lp);  // it also frees a raw input packet
+        return true;
     }
     if (!g_placed.load(std::memory_order_relaxed)) return false;
     switch (msg) {
@@ -310,7 +491,7 @@ bool OnMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT* out) noexcept
             if (!p) return false;
             const bool minimise = p->x <= -32000 && p->y <= -32000;
             if (minimise) return true;
-            const Rect& r = g_cfg.rect;
+            const Rect r = Want();
             const bool other = (!(p->flags & SWP_NOMOVE) && (p->x != r.x || p->y != r.y)) || (!(p->flags & SWP_NOSIZE) && (p->cx != r.w || p->cy != r.h));
             if (!(p->flags & SWP_NOMOVE)) p->x = r.x, p->y = r.y;
             if (!(p->flags & SWP_NOSIZE)) p->cx = r.w, p->cy = r.h;
@@ -354,6 +535,7 @@ void Tick(IDXGISwapChain* chain) noexcept {
         g_next_report = now + 250;
         Report(hwnd);
     }
+    OneTick(hwnd, chain);
     if (now < g_next_slow) return;
     g_next_slow = now + 1000;
     OpenBlock();
@@ -380,6 +562,10 @@ void Describe(char* out, std::size_t cap) noexcept {
     std::snprintf(out, cap, "window %ld,%ld %ldx%ld %s, scaling %s, %s, active %d, kept %lu, clicks eaten %lu, keyboard given back %lu", r.left, r.top, r.right - r.left,
                   r.bottom - r.top, at ? "in place" : "NOT in place", !g_scaling_known.load() ? "not known" : g_scaled.load() ? "stretch" : "NONE",
                   g_never.load() ? "never the active one" : "plain", g_parts.app_active ? g_parts.app_active() : -1, g_kept.load(), g_eaten_clicks.load(), g_handovers.load());
+    const std::size_t n = std::strlen(out);
+    std::snprintf(out + n, cap - n, "; one screen %s (%lu times, words 0x%X 0x%X, clicks dropped %lu)",
+                  !g_one.load() ? "off" : g_covered.load() ? "on, behind it" : g_cfg.player == 1 && !(Want() == g_cfg.rect) ? "on, in front" : "on, own monitor", g_ones.load(), g_word_own,
+                  g_word_other, g_dropped_clicks.load());
 }
 
 }  // namespace st::overlay::splitwin

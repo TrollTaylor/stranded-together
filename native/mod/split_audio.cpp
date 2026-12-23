@@ -52,6 +52,7 @@ HANDLE g_done = nullptr;             // set when g_state is final
 std::atomic<float> g_gain{1.0f};
 std::atomic<int> g_percent{100};
 std::atomic<bool> g_mute{false}, g_silent{false};
+std::atomic<bool> g_covered{false};  // one screen: the other player's sound is heard alone
 std::atomic<std::uint32_t> g_mix{0};  // the device's own format
 std::atomic<unsigned long> g_buffers{0}, g_scaled{0}, g_silenced{0}, g_unknown{0}, g_streams{0};
 std::atomic<bool> g_last_unknown{false};
@@ -277,13 +278,24 @@ void Install(const split::SplitConfig& cfg) noexcept {
     CloseHandle(t);
 }
 
+namespace {
+void ApplyGain() noexcept { g_gain.store(g_covered.load() ? 0.0f : GainOf(g_percent.load(), g_mute.load())); }
+}  // namespace
+
+void SetCovered(bool covered) noexcept {
+    if (!g_on.load() || g_covered.exchange(covered) == covered) return;
+    ApplyGain();
+    if (covered) Log("[split] sound: silent while one screen shows the cutscene (gain %.2f)", static_cast<double>(g_gain.load()));
+    else Log("[split] sound: volume %d%%%s again (gain %.2f)", g_percent.load(), g_mute.load() ? ", muted" : "", static_cast<double>(g_gain.load()));
+}
+
 void SetVolume(int percent, bool mute) noexcept {
     if (!g_on.load()) return;
     if (percent < 0) percent = 0;
     if (percent > 100) percent = 100;
     const bool changed = g_percent.exchange(percent) != percent || g_mute.load() != mute;
     g_mute.store(mute);
-    g_gain.store(GainOf(percent, mute));
+    ApplyGain();
     if (changed) Log("[split] sound: volume %d%%%s", percent, mute ? ", muted" : "");
 }
 
@@ -302,8 +314,9 @@ void FillReport(split::SplitReport* r) noexcept {
 
 void Describe(char* out, std::size_t cap) noexcept {
     const int s = g_state.load();
-    std::snprintf(out, cap, "sound %s, volume %d%%%s, buffers %lu, scaled %lu, of an unknown format %lu, streams %lu%s", s == 1 ? "hooked" : s < 0 ? "NOT hooked" : "not yet hooked",
-                  g_percent.load(), g_mute.load() ? " muted" : "", g_buffers.load(), g_scaled.load(), g_unknown.load(), g_streams.load(), g_silent.load() ? ", silent (hidden run)" : "");
+    std::snprintf(out, cap, "sound %s, volume %d%%%s, buffers %lu, scaled %lu, of an unknown format %lu, streams %lu, gain %.2f%s%s", s == 1 ? "hooked" : s < 0 ? "NOT hooked" : "not yet hooked",
+                  g_percent.load(), g_mute.load() ? " muted" : "", g_buffers.load(), g_scaled.load(), g_unknown.load(), g_streams.load(),
+                  static_cast<double>(g_gain.load()), g_covered.load() ? " (silent: one screen)" : "", g_silent.load() ? ", silent (hidden run)" : "");
 }
 
 }  // namespace st::splitaudio

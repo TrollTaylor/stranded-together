@@ -9,6 +9,9 @@
 //   reader   the games: ReadCmd, about ten times a second; a command that is not valid is ignored
 //   reports  report[player - 1] belongs to that player's game alone. Its fields are single 32-bit words that stand for themselves:
 //            a reader may see one field newer than another, never half a field
+//   scene    scene[player - 1] belongs to that player's game too: what it knows about the cutscene it is in, one word, written at once
+//            when it changes (split_rules.hpp "one screen"). Between the games only: the launcher leaves the words zero and never reads
+//            them, so they need no new version. A word counts only while that game's report is fresh
 // No block (a hidden run, a launcher that is gone): the session.ini values stay in effect.
 #pragma once
 #include <atomic>
@@ -60,6 +63,23 @@ struct SplitReport {              // 48 bytes, written by that player's game onl
     std::int32_t rect[4];         // the window as it is now: x, y, w, h
 };
 
+// SplitBlock::scene: what one game says about its own player's moment
+inline constexpr std::uint32_t kSceneKnown = 1u << 0;        // this game reads its state (0: nothing below means anything)
+inline constexpr std::uint32_t kSceneLink = 1u << 1;         // it is connected to the other game
+inline constexpr std::uint32_t kSceneIn = 1u << 2;           // a cutscene or a full-screen movie plays here
+inline constexpr std::uint32_t kSceneStory = 1u << 3;        // ... one of the story's
+inline constexpr std::uint32_t kSceneOwn = 1u << 4;          // ... a moment of this player alone (a terminal or delivery cut-in, BB)
+inline constexpr std::uint32_t kSceneDeath = 1u << 5;        // ... this player's death, the Seam, Game Over
+inline constexpr std::uint32_t kSceneRoom = 1u << 6;         // ... of the private room, Knot Space or a nightmare: one player's, unless linked
+inline constexpr std::uint32_t kSceneShared = 1u << 7;       // both games play it, or were told to: linked, the host's plan sent, the plan followed
+inline constexpr std::uint32_t kSceneComing = 1u << 8;       // this player is on the way into the other one's
+inline constexpr std::uint32_t kSceneHeld = 1u << 9;         // this player's input is held behind the other one's cutscene
+inline constexpr std::uint32_t kSceneLoading = 1u << 10;     // a load, a set-up or an area change
+inline constexpr std::uint32_t kSceneBlack = 1u << 11;       // the game's own black fade
+inline constexpr std::uint32_t kScenePlaying = 1u << 12;     // this player has control
+inline constexpr std::uint32_t kScenePartnerDown = 1u << 13;  // the other player is dead, in the Seam or faints
+inline constexpr std::uint32_t kSceneOne = 1u << 31;         // player 1's word only: one screen now. His game alone decides
+
 struct SplitBlock {
     std::uint32_t magic, version, size;
     std::atomic<std::uint32_t> seq;  // odd while the launcher writes cmd[]
@@ -67,10 +87,12 @@ struct SplitBlock {
     std::int32_t monitor[4];         // the monitor of player 1's window: x, y, w, h (information only)
     SplitPlayerCmd cmd[kSplitSlots];
     SplitReport report[kSplitSlots];
-    std::uint8_t reserved[24];
+    std::uint32_t scene[kSplitSlots];  // kScene*, each written by that player's game only
+    std::uint8_t reserved[8];
 };
 static_assert(sizeof(SplitPlayerCmd) == 64 && sizeof(SplitReport) == 48 && sizeof(SplitBlock) == 512, "the block's layout is shared by two programs");
-static_assert(offsetof(SplitBlock, seq) == 12 && offsetof(SplitBlock, cmd) == 40 && offsetof(SplitBlock, report) == 296 && offsetof(SplitBlock, reserved) == 488,
+static_assert(offsetof(SplitBlock, seq) == 12 && offsetof(SplitBlock, cmd) == 40 && offsetof(SplitBlock, report) == 296 && offsetof(SplitBlock, scene) == 488 &&
+                  offsetof(SplitBlock, reserved) == 504,
               "the block's layout is shared by two programs");
 static_assert(std::atomic<std::uint32_t>::is_always_lock_free, "the block is used from several processes");
 
@@ -165,6 +187,13 @@ inline bool ReadReport(const SplitBlock* b, int player, SplitReport* out) noexce
     if (!BlockOk(b) || player < 1 || player > kSplitSlots) return false;
     CopyWords(reinterpret_cast<volatile std::uint32_t*>(out), reinterpret_cast<const volatile std::uint32_t*>(&b->report[player - 1]), sizeof(*out));
     return out->pid != 0;
+}
+inline void WriteScene(SplitBlock* b, int player, std::uint32_t word) noexcept {
+    if (!BlockOk(b) || player < 1 || player > kSplitSlots) return;
+    const_cast<volatile std::uint32_t*>(b->scene)[player - 1] = word;
+}
+inline std::uint32_t ReadScene(const SplitBlock* b, int player) noexcept {
+    return BlockOk(b) && player >= 1 && player <= kSplitSlots ? const_cast<const volatile std::uint32_t*>(b->scene)[player - 1] : 0u;
 }
 
 }  // namespace st::split

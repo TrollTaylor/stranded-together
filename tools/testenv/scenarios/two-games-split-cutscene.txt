@@ -1,0 +1,131 @@
+# Split screen's one screen (docs/sandbox-and-local-test.md "Split screen", split_rules.hpp "one screen"): while both games play the same
+# story cutscene, player 1's picture fills the monitor in front of player 2's window and player 2's game is silent; afterwards both
+# windows are at their places again and player 2 is heard. The panes of two-games-split; no launcher runs here, so the host makes the
+# control block itself (split_control, hidden runs only).
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-split-cutscene -SeedSaves story-pack -GuestSeed profile-only -Id split-cut
+# A. Row 19 cs02_s01900 with both at its place: 20 s, chained straight into row 48 cs67_s00100 (3 s), ended by itself. One screen from
+#    beginning to end, once; the guest's volume is changed meanwhile and heard only afterwards.
+# B. Row 40 cs50_s01010, the guest far away: she is late (teleported by the host's plan), one screen all the same, and the host's skip
+#    ends it for both.
+# Not proven here: the order of the windows on a real desktop, clicks and the keyboard, what one hears, the launcher beside the games.
+# covers: split cut-follow cutscene
+role host
+graphics low
+timeout 560
+launcherini local-test
+ini cut_mirror=2
+ini split_player=1
+ini split_rect=0,0,960,540
+ini split_input=kbm
+ini split_volume=80
+ini split_control=5c0755ce
+@guest ini split_player=2
+@guest ini split_rect=960,0,960,540
+@guest ini split_input=pad
+@guest ini split_pad=xinput:0
+@guest ini split_volume=80
+@guest ini split_control=5c0755ce
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 30 \[split\] control: hidden run: this game made the control block itself
+waitlog 5 \[split\] control: connected to the launcher \(player 1\)
+@guest waitlog 30 \[split\] control: connected to the launcher \(player 2\)
+waitlog 60 \[scene\] partner hello \(role guest, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+@guest waitlog 30 \[scene\] cut mirror: the host's facts came \([0-9]+ of [0-9]+ bool facts known in his world\)
+wait 3000
+@both action scene 1 1
+# ---- A. to row 19's place, both
+action story_cut 5 59
+waitlog 5 \[story\] cut go cs02_s01910 \(row 59\): Sam to the scene's origin
+waitlog 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+@guest action teleport_to_partner
+@guest waitlog 5 \[debug\] action #[0-9]+ Teleport to partner: to the partner
+@guest waitplayer 60
+wait 10000
+nolog \[split\] one screen: on
+@guest nolog \[split\] one screen: on
+@both action split 0
+waitlog 5 \[split\] status: window 0,0 960x540 in place, .*one screen off \(0 times
+@guest waitlog 5 \[split\] status: window 960,0 960x540 in place, .*one screen off \(0 times
+@guest waitlog 5 \[split\] status: sound hooked, volume 80%, .*gain 0\.80
+@both screenshot 01-before
+log HOST: ROW 19 (THE PLAY FACT)
+action story_cut 1 19 1
+@guest waitlog 30 \[scene\] linked \(guid [0-9a-f-]+\); root sqCs02S01900
+waitlog 5 \[split\] one screen: on \(a shared cutscene\): player 1 fills -?[0-9]+,-?[0-9]+ [1-9][0-9]{3}x[1-9][0-9]{2,3};
+@guest waitlog 5 \[split\] one screen: on \(player 1's game says so\): player 2 is behind it at 960,0 960x540, silent;
+@guest waitlog 5 \[split\] sound: silent while one screen shows the cutscene \(gain 0\.00\)
+waitlog 5 \[split\] window: player 1 at -?[0-9]+,-?[0-9]+ [1-9][0-9]{3}x[1-9][0-9]{2,3}, client [1-9][0-9]{3}x[1-9][0-9]{2,3} \(was 0,0 960x540;
+wait 4000
+@both action split 0
+waitlog 5 \[split\] status: window -?[0-9]+,-?[0-9]+ [1-9][0-9]{3}x[1-9][0-9]{2,3} in place, .*one screen on, in front \(1 times
+@guest waitlog 5 \[split\] status: window 960,0 960x540 in place, .*one screen on, behind it \(1 times
+@guest waitlog 5 \[split\] status: sound hooked, volume 80%, .*gain 0\.00 \(silent: one screen\)
+waitlog 5 \[split\] status: sound hooked, volume 80%, .*gain 0\.80
+@both screenshot 02-during
+@guest action split 2 40 0
+@guest waitlog 5 \[split\] sound: volume 40%
+@guest action split 0
+@guest waitlog 5 \[split\] status: sound hooked, volume 40%, .*gain 0\.00 \(silent: one screen\)
+waitlog 30 \[scene\] probe .*root sqCs67S00100
+wait 1000
+screenshot 03-chained
+nolog \[split\] one screen: off
+@guest nolog \[split\] one screen: off
+waitlog 30 \[split\] one screen: off \(player 1 has control\): player 1 back at 0,0 960x540
+@guest waitlog 5 \[split\] one screen: off \(player 1's game says so\): player 2 back at 960,0 960x540
+@guest waitlog 5 \[split\] sound: volume 40% again \(gain 0\.40\)
+wait 1000
+@both action split 0
+waitlog 5 \[split\] status: window 0,0 960x540 in place, .*one screen off \(1 times
+@guest waitlog 5 \[split\] status: window 960,0 960x540 in place, .*one screen off \(1 times
+@guest waitlog 5 \[split\] status: sound hooked, volume 40%, .*gain 0\.40
+@both screenshot 04-after
+# ---- B. row 40: only the host goes there; his plan brings her; he skips
+@guest waitplayer 60
+wait 15000
+action story_cut 5 40
+waitlog 5 \[story\] cut go cs50_s01010 \(row 40\): Sam to the scene's origin
+waitnew 60 \[dev\] goto #[0-9]+: settled at
+wait 5000
+action story_fact 1 38 1
+@guest waitlog 10 \[scene\] cut mirror: applied ldfp_00060_Cs02S01300_end 0 -> 1
+wait 5000
+log HOST: ROW 40 (THE PLAY FACT)
+action story_cut 1 40
+@guest waitlog 30 \[scene\] cut follow: teleported .*activated 1 .*: ok;
+waitlog 40 \[scene\] linked \(guid eecf297b
+@guest waitlog 30 \[scene\] linked \(guid eecf297b
+wait 3000
+@both action split 0
+waitlog 5 \[split\] status: window -?[0-9]+,-?[0-9]+ [1-9][0-9]{3}x[1-9][0-9]{2,3} in place, .*one screen on, in front \(2 times
+@guest waitlog 5 \[split\] status: window 960,0 960x540 in place, .*one screen on, behind it \(2 times
+@both screenshot 05-second
+log HOST: SCENE 2 + SCENE 4 (THE SKIP)
+action scene 2
+waitlog 5 \[scene\] pause open \(mode 3\) called
+wait 800
+action scene 4
+waitlog 5 \[scene\] pause skip \(OnSkip\) called
+@guest waitlog 30 \[scene\] host skipped: skipped here too
+wait 3000
+@both action split 0
+waitlog 5 \[split\] status: window 0,0 960x540 in place, .*one screen off \(2 times
+@guest waitlog 5 \[split\] status: window 960,0 960x540 in place, .*one screen off \(2 times
+@guest action split 0
+@guest waitnew 5 \[split\] status: sound hooked, volume 40%, .*gain 0\.40
+@both screenshot 06-after-skip
+@guest action story_follow 0
+@both action scene 1 0
+nolog NOT where split_rect asks
+@guest nolog NOT where split_rect asks
+nolog \[split\] window: kept at
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit
