@@ -2577,6 +2577,9 @@ off the straight bearing, s shorter, t steep; the largest drop m; v via(s) skipp
 `FAILED: <why>` / `STOPPED: our Sam no longer drives (after n hops in t s; the vehicle 0xID still in our world, life l of m, at
 (...) | gone from our world (ruined or removed))`, each with a per-game `(#n)`. `22 0 0` stops it. Its DRIVE / PARK frames go
 to the partner as any drive's (her follower teleports along; the vehicle leaves her streaming range).
+`26` (hidden runs, a guest; more than two players) sends a claim of the vehicle another player drives here, or drove last, as if our Sam had
+got on it: the host refuses a further guest's and the driver notices nothing. `9` and `vehicle_sync 18 6` take that vehicle too when the partner
+drives none now. With more than two players the host's `0` also logs what each further guest was sent.
 
 ### Riding together (`ride_state`, `ride_board`, `ride_exit`, `seat_measure`, `ride_test`; `session.ini ride_together=1` with `vehicle_sync=5`)
 

@@ -4007,18 +4007,22 @@ bool PartnerDrivenEntity(std::uintptr_t* entity) noexcept {
     return false;
 }
 
-bool GuestVehicleEntity(std::uintptr_t* entity) noexcept {
+bool GuestVehicleEntity(std::uintptr_t* entity, bool followed_only) noexcept {
     if (!Active() || !entity) return false;
     double newest = -1e18;
     std::uintptr_t e = 0;
     for (auto& kv : g_veh) {
         const Veh& x = kv.second;
-        if (!x.driver || x.track_rx_ms < newest) continue;
+        if (!x.driver || x.track_rx_ms < newest || (followed_only && !x.block)) continue;
         const std::uintptr_t at = x.block ? x.ctl_entity : UnitFor(kv.first) ? UnitFor(kv.first)->entity : 0;
         if (at) newest = x.track_rx_ms, e = at;
     }
     *entity = e;
     return e != 0;
+}
+
+bool WatchedVehicleEntity(std::uintptr_t* entity) noexcept {
+    return PartnerDrivenEntity(entity) || GuestVehicleEntity(entity, true) || PartnerVehicleEntity(entity) || GuestVehicleEntity(entity, false);
 }
 
 bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
@@ -4125,7 +4129,7 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             // camera at the nearest of its kind)
             if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
             std::uintptr_t e = 0;
-            if (!PartnerVehicleEntity(&e)) GuestVehicleEntity(&e);
+            WatchedVehicleEntity(&e);
             WorldTransform vx{};
             if (!e || !ReadXf(e, vx)) return std::snprintf(msg, cap, "the partner drives no vehicle here"), false;
             const double side = v[1] > 0 ? v[1] : 9.0;
@@ -4228,7 +4232,7 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
             if (g_role != 2) return std::snprintf(msg, cap, "guest only"), false;
             std::uintptr_t e = 0;
-            if (!GuestVehicleEntity(&e) && !PartnerVehicleEntity(&e)) return std::snprintf(msg, cap, "nobody drives a vehicle here"), false;
+            if (!GuestVehicleEntity(&e, false) && !PartnerVehicleEntity(&e)) return std::snprintf(msg, cap, "nobody drives a vehicle here"), false;
             for (auto& kv : g_veh) {
                 const vshare::Unit* u = UnitFor(kv.first);
                 if (kv.second.ctl_entity != e && !(u && u->entity == e)) continue;

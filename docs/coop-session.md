@@ -7165,8 +7165,8 @@ ordered messages of every channel, both ways, with a transcript recorded from v1
   sender; a kind on channel 6 that no module reads gives way after 10 s (SCB1 never).
 * **What may pass** is in three tables (`players_rules.hpp`): `AcceptFromLater` (a further guest to the host), `Broadcast` (the host
   to every guest) and `MaskForLater` (what his HELLO, CAPS, CAPS3, SETS, BT hello and enemy beacon say to a further guest). Anything not
-  named is refused. `kOpen` switches the parts on as their modules learn to use `RxSlot`. The story part, the world and the enemies
-  are on (below); the vehicles wait for their module. New with it: a further guest no longer sees the
+  named is refused. `kOpen` switches the parts on as their modules learn to use `RxSlot`. The story part, the world, the enemies
+  and the vehicles are on (below). New with it: a further guest no longer sees the
   caps of parts the host does not do with her. Above all `kCap2CutRelay`: with it her own cutscenes waited for an answer that never came.
 * **Sending.** A message for everybody goes to the further guests when the first one took it, or when he is not there; then
   `SendCombat` is true when any of them took it. (Before, a full window of the first guest gave the others a copy per tick.) Behind each
@@ -7263,6 +7263,34 @@ ordered messages of every channel, both ways, with a transcript recorded from v1
   her camp alerts. MULEs notice the host and the first guest; a further guest's hit makes them go for neither of the two.
 * **Proof.** `st_world_wire_tests` (`TestGuests`, `TestOnceOnly`), `st_ledger_rules_tests` (`TestQueue`), `st_enemy_rules_tests` (`TestGuests`),
   `st_players_rules_tests`, `st_link_star_tests three`. Scenario `three-games-share`; the runs: docs/open-work.md.
+
+### More than two players: vehicles (v1.5.0)
+
+Every guest sees the shared vehicles move with whoever drives them. Only the host and the first guest drive them.
+
+* **To a further guest every vehicle is the host's.** Her game runs the same follower as ever (docs/real-partner-body.md section 23) on
+  frames of his. `vehicle_drive.cpp` `TakeSendTo` makes them for each further guest: what his Sam drives comes from his truck, what the first
+  guest drives comes from **her** DRIVE frames as they play on his side (`vwire::RelayFrame`: the place between two frames, or carried on past
+  the newest one). So it also reaches the others while his own game has no actor of that vehicle, because he is far away. Every tick within
+  150 m of the vehicle, 10 a second beyond. Where it stopped is told however far away she is.
+* **Who drives** is `DriveFrame::driver`: 0 the host, 1 to 7 a guest. It sits in the last of the 48 input bytes, which is the game's padding
+  and 0 in every two-player frame. A frame with a driver never counts as the partner's: no seat for his body, no riding along, no hits. The body
+  of the guest who drives sits on that vehicle's driver seat (`SeatTargetOf`).
+* **Who owns** stays between the host and the first guest. A further guest's CLAIM is answered with DENY ("busy") before anything of the vehicle is
+  looked at for a change (`vwire::HostOnLaterClaim`), so the first guest never loses hers over it. Her game puts her Sam off the seat again and
+  the game's own info log says "Only the host and the first guest can drive the shared vehicles.", at most every 10 s.
+* **The table** (`vehicle_share.cpp`): `g_further[slot]` has her world, her outbox, her requests and what she was told about the MULEs' trucks. A spawn
+  or a removal goes to every guest in his world (`vwire::AnnounceMask`); a snapshot, a refusal and a request's answer to the one who asked. A guest whose
+  outbox was full gets the whole table again. Her link session starting over touches nobody else, and with more than two players the first
+  guest's does not reset the host's comparison either.
+* **Not for further guests:** riding along (the prompt is off: the host takes one passenger, the first guest), the parking census of the garages, the battery messages,
+  the cargo on a vehicle, hits by a vehicle, and a truck that a MULE of the host's drives (her own game's MULEs drive theirs, as with
+  `vehicle_mule_v3` off).
+* **Log.** Host: `[vdrive] host: truck 0x020005, which the first guest drives, goes to guest 2 (epoch 1; not spawned here)`, `[vdrive] host: guest 2 claims
+  truck ...: DENIED`. Guest: `[vdrive] guest: truck 0x020005 is driven by guest 1 (the host sends her driving)`. `action vehicle_drive 0` and
+  `action vehicle_share 0` have a line per further guest.
+* **Proof.** `st_vehicle_wire_tests` (`TestFurtherGuests`), `st_players_rules_tests`, `st_link_star_tests three`. Scenario `three-games-vehicles`; the runs:
+  docs/open-work.md.
 
 ### More than two players (stage 1: presence, 2026-12-10)
 

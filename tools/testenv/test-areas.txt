@@ -28,7 +28,7 @@ area saves implicit        : the save redirect, foreign-save bypass, saves compa
 area testenv implicit      : the supervisor, the automation channel, Start-TestRun.ps1 (every run)
 area link implicit-host    : the link v2 session, transports, pose frames between two games
 area visits                : friendly visits (visits=1 host / visit=1 visitor): visit.cpp's controllers, the test broker, link::VisitBegin / VisitEnd / Retarget / Park, VIS1, the Steam lobbies (steam_lobby.cpp, the visit selftest); gates two-games-visit-lifecycle, two-games-visit-rules (the ruleset enforced on the host), two-games-visit-like (the thank-you), visit-lobby-selftest
-area players3              : more than two players, stage 0 (max_players=3): the host's star of link sessions, presence relayed between guests, the third game (instance_number=3, local-guest2, players 3 / @guest2; gates three-games-link)
+area players3              : more than two players, stage 0 (max_players=3): the host's star of link sessions, presence relayed between guests, the third game (instance_number=3, local-guest2, players 3 / @guest2; gates three-games-link); v1.5.0: gates three-games-presence, three-games-guest1-leaves, three-games-share, three-games-vehicles
 area overlay               : the F9 menu, ImGui overlay, input, mouse lock, debug actions
 area gate                  : the online gate: nothing the mod creates goes online (drops checked in the log)
 area launcher              : the launcher's core: session.ini it writes (Local test), install, textures extraction start
@@ -1019,6 +1019,9 @@ native/mod/coop_session.*   ~GuestSession|g_gs|Star\(|XferTurn|StoryTargets|ev\.
 native/launcher/*           ~host_players|kPlayersThreeNote|hostplayers                       launcher-ui
 native/mod/world_share.*    ~GuestLines|PeerRec|g_peer\[|GuestName|NewGuestSession                  players3
 native/mod/res_ledger.*     ~SpendQueue|RxSlot|PeerLabel                                          players3
+native/mod/vehicle_share.*  ~FurtherGuest|g_further|QueueTo|SendEventTo|GuestName|Announce             players3
+native/mod/vehicle_drive.*  ~TakeSendTo|FurtherView|g_views|DenyFurther|SeatTargetOf|FurtherPlaces|NotPartner  players3
+native/mod/vehicle_wire.*   ~LaterView|ViewForLater|RelayFrame|LaterClaim|AnnounceMask|AddFor|kMaxDriver  players3
 native/mod/shot_sync.*      ~PeerBeat|g_beat|AnyPeerHas|AllPeersHave                                 players3
 native/mod/enemy_sync.*     ~StarHost|LinkKey|g_guest_on|g_star_epoch|GuestPlaces|PickGate            players3
 native/mod/enemy_combat.*   ~SlotRes|GuestOut|g_guest\[|SendAnswers|GuestHits|FromGuest                players3

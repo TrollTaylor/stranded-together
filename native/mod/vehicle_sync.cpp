@@ -2363,7 +2363,7 @@ void CheckAim(Entity* local, double now) {
     }
     if (g_aim_kind == 6) {
         std::uintptr_t e = 0;
-        if ((vdrive::PartnerVehicleEntity(&e) || vdrive::GuestVehicleEntity(&e)) && ReadXf(e, best)) best_d = Dist(best, swt);
+        if (vdrive::WatchedVehicleEntity(&e) && ReadXf(e, best)) best_d = Dist(best, swt);
     }
     for (int i = 0; i < n; ++i) {
         std::uint32_t kind = 0, fl = 0;

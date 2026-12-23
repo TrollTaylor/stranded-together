@@ -132,8 +132,10 @@ void SetCarriedUnit(std::uintptr_t unit) noexcept;
 // Hidden tests: the vehicle the partner drives here (its follower), else the one whose DRIVE frames from the partner came
 // last (the one it just drove, even after the handback). Game thread.
 bool PartnerVehicleEntity(std::uintptr_t* entity) noexcept;
-// Hidden tests, a further guest: the same of the vehicle another guest drives or drove last.
-bool GuestVehicleEntity(std::uintptr_t* entity) noexcept;
+// Hidden tests, a further guest: the same of the vehicle another guest drives (`followed_only`) or drove last.
+bool GuestVehicleEntity(std::uintptr_t* entity, bool followed_only) noexcept;
+// Hidden tests, the vehicle to look at: one that somebody drives here now, else the one driven last (the partner's first).
+bool WatchedVehicleEntity(std::uintptr_t* entity) noexcept;
 
 // session.ini vehicle_real_native (default 0 until a hidden run proves the native ones): 1 = the real follower vehicle's
 // lamps and engine / road sounds are the game's own only (the v0.14 lamp writes and the STA1 vehicle-sound mirror off).
