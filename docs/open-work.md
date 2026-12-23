@@ -835,6 +835,10 @@ body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2
   porter on the guest's screen); fixed after it (the second run: no such line), and the gate fails on it now.
   Not proven: more than three real games, a real internet upload of that size (this was one PC), and that every body comes back after the save
   that all guests load when the host's world progress changes (about five minutes in; at most one in 120 s, 1.8 MB to each).
+- v1.5.0, after the last review (2026-12-23): with the first guest gone the host's faint reaches guest 2 again, with the offer to go to him
+  (`20261223-022702-three-games-guest1-leaves` PASS, new part L5). Two guests' hits with the same number get two serials in the host's game
+  (`20261223-023128-three-games-share` PASS: 0x5D000001 and 0x5D200001; two such hits on one MULE within 4 s were not tried). Three guests who
+  take one ladder in the same half second: unit test only, it needs four games. `20261223-023459-three-games-vehicles` PASS.
 - Of the vehicles only the sight is shared with a further guest. Driving, riding along, hits, the battery and the garages' lists stay guest 1's,
   and a truck a MULE drives is left to each game. While she tries to push a shared vehicle her game asks again every 2 s and is refused again.
 - A further guest is not noticed by the MULEs (only the host and guest 1 are), her strand is a plain hit, and carried down MULEs and the MULEs'

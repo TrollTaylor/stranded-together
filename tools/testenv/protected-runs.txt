@@ -863,3 +863,6 @@
 20261222-192254-two-games-split  # PASS
 20261223-020344-players-load-8  # PASS: the same with the scenario as it is now; nobody taken for a story NPC
 20261223-021231-two-games-tether-menu  # PASS: v1.5.0, the partner went away while he hung with a menu open: let down, not put beside her
+20261223-022702-three-games-guest1-leaves  # PASS: the host's faint reaches guest 2 after guest 1 left
+20261223-023128-three-games-share  # PASS: the hits' serials per guest
+20261223-023459-three-games-vehicles  # PASS
