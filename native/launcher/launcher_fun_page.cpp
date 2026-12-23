@@ -21,7 +21,6 @@ struct ModeLook {
 ModeLook LookOf(const fun::Mode& m) {
     switch (m.bit) {
     case fun::kBitTether: return {Icon::cable, col::kAccent, col::kAccentSoft};
-    case fun::kBitBigHead: return {Icon::big_head, col::kCool, col::kCoolSoft};
     case fun::kBitBonk: return {Icon::bonk, col::kWarn, col::kWarnSoft};
     case fun::kBitSpeed: return {Icon::gauge, col::kGood, col::kGoodSoft};
     case fun::kBitPain: return {Icon::heart, col::kBad, col::kBadSoft};
@@ -178,7 +177,7 @@ void LauncherUi::FunPage(Phase phase) {
                     : "A game is running. Close it to change these: they count from the next game on.",
                 kSmall, 0.0f, col::kTextDim);
     else
-        Message(Icon::info, col::kTextFaint, "They count for Play > Host and Split screen. Save your game before you try a new one.", kSmall);
+        Message(Icon::info, col::kTextFaint, "They count for Play > Host, Split screen and the Local test. Save your game before you try a new one.", kSmall);
     Gap(2.0f);
     std::size_t count = 0;
     const fun::Mode* modes = fun::Modes(&count);
@@ -232,13 +231,14 @@ void LauncherUi::FunTopCard(const fun::Mode& m, bool locked) {
     Text(m.title, on ? col::kAccent : col::kText, 23.0f, GetFonts().display, inner > switch_w ? Px(inner - switch_w - 12.0f) : 0.0f);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(4.0f));
     Text(m.line, col::kTextDim, kBody, nullptr, 0.0f);
-    if (m.max_players == 2) {
+    if (m.how) Message(Icon::info, col::kCool, m.how, kSmall, inner > 0.0f ? Px(inner) : 0.0f, col::kTextDim);
+    if (const std::string who = ui::ModePlayersText(m.min_players, m.max_players); !who.empty()) {
         const int players = model_.debug_options().host_players;
         if (players > m.max_players)
-            Message(Icon::warning, col::kWarn, "For 2 players. You host for " + std::to_string(players) + ", so it stays off online. Split screen can use it.", kSmall,
+            Message(Icon::warning, col::kWarn, who + ". You host for " + std::to_string(players) + ", so it stays off online. Split screen can use it.", kSmall,
                     0.0f, on ? col::kText : col::kTextDim);
         else
-            Message(Icon::person, col::kTextFaint, "For 2 players: online or split screen.", kSmall);
+            Message(Icon::person, col::kTextFaint, who + ", online or split screen.", kSmall);
     }
     if (on) {
         Gap(2.0f);
@@ -269,7 +269,8 @@ void LauncherUi::FunTile(const fun::Mode& m, float width, float height, bool loc
     Text(m.title, on ? col::kAccent : col::kText, kBody, GetFonts().semibold, Px(title_w));
     ImGui::SetCursorPos(ImVec2(row.x, row.y + std::fmax(Px(30.0f), title_h) + Px(8.0f)));
     Text(m.line, col::kTextDim, kSmall, nullptr, 0.0f);
-    if (m.max_players == 2) Message(Icon::person, col::kTextFaint, "For 2 players.", kSmall);
+    if (m.how) Message(Icon::info, col::kCool, m.how, kSmall, 0.0f, col::kTextDim);
+    if (const std::string who = ui::ModePlayersText(m.min_players, m.max_players); !who.empty()) Message(Icon::person, col::kTextFaint, who + ".", kSmall);
     if (on && m.option_count) FunOptions(m, inner, 1, locked);
     EndTile(m.key);
 }

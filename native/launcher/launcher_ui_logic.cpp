@@ -288,19 +288,36 @@ std::string PlayersLabel(int players) {
     return std::to_string(players) + " players" + (players >= core::kExperimentalPlayers ? " (experimental: needs a fast upload)" : "");
 }
 
+namespace {
+// The host's upload in Mbit/s, rounded up: (players - 1)^2 streams of 23 KB/s, measured with two and three games (docs/coop-session.md).
+int HostUploadMbit(int players) {
+    const int kbit = (players - 1) * (players - 1) * 23 * 8;
+    return (kbit + 999) / 1000;
+}
+}  // namespace
+
 PlayersNote PlayersNoteFor(int players) {
     PlayersNote n;
     if (players <= 2) return n;
-    n.everyone = "Everyone: joins with the same code, plays in your world and follows your story. All players see each other. What they build, your "
-                 "enemies, the weather and your vehicles are the same for all, and you pay for what they build.";
-    n.first_only = "Only the first guest who joins: BTs and bosses, lost packages, deliveries, handing things over, driving and riding in vehicles, "
-                   "friendly fire, voices and sounds.";
-    n.later = "Later guests fight their own BTs. Packages they pick up are only in their own copy of your world, which is gone when they leave. Enemies "
-              "look for you and the first guest, and notice a later guest only when they are hit.";
+    n.everyone = "Everyone joins with the same code and plays your save and your story. You all share what is built (you pay for it), the enemies "
+                 "and the weather, and you see each other, also at the wheel.";
+    if (players >= core::kExperimentalPlayers) n.everyone += " Backpacks and cargo show on the players near you.";
+    n.first_only = "Only the first guest to join: driving and riding in vehicles, BTs and bosses, order cargo and deliveries, handing things "
+                   "over, friendly fire, voice and sounds.";
+    n.later = "Later guests fight their own BTs, and a package they pick up is only in their copy of your world, which is gone when they leave. "
+              "Their hits on enemies count, but MULEs only notice you and the first guest.";
     if (players >= core::kExperimentalPlayers)
-        n.upload = "Experimental: needs a fast upload on your side, about 5 Mbit/s for 6 players and 10 Mbit/s for 8.";
-    n.untested = "Three or more players over Steam is new and has not been tested yet.";
+        n.upload = "Experimental: needs a fast upload on your side, about " + std::to_string(HostUploadMbit(players)) + " Mbit/s for " +
+                   std::to_string(players) + " players.";
+    n.untested = players == 3 ? "Tried with three games on one PC, not yet over Steam."
+                              : "Three games were tried on one PC. More players, and more than two over Steam, have not been tried yet.";
     return n;
+}
+
+std::string ModePlayersText(int min_players, int max_players) {
+    if (max_players >= core::kOfferedSessionPlayers) return {};
+    if (max_players <= min_players) return "For " + std::to_string(max_players) + " players";
+    return "For " + std::to_string(min_players) + (max_players == min_players + 1 ? " or " : " to ") + std::to_string(max_players) + " players";
 }
 
 // ---- Play > Split screen -------------------------------------------------------
@@ -362,6 +379,11 @@ std::string SplitBandsText(const SplitView& v) {
     if (rows) return "The game cannot draw a tall, narrow picture, so there is black above and below.";
     if (columns) return "The game cannot draw a wider picture, so there is black on the left and right.";
     return {};
+}
+
+std::string SplitCutsceneText(SplitLayoutKind layout) {
+    return layout == SplitLayoutKind::two_monitors ? "In a cutscene you share, only player 1's game makes sound."
+                                                   : "Cutscenes fill the whole screen. Afterwards both halves are back.";
 }
 
 namespace {

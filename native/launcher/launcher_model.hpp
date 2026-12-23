@@ -268,7 +268,7 @@ struct LocalTestView {
     std::string guest_character = "sam";   // the guest game's my_character
     // What either game reports off (link-status.json "features_off"): "Host: ...", "Guest: ..." lines; "" = all on.
     std::string features_off;
-    // More than two players, stage 0: the option "A second guest" (a third game; link and presence only) and that game.
+    // More than two players, stage 0: the option "A second guest" (a third game: what a third player gets) and that game.
     bool second_guest = false;
     std::uint32_t guest2_pid = 0;
     std::string guest2_state;

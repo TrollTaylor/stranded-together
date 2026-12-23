@@ -300,7 +300,7 @@ void Install(const Config& cfg) noexcept {
     } else if (!cfg.fun.empty()) {
         Log("[fun] start (%s): this game's own fun_ keys are ignored: %s", SideName(), g_side == Side::guest ? "the host decides" : "no partner");
     } else if (cfg.fun_expected) {
-        Log("[fun] start (guest): the host decides (his launcher expects modes 0x%X)", static_cast<unsigned>(cfg.fun_expected));
+        Log("[fun] start (guest): the host decides (made ready at the start for modes 0x%X)", static_cast<unsigned>(cfg.fun_expected));
     }
     const char* tune = cfg.fun_dev_tune.c_str();
     if (*tune && !DevAllowed()) {

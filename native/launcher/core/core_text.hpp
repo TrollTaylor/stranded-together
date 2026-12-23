@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core_json.hpp"
+#include "stcoop/link_protocol.hpp"   // how many players the link carries and the mod takes
 
 namespace st::core {
 
@@ -39,11 +40,11 @@ inline constexpr char kLocalTestGuest2Sandbox[] = "local-guest2";
 // Split screen's player 2 (Play > Split screen, core_split.hpp): prepared like coop-guest. A folder of its own, because its
 // settings.cfg holds the small split picture: in coop-guest that would be the picture of the next online Join too.
 inline constexpr char kSplitGuestSandbox[] = "split-guest";
-// Players in a session, the host included. kMaxSessionPlayers: what session.ini and the link can carry (the mod's
-// stcoop::link::kMaxPlayers). kOfferedSessionPlayers: what the launcher lets a host choose (its kOfferedPlayers); the load
-// test may lower it without touching anything else. From kExperimentalPlayers on the choice is marked experimental.
-inline constexpr int kMaxSessionPlayers = 8;
-inline constexpr int kOfferedSessionPlayers = 8;
+// Players in a session, the host included. kMaxSessionPlayers: what the link can carry. kOfferedSessionPlayers: what the launcher
+// lets a host choose, and the most the mod takes from session.ini. The load test may lower it (stcoop::link::kOfferedPlayers): the
+// list and every text follow. From kExperimentalPlayers on the choice is marked experimental.
+inline constexpr int kMaxSessionPlayers = static_cast<int>(stcoop::link::kMaxPlayers);
+inline constexpr int kOfferedSessionPlayers = static_cast<int>(stcoop::link::kOfferedPlayers);
 inline constexpr int kExperimentalPlayers = 5;
 static_assert(kOfferedSessionPlayers >= 2 && kOfferedSessionPlayers <= kMaxSessionPlayers, "the players a host may choose fit the link");
 // The folders a host-held save guest may run on (MakeSessionIniText's rule): coop-guest (Join), split-guest (split screen) and
@@ -213,8 +214,9 @@ struct SessionIni {
     // The writer refuses a key or a value the table does not have, an option without its mode, two modes that exclude each
     // other and a mode this many players cannot have.
     std::map<std::string, int> fun;
-    // A guest started on the same PC (split screen, the Local test): the modes her host's file turns on, as bits, so her game
-    // gets ready for them at once. 0 = not written. An online guest never has it: she cannot know.
+    // A guest's: the modes to be ready for, as bits, so that their hooks go in while her game starts. It turns nothing on. A guest
+    // started on the host's PC (split screen, the Local test) gets the ones his file has; an online guest cannot know what her host
+    // picks, so she gets all of them (Join). A visit has no Fun modes. 0 = not written.
     int fun_expected = 0;
     // guest_stats=0: this guest's game reaches no Steam achievements or statistics (split screen's player 2: both games run on
     // the same Steam account). Written only when off.

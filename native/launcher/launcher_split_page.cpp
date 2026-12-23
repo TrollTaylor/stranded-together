@@ -184,7 +184,7 @@ void LauncherUi::SplitTab() {
         else play_error_ = error;
     }
     ImGui::SameLine(0.0f, Px(14.0f));
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(12.0f));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(16.0f));
     Message(Icon::steam, col::kCool, "Steam starts player 1's game. Player 2's game follows by itself.", kSmall, 0.0f, col::kTextDim);
     Message(Icon::warning, col::kBad, play_error_);
 }
@@ -332,7 +332,7 @@ void LauncherUi::SplitPlayers(const SplitView& v) {
     }
     ImGui::SameLine(0.0f, Px(10.0f));
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(9.0f));
-    if (model_.debug_options().real_partner_body) Text(kCutscenesSamNote, col::kTextFaint, kSmall, nullptr, 0.0f);
+    if (model_.debug_options().real_partner_body) Text("Cutscenes always show Sam.", col::kTextFaint, kSmall, nullptr, 0.0f);
     else Text(kPickNeedsRealNote, col::kWarn, kSmall, nullptr, 0.0f);
     if (changed) model_.set_split_options(o);
 }
@@ -411,6 +411,7 @@ void LauncherUi::SplitScreenCard(const SplitView& v) {
     ImGui::EndGroup();
     const std::string bands = ui::SplitBandsText(v);
     if (!bands.empty()) Text(bands.c_str(), col::kTextFaint, kSmall, nullptr, 0.0f);
+    Message(Icon::play, col::kCool, ui::SplitCutsceneText(o.layout), kSmall, 0.0f, col::kTextDim);
     EndCard();
     if (changed) model_.set_split_options(o);
 }

@@ -245,7 +245,7 @@ std::string FunProblem(const SessionIni& s) {
     if (!s.fun.empty() && s.role != "host") return "the fun_ keys are for a host only";
     if (s.fun_expected) {
         if (s.fun_expected < 0 || (static_cast<unsigned>(s.fun_expected) & ~fun::kAllModes)) return "fun_expected has a mode that does not exist";
-        if (s.role != "guest" || !s.second_instance) return "fun_expected is for a guest on the host's own PC only";
+        if (s.role != "guest" || s.visit) return "fun_expected is for a guest only, and a visit has no Fun modes";
     }
     std::uint32_t on = 0;
     for (const auto& kv : s.fun) {

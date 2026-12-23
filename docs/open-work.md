@@ -833,10 +833,9 @@ body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2
   (docs/coop-session.md "the story, weather and clock for every guest"); what is the first guest's only stays off until somebody takes his slot.
 - The third local game shares the pad split with the first guest (`local_input=guest`) and the right window slot.
 - Steam: the accept policy holds a peer set and the unit tests pass (`st_net_tests` star tests), but no Steam run with
-  three accounts has been done. `max_players` stays 2 in the ini; the launcher offers 3 (default 2) and its "3 players"
-  note now says three players over Steam (three PCs) has not been tested.
-- BTs, cargo, driving a shared vehicle and other interactions stay between the host and the first guest (the launcher's notes still name
-  enemies and the sight of the vehicles too).
+  three accounts has been done. The default stays 2 players; the launcher offers up to `core::kOfferedSessionPlayers`
+  and its note says that more than two players over Steam have not been tried.
+- BTs, cargo, driving a shared vehicle and other interactions stay between the host and the first guest.
 - Round 11 review fixes (2026-12-10; `three-games-presence` 20261210-035013 PASS on them). Not proven in a run:
   - The first guest's late join and down ask now go to her only (`HostEvent::to = 1`): no three-player run drops the first
     guest's link or lets her go down, so the routing is checked by reading only.

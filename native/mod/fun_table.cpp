@@ -19,11 +19,13 @@ constexpr Option kMoon[] = {{"fun_moon_gravity", "Gravity", OptType::slider, 10,
 // The rope is for two players until a chain of three has passed its own hidden run (then max_players goes up to 8 here).
 constexpr Mode kModes[] = {
     {"tether", "fun_tether", "REALLY STRANDED TOGETHER", "A real rope ties you together. Pull, brace, fall and haul each other out.", kBitTether, 2, 2, true, 0, kTether,
-     3},
-    {"bonk", "fun_bonk", "BONK", "Punch your partner and they fly. No health lost, but cargo can fall.", kBitBonk, 2, 8, false, 0, nullptr, 0},
+     3,
+     "Hold both triggers (your balance keys) to stand firm. Walk away from the edge to haul a friend up. "
+     "If you hang: let go of the triggers, then hold both a second to be let down."},
+    {"bonk", "fun_bonk", "BONK", "Your punch knocks a friend flat. No health lost, but cargo can fall.", kBitBonk, 2, 8, false, 0, nullptr, 0},
     {"speed", "fun_speed", "OVERCAFFEINATED / MOLASSES", "The whole world runs too fast or too slow.", kBitSpeed, 2, 8, false, 0, kSpeed, 1},
-    {"pain", "fun_pain", "SHARED PAIN", "When one gets hurt, everyone does.", kBitPain, 2, 8, false, 0, kPain, 1},
-    {"moon", "fun_moon", "MOON BOOTS", "Fall slowly, like on the moon.", kBitMoon, 2, 8, false, 0, kMoon, 1},
+    {"pain", "fun_pain", "SHARED PAIN", "When one gets hurt, everyone does. A share never kills you.", kBitPain, 2, 8, false, 0, kPain, 1},
+    {"moon", "fun_moon", "MOON BOOTS", "You fall slowly, like on the moon, and landing no longer hurts.", kBitMoon, 2, 8, false, 0, kMoon, 1},
 };
 
 }  // namespace

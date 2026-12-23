@@ -789,7 +789,7 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
         }
     }
     ImGui::SameLine(0.0f, Px(14.0f));
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(12.0f));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(16.0f));
     if (!checks.steam_running)
         Message(Icon::warning, col::kWarn, "Start Steam and log in to host: the code carries your Steam account.", kSmall, 0.0f, col::kTextDim);
     else
@@ -917,7 +917,7 @@ void LauncherUi::JoinTab(Phase phase) {
         else play_error_.clear();
     }
     ImGui::SameLine(0.0f, Px(14.0f));
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(12.0f));
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(16.0f));
     Message(Icon::steam, col::kCool,
             model_.transport() == Transport::udp ? "Connects over your LAN / VPN (Advanced)." : "Connects through Steam.", kSmall, 0.0f,
             col::kTextDim);
@@ -1634,7 +1634,7 @@ void LauncherUi::DebugSavesTab(Phase phase) {
     if (Checkbox("Pads on the host too", &pad, !lt.running)) model_.set_local_test_host_pad(pad);
     Gap(2.0f);   // (a row of their own: beside the button the last box is cut off at the default window size)
     {
-        // More than two players, stage 0: a third game, the host's second guest (link and presence only, said below).
+        // More than two players, stage 0: a third game, the host's second guest (what she gets is said below).
         bool g2 = lt.second_guest;
         if (Checkbox("A second guest##localg2", &g2, !lt.running)) model_.set_local_test_second_guest(g2);
     }
@@ -1697,10 +1697,10 @@ void LauncherUi::DebugSavesTab(Phase phase) {
         // The local test plays the online session (host_save=1): the waiting screen, shared vehicles, riding, hits.
         if (!model_.debug_options().host_save) Message(Icon::warning, col::kWarn, kHostSaveOffNote, kSmall, 0.0f, col::kTextDim);
         if (lt.second_guest)
-            Text("A second guest: a third game (three players) on its own copy. For now it is linked and present only: the "
-                 "second guest sees and follows the others and they see her, but her voice and sounds are not relayed yet, "
-                 "and enemies, BTs, vehicles, cargo and other interactions stay between the host and the first guest. Both "
-                 "guest windows follow the pad.",
+            Text("A second guest: a third game, in the host's world like the first one. She shares the save, the story, what is built "
+                 "and the enemies, and sees the vehicles move. Driving, riding, BTs, order cargo, handing over, voice and sounds "
+                 "stay with the host and the first guest. Both guest windows follow the pad. Three games need about 30 GB of "
+                 "free memory, RAM and page file together.",
                  col::kTextFaint, kSmall, nullptr, 0.0f);
     }
     if (lt.running || !lt.headline.empty()) {
@@ -2608,7 +2608,7 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
         page = Page::fun;
         break;
     case ui::Scene::fun_modes:
-        mock.set_fun_settings(FunSettings{{{"fun_tether", 1}, {"fun_bighead", 1}, {"fun_speed", 1}, {"fun_speed_pace", 80}, {"fun_moon", 1}}});
+        mock.set_fun_settings(FunSettings{{{"fun_tether", 1}, {"fun_speed", 1}, {"fun_speed_pace", 80}, {"fun_moon", 1}}});
         scene_scroll_ = "modes";
         page = Page::fun;
         break;
@@ -2621,9 +2621,9 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
     case ui::Scene::play_host_players:
     case ui::Scene::play_host_players_many: {
         DebugOptions o;
-        o.host_players = static_cast<ui::Scene>(index) == ui::Scene::play_host_players ? 4 : 8;
+        o.host_players = static_cast<ui::Scene>(index) == ui::Scene::play_host_players ? std::min(4, core::kOfferedSessionPlayers) : core::kOfferedSessionPlayers;
         mock.set_debug_options(o);
-        mock.set_fun_settings(FunSettings{{{"fun_tether", 1}, {"fun_bighead", 1}}});
+        mock.set_fun_settings(FunSettings{{{"fun_tether", 1}, {"fun_moon", 1}}});
         scene_scroll_ = "players";
         break;
     }

@@ -52,10 +52,10 @@ On start the launcher checks, in this order:
   die: the guest reloads and is put back beside the host, the host dies by the game's own rules). Vehicles keep their own
   per-player box (**Partner's vehicles can knock me down**). Saved as `"debug"` `"friendly_fire": true|false`. The Join
   tab only says "Friendly fire is the host's choice."; the guest's game follows the host's rule (coop-session.md
-  "Friendly fire"). Under it, **Players** (2 to 8, default 2; `core::kOfferedSessionPlayers`): `max_players` in the host's
+  "Friendly fire"). Under it, **Players** (2 to `core::kOfferedSessionPlayers`, default 2): `max_players` in the host's
   ini, from 3 on. From 5 on the list says "experimental: needs a fast upload". From 3 on the lines under it say what
-  everyone gets, what only the first guest gets, how later guests differ, and that three or more players over Steam have not
-  been tested (`ui::PlayersNoteFor`; screenshots `61-play-host-players`, `62-play-host-players-many`). These sentences
+  everyone gets, what only the first guest gets, how later guests differ, from 5 on the upload that many players need, and
+  that more than two players over Steam have not been tested (`ui::PlayersNoteFor`; screenshots `61-play-host-players`, `62-play-host-players-many`). These sentences
   describe the mod: change them together with what later guests can do. When Fun modes are on, a line above **Host game**
   names them, and those that stay off with this many players (`LauncherUi::FunLine`, also on Split screen).
 * **Join**: the field accepts a pasted code or a Steam invite string
@@ -217,6 +217,10 @@ gets is `split_view.hpp`.
 * Once both windows are at their place a black window goes behind them and the launcher minimises itself. While one of the two
   games is in front, both and the black window are above the taskbar; when another program is in front they are behind it.
   The launcher does this ten times a second, also while it is minimised, so it must stay open for it; without it the games go on.
+* **In a story cutscene both players are in** player 1's picture fills the whole monitor and player 2's game is silent; afterwards
+  both halves are back. With Two monitors both windows stay and only player 2's sound stops. The two games decide and do this
+  themselves (sandbox-and-local-test.md "Split screen"): the launcher has no part in it and no option for it. The screen card
+  says it in one line (`ui::SplitCutsceneText`).
 * `stranded_together\split\record.json` names the two games. A launcher that is closed and opened again takes the session over
   (`AdoptSplit`, before `AdoptSession`, which would take player 1's game for an online host).
 * **The tab** (Play > Split screen, `launcher_split_page.cpp`; screenshots `48-play-split` to `56-play-split-ended`): a card per
@@ -235,12 +239,20 @@ real desktop, and how much memory the Low picture needs.
 The list of modes, their options, ranges and texts is `native/mod/fun_table.cpp`, shared with the mod. All are off by default;
 the choices are in `launcher-settings.json` `"fun"` (only what is not the default). The host decides: Host, Split screen's
 player 1 and the Local test's host get the `fun_` keys, with every option of a mode that is on. A mode that is not for this many
-players is left out (`core::FunIni`) and stays picked. A guest started on this PC gets `fun_expected=<bits>`; an online guest
-gets nothing and follows the link.
+players is left out (`core::FunIni`) and stays picked. 
+
+**A guest is made ready at the start.** A guest's modes are the host's and come over the link, but what they hook goes in best
+while her game starts (BONK's health guard: without it she is not knocked down until her next start). `fun_expected=<bits>` asks
+for that and turns nothing on. A guest started on this PC (split screen, the Local test with both guests) gets the modes the host's
+file has on. An online guest's launcher cannot know what the host picks, so Join always writes every mode
+(`core::kOnlineGuestFun`); until his rule comes the hooks only pass the game's own calls on. A visit has no Fun modes and gets
+no line.
 
 **The Fun page** (`launcher_fun_page.cpp`, sidebar, between In game and Tools; screenshots `57-fun` to `60-fun-in-game`) is drawn
 from that table: the mode marked `top` as the large card with the picture (drawn in code: two porters and a rope, amber when the
-mode is on), the others two in a row. A mode's options show while it is on. A new mode or option needs no launcher code; without
+mode is on), the others two in a row. A mode's options show while it is on. Two more lines come from the row: `how`, the controls the game itself never explains (the rope: both
+triggers, hauling up, being let down), and for how many players the mode is, unless it goes with every number a host can choose
+(`ui::ModePlayersText`). A new mode or option needs no launcher code; without
 an icon in `LookOf` a mode gets the spark. Switching a mode on switches off those it does not work with, and a line says so
 (`core::SwitchFun`). While a game runs everything is greyed out: a session reads the choices when it starts.
 
@@ -347,15 +359,15 @@ Three tabs (`ui::DebugTab`):
 * **A second guest** (2026-12-10, more than two players stage 0; `"test_save"` `"second_guest"`, off by default and
   only written when on): a third game, started a few seconds after the guest (`instances\guest2`, sandbox
   `local-guest2` prepared like `local-guest`, UDP port 27557, `instance_number=3`, the guest's character and pad); the
-  host's file gets `max_players=3`. The card says plainly that the second guest is linked and present only (enemies,
-  BTs, vehicles, cargo and other interactions stay between the host and the first guest) and shows her pid and link
-  state. docs/coop-session.md "More than two players".
+  host's file gets `max_players=3`. The card says what she shares, what stays with the host and the first guest, and that three games need
+  about 30 GB of free memory; while the games run it shows her pid and link state. docs/coop-session.md "More than two players".
 * **Players** (Play > Host; launcher-settings.json `"debug"` `"host_players"`, 2 by default and saved only when another
-  number): 2 up to `core::kOfferedSessionPlayers` (8), from 5 on marked "(experimental: needs a fast upload)". Above 2 the
+  number): 2 up to `core::kOfferedSessionPlayers`, from 5 on marked "(experimental: needs a fast upload)". Above 2 the
   host's session.ini gets `max_players=<n>` (`--write-session host` too); the join code is the same for all guests. The note
   under it (`ui::PlayersNoteFor`) says what everybody shares, what only the first guest gets, what the host pays and, from 5
-  on, the upload. `core::kMaxSessionPlayers` is what a file may say; lowering `kOfferedSessionPlayers` alone takes numbers
-  out of the list (a stored higher one then reads as the highest offered). docs/coop-session.md "More than two players".
+  on, the upload. `core::kMaxSessionPlayers` is what a file may say. Both are the link's own numbers
+  (`stcoop::link::kMaxPlayers`, `kOfferedPlayers`): lowering `kOfferedPlayers` alone takes numbers out of the list and the texts
+  (a stored higher one then reads as the highest offered), and the mod follows. docs/coop-session.md "More than two players".
 * **Never silent when they are off.** With Host holds the save off, Host and the local test card say what that
   costs (Join always plays on the host's save) ("no waiting screen, no shared vehicles, no riding together, no vehicle hits"). While a game runs, the Play
   page's session note, the In game page and the local test card show the mod's own `features_off` line from
@@ -672,7 +684,8 @@ ride_together=0                 no riding together on this game (mod key only; d
 guest_stats=0                   split screen's player 2: this game reaches no Steam achievements or statistics
 fun_<mode>=1                    a Fun mode that is on, then fun_<mode>_<option>=<n> for each of its options
                                 (native/mod/fun_table.cpp). A host only
-fun_expected=<bits>             a guest on the host's own PC (split screen, Local test): the modes his file has on
+fun_expected=<bits>             a guest: the modes to be ready for at the start, nothing is on by it. On the host's own PC
+                                (split screen, Local test) the modes his file has on, for Join every mode; never for a visit
 split_player=1|2                split screen (native/mod/split_rules.hpp): player 1 is the host, 2 the guest. With it:
 split_rect=x,y,w,h              the window, in physical pixels of the whole desktop
 split_input=kbm|pad             what this player uses, and
@@ -765,7 +778,7 @@ test never writes them):
   the spoiler filter do nothing; `st_launcher_core_tests` VisitEpisodePick).
 * The notes (review, round 11): "Allow friendly visitors" says a friend's code does not work while a visitor is in the world
   (untick it when a friend is about to join); the note for 3 and more players says that this has not been tested over Steam;
-  the Local test's "A second guest" says her voice and sounds are not relayed yet.
+  the Local test's "A second guest" says that voice and sounds stay with the host and the first guest.
 
 `MakeSessionIniText` refuses: `visits` without a host with host_save, `visit_len_s` outside 30..7200, `visit` on anything but
 a host_save guest on the coop-guest (or local-guest) redirect with sandbox_foreign_saves (no visit without the redirect),
@@ -776,9 +789,9 @@ from `stranded_together\visit-tally.txt`, which the mod appends one line to per 
 `st_launcher_core_tests` VisitSettings covers the settings round trip, the writer, the parser and each refusal.
 
 The `guest_stats`, `fun_` and `split_` lines come last and only when set, so a file without them is the same, byte for byte, as
-one of v1.0.18. `MakeSessionIniText` refuses: `fun_` keys for anything but a host, a key or value the table does not have, an
-option without its mode, a mode that is not for this number of players, two modes that exclude each other, `fun_expected` without
-`second_instance`; `split_` keys without `split_player`, without `split_control`, on another connection than udp to 127.0.0.1,
+one of v1.0.18. (Join's file always has one, `fun_expected`.) `MakeSessionIniText` refuses: `fun_` keys for anything but a host, a key or value the table does not have, an
+option without its mode, a mode that is not for this number of players, two modes that exclude each other, `fun_expected` for anything
+but a guest, or on a visit; `split_` keys without `split_player`, without `split_control`, on another connection than udp to 127.0.0.1,
 without `host_save`, with `local_input` / `local_window`, `split_settings` on a redirected game, and a split guest without
 `second_instance` and `appdir_settings`.
 

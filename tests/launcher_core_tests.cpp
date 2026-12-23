@@ -1667,6 +1667,7 @@ void RealModelFlow() {
     CHECK(m->join("+stranded_join " + partner, error) && m->session_role() == Role::join);
     CHECK(ReadTextShared(paths.session_ini, text) && ParseSessionIniText(text, ini, error) && ini.role == "guest" &&
           ini.peer_steamid == Decimal(kSteamIdBase + 7919ull) && ini.secret == "7QK2MX9RT4PB8WZ3HCNA");
+    CHECK(ini.fun_expected == kOnlineGuestFun && ini.fun.empty());   // ready for whatever the host turns on
     CHECK(ini.my_character == "diehardman" && ini.partner_body == "real");
     CHECK(ini.self_character && text.find("self_character=1\n") != std::string::npos);   // the default: see yourself as your character
     CHECK(ini.self_voice == "auto" && text.find("self_voice=auto\n") != std::string::npos);  // the default: Sam's voice muted for a non-Sam
@@ -2218,7 +2219,7 @@ void HostPlayersSettings() {
     CHECK(json::Dump(s).find("host_players") == std::string::npos);
     CHECK(json::Parse(json::Dump(s), sb) && DebugOptionsFromSettings(sb).host_players == 2);
     DebugOptions bad;
-    // 2 to 8 are kept; 0, 1 and above what session.ini can carry fall back to 2
+    // 2 to the most a host is offered are kept, a stored higher one becomes that; what the link cannot carry falls back to 2
     for (int n = 2; n <= kOfferedSessionPlayers; ++n) {
         bad.host_players = n;
         CHECK(ClampDebugOptions(bad).host_players == n);
@@ -2231,6 +2232,15 @@ void HostPlayersSettings() {
     }
     // The notes: nothing for two, what later guests miss from three on, the upload from five on
     const ui::PlayersNote two = ui::PlayersNoteFor(2), four = ui::PlayersNoteFor(4), five = ui::PlayersNoteFor(5);
+    CHECK(five.upload.find("Experimental") == 0 && five.upload.find("fast upload") != std::string::npos && five.upload.find("3 Mbit/s for 5 players") != std::string::npos);
+    CHECK(ui::PlayersNoteFor(6).upload.find("5 Mbit/s for 6 players") != std::string::npos && ui::PlayersNoteFor(8).upload.find("10 Mbit/s for 8 players") != std::string::npos);
+    CHECK(four.everyone.find("near you") == std::string::npos && five.everyone.find("near you") != std::string::npos);
+    CHECK(ui::PlayersNoteFor(3).untested != four.untested);   // three games have run together, more have not
+    // How many players a Fun mode is for, from its row
+    CHECK(ui::ModePlayersText(2, kOfferedSessionPlayers).empty() && ui::ModePlayersText(2, kMaxSessionPlayers).empty());
+    CHECK(ui::ModePlayersText(2, 2) == "For 2 players");
+    CHECK(kOfferedSessionPlayers <= 3 || ui::ModePlayersText(2, 3) == "For 2 or 3 players");
+    CHECK(kOfferedSessionPlayers <= 5 || ui::ModePlayersText(2, 5) == "For 2 to 5 players");
     CHECK(two.everyone.empty() && two.first_only.empty() && two.later.empty() && two.upload.empty() && two.untested.empty());
     CHECK(!four.everyone.empty() && !four.first_only.empty() && !four.later.empty() && !four.untested.empty() && four.upload.empty());
     CHECK(five.upload.find("Mbit/s") != std::string::npos && five.later == four.later);
@@ -2263,7 +2273,7 @@ void HostPlayersSettings() {
     CHECK(MakeSessionIniText(ini, text, error) && text.find("max_players") == std::string::npos);
 }
 
-// The Fun modes (native/mod/fun_table.hpp): the fun_ lines of a host, fun_expected of a guest on the same PC, and the stored choices.
+// The Fun modes (native/mod/fun_table.hpp): the fun_ lines of a host, fun_expected of a guest, and the stored choices.
 void FunIniLines() {
     LocalTestChoices ch;
     ch.secret = "K7RD3WQ9MP2XVB6TZHN4";
@@ -2297,12 +2307,16 @@ void FunIniLines() {
     bad = g;
     bad.fun_expected = static_cast<int>(st::fun::kAllModes) + 1;
     CHECK(refused(bad, "does not exist"));
-    bad = g;
-    bad.second_instance = false;
-    CHECK(refused(bad, "own PC"));
     bad = h;
     bad.fun_expected = 1;
-    CHECK(refused(bad, "own PC"));
+    CHECK(refused(bad, "for a guest only"));
+    // An online guest cannot know what her host turns on: she is made ready for every mode, and nothing is on by it.
+    SessionIni online = g;
+    online.second_instance = false;
+    online.fun_expected = kOnlineGuestFun;
+    CHECK(kOnlineGuestFun == static_cast<int>(st::fun::kAllModes) && MakeSessionIniText(online, text, error));
+    CHECK(text.find("fun_expected=" + std::to_string(kOnlineGuestFun) + "\n") != std::string::npos && text.find("fun_") == text.rfind("fun_"));
+    CHECK(ParseSessionIniText(text, back, error) && back.fun_expected == kOnlineGuestFun && back.fun.empty());
     bad = h;
     bad.fun["fun_warp"] = 1;
     CHECK(refused(bad, "not a fun_ key"));
@@ -2316,7 +2330,7 @@ void FunIniLines() {
     bad.fun.erase("fun_moon");
     CHECK(refused(bad, "needs fun_moon=1"));
     bad = h;
-    bad.max_players = 3;   // the rope is for two
+    bad.max_players = st::fun::FindByBit(st::fun::kBitTether)->max_players + 1;   // more than the rope is for
     CHECK(refused(bad, "number of players"));
     // The parser: a value outside the range is malformed, an unknown fun_ key belongs to a newer launcher and is skipped.
     CHECK(!ParseSessionIniText(off + "fun_moon=2\n", back, error) && !ParseSessionIniText(off + "fun_moon=1\nfun_moon_gravity=81\n", back, error));
@@ -2351,9 +2365,10 @@ void FunSettingsStore() {
     CHECK(json::Parse("{\"fun\":{\"moon\":{\"on\":true,\"gravity\":1e99},\"pain\":7,\"tether\":{\"on\":\"yes\",\"length\":12}}}", sb));
     CHECK(FunFromSettings(sb).values == (std::map<std::string, int>{{"fun_moon", 1}, {"fun_tether_length", 12}}));
     CHECK(json::Parse("{\"fun\":3}", sb) && FunFromSettings(sb) == FunSettings{});
-    // What this many players can have: the rope drops out with three (it stays picked)
-    CHECK(FunIni(n, 2).count("fun_tether") == 1 && FunIni(n, 3).empty());
-    CHECK(FunTitles(n, 3, true).empty() && FunTitles(n, 3, false).size() == 1 && FunTitles(n, 2, true).size() == 1);
+    // What this many players can have: with one player too many the rope drops out (it stays picked)
+    const int many = st::fun::FindByBit(st::fun::kBitTether)->max_players + 1;
+    CHECK(FunIni(n, 2).count("fun_tether") == 1 && FunIni(n, many).empty());
+    CHECK(FunTitles(n, many, true).empty() && FunTitles(n, many, false).size() == 1 && FunTitles(n, 2, true).size() == 1);
     std::vector<std::string> off_titles;
     CHECK(SwitchFun(n, "fun_moon", true, &off_titles).on("fun_moon") && off_titles.empty());
     CHECK(!SwitchFun(n, "fun_tether", false).on("fun_tether") && SwitchFun(n, "fun_tether_length", true) == n && SwitchFun(n, "nothing", true) == n);
@@ -2446,7 +2461,7 @@ void SplitIniFiles() {
     CHECK(ParseSessionIniText(ht + "split_future=1\n", back, error));
 }
 
-// Without split screen and Fun modes no file has a line of theirs.
+// Without split screen and Fun modes no file has a line of theirs. Join alone has fun_expected: she cannot know what her host picks.
 void SplitOffPath() {
     const auto clean = [](const std::string& t) {
         for (const char* key : {"split_", "fun_", "guest_stats", "max_players"})
@@ -2464,7 +2479,14 @@ void SplitOffPath() {
         if (r.role == "join") r.code = FormatJoinCode("K7RD3WQ9MP2XVB6TZHN4", kSteamIdBase + 7919ull);
         report.clear();
         const int rc = RunWriteSession(dir, r, report);
-        if (rc == 0) CHECK(ReadTextShared(GetInstancePaths(dir).session_ini, text) && clean(text));
+        if (rc == 0) {
+            CHECK(ReadTextShared(GetInstancePaths(dir).session_ini, text));
+            const std::string expected = "fun_expected=" + std::to_string(kOnlineGuestFun) + "\n";
+            const std::size_t at = text.find(expected);
+            CHECK((at != std::string::npos) == (r.role == "join"));
+            if (at != std::string::npos) text.erase(at, expected.size());
+            CHECK(clean(text));
+        }
         else CHECK(r.role != "host" && r.role != "solo" && r.role != "echo");
         DeleteFileChecked(GetInstancePaths(dir).session_ini);
     }
@@ -3177,6 +3199,9 @@ void VisitSettings() {
     CHECK(ParseSessionIniText(text, back, error) && back.visit && back.visit_ep_max == 3 && back.secret.empty());
     {
         SessionIni w = v;
+        w.fun_expected = 1;  // a visit has no Fun modes
+        CHECK(!MakeSessionIniText(w, text, error) && error.find("fun_expected") != std::string::npos);
+        w = v;
         w.visit = false;  // a Steam guest without visit=1 still needs the code
         w.visit_ep_max = 0;
         CHECK(!MakeSessionIniText(w, text, error));

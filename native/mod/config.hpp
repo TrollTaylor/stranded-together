@@ -2310,8 +2310,8 @@ struct Config {
     // The Fun modes (fun_table.hpp; docs/coop-session.md "Fun modes"): fun_<id>=1 and fun_<id>_<option>=<integer>, only the host's
     // count; each value clamped to the table's range. Empty (the default): nothing of it runs.
     std::map<std::string, int> fun;
-    // fun_expected=<mode bits> (a guest; the launcher writes it for a guest it starts on this PC): the modes her host will have on,
-    // so what must be hooked at start-up is. Never turns a mode on.
+    // fun_expected=<mode bits> (a guest; the launcher writes the host's modes for a guest on his PC, and every mode for an online
+    // guest, who cannot know them): what may have to be hooked at start-up. Never turns a mode on.
     int fun_expected = 0;
     // fun_dev_tune=<name>:<value>[,...] (hidden runs or dev_tools=1 only): the rope's numbers (tether.hpp).
     std::string fun_dev_tune;

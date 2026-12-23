@@ -44,6 +44,7 @@ void TestRows() {
         bits |= Mask(r.bit);
         CHECK(Plain(r.title) && std::strlen(r.title) <= 32);
         CHECK(Plain(r.line) && std::strlen(r.line) <= 90);
+        CHECK(!r.how || (Plain(r.how) && std::strlen(r.how) <= 180));  // two short lines on the large card
         CHECK(r.min_players == 2 && r.max_players >= r.min_players && r.max_players <= 8);
         CHECK(!(r.excludes & Mask(r.bit)) && !(r.excludes & ~kAllModes));
         CHECK((r.options != nullptr) == (r.option_count != 0));
@@ -67,6 +68,7 @@ void TestRows() {
     }
     CHECK(bits == kAllModes);
     CHECK(top == 1 && m[0].top && m[0].bit == kBitTether);
+    CHECK(m[0].how && std::strstr(m[0].how, "both triggers"));  // nothing in the game says how to brace on the rope
 }
 
 void TestFind() {

@@ -37,6 +37,7 @@ struct Mode {
     std::uint32_t excludes;  // Mask bits of modes that cannot be on together with this one
     const Option* options;
     std::uint8_t option_count;
+    const char* how = nullptr;  // the controls, for the card, where the game itself never explains them; nullptr: none
 };
 
 const Mode* Modes(std::size_t* count) noexcept;
