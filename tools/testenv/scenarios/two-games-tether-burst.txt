@@ -1,0 +1,134 @@
+# The drawn rope as it moves (v1.5.0; docs/coop-session.md "The drawn rope"), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-tether-burst -SeedSaves complete-100 -GuestSeed profile-only -WaitForGameSec 240
+# 75 ms late. Bursts of pictures on both screens, one straight after the other, to be looked at in order: T a tow, Y the rope snaps tight, H she goes
+# over the edge and the rope lies down on it, U he hauls her up. Look for flicker, jumps, ends off the waist, a rope through the body.
+# covers: fun
+role host
+graphics low
+timeout 420
+launcherini local-test
+ini fun_tether=1
+@guest ini fun_expected=1
+ini test_net_latency_ms=75
+ini test_net_jitter_ms=20
+ini test_net_loss_permille=20
+@guest ini test_net_latency_ms=75
+@guest ini test_net_jitter_ms=20
+@guest ini test_net_loss_permille=20
+start control 200
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+?action dev_weather 0
+action set_time_of_day 12
+@both action name_tags 3 0
+@both goto -1303 322.2 359.5
+wait 3000
+@guest waitlog 30 \[sync\] partner body: real
+@both action tether 6 1 500
+pad none 300 lx=9000
+@guest pad none 300 lx=9000
+# ---- T. he tows her
+@both goto -1303 324 359.5
+wait 2500
+pad none 1500 lx=-28377 ly=16384 keep
+@both screenshot T00
+@both screenshot T01
+@both screenshot T02
+@both screenshot T03
+@both screenshot T04
+@both screenshot T05
+@both screenshot T06
+@both screenshot T07
+@both screenshot T08
+@both screenshot T09
+@both screenshot T10
+@both screenshot T11
+@both screenshot T12
+@both screenshot T13
+@both screenshot T14
+@both screenshot T15
+pad none 0
+wait 1500
+# ---- Y. apart from one place
+@both goto -1303 324 359.5
+wait 2500
+pad none 100 lx=-28377 ly=16384 keep
+@guest pad none 100 lx=28377 ly=-16384 keep
+@both screenshot Y00
+@both screenshot Y01
+@both screenshot Y02
+@both screenshot Y03
+@both screenshot Y04
+@both screenshot Y05
+@both screenshot Y06
+@both screenshot Y07
+@both screenshot Y08
+@both screenshot Y09
+@both screenshot Y10
+@both screenshot Y11
+@both screenshot Y12
+@both screenshot Y13
+pad none 0
+@guest pad none 0
+wait 5000
+# ---- H. she goes over the edge
+goto -1308.8 321.6 359.5
+@guest goto -1308.8 323.0 359.5
+wait 2500
+pad none 300 lt=255 rt=255 keep
+@guest pad none 600 lx=-27030 ly=-18550 keep
+@guest pad A 100 lx=-27030 ly=-18550 keep
+@both screenshot H00
+@both screenshot H01
+@both screenshot H02
+@both screenshot H03
+@guest pad none 0
+@both screenshot I00
+@both screenshot I01
+@both screenshot I02
+@both screenshot I03
+@both screenshot I04
+@both screenshot I05
+@both screenshot I06
+@both screenshot I07
+@both screenshot I08
+@both screenshot I09
+@both screenshot I10
+@both screenshot I11
+@both screenshot I12
+@both screenshot I13
+@guest waitlog 4 \[tether\] link hang: over an edge, the rope holds
+@both action rope 0
+# ---- U. he hauls
+pad none 100 lx=27030 ly=18550 keep
+@both screenshot U00
+@both screenshot U01
+@both screenshot U02
+@both screenshot U03
+@both screenshot U04
+@both screenshot U05
+@both screenshot U06
+@both screenshot U07
+@both screenshot U08
+@both screenshot U09
+@both screenshot U10
+@both screenshot U11
+@both screenshot U12
+@both screenshot U13
+@both screenshot U14
+@both screenshot U15
+@both screenshot U16
+@both screenshot U17
+@both screenshot U18
+@both screenshot U19
+@guest waitlog 12 \[tether\] put beside the partner .*: ok
+pad none 0
+wait 2500
+@both screenshot V-beside
+@both action rope 0
+nolog \[tether\] off:
+@guest nolog \[tether\] off:
+nolog \bfaults?[=: ]+[1-9]
+@guest nolog \bfaults?[=: ]+[1-9]
+@guest quit
+wait 3000
+quit

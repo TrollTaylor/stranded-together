@@ -848,3 +848,16 @@
 20261222-231912-three-games-rope  # PASS: v1.5.0, three players on one rope (the row's max of 3)
 20261222-232622-two-games-rope-look  # 80 steps ok, FAIL by the game's own otgc_set_mission_progress (dropped): the post pictures
 20261222-234248-two-games-tether  # PASS: v1.5.0, the pull with the drawn rope
+20261223-035102-two-games-tether-states  # PASS: v1.5.0, the rope with ladder, climbing rope, zipline, vehicle
+20261223-050258-two-games-tether-down  # PASS: v1.5.0, the rope with a knockdown, the river, a death
+20261223-044815-two-games-tether-scenes  # PASS: v1.5.0, the rope with story scenes and a terminal
+20261223-045744-two-games-tether-room  # PASS: v1.5.0, the rope and the private room
+20261223-043037-two-games-tether-burst  # PASS: v1.5.0, bursts of the drawn rope as it moves
+20261223-045126-two-games-tether-hang  # PASS: v1.5.0, the hang after the state fixes
+20261223-045421-two-games-tether-150  # PASS: v1.5.0, the pull at 150 ms after the state fixes
+20261223-042556-two-games-tether-burst  # EVIDENCE: the rope drawn out to the old edge and back
+20261223-023853-krope  # EVIDENCE: both on one zipline, tied
+20261223-032234-krope  # EVIDENCE: a scene begins while he hangs
+20261223-015557-krope  # EVIDENCE: the old false hang on a climbing rope
+20261223-025010-krope  # EVIDENCE: a teleport taken for a yank
+20261223-031924-krope  # EVIDENCE: a made-up edge in the river

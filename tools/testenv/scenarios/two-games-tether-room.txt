@@ -1,0 +1,59 @@
+# The rope and the private room (v1.5.0; docs/coop-session.md "The rope and the mover"), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-tether-room -SeedSaves complete-100 -GuestSeed profile-only -WaitForGameSec 240
+# 75 ms late, South Knot City. She stands on the BRIDGES pad (walk off and back on, as two-games-private-room), he comes to her, tied.
+# She holds B, Enter Private Room: the rope rests on both sides for as long as she is in there, he walks about freely. The way out of
+# the room is not known to be scriptable
+# (two-games-room-hide): that they are tied again afterwards is not shown here.
+# covers: fun private-room
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini fun_tether=1
+@guest ini fun_expected=1
+ini test_net_latency_ms=75
+ini test_net_jitter_ms=20
+ini test_net_loss_permille=20
+@guest ini test_net_latency_ms=75
+@guest ini test_net_jitter_ms=20
+@guest ini test_net_loss_permille=20
+start control 200
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+@both action name_tags 3 0
+@guest goto south-knot
+@guest action teleport 1387.0 -1286.5 138.6
+wait 1500
+@guest pad none 1200 ly=32767
+wait 1200
+@guest pad none 1300 ly=-32767
+wait 2500
+goto south-knot
+wait 2500
+@both action tether 6 1 500
+pad none 300 lx=9000
+wait 500
+@both action tether 0
+waitlog 3 \[tether\] status: p1 link (slack|taut)
+@both screenshot 01-tied
+# ---- her private room
+action teleport_to_partner
+wait 2500
+pad none 900 ly=-32767
+wait 1500
+@guest pad B 2500
+@guest waitlog 15 \[room\] this player is in the private room
+@guest until 60 1000 status: game state: \S+ \[PrivateRoom(\|bit39)?\] requested \S+ \[PrivateRoom(\|bit39)?\] phase 0 => action log_status
+@both screenshot 04-in-the-room
+pad none 3000 ly=32767
+@both action tether 0
+waitnew 3 \[tether\] status: p1 link (suspended|wait|parted)
+@both screenshot 05-he-walks
+nolog \[tether\] off:
+@guest nolog \[tether\] off:
+nolog \bfaults?[=: ]+[1-9]
+@guest nolog \bfaults?[=: ]+[1-9]
+nolog \[tether\] put beside the partner
+@guest nolog \[tether\] put beside the partner
+@guest quit
+wait 3000
+quit
