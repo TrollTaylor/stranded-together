@@ -117,5 +117,8 @@ std::uintptr_t PartnerPodProp() noexcept;
 // Round 48 (M14 G128, partner_look.cpp; game thread): the partner slot's exo carrier entity while it is live and its spawn alive
 // (the porter suit's tree checked), else 0.
 std::uintptr_t PartnerExoCarrier() noexcept;
+// v1.5.0 (tether.cpp; game thread): what our own Sam carries (every piece on his back, arms, hips and in his hands), kg, from the
+// newest read of our gear; -1 without one in the last five seconds (gear sync off, a menu, a load).
+float OwnCargoKg() noexcept;
 
 }  // namespace st::gear

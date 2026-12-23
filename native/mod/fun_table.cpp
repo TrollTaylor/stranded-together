@@ -11,16 +11,15 @@ constexpr Option kTether[] = {
     {"fun_tether_strength", "Rope strength", OptType::choice, 0, 2, 1, 1, "", kStrength},
     {"fun_tether_stumble", "A hard pull can make you stumble", OptType::toggle, 0, 1, 1, 1, "", nullptr},
 };
-constexpr Option kBigHead[] = {{"fun_bighead_size", "Head size", OptType::slider, 130, 300, 200, 10, "%", nullptr}};
 constexpr Option kSpeed[] = {{"fun_speed_pace", "World speed", OptType::slider, 60, 140, 130, 10, "%", nullptr}};
 constexpr Option kPain[] = {{"fun_pain_share", "Shared damage", OptType::slider, 25, 100, 50, 5, "%", nullptr}};
-constexpr Option kMoon[] = {{"fun_moon_gravity", "Gravity", OptType::slider, 20, 80, 40, 10, "%", nullptr}};
+// The game's own falls run at four times the earth's gravity: 20 % of that is a little less than the earth's, 40 % still feels heavy.
+constexpr Option kMoon[] = {{"fun_moon_gravity", "Gravity", OptType::slider, 10, 80, 20, 10, "%", nullptr}};
 
 // The rope is for two players until a chain of three has passed its own hidden run (then max_players goes up to 8 here).
 constexpr Mode kModes[] = {
     {"tether", "fun_tether", "REALLY STRANDED TOGETHER", "A real rope ties you together. Pull, brace, fall and haul each other out.", kBitTether, 2, 2, true, 0, kTether,
      3},
-    {"bighead", "fun_bighead", "BIG HEADS", "Everyone gets a huge head.", kBitBigHead, 2, 8, false, 0, kBigHead, 1},
     {"bonk", "fun_bonk", "BONK", "Punch your partner and they fly. No health lost, but cargo can fall.", kBitBonk, 2, 8, false, 0, nullptr, 0},
     {"speed", "fun_speed", "OVERCAFFEINATED / MOLASSES", "The whole world runs too fast or too slow.", kBitSpeed, 2, 8, false, 0, kSpeed, 1},
     {"pain", "fun_pain", "SHARED PAIN", "When one gets hurt, everyone does.", kBitPain, 2, 8, false, 0, kPain, 1},

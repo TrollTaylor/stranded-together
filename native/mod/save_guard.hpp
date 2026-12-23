@@ -78,6 +78,12 @@ bool WantsOff() noexcept;
 // after EmergencyStop.
 void SetRideState(bool carried, bool placing, std::uintptr_t vehicle_entity, std::uint8_t kind, double speed_mps = 0.0) noexcept;
 
+// v1.5.0 (tether.cpp, every tick with the rope on; game thread): our Sam hangs on the rope between the players or is let down by it,
+// or was just put beside his partner. A capture is held as for a carried Sam (the same cap); RopeWantsOff: the guard holds (or will
+// hold) one now, so the rope puts him on his partner's ground at once.
+void SetRopeState(bool hung) noexcept;
+bool RopeWantsOff() noexcept;
+
 // Debug action "Save guard" (debug_actions.cpp; game thread): 0 state and counters; 1 [type] [1] hidden runs only: a save now
 // through the game's own DSCreateSaveGame (type 4 = the next autosave, the default; 1 = manual), as the game's scripts
 // post one (the game may refuse it: its reasons are logged; with a third value 1 the action succeeds anyway); 2 log our Sam's place (and against where the last held save was released); 3 hidden runs, host: the pause

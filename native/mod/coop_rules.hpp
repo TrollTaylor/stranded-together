@@ -616,8 +616,8 @@ inline const char* OrderEdgeName(const OrderEdge& e) noexcept {
 // follows within seconds instead of at his next save. Never a save file of ours: the game's processor decides, writes it and
 // may refuse it (its refusal reasons: enemy territory and combat, no-save areas, the autosave cooldown, ...). The safe point
 // (FollowSaveBlock): no cutscene, menu, terminal, private room, radio call, boss fight, result screen, Game Over, Knot Space,
-// faint, load or area change, not riding or driving, no save of the game's own pending or running; then the game's own rules.
-inline const char* FollowSaveBlock(std::uint64_t gs, bool gs_ok, bool loading, bool carried, bool driving) noexcept {
+// faint, load or area change, not riding, driving or hanging on the rope, no save of the game's own pending or running; then the game's own rules.
+inline const char* FollowSaveBlock(std::uint64_t gs, bool gs_ok, bool loading, bool carried, bool driving, bool on_rope = false) noexcept {
     if (!gs_ok) return "no game state";
     if (roomoutfit::CutsceneState(gs)) return (gs & roomoutfit::kGsMovie) ? "Movie" : (gs & roomoutfit::kGsInGameCut) ? "InGameCutscene" : "Cutscene";
     struct Bit {
@@ -639,6 +639,7 @@ inline const char* FollowSaveBlock(std::uint64_t gs, bool gs_ok, bool loading, b
     if (loading) return "Loading";
     if (carried) return "riding";
     if (driving) return "driving";
+    if (on_rope) return "hanging on the rope";
     return nullptr;
 }
 inline constexpr double kFollowSaveSettleMs = 3000;   // after the edge: the game's own save may come first, a flicker goes back

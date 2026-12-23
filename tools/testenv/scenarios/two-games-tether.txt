@@ -1,0 +1,109 @@
+# REALLY STRANDED TOGETHER, the rope between two players (v1.5.0, the Fun modes; docs/coop-session.md "Fun modes"), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-tether -SeedSaves complete-100 -GuestSeed profile-only -WaitForGameSec 240
+# Both games' sends are 75 ms late (0 to 20 ms more by chance, 2 % lost). Its twins at 20 and 150 ms: two-games-tether-20, two-games-tether-150 (the same steps).
+# On the flat road south of Mountain Knot City: she tows him, he tows her, they run apart (the rope snaps tight: a stumble), he
+# holds with both triggers, he opens the menu, the link is cut for 4 s, one of them is teleported, he gets on a trike.
+# The [tether] trace lines carry every update of the mover: speed, way, how taut, drag. Smooth: in a tow the drag line is flat and
+# nothing is clipped.
+# covers: fun
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini fun_tether=1
+@guest ini fun_expected=1
+ini test_net_latency_ms=75
+ini test_net_jitter_ms=20
+ini test_net_loss_permille=20
+@guest ini test_net_latency_ms=75
+@guest ini test_net_jitter_ms=20
+@guest ini test_net_loss_permille=20
+start control 200
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+waitlog 5 \[tether\] armed: the step of our Sam's mover is watched
+@guest waitlog 30 \[tether\] armed: the step of our Sam's mover is watched
+@both goto -1303 324 359.5
+wait 3500
+@guest waitlog 30 \[sync\] partner body: real
+@both action tether 6 1 1
+wait 500
+@both action tether 0
+# ---- 1. she runs up the road and tows him, who stands
+@guest pad none 5000 lx=-28377 ly=16384
+@guest screenshot 01-guest-tows
+waitlog 2 \[tether\] link taut: taut \(p1, len 6\.00
+waitlog 12 \[tether\] 10 s: gap max [67]\.[0-9]+ .*drag max [1-2]\.[0-9]+
+wait 800
+# ---- 2. he runs past her and tows her
+pad none 7000 lx=-28377 ly=16384
+screenshot 02-host-tows
+wait 1000
+# ---- 3. apart from one place: the rope snaps tight
+@both goto -1303 324 359.5
+wait 2500
+pad none 100 lx=-28377 ly=16384 keep
+@guest pad none 3500 lx=28377 ly=-16384
+screenshot 03-yank
+pad none 0
+waitlog 5 \[tether\] yank: the rope snapped tight at [6-9]\.[0-9] m/s \(his part [0-9.]+\): he stumbles
+wait 4500
+# ---- 4. he holds with both triggers, she runs: he does not move
+pad none 600 lt=255 rt=255 keep
+@guest pad none 1500 lx=28377 ly=-16384 keep
+action tether 0
+waitlog 3 \[tether\] status: p1 link taut .*our drag 0\.00 m/s
+@guest pad none 0
+pad none 0
+wait 1500
+# ---- 5. a menu: the rope rests on both sides and is tied again after it
+pad START 150
+waitlog 6 \[tether\] link suspended: our gate
+@guest waitlog 6 \[tether\] link suspended: his gate
+wait 2500
+pad A 150
+wait 1200
+pad B 150
+waitnew 12 \[tether\] link slack: tied
+@guest waitnew 12 \[tether\] link slack: tied
+wait 1000
+# ---- 6. the link is cut while she pulls: nobody is held by a rope to somebody who is not there
+@guest pad none 100 lx=28377 ly=-16384 keep
+@both action coop_session 1 4000
+waitlog 3 \[tether\] link suspended: no news from him
+@guest waitlog 3 \[tether\] link suspended: no news from him
+@guest pad none 0
+waitnew 15 \[tether\] link slack: tied
+wait 1500
+# ---- 7. a teleport: parted, and tied again when they are together
+@both goto -1303 324 359.5
+wait 2500
+@guest goto -1217.2 294.5
+waitnew 8 \[tether\] link parted: too far apart
+wait 2500
+@guest goto -1303 325.5 359.5
+waitnew 10 \[tether\] link slack: together again
+wait 1500
+# ---- 8. a vehicle: the rope rests while he sits in it
+# (he faces up the road first: the trike is put 8 m before him)
+@both goto -1304.5 324 359.5
+wait 2500
+pad none 700 lx=-28377 ly=16384
+wait 800
+action vehicle_summon 3 8
+wait 4000
+action vehicle_sync 8 1.8 3
+wait 1500
+until 20 4000 \[fun\] gate: tether rests \(a vehicle\) => pad X 150
+@guest waitnew 6 \[tether\] link suspended: his gate
+wait 2000
+screenshot 08-host-vehicle
+pad X 150
+waitnew 12 \[tether\] link (slack: tied|parted)
+wait 1000
+@both action tether 0
+@both action log_status
+nolog \[tether\] off:
+@guest nolog \[tether\] off:
+@guest quit
+wait 3000
+quit

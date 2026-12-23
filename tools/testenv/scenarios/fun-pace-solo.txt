@@ -1,0 +1,31 @@
+# OVERCAFFEINATED / MOLASSES, the lever, one game (docs/coop-session.md "Fun modes"): the same 7 s of stick from the same place at
+# our Sam's own pace, at 140 and at 60 percent. The way he went is in the "[tether] probe" lines (his place once a second).
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios fun-pace-solo -SeedSaves complete-100 -WaitForGameSec 240
+# covers: fun
+# select: probe
+role solo
+timeout 300
+ini fun_expected=48
+start control 200
+waitlog 5 \[tether\] armed: the step of our Sam's mover is watched
+# ---- the pace: the same stick for the same time from the same place
+action tether 6 1 100
+goto mknot-road
+wait 3000
+pad none 7000 ly=32767
+wait 1500
+goto mknot-road
+wait 3000
+action fun 3 140 11
+wait 500
+pad none 7000 ly=32767
+wait 5000
+goto mknot-road
+wait 3000
+action fun 3 60 11
+wait 500
+pad none 7000 ly=32767
+wait 5000
+waitlog 1 \[fun\] pace 140% for 11 s: ok
+waitlog 1 \[fun\] pace 60% for 11 s: ok
+nolog \[fun\] (no change of pace|the change of pace faulted)

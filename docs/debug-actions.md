@@ -2661,14 +2661,40 @@ relayed attack`, `[ff] probe: a hit on the partner body ...` at OnHit), `3 <atta
 
 Tools tab. `0` the status (any session): `[fun] status (host|guest|solo, pN): rule #n <modes with their options>; epoch 0x..;
 active 0x..; sent 0|1; frames out n (refused n) in n (bad n); events out n in n (rested n)`, then one line per other player with
-a state. Hidden runs or dev_tools=1 only: `1 <bit> <0|1>` a mode off or on now (0 the rope, 1 big heads, 2 bonk, 3 speed, 4 shared
+a state. Hidden runs or dev_tools=1 only: `1 <bit> <0|1>` a mode off or on now (0 the rope, 2 bonk, 3 speed, 4 shared
 pain, 5 moon boots): on the host his rule changes for both games, on a guest it is refused, in a solo game it makes a rule as if a
 partner were there. `2 <kind 1 bonk | 2 pain> <player, -1 all>` a test event to the others (`[fun] event #n kind k from pN: ...`
-in their logs).
+in their logs). `3 <percent> <seconds>` the pace of our own Sam (`[fun] pace 140% for 11 s: ok (entry n)`; 100 or 0 s ends it;
+refused while the speed mode acts). `4 <bit> <value>` the first option of a mode (3: the world's speed in %, 4: the share in %, 5: the
+gravity in %), on the host or alone; both games follow. Scenarios: `two-games-fun-modes`, `two-games-fun-rule`, `two-games-fun-off`.
 
 ### Tether (`tether`; the rope of REALLY STRANDED TOGETHER, docs/coop-session.md "Fun modes")
 
-Tools tab. `0` the status of the rope (native/mod/tether.hpp).
+Tools tab. `0` the status of the rope (native/mod/tether.hpp): `[tether] status: armed|not armed|off (byte checks), at work|at rest;
+calls n, changed n, clipped n, refused n, passed on: ...; hangs n, health writes dropped n`. The rest is for hidden runs or
+dev_tools=1, with a detour that is armed (the host's `fun_tether` or `fun_moon`, or `fun_expected` with bit 0 or 5 at the start). A test
+partner takes the place of a real one:
+
+| op | what it does |
+| --- | --- |
+| `1 <m east> <m up>` | he stands there, measured from our Sam |
+| `2 <m>` | the rope's length |
+| `3 <m/s> <s>` | a push toward the direction `11` found (east without it) |
+| `4 <value> <s>` | a lean in the balance code (-30 to 30; it only counts while he walks) |
+| `5 [reaction]` | a stumble (the game's reaction by its number: 29, his trip, when left out; 11 a stagger on the spot) |
+| `6 <0\|1> [ms]` | a `[tether] probe:` pair of lines a second; with ms also `[tether] trace` lines |
+| `7 <0\|1\|2>` | he stands, pulls, hangs |
+| `8` | the test is over |
+| `9 <0\|1\|2> [1]` | a fall on the rope: not held, let down, held; `1`: without the health window |
+| `10 <m/s> <s>` | he walks (negative: away from the edge) |
+| `11 <m> [m around]` | our Sam before the highest edge of at least that many metres (rays on a 2 m grid) |
+
+The status also has a line per rope: who is at the other end, its state and why, its length, the way, how taut, the pull and the
+hold in kg, our drag. While a rope pulls, `[tether] 10 s: gap max .. mean .., taut .. %, e max .., drag max .., jolt max ..` (every 60 s
+outside a hidden run; the jolt is the biggest change of his speed from one update to the next).
+
+Scenarios: `two-games-tether` (75 ms late; `-20`, `-150`), `two-games-tether-hang`, `fun-moon-solo`, `fun-probe-solo`, `fun-pace-solo`,
+`two-games-fun-strike`.
 
 ### Move fade (`move_fade`; GitHub issue #27, docs/coop-session.md "Fewer teleports (issue #27)")
 

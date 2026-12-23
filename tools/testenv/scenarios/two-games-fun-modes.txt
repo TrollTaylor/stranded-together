@@ -1,0 +1,132 @@
+# The small Fun modes between two games (docs/coop-session.md "Fun modes"): OVERCAFFEINATED / MOLASSES, SHARED PAIN and BONK, with
+# friendly fire off. The rope and the moon boots have their own runs (two-games-tether*, fun-moon-solo).
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-fun-modes -SeedSaves complete-100 -GuestSeed profile-only -WaitForGameSec 240
+# A. The speed: 140 % from the host's file, then 60 %, then off: the same 5 s of stick up a flat road each time ("[tether] probe":
+#    his place once a second), the game's clock read back, and the map: the mode rests while it is open.
+# B. The pain: her health to 800 costs him 100 (half of 20 %), his to 700 costs her the same, and nothing echoes. Never below a
+#    tenth of the bar.
+# C. The bonk: his real pad X punch knocks her down, away from him; her health stays. Another punch while she lies: nothing. Then she
+#    punches him. No FHIT: friendly fire is off.
+# covers: fun
+role host
+graphics low
+timeout 420
+launcherini local-test
+ini fun_bonk=1
+ini fun_speed=1
+ini fun_speed_pace=140
+ini fun_pain=1
+ini fun_moon=1
+@guest ini fun_expected=60
+start control 200
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+waitlog 5 \[tether\] armed: the step of our Sam's mover is watched
+@guest waitlog 30 \[tether\] armed: the step of our Sam's mover is watched
+@both goto -1303 324 359.5
+wait 3500
+@guest waitlog 30 \[sync\] partner body: real
+waitlog 30 \[sync\] partner body: real
+@both action dev_god 0
+# ---- A. the speed
+waitlog 20 \[fun\] speed: everything runs at 140 %
+@guest waitlog 20 \[fun\] speed: everything runs at 140 %
+waitlog 5 \[fun\] speed: the game's clock runs at 140 %
+@guest waitlog 5 \[fun\] speed: the game's clock runs at 140 %
+@both action tether 6 1 100
+wait 1200
+@guest pad none 100 lx=-28377 ly=16384 keep
+pad none 5000 lx=-28377 ly=16384
+@guest pad none 0
+wait 1500
+@both screenshot 01-speed-140
+@both goto -1303 324 359.5
+action fun 4 3 60
+@guest waitlog 10 \[fun\] speed: everything runs at 60 %
+@guest waitlog 5 \[fun\] speed: the game's clock runs at 60 %
+waitlog 5 \[fun\] speed: the game's clock runs at 60 %
+wait 2000
+@guest pad none 100 lx=-28377 ly=16384 keep
+pad none 5000 lx=-28377 ly=16384
+@guest pad none 0
+wait 1500
+@both screenshot 02-speed-60
+# the map: the clock is the game's again in it, and ours after it
+pad START 150
+waitlog 8 \[fun\] speed: the game's own pace again
+wait 2500
+pad A 150
+wait 1200
+pad B 150
+waitnew 12 \[fun\] speed: everything runs at 60 %
+wait 1000
+action fun 1 3 0
+action fun 1 5 0
+waitnew 8 \[fun\] speed: the game's clock runs at 100 %
+@guest waitlog 8 \[fun\] speed: the game's clock runs at 100 %
+@both goto -1303 324 359.5
+wait 3000
+@guest pad none 100 lx=-28377 ly=16384 keep
+pad none 5000 lx=-28377 ly=16384
+@guest pad none 0
+wait 1500
+@both action tether 6 0
+# ---- B. the pain
+@both goto -1303 324 359.5
+wait 3000
+@guest action dev_kill 800
+@guest waitlog 5 \[fun\] pain #1: our Sam lost (19\.9|20\.0) % of his health .*: told
+waitlog 5 \[fun\] pain from p1: (19\.9|20\.0).* % of the bar, our share 50 %: health [0-9.]+ -> [0-9.]+
+@both screenshot 03-pain
+wait 2000
+action dev_kill 700
+waitlog 5 \[fun\] pain #1: our Sam lost [0-9.]+ % of his health .*: told
+@guest waitlog 5 \[fun\] pain from p0: [0-9.]+ % of the bar, our share 50 %: health [0-9.]+ -> [0-9.]+
+wait 2500
+action dev_kill 40
+@guest waitnew 5 \[fun\] pain from p0: [0-9.]+ % of the bar, our share 50 %: health [0-9.]+ -> [0-9.]+
+wait 2500
+nolog \[fun\] pain #3
+@guest nolog \[fun\] pain #2
+action fun 1 4 0
+# ---- C. the bonk
+@both action dev_refill
+wait 3000
+action shots 3 1.5 0
+wait 2500
+waitlog 10 \[ff\] query lane armed
+@guest waitlog 10 \[ff\] query lane armed
+action friendly_fire 2 1
+pad X 150
+pad none 900
+pad X 150
+@guest waitlog 6 \[fun\] bonk #1 from p0: our Sam is knocked down
+@both screenshot 04-bonk
+pad none 900
+pad X 150
+pad none 300
+@both screenshot 05-bonk-down
+@guest waitlog 6 \[fun\] bonk #1 from p0 is over: he went [2-9]\.[0-9]+ m .*health ([0-9.]+) -> \1,
+wait 6000
+@both action shots 0
+@guest action shots 3 1.5 0
+wait 2500
+@guest action friendly_fire 2 1
+@guest pad X 150
+@guest pad none 900
+@guest pad X 150
+waitlog 6 \[fun\] bonk #1 from p1: our Sam is knocked down
+@both screenshot 06-bonk-back
+@guest pad none 900
+@guest pad X 150
+waitlog 6 \[fun\] bonk #1 from p1 is over: he went [2-9]\.[0-9]+ m .*health ([0-9.]+) -> \1,
+wait 3000
+@both screenshot 07-after
+@both action friendly_fire 0
+@both action fun 0
+nolog \[ff\] FHIT (sent|applied|struck|FAULT)
+@guest nolog \[ff\] FHIT (sent|applied|struck|FAULT)
+nolog \[fun\] (no change of pace|the change of pace faulted|shared pain)
+@guest nolog \[fun\] (no change of pace|the change of pace faulted|shared pain)
+@guest quit
+wait 3000
+quit

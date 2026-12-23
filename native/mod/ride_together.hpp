@@ -103,6 +103,14 @@ void AllowOwnHit(float amount) noexcept;
 // write that would kill her (rescue::rules::DeathGuardBlocks; "[rescue] death guard: her health kept at ..."). 1 on, 0 off,
 // -1 unavailable (the hook is off: ride_together=0 or a byte check), -2 her health object unreadable (tried again next tick).
 int SectionGuard(std::uintptr_t sam) noexcept;
+// v1.5.0, the Fun modes: a window in which nothing lowers our Sam's health (the same setter hook). The rope keeps it open while he
+// hangs or is let down and for a moment after he stands (tether.cpp); a partner's BONK for the throw (fun_modes.cpp).
+// InstallFallGuard: start-up; puts the hook in when riding together did not (true: it is in). FallGuard (game thread): `ms` > 0 opens
+// the window for `sam` or makes it longer, 0 only logs and closes one that ran out, `sam` 0 closes it now. 1 open, 0 closed, -1 no
+// hook, -2 his health object is unreadable. FallGuardBlocked: the writes dropped so far.
+bool InstallFallGuard() noexcept;
+int FallGuard(std::uintptr_t sam, double ms) noexcept;
+unsigned FallGuardBlocked() noexcept;
 // Our Sam got off this vehicle under 3 s ago (partner_tackle: the vehicle he just rode never hits him; v0.21).
 bool JustRode(std::uintptr_t vehicle_entity) noexcept;
 // Driver's game: while the partner rides our vehicle, its body's place this tick (our vehicle's transform, one frame ahead,

@@ -7050,8 +7050,8 @@ the 5 s "select to join" fallback, and an ABORT during her fade.
 
 ### Fun modes (the host's `fun_*` keys)
 
-Six optional modes, all off by default, chosen by the host alone. The table is `native/mod/fun_table.cpp` (the mod and the
-launcher share it): `fun_tether` (bit 0), `fun_bighead` (1), `fun_bonk` (2), `fun_speed` (3), `fun_pain` (4), `fun_moon` (5), and each
+Five optional modes, all off by default, chosen by the host alone. The table is `native/mod/fun_table.cpp` (the mod and the
+launcher share it): `fun_tether` (bit 0), `fun_bonk` (2; bit 1 is not used), `fun_speed` (3), `fun_pain` (4), `fun_moon` (5), and each
 mode's options `fun_<id>_<option>` (whole numbers, brought into the table's range). Without a key on the host there is no message,
 no hook and no log line.
 
@@ -7069,6 +7069,81 @@ no hook and no log line.
 * Lines: `[fun] start (host): modes ...`, `[fun] rule #n: ... (the host's setting; epoch 0x.., from the host | this game is the
   host)`, `[fun] rule sent to the guest`. Debug action `fun` (docs/debug-actions.md "Fun"). Code: `fun_rules.hpp` (pure),
   `fun.cpp` (the rule, the frames, the gate), `fun_modes.cpp`, `tether.cpp`, `rope_view.cpp`.
+* The rope's rules are `tether_rules.hpp` (pure): the strength presets, the pull, the wall, the hang and the let-down, and each
+  side's state (`LinkSide`). `st_tether_rules_tests -v` plays two to eight players over a bad network, on slopes and at a cliff, and
+  prints the speeds and gaps; `-s <n>` gives the network another run of luck. Its players are a model: how the game's own legs
+  behave on the rope is measured in the game, not there.
+
+#### The rope and the mover
+
+Measured with `fun-probe-solo`, `fun-pace-solo` and `two-games-fun-strike` (the numbers of each run: docs/debug-actions.md "Tether" says how to read the lines).
+
+* `tether.cpp` hooks one function, `0x142689A10`, the step in which the game holds a walking or falling player's speed (mover+0x410)
+  against ledges and walls. It runs once a frame on one of the game's job threads, never the game tick's and not always the same
+  one, never twice at once; dt is 1/120 s and up. The tick hands it a snapshot and reads samples back; nothing in it locks or logs.
+* His movement mode (vtable +0x158): 1 on foot (slopes, ledges, wading a river, held by the rope), 2 a jump's way down and the free fall after a
+  jump, 3 a jump's start and the fall after a step off an edge. mover+0x110 is 1 on the ground; on rough ground it drops to 0 for a few
+  updates, so it is debounced (150 ms).
+* The walk is an animation. Held by the rope or by a wall his legs go on, and mover+0x410 keeps 1.7 to 3 m/s, so his speed does not
+  say what the player wants. The stick does: DSPlayerController+0x2F00 (x right, y forward of the camera).
+* A push goes through the game's own move: 1 m/s for 2 s is 2 m, into a wall 0 m, and over an edge the game's ledge guard stops it.
+* The two trigger bits of param+0x5BC are L2 0x100 and R2 0x80: braced is both.
+* Falls run at 39.2 m/s2, four times the earth's. In mode 2 the fall keeps its own speed and hands it to the mover new each
+  update, so MOON BOOTS keeps a second, slower fall speed (`tether_rules.hpp MoonFall`) and gives the mover that one. The way up of a
+  jump is an animation and stays as it is. The game takes health for how deep he fell, not for how fast he lands (from a 12.5 m edge
+  about 240 of 1000 with or without the boots), so the health window of the rope is open in a fall of more than 2 m under the moon's
+  gravity too, for at most 8 s: a fall without an end still ends (`fun-moon-solo`: 1000 with the boots, 762 without).
+* Hanging holds: the fall is braked by the rope before the game's step, so the game never sees him land; held for 24 s his health
+  does not change. A let-down does end in a landing the game counts as a fall from the edge, so `ride_together`'s fall guard drops the
+  decreases of his health while he hangs and 2.5 s after (`[ride] fall guard: our Sam's health kept at ...`).
+* The game walks whoever "falls" on the rope about at 1.8 m/s, in a circle of 3 m and in under the road. While the rope is tight his
+  way along the ground is the mod's (`HangSwing`): he comes to rest below the edge.
+* The bend of the rope at the edge is looked for once and again only when the one on top has walked half a metre. Looking all the
+  time let it follow the swing, and he wandered along the edge.
+* The game's time scale list (`fun_modes.cpp Pace`): an entry has a scale for the world, the player and the camera and runs out by
+  itself (ours after 5 s, renewed every 4). The list is sorted from the highest priority number down and only its first entry counts.
+  For the player alone (the debug action), 140 % and 60 % gave 1.40 and 0.61 times the way on the same 7 s of stick.
+* Reactions (`0x1428DB9D0`, action 0x14), asked for on the walk: 0x1D and 0x1E are the game's trip, with its "Grip for Balance" for
+  L2 and R2, and a fall that costs about 30 of 1000 health; 0xB stops him on his haunches for 5.5 s with the stick held and costs
+  nothing; 0x16, 0x17, 0x18, 0x1C and 0x32 show nothing. The lean of param+0x41D8 is not visible at 10 or 30 (0.09 of the limit), so
+  the rope does not lean anybody.
+* The rope between two players (`two-games-tether` and its twins at 20 and 150 ms, `two-games-tether-hang`): tied half a second after
+  both may (`[tether] link slack: tied`), 6 m, taut from there on, the wall at 7.5 m. A runner tows a standing friend of the same
+  weight at 1.4 to 1.65 m/s; both triggers hold him where he is. A yank, the rope snapping tight at 6 m/s or more with half of it the
+  other one's doing, trips him: two who run apart make 7 to 9, a run 4 to 4.7 and a jump off an edge up to 5.9, and those trip nobody.
+* Over an edge: `link hang`, he hangs below the edge; the one on top is dragged toward it unless he braces, and hauls him up by
+  walking away, about 1 m/s. At the edge he is put beside him (`put beside the partner`). Both triggers held for a second let him
+  down (`link lower`, 1.5 m/s); so does whatever ends the hold (the other one's menu, a lost link, the other one falling as well): from the last good
+  place, never dropped. In a menu of his own he hangs on. A save waits for him (`save_guard`, `FollowSaveBlock`); the game itself refuses one in the air (reason 0x400).
+* The rope rests on both sides, `link suspended: our gate | his gate`, whenever one of the two is in a state above, on a ladder or
+  a zipline; without news for half a second `no news from him`; farther than 60 m `parted`, tied again within 16 m. A long one comes in 1 m/s.
+* The game's strike 343 (`friendly_fire 1 343`, the vehicle's tackle) knocks a standing Sam down over about 4 m, with the partner's
+  body as its owner or with none, and costs 170 health at once and about 50 more from the fall. 351, the blast wave, only makes him
+  stagger and costs nothing.
+* BIG HEADS has no lever. The scale of the head joint (31) in the pose, which is enough to hide a foot, does nothing to a head: at
+  300 % neither our Sam's nor the partner's body's grows, most likely since the facial rig poses the face and the hair on its own
+  (update 0x1422D0C70; not followed further). On our own Sam it also tears the mesh of his
+  suit, and that stays after the scale is gone. Never write it.
+
+#### BONK, the pace and shared pain
+
+The code is `fun_modes.cpp`, its rules `fun_rules.hpp`. Gate: `two-games-fun-modes`.
+
+* BONK: friendly fire's query lane (it is in with `ff_melee=1`, the default, or with this mode) sees our own punch or tackle touch a
+  partner's body, `[fun] bonk: our punch landed on pN: told`. No friendly fire hit (FHIT) goes out for it. His game strikes its own Sam
+  with attack 343, from 0.4 m on the puncher's side. It refuses, with the reason (`[fun] bonk from pN: nothing happens: ...`), when they
+  are more than 4 m apart, while he rides along or hangs on the rope, and within 8 s of the last one: getting up takes 5 s.
+* No health is lost: `ride_together`'s fall guard is open for 2.5 s, and without its hook nobody is knocked down. In the gate the game
+  tried to set 830 and 949 of 1000, both were dropped, and he slid 3.6 m. Cargo and Lou's stress are the game's own business.
+* The hook goes in at the start on a host with `fun_bonk` and a guest with `fun_expected`, else at the title screen. A guest who gets the rule
+  in a loaded world without it is not knocked down until his next start.
+* OVERCAFFEINATED / MOLASSES: one entry for the world, the player and the camera alike, priority 0x10. The game's own slow motion has 0x80
+  and wins, and ours counts again after it; a cutscene takes ours out. The entry comes and goes with the gate, so a menu of
+  one player's own has the normal pace in his game only. `[fun] speed: the game's clock runs at N %` is the game's clock read back
+  1.5 s after a change (GameModule +0x184). In the gate a steady walk was 5.3, 2.1 and 4.2 m/s at 140, 60 and 100 %.
+* SHARED PAIN: each game adds up what its own Sam loses and tells the sum of each 250 ms as a part of the bar; the others take their share
+  through the game's own health setter, never below 10 % of the bar. What a share took off is not told on, so nothing goes back and
+  forth. `[fun] pain #n: our Sam lost X % ...: told`, `[fun] pain from pN: X % of the bar, our share S %: health a -> b`.
 
 ### Friendly fire (the host's launcher toggle)
 

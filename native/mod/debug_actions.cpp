@@ -990,12 +990,16 @@ constexpr Row kRows[] = {
      &DoCutReq},
     {{Action::fun, Tab::tools, "Fun",
       "The Fun modes (fun.hpp): 0 the status (the rule in effect, the modes acting now, the frames and events, each other player's newest state). "
-      "Hidden runs or dev tools: 1 <bit> <0|1> a mode off or on now (0 the rope, 1 big heads, 2 bonk, 3 speed, 4 shared pain, 5 moon boots; the "
+      "Hidden runs or dev tools: 1 <bit> <0|1> a mode off or on now (0 the rope, 2 bonk, 3 speed, 4 shared pain, 5 moon boots; the "
       "host's rule changes for both games; in a solo game a rule of its own, as if a partner were there); 2 <kind 1 bonk | 2 pain> <player, -1 "
-      "all> a test event to the others.",
+      "all> a test event to the others; 3 <percent> <seconds> the pace of our Sam; 4 <bit> <value> a mode's first option (the host).",
       false},
      &DoFun},
-    {{Action::tether, Tab::tools, "Tether", "The rope of REALLY STRANDED TOGETHER (tether.hpp): 0 the status.", false}, &DoTether},
+    {{Action::tether, Tab::tools, "Tether",
+      "The rope of REALLY STRANDED TOGETHER (tether.hpp): 0 the status. Hidden runs or dev tools, with a test partner in place of a real one: "
+      "1 <m east> <m up> he stands there; 2 <m> the rope's length; 3 <m/s> <s> a push; 4 <value> <s> a lean; 5 [reaction] a stumble; 6 <0|1> "
+      "[ms] the probe lines, a trace every so many ms; 7 <0|1|2> he stands, pulls, hangs; 8 the test is over; 9 <0 no|1 let down|2 hold> [1 "
+      "without the health window] a fall on the rope; 10 <m/s> <s> he walks; 11 <m> [m around] our Sam before the highest edge.", false}, &DoTether},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 static_assert(kRowCount == static_cast<std::size_t>(Action::count), "every Action needs exactly one registry row");

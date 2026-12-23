@@ -54,6 +54,7 @@
 #include "order_timers.hpp"
 #include "story_state.hpp"
 #include "suit_colour.hpp"
+#include "tether.hpp"
 #include "title_wait.hpp"
 #include "vehicle_drive.hpp"
 #include "visit.hpp"
@@ -3187,7 +3188,7 @@ void HostFollowSaveTick(StoryHost& h, double now, bool connected) {
     std::uint64_t ls = 0;
     std::uint32_t mask = 0;
     const char* lo = game::LoadOrSetup(&ls, &mask);
-    const char* block = rules::FollowSaveBlock(gs, gs_ok, lo != nullptr, ride::Carried(), vdrive::LocalDriving(nullptr));
+    const char* block = rules::FollowSaveBlock(gs, gs_ok, lo != nullptr, ride::Carried(), vdrive::LocalDriving(nullptr), tether::OnRope());
     const bool busy = saveguard::Busy();
     const bool posted = h.fs.posted_ms > 0;
     const rules::FollowSaveStep step = rules::FollowSaveTick(h.fs, now, h.trig.armed, connected, busy, block);
@@ -4230,7 +4231,7 @@ const char* HostSafeBlock() noexcept {
     std::uint64_t ls = 0;
     std::uint32_t mask = 0;
     const char* lo = game::LoadOrSetup(&ls, &mask);
-    return rules::FollowSaveBlock(gs, gs_ok, lo != nullptr, ride::Carried(), vdrive::LocalDriving(nullptr));
+    return rules::FollowSaveBlock(gs, gs_ok, lo != nullptr, ride::Carried(), vdrive::LocalDriving(nullptr), tether::OnRope());
 }
 
 void HoldLateJoin(bool on) noexcept {

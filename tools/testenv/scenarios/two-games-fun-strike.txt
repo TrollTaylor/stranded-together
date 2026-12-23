@@ -1,0 +1,52 @@
+# BONK, the lever, two games (docs/coop-session.md "Fun modes"): a strike of the game's own on the guest's Sam, as a bonk would
+# do it: the vehicle's tackle 0x157 (343) and the blast wave 0x15F (351), with the host's body as the owner and with none.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-fun-strike -SeedSaves complete-100 -GuestSeed profile-only -WaitForGameSec 240
+# By eye: k*-a, k*-b (her own view), k*-host (his): is she thrown? By number, in her log: "[ff] FHIT applied ... health a -> b",
+# and the "[tether] probe" / "trace" lines: her speed, place and health.
+# covers: fun friendly-fire
+# select: probe
+role host
+graphics low
+timeout 420
+launcherini local-test
+@guest ini fun_expected=33
+start control 200
+waitlog 10 \[world\] world sync ON \(host\)
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+@both goto mknot-road
+wait 4000
+@guest waitlog 30 \[sync\] partner body: real
+?@guest action dev_god 0
+action shots 3 3 0
+wait 3000
+@guest action tether 6 1 60
+@guest action friendly_fire 1 343 1
+@guest waitnew 5 \[ff\] FHIT applied
+@guest screenshot k1-343-body-a
+screenshot k1-343-body-host
+wait 600
+@guest screenshot k1-343-body-b
+wait 6000
+@guest action friendly_fire 1 351 1
+@guest waitnew 5 \[ff\] FHIT applied
+@guest screenshot k2-351-body-a
+screenshot k2-351-body-host
+wait 600
+@guest screenshot k2-351-body-b
+wait 6000
+@guest action friendly_fire 1 343 2
+@guest waitnew 5 \[ff\] FHIT applied
+@guest screenshot k3-343-none-a
+screenshot k3-343-none-host
+wait 600
+@guest screenshot k3-343-none-b
+wait 6000
+@guest action friendly_fire 1 351 2
+@guest waitnew 5 \[ff\] FHIT applied
+@guest screenshot k4-351-none-a
+screenshot k4-351-none-host
+wait 600
+@guest screenshot k4-351-none-b
+wait 6000
+@guest action tether 6 0
+@guest nolog \[ff\] FHIT FAULT

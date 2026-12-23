@@ -568,6 +568,14 @@ void TestSaveGate() {
     SaveHoldIn pl = p;
     pl.placing = true, pl.settled_frames = 0, pl.held_ms = 100;
     CHECK(SaveGate(pl) == SaveStep::hold);
+    // on the rope of the Fun modes: held like a carried one, capped like the rest
+    SaveHoldIn ro = p;
+    ro.hung = true, ro.held_ms = 100;
+    CHECK(SaveGate(ro) == SaveStep::hold);
+    ro.held_ms = kSaveHoldCapMs;
+    CHECK(SaveGate(ro) == SaveStep::run_capped);
+    ro.held_ms = 100, ro.post_load = true;
+    CHECK(SaveGate(ro) == SaveStep::run);
     // off and placed: held until kSaveSettleFrames frames in a row, then run
     SaveHoldIn s = p;
     s.held_ms = 200;

@@ -1,0 +1,40 @@
+# MOON BOOTS off a 12.5 m edge, one game (docs/coop-session.md "The rope and the mover"): the slow fall costs no health, the same
+# fall without them does.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios fun-moon-solo -SeedSaves complete-100 -WaitForGameSec 240
+# The "[tether] probe" line once a second carries his height and his health.
+# covers: fun
+# select: probe
+role solo
+timeout 300
+ini fun_expected=33
+start control 200
+waitlog 5 \[tether\] armed: the step of our Sam's mover is watched
+goto mknot-road
+wait 3000
+pad none 300 lx=9000
+action fun 1 5 1
+action tether 11 8 160
+wait 2500
+action tether 6 1 60
+pad none 600 lx=-27030 ly=-18550 keep
+pad A 150 lx=-27030 ly=-18550 keep
+wait 900
+screenshot 01-moon-fall
+pad none 0
+waitlog 8 \[ride\] fall guard: our Sam's health kept at 1000\.0
+wait 3000
+nolog \[tether\] probe: .*health [0-9]{1,3}\.[0-9]
+action fun 0
+# ---- the same without them
+action fun 1 5 0
+goto mknot-road
+wait 3000
+action tether 11 8 160
+wait 2500
+pad none 600 lx=-27030 ly=-18550 keep
+pad A 150 lx=-27030 ly=-18550 keep
+wait 700
+pad none 0
+waitlog 10 \[tether\] probe: .*health [0-9]{1,3}\.[0-9]
+wait 2000
+quit

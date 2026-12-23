@@ -415,7 +415,7 @@ const char* SaveStepName(SaveStep s) noexcept {
 
 SaveStep SaveGate(const SaveHoldIn& in) noexcept {
     if (!in.pending || in.post_load || in.done) return SaveStep::run;
-    const bool busy = in.carried || in.placing || in.in_vehicle || in.settled_frames < kSaveSettleFrames;
+    const bool busy = in.carried || in.placing || in.hung || in.in_vehicle || in.settled_frames < kSaveSettleFrames;
     if (!busy) return SaveStep::run;
     if (in.held_ms >= kSaveHoldCapMs) return SaveStep::run_capped;
     return SaveStep::hold;

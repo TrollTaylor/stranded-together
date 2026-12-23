@@ -1,0 +1,124 @@
+# First contact of the rope and the moon boots with the game, one game (docs/coop-session.md "Fun modes", "The rope and the
+# mover"): the detour on our Sam's mover, his stick, the wall of the rope with a test partner, both triggers, hanging at a
+# 12 m edge (held, pulled up, let down), a fall under the moon's gravity and the same fall without it.
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios fun-probe-solo -SeedSaves complete-100 -WaitForGameSec 240
+# Numbers: the "[tether] probe" line once a second (place, speed, what he really moved, stick, buttons, health), the
+# "[tether] ... updates in" line under it (modes, thread, time steps), "[tether] trace" per update. The edge is found by rays
+# (tether 11), west of the road at Mountain Knot City; the stick of the jumps points west there.
+# covers: fun
+# select: probe
+role solo
+timeout 420
+ini fun_expected=33
+start control 200
+waitlog 5 \[tether\] armed: the step of our Sam's mover is watched
+goto mknot-road
+wait 3000
+# ---- on foot: the push of 1 m/s for 2 s
+action tether 6 1 0
+waitlog 5 \[tether\] at work on our Sam's mover
+wait 1500
+action tether 3 1 2
+wait 3000
+# ---- the triggers: one, the other, both
+pad none 1200 lt=255
+wait 1000
+pad none 1200 rt=255
+wait 1000
+pad none 1200 lt=255 rt=255
+wait 1000
+# ---- hanging: over the edge with 3 m of rope, held for ten seconds, pulled up by the partner who walks away
+action tether 11 8 160
+wait 2500
+action tether 1 0 0
+action tether 2 3 0
+action tether 9 2 0
+wait 800
+pad none 600 lx=-27030 ly=-18550 keep
+pad A 150 lx=-27030 ly=-18550 keep
+wait 700
+pad none 0
+waitlog 5 \[tether\] link hang: over an edge, the rope holds
+wait 5000
+screenshot hang-5s
+wait 5000
+screenshot hang-10s
+action tether 10 -0.8 6
+waitlog 10 \[tether\] put beside the partner .*: ok
+waitlog 2 \[tether\] hang #1: .*health 1000\.0
+wait 1500
+screenshot hang-up
+# ---- let down: the same again, then both triggers
+action tether 8
+action tether 6 1 0
+action tether 11 8 60
+wait 2500
+action tether 1 0 0
+action tether 2 3 0
+action tether 9 2 0
+wait 800
+pad none 600 lx=-27030 ly=-18550 keep
+pad A 150 lx=-27030 ly=-18550 keep
+wait 700
+pad none 0
+wait 4000
+pad none 1000 lt=255 rt=255 keep
+waitlog 5 \[tether\] link lower: he asked to be let down
+wait 3000
+screenshot let-down
+waitlog 15 \[tether\] hang #2: .*health 1000\.0
+pad none 0
+wait 1500
+screenshot let-down-end
+action tether 8
+# ---- the stumble, on the walk
+action tether 6 1 0
+goto mknot-road
+wait 3000
+pad none 1500 ly=20000 keep
+action tether 5
+wait 800
+screenshot stumble-a
+wait 1300
+screenshot stumble-b
+pad none 0
+wait 4000
+# ---- the moon: off the same edge at the default share, then at the game's own
+goto mknot-road
+wait 3000
+action fun 1 5 1
+action tether 11 8 160
+wait 2500
+action tether 6 1 60
+pad none 600 lx=-27030 ly=-18550 keep
+pad A 150 lx=-27030 ly=-18550 keep
+wait 900
+screenshot moon-fall
+pad none 0
+wait 4000
+action fun 0
+action fun 1 5 0
+action tether 6 1 0
+goto mknot-road
+wait 3000
+action tether 11 8 160
+wait 2500
+action tether 6 1 60
+pad none 600 lx=-27030 ly=-18550 keep
+pad A 150 lx=-27030 ly=-18550 keep
+wait 700
+pad none 0
+wait 4000
+# ---- the river: which movement mode is swimming? (the "modes" of the probe lines)
+action tether 6 1 100
+goto 1364 1070
+wait 2000
+pad none 9000 ly=32767
+screenshot river-a
+pad none 6000 ly=32767
+screenshot river-b
+pad none 6000 ly=32767
+screenshot river-c
+action tether 0
+waitlog 2 \[tether\] status: armed, at work; .*refused 0, passed on: old 0, mode 0, dt 0, busy 0
+nolog \[tether\] off:

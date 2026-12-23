@@ -31,7 +31,7 @@ bool Plain(const char* s) {
 void TestRows() {
     std::size_t n = 0;
     const Mode* const m = Modes(&n);
-    CHECK(n == 6 && n == kBitCount);
+    CHECK(n == 5 && n == kBitCount - 1  /* bit 1 has no row */);
     static_assert(kBitTether == 0 && kBitBigHead == 1 && kBitBonk == 2 && kBitSpeed == 3 && kBitPain == 4 && kBitMoon == 5, "the wire's bits");
     std::set<std::string> ids, keys;
     std::uint32_t bits = 0;
@@ -77,12 +77,12 @@ void TestFind() {
     CHECK(m && m->bit == kBitTether && o && o->min == 3 && o->max == 15 && o->def == 6);
     m = FindByKey("fun_moon_gravity", nullptr);
     CHECK(m && m->bit == kBitMoon);
-    for (const char* bad : {"", "fun_", "fun_tether_", "fun_tether_len", "fun_hey", "fun_switch", "fun_tag", "fun_roulette", "fun_expected", "tether", "FUN_TETHER"}) {
+    for (const char* bad : {"", "fun_", "fun_tether_", "fun_tether_len", "fun_hey", "fun_switch", "fun_tag", "fun_roulette", "fun_bighead", "fun_bighead_size", "fun_expected", "tether", "FUN_TETHER"}) {
         o = reinterpret_cast<const Option*>(1);
         CHECK(!FindByKey(bad, &o) && !o);
     }
-    for (unsigned b = 0; b < kBitCount; ++b) CHECK(FindByBit(b) && FindByBit(b)->bit == b);
-    CHECK(!FindByBit(kBitCount) && !FindByBit(31) && Mask(32) == 0);
+    for (unsigned b = 0; b < kBitCount; ++b) CHECK(b == kBitBigHead ? !FindByBit(b) : FindByBit(b) && FindByBit(b)->bit == b);
+    CHECK(!(kAllModes & Mask(kBitBigHead)) && !FindByBit(kBitCount) && !FindByBit(31) && Mask(32) == 0);
 }
 
 void TestClamp() {

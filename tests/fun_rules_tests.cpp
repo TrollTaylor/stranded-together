@@ -55,7 +55,7 @@ Rule Sample() {
     r.modes = Mask(kBitTether) | Mask(kBitMoon);
     r.epoch = 0x89ABCDEFu;
     r.seed = 0x01020304u;
-    r.rope_m = 9, r.strength = 2, r.stumble = false, r.head_pct = 300, r.pace_pct = 60, r.pain_pct = 100, r.moon_pct = 80;
+    r.rope_m = 9, r.strength = 2, r.stumble = false, r.pace_pct = 60, r.pain_pct = 100, r.moon_pct = 80;
     return r;
 }
 void TestRuleCodec() {
@@ -65,7 +65,7 @@ void TestRuleCodec() {
     CHECK(EncodeRule(7, a, b, 31) == 0 && EncodeRule(7, a, nullptr, 40) == 0);
     CHECK(EncodeRule(0x1234, a, b, sizeof(b)) == 32);
     CHECK(!std::memcmp(b, "SCN1", 4) && b[4] == 1 && b[5] == 23 && b[6] == 0x34 && b[7] == 0x12);
-    CHECK(b[8] == (Mask(kBitTether) | Mask(kBitMoon)) && b[12] == 0xEF && b[15] == 0x89 && b[20] == 9 && b[21] == 2 && b[22] == 0 && b[23] == 150 && b[24] == 60 &&
+    CHECK(b[8] == (Mask(kBitTether) | Mask(kBitMoon)) && b[12] == 0xEF && b[15] == 0x89 && b[20] == 9 && b[21] == 2 && b[22] == 0 && b[23] == 0 && b[24] == 60 &&
           b[25] == 100 && b[26] == 0 && b[27] == 80 && b[28] == 0 && b[31] == 0);
     Rule r;
     CHECK(DecodeRule(b, 32, r) && SameSettings(r, a) && r.epoch == a.epoch && r.seed == a.seed);
@@ -80,7 +80,7 @@ void TestRuleCodec() {
     };
     CHECK(!DecodeRule(b, 31, r) && !DecodeRule(b, 33, r) && !DecodeRule(nullptr, 32, r));
     CHECK(refuse(5, 22) && refuse(5, 24) && refuse(4, 2) && refuse(0, 'X'));
-    CHECK(refuse(8, 0x40) && refuse(9, 1) && refuse(11, 0x80) && refuse(22, 2) && refuse(26, 1) && refuse(28, 1) && refuse(29, 1) && refuse(30, 1) && refuse(31, 1));
+    CHECK(refuse(8, 0x40) && refuse(8, 0x02) && refuse(9, 1) && refuse(11, 0x80) && refuse(22, 2) && refuse(23, 1) && refuse(26, 1) && refuse(28, 1) && refuse(29, 1) && refuse(30, 1) && refuse(31, 1));
     Rule bad = a;
     bad.modes = 0x40;
     CHECK(EncodeRule(1, bad, b, sizeof(b)) == 0);
@@ -88,8 +88,8 @@ void TestRuleCodec() {
     CHECK(EncodeRule(1, bad, b, sizeof(b)) == 0);
     // values outside the table's ranges are brought into them
     CHECK(EncodeRule(1, a, b, sizeof(b)) == 32);
-    b[20] = 200, b[21] = 9, b[23] = 0, b[24] = 0, b[25] = 255, b[27] = 1;
-    CHECK(DecodeRule(b, 32, r) && r.rope_m == 15 && r.strength == 2 && r.head_pct == 130 && r.pace_pct == 60 && r.pain_pct == 100 && r.moon_pct == 20);
+    b[20] = 200, b[21] = 9, b[24] = 0, b[25] = 255, b[27] = 1;
+    CHECK(DecodeRule(b, 32, r) && r.rope_m == 15 && r.strength == 2 && r.pace_pct == 60 && r.pain_pct == 100 && r.moon_pct == 10);
     // all off is a rule too (the host turned the last mode off)
     Rule off;
     off.epoch = 5;
@@ -243,7 +243,7 @@ void TestGate() {
     GateIn v = open;
     v.vehicle = true;
     CHECK(GateBlock(kBitTether, v) && GateBlock(kBitBonk, v) && GateBlock(kBitMoon, v));
-    CHECK(!GateBlock(kBitBigHead, v) && !GateBlock(kBitSpeed, v) && !GateBlock(kBitPain, v));
+    CHECK(!GateBlock(kBitSpeed, v) && !GateBlock(kBitPain, v));
 }
 
 bool Near(double a, double b) { return std::fabs(a - b) < 1e-9; }
@@ -272,6 +272,36 @@ void TestPain() {
     CHECK(Near(PainTake(1.0, 2000, 50), 0.1) && Near(PainTake(1.0, 2000, 100), 0.2) && Near(PainTake(1.0, 2000, 25), 0.05));
     CHECK(Near(PainTake(0.15, 10000, 100), 0.05) && PainTake(0.10, 10000, 100) == 0 && PainTake(0.05, 10000, 100) == 0 && PainTake(-1.0, 5000, 100) == 0);
 }
+void TestBonk() {
+    // the puncher: a combo of three punches is one bonk; two players each get their own
+    BonkLimit l;
+    CHECK(l.Allow(1, 0) && !l.Allow(1, 400) && !l.Allow(1, 999) && l.Allow(2, 400) && l.Allow(1, 1000));
+    CHECK(!l.Allow(kMaxPlayers, 5000));
+    l.Clear();
+    CHECK(l.Allow(1, 1001));
+    // the struck one
+    BonkIn ok;
+    ok.dist_m = 1.5;
+    CHECK(!BonkBlock(ok));
+    BonkIn b = ok;
+    b.since_ms = kBonkRestMs - 1;
+    CHECK(BonkBlock(b));  // he is not kept on the ground
+    b.since_ms = kBonkRestMs;
+    CHECK(!BonkBlock(b));
+    b = ok, b.on_rope = true;
+    CHECK(BonkBlock(b));
+    b = ok, b.carried = true;
+    CHECK(BonkBlock(b));
+    for (double d : {-1.0, 4.1, 1e18, static_cast<double>(std::nanf(""))}) {
+        b = ok, b.dist_m = d;
+        CHECK(BonkBlock(b));
+    }
+    static_assert(kBonkGuardMs < kBonkRestMs, "his health is kept for the throw, not until the next one");
+    // the way, as the event carries it
+    std::int16_t a[4] = {9, 9, 9, 9};
+    CHECK(BonkWay(3.0, -4.0, a) && a[0] == 60 && a[1] == -80 && a[2] == 0 && a[3] == 0);
+    CHECK(!BonkWay(0, 0, a) && !BonkWay(std::nan(""), 1, a) && !BonkWay(1e9, 0, a));
+}
 }  // namespace
 
 int main() {
@@ -284,6 +314,7 @@ int main() {
     TestEventIn();
     TestGate();
     TestPain();
+    TestBonk();
     std::printf("fun_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }
