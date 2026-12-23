@@ -2,8 +2,9 @@
 # (st_fakepeer), each with another character, in a row 6 m before the host. Hidden:
 #   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios players-load-8 -SeedSaves complete-100
 #   python tools\testenv\players-load.py <run folder>
-# About 14 minutes: longer than one 10 minute tool call. One minute of cost with no fakes, then 2, 4 and 6 of them; the last for five
-# minutes. This file checks what a log line can say: every body live on both real screens with clean counts, a p99 of the mod's
+# About 9 minutes in all. One minute of cost with no fakes, then 2, 4 and 6 of them; the last for two minutes. Not longer: some five
+# minutes in, the host's world progress changes and every guest loads his save (all bodies go for that long), and the game writes its
+# player profile to its server, which a hidden run drops and counts as a failure (runs 20261222-204121 and 20261223-001345). This file checks what a log line can say: every body live on both real screens with clean counts, a p99 of the mod's
 # tick under 8 ms in every minute, nobody lost. players-load.py compares the phases with the first one (the tick's median at most
 # 2.0 ms more, the host's GPU memory at most 1.5 GB more) and prints the frame times and the host's upload.
 # Needs a body for every player (more than one further partner on screen).
@@ -74,15 +75,6 @@ waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]
 @both pad none 400 ly=16000
 waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
 @guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
-@both pad none 400 ly=16000
-waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
-@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
-@both pad none 400 ly=16000
-waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
-@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
-@both pad none 400 ly=16000
-waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
-@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
 snapshot
 @guest snapshot
 waitnew 30 \[players\] .* 10s: 'Fake 1' body 'sam' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
@@ -101,6 +93,9 @@ screenshot 06-host-after
 @guest screenshot 06-guest-after
 nolog \[players\] .* body (failed|lost|not started)
 @guest nolog \[players\] .* body (failed|lost|not started)
+# another player's body is no story NPC: nobody turns into a porter for it
+nolog \[double\] guard on
+@guest nolog \[double\] guard on
 nolog \[link\] (guest [0-9] lost|lost peer)
 @guest nolog \[link\] (lost|rejected)
 nolog \[gate\] OTGC WRITE

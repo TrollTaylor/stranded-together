@@ -6561,7 +6561,7 @@ taken away or swapped for another real body; the partner's name before a subtitl
   shown whose character is a story NPC (the body path's code after `demo_`: not Sam, the porters, the guard or the medic), the
   receiver walks the World's entity list (World::AddEntity byte-checked, as the census) for an entity within 40 m of the
   partner body whose resource location names the character (a token match: `fgl` in `.../demo_part_fgl_body_holo_new`), is
-  shown (entity flag 0x2: a terminal keeps a stack of character holograms at one spot and shows one at a time, run
+  not another player's body or a part of one (with three or more players somebody else may play the same character), is shown (entity flag 0x2: a terminal keeps a stack of character holograms at one spot and shows one at a time, run
   20261206-151055) and is not the mod's own (the hologram stand-in, refused ones too, or a part of it). One within 30 m turns
   the guard on: the partner shows as the porter body (FollowPeerCharacter respawns it) until none has been within 40 m for 5 s;
   a new world or 10 s without a partner body resets it. `[double] guard on (#n): a story NPC of the partner's character ('fgl')
@@ -7444,7 +7444,8 @@ ordered messages of every channel, both ways, with a transcript recorded from v1
   contribution changes the numbers in every world; what was left over is told to her alone.
 * **Once only.** A request's key is her game's random number (`random_nonce.hpp`, was the clock and the process id) and her own count, never her
   slot: the same guest back in another slot is still herself, and two guests' first requests stay two.
-* **Two guests pick up the same ladder:** the first one keeps it, the other hears of the pick-up and her game takes the piece back.
+* **Two guests pick up the same ladder:** the first one keeps it, the other hears of the pick-up and her game takes the piece back. A third
+  one in the same moment too: the host remembers who was first (`FirstPicker`).
 * **The game's own limit.** Each kind of structure has a limit per player in the game's settings, and the host's game removes his oldest when it
   is reached. A **further** guest's build is refused when his world is within 8 of it (an eighth of a small limit): her tool comes back, and his
   log says why. The first guest is not limited, as before.

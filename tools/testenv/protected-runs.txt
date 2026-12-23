@@ -848,3 +848,16 @@
 20261222-231912-three-games-rope  # PASS: v1.5.0, three players on one rope (the row's max of 3)
 20261222-232622-two-games-rope-look  # 80 steps ok, FAIL by the game's own otgc_set_mission_progress (dropped): the post pictures
 20261222-234248-two-games-tether  # PASS: v1.5.0, the pull with the drawn rope
+# v1.5.0, more than two players and split screen (docs/open-work.md "More than two players", docs/hidden-testing.md, docs/coop-session.md)
+20261222-181655-three-games-guest1-leaves  # EVIDENCE: the area follow for East; the game refuses to save in the air
+20261222-183038-three-games-guest1-leaves  # PASS: guest 2 goes on following the host after guest 1 left
+20261222-183458-three-games-presence  # PASS
+20261222-192655-three-games-share  # PASS: structures, payments and hits of guest 2
+20261222-201655-two-games-veh-drive-guest  # PASS: unchanged with two players
+20261222-202229-three-games-vehicles  # PASS
+20261222-202821-three-games-vehicles  # PASS: the sight of the shared vehicles
+20261222-194503-three-games-gear  # PASS: backpack, cargo and walking into them
+20261223-005515-players-load-8-short  # PASS: the load of eight players (its scenario is players-load-8 since)
+20261222-185931-two-games-split-cutscene  # PASS
+20261222-191242-two-games-split-cutscene-quit  # PASS
+20261222-192254-two-games-split  # PASS

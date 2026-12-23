@@ -17,7 +17,9 @@ developer material.
   *Only the first guest:* driving and riding, BTs and bosses, order cargo and deliveries, handing things over, friendly fire,
   voice and sounds. A later guest fights BTs of her own, a package she picks up is only in her copy of the world, and the MULEs
   notice only the host and the first guest.
-  Tried with three real games on one PC; not tried: more real games, and more than two players over Steam. See
+  Tried with three real games on one PC, and with eight players as two real games and six test players that only stand or walk: the host's
+  game stayed as fast (one frame 13.0 ms alone with a friend, 13.8 ms with six more) and sent about 960 KB/s (8 Mbit/s) with eight.
+  Not tried: more real games, and more than two players over Steam or the internet. See
   [coop-session.md](coop-session.md) "More than two players".
 - **Split screen** (v1.5.0): two players on one PC, Play > Split screen. Side by side, top and bottom, or a monitor each. Player 1
   plays the real save (a backup is made first), player 2 is a guest without a save, so one copy of the game is enough. In a story

@@ -8,6 +8,7 @@
 #   V4 the host goes to South Knot City, 3 km away, where his game has no actor of the truck: the second guest still sees it driven;
 #   V5 the second guest gets on the parked truck: her Sam is put off again and the game's info log tells her why;
 #   V6 the first guest quits and the host drives: the second guest still sees it.
+# The camera is turned one way only, up to a whole circle: 20 pulses, 14 s in three games at once (run 20261223-003709 ran out at 12 s).
 # Saves unchanged and no game server write (every run checks).
 # covers: players3 vehicle-share
 role host
@@ -46,7 +47,7 @@ wait 4000
 @guest2 action vehicle_drive 9 12
 wait 1500
 @guest2 action vehicle_sync 18 6
-?@guest2 until 12 150 camera aimed #1 => pad none 200 rx=32767
+?@guest2 until 25 150 camera aimed #1 => pad none 200 rx=32767
 pad none 2500 rt=150 keep
 @guest2 screenshot V1a-guest2-host-drives
 wait 500
@@ -78,7 +79,7 @@ wait 4000
 action vehicle_drive 9 12
 wait 1500
 @guest2 action vehicle_sync 18 6
-?@guest2 until 12 150 camera aimed #2 => pad none 200 rx=32767
+?@guest2 until 25 150 camera aimed #2 => pad none 200 rx=32767
 @guest2 screenshot V2a-guest2-guest1-sits
 @guest action vehicle_drive 12 8 1
 wait 1200
@@ -98,7 +99,7 @@ action vehicle_sync 7
 @guest2 action vehicle_drive 9 5
 wait 1500
 @guest2 action vehicle_sync 18 6
-?@guest2 until 12 150 camera aimed #3 => pad none 200 rx=32767
+?@guest2 until 25 150 camera aimed #3 => pad none 200 rx=32767
 @guest2 screenshot V2c-guest2-guest1-stopped
 # ---- V3: a claim of the second guest while the first one drives
 log V3: GUEST 2 CLAIMS WHAT GUEST 1 DRIVES
@@ -116,7 +117,7 @@ wait 4000
 @guest2 action vehicle_drive 9 5
 wait 1500
 @guest2 action vehicle_sync 18 6
-?@guest2 until 12 150 camera aimed #4 => pad none 200 rx=32767
+?@guest2 until 25 150 camera aimed #4 => pad none 200 rx=32767
 @guest action vehicle_drive 12 8 1
 wait 1200
 @guest2 screenshot V4a-guest2-host-far
@@ -133,7 +134,7 @@ action vehicle_drive 0
 @guest2 action vehicle_drive 9 5
 wait 1500
 @guest2 action vehicle_sync 18 6
-?@guest2 until 12 150 camera aimed #5 => pad none 200 rx=32767
+?@guest2 until 25 150 camera aimed #5 => pad none 200 rx=32767
 @guest2 screenshot V4b-guest2-stopped
 goto road-holo
 wait 5000
@@ -162,7 +163,7 @@ wait 2000
 @guest2 action vehicle_drive 9 5
 wait 1500
 @guest2 action vehicle_sync 18 6
-?@guest2 until 12 150 camera aimed #6 => pad none 200 rx=32767
+?@guest2 until 25 150 camera aimed #6 => pad none 200 rx=32767
 @guest2 screenshot V6a-guest2-host-sits
 pad none 1200 rt=150 keep
 @guest2 screenshot V6b-guest2-host-drives
