@@ -792,6 +792,11 @@ body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2
 - A cutscene the second guest starts first does not pull the host (her SCN1 messages are acked and dropped at the host), so
   the "guest-first pull chain" is open; the host's cutscenes pull both guests.
 - New Game together, the down / revive save, likes, look, settings answers and the friendly-fire hit stay host + first guest.
+- v1.5.0, stage 2 (2026-12-22, hidden runs `20261222-183458-three-games-presence` PASS, `20261222-183038-three-games-guest1-leaves` PASS,
+  `20261222-181655-three-games-guest1-leaves` for East): a save session per guest, one world number, the roster, and the host's story, orders,
+  weather and clock for the second guest, also after the first one's game quit (she got Order 39, loaded his autosave, followed his area change).
+  Her copy of his bot was posed as a mirror (log only: it was 1.2 km away). Seen in no run: the subtitles, his Hey and pings on the second guest's game, a cutscene with her alone, her RESYNC,
+  the first guest coming back, and more than three games (unit tests only).
 - No slot promotion: if guest 1 leaves, guest 2 stays the host's second slot. Since v1.5.0 she keeps the whole follow, the weather and the clock
   (docs/coop-session.md "the story, weather and clock for every guest"); what is the first guest's only stays off until somebody takes his slot.
 - The third local game shares the pad split with the first guest (`local_input=guest`) and the right window slot.
