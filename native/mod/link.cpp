@@ -2450,7 +2450,8 @@ static bool StartLink(const Config& c) noexcept {
     g_relay_thin = c.relay_thin;
     if (g_star)
         Log("[link] max_players=%u: this host takes up to %u guests (the star: one link session per guest; every further guest gets the "
-            "presence relay, the host's save and his story / cutscene follow; enemies, BTs, vehicles and cargo stay with the first guest)%s; relay_thin=%d (%s)",
+            "presence relay, the host's save, his story / cutscene follow, structures, enemies and the sight of the shared vehicles; BTs, cargo and driving "
+            "a shared vehicle stay with the first guest)%s; relay_thin=%d (%s)",
             g_players, g_players - 1, sc.pin_first_peer ? "; pin_guest: the first accounts that connect are the only ones" : "", g_relay_thin ? 1 : 0,
             !g_relay_thin ? "every frame is relayed" : g_players < players::kThinPlayers ? "only with five or more players" : "far away players get fewer joint frames");
     std::strncpy(sc.build, ST_BUILD_ID, lk::kBuildSize);
@@ -4162,6 +4163,19 @@ unsigned QueuedToLater(unsigned slot, unsigned channel) noexcept {
     ReleaseSRWLockShared(&g_tx);
     return n;
 }
+// One frame to one guest, in a datagram of its own.
+bool FrameToSlot(unsigned slot, const std::uint8_t* bytes, std::size_t size) noexcept {
+    bool sent = false;
+    AcquireSRWLockExclusive(&g_tx);
+    if (slot == 0 || slot < g_set.guests()) {
+        lk::Session& s = g_set.slot(slot);
+        lk::BodyWriter w(g_body, sizeof(g_body));
+        sent = s.CanSendData() && w.Add(lk::MsgType::frame, bytes, size) && s.SendData(g_body, w.size(), NowMs());
+        if (sent) InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(w.size()));
+    }
+    ReleaseSRWLockExclusive(&g_tx);
+    return sent;
+}
 }  // namespace
 
 void TestOpenStar() noexcept {
@@ -4236,16 +4250,16 @@ bool SendCombatFrameTo(unsigned slot, const std::uint8_t* bytes, std::size_t siz
         std::memcpy(later, bytes, size);
         if (players::MaskForLater(later, size, g_star_open)) bytes = later;
     }
-    bool sent = false;
-    AcquireSRWLockExclusive(&g_tx);
-    if (slot == 0 || slot < g_set.guests()) {
-        lk::Session& s = g_set.slot(slot);
-        lk::BodyWriter w(g_body, sizeof(g_body));
-        sent = s.CanSendData() && w.Add(lk::MsgType::frame, bytes, size) && s.SendData(g_body, w.size(), NowMs());
-        if (sent) InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(w.size()));
-    }
-    ReleaseSRWLockExclusive(&g_tx);
+    const bool sent = FrameToSlot(slot, bytes, size);
     if (sent) InterlockedIncrement64(&g_tx_cframes[kind]);
+    return sent;
+}
+
+bool SendDriveTo(unsigned slot, const std::uint8_t* bytes, std::size_t size) noexcept {
+    if (slot == 0) return SendDrive(bytes, size);
+    if (!g_star || slot >= lk::kMaxGuests || !g_star_open.vehicles || !LooksLikeDriveFrame(bytes, size)) return false;
+    const bool sent = FrameToSlot(slot, bytes, size);
+    if (sent) InterlockedIncrement64(&g_tx_drive);
     return sent;
 }
 

@@ -159,9 +159,9 @@ struct Open {
     bool story = false;     // her own scene HELLO / CAPS / RESYNC; the host's orders, subtitles, bots, Hey, pings, weather and clock
     bool world = false;     // structures (SWS1) and the resource ledger (LDG1)
     bool enemies = false;   // the shared enemies (SEH1, SEN1, SEP1, SFX1, SCB1)
-    bool vehicles = false;  // the shared vehicles (SVM1, STD1)
+    bool vehicles = false;  // the shared vehicles (SVM1; STD1 goes out to each guest by link::SendDriveTo)
 };
-inline constexpr Open kOpen{true, true, true, false};
+inline constexpr Open kOpen{true, true, true, true};
 
 inline constexpr unsigned kChFrame = 0, kChWorld = 1, kChVehicle = 3, kChCombat = 6;  // the link's channels; 0: a FRAME (a datagram)
 
@@ -222,7 +222,7 @@ inline constexpr std::uint32_t LaterCaps(const Open& open) {
 inline constexpr std::uint32_t LaterCaps2(const Open& open) {
     return 0x20000000u /* Settings */ | (open.story ? 0x1u | 0x40u | 0x4000000u : 0u) /* Hey, Bots, Time */ |
            (open.world ? 0x800u | 0x1000u : 0u) /* WorldPods, Roads */ | (open.enemies ? 0x2000u | 0x4000u : 0u) /* EnemyIdtab, EnemyCorpse */ |
-           (open.vehicles ? 0x200u | 0x400u : 0u) /* Garage, OnlineVehicles */;
+           (open.vehicles ? 0x400u : 0u) /* OnlineVehicles; not Garage: his parking census goes to the first guest only */;
 }
 // FactMirror, Resync, Force, MovieFollow, GuestState. Not friendly fire, the carriers, lost cargo, likes, nor the enemies' and BTs' health.
 inline constexpr std::uint32_t kLaterCaps3 = 0x1u | 0x2u | 0x4u | 0x8u | 0x2000u;

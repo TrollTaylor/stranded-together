@@ -63,6 +63,11 @@ const char* OffReason() noexcept;
 // for the vehicles we own). Each `out[i]` holds one STD1 frame of `sizes[i]` bytes. Returns how many.
 unsigned TakeSend(game::Entity* local, std::uint32_t sender_ms, double now_ms, std::uint8_t (*out)[vwire::kMaxDriveFrameSize], std::size_t* sizes,
                   unsigned max) noexcept;
+// More than two players, the host (game thread, the pose send tick, after TakeSend): the same for the further guest in link slot
+// `slot` (1 and up; link::SendDriveTo). To her every vehicle is the host's: what the first guest drives goes out as the host's frame,
+// from her own frames as they play here, with DriveFrame::driver set. 0 with two players.
+unsigned TakeSendTo(unsigned slot, std::uint32_t sender_ms, double now_ms, std::uint8_t (*out)[vwire::kMaxDriveFrameSize], std::size_t* sizes,
+                    unsigned max) noexcept;
 // ---- receiver: a decoded STD1 frame, keyed on the pose ring's unwrapped sender axis.
 void OnFrame(const vwire::DriveFrame& f, double key_ms, double now_ms) noexcept;
 
@@ -89,6 +94,9 @@ void AfterStop() noexcept;
 // partner's seat (the STM1 frame at `play_ms`, vsync::PartnerSeatAt). False when the partner does not drive a vehicle we
 // follow (the body goes where its own frames say).
 bool SeatTarget(double play_ms, game::WorldTransform* target) noexcept;
+// More than two players: the driver seat of the vehicle that another guest (player `p`) drives and our game follows. Her body sits
+// there: the vehicle comes over the host and shows an older moment than her own pose, so she would sit ahead of it. False: her own pose.
+bool SeatTargetOf(unsigned p, game::WorldTransform* target) noexcept;
 // The vehicle the partner drives here (a follower we run): its entity, false otherwise.
 bool PartnerDrivenEntity(std::uintptr_t* entity) noexcept;
 
@@ -124,6 +132,8 @@ void SetCarriedUnit(std::uintptr_t unit) noexcept;
 // Hidden tests: the vehicle the partner drives here (its follower), else the one whose DRIVE frames from the partner came
 // last (the one it just drove, even after the handback). Game thread.
 bool PartnerVehicleEntity(std::uintptr_t* entity) noexcept;
+// Hidden tests, a further guest: the same of the vehicle another guest drives or drove last.
+bool GuestVehicleEntity(std::uintptr_t* entity) noexcept;
 
 // session.ini vehicle_real_native (default 0 until a hidden run proves the native ones): 1 = the real follower vehicle's
 // lamps and engine / road sounds are the game's own only (the v0.14 lamp writes and the STA1 vehicle-sound mirror off).

@@ -614,7 +614,7 @@ bool FunRound(Guest& g, unsigned p, std::uint32_t serial, std::uint32_t gen) {
     return WaitFor([&] { return L::PopFun(buf, sizeof(buf), &n, &from, &got); }, 2000) && from == p && got == gen && n == 48 && Serial(Bytes(buf, buf + n)) == serial;
 }
 
-// As shipped (all but the vehicles open): the host's follow reaches a further guest, masked; of hers only what she takes and
+// As shipped: the host's follow reaches a further guest, masked; of hers only what she takes and
 // her ask for a resync reach the modules.
 int RunThree() {
     const std::uint16_t port = StartHost(3);
@@ -650,7 +650,7 @@ int RunThree() {
     // The second guest's messages are taken off the line and dropped; the first guest's arrive, from slot 0.
     for (unsigned i = 0; i < 100; ++i) {
         CHECK(WaitFor([&] { return b.SendReliable(6, Scn(1, i)); }, 3000));
-        CHECK(WaitFor([&] { return b.SendReliable(3, Msg("SVM1", 5, 1, i)); }, 3000));
+        CHECK(WaitFor([&] { return b.SendReliable(3, Msg("SVM1", 19, 1, i)); }, 3000));  // a RELEASE: she never owns a vehicle
     }
     CHECK(WaitFor([&] { return !b.Unacked(6) && !b.Unacked(3); }, 5000));
     CHECK(a.SendReliable(6, Scn(1, 500)) && a.SendReliable(1, Msg("SWS1", 8, 1, 501)));
@@ -668,6 +668,27 @@ int RunThree() {
     {
         const std::vector<Tagged> w = PopN(&L::PopWorldEvent, 1), l = PopN(&L::PopLedger, 1);
         CHECK(w.size() == 1 && Serial(w[0].b) == 510 && w[0].slot == 1 && w[0].current && l.size() == 1 && Serial(l[0].b) == 511 && l[0].slot == 1);
+    }
+    // Her claim of a vehicle is hers, the answer goes to her alone, and so does the host's view of a vehicle; a frame of hers about one
+    // reaches nobody.
+    {
+        CHECK(b.SendReliable(3, Msg("SVM1", 16, 1, 512)));
+        const std::vector<Tagged> v = PopN(&L::PopVehicleEvent, 1);
+        CHECK(v.size() == 1 && Serial(v[0].b) == 512 && v[0].slot == 1 && v[0].current);
+        const Bytes deny = Msg("SVM1", 18, 1, 513), drive = Msg("STD1", 1, 1, 514, 172), park = Msg("STD1", 1, 2, 515, 124), odd = Msg("STD1", 1, 1, 516, 100);
+        CHECK(L::SendVehicleTo(1, deny.data(), deny.size()));
+        CHECK(L::SendDriveTo(1, drive.data(), drive.size()) && L::SendDriveTo(0, park.data(), park.size()));
+        CHECK(!L::SendDriveTo(2, drive.data(), drive.size()) && !L::SendDriveTo(9, drive.data(), drive.size()) && !L::SendDriveTo(1, odd.data(), odd.size()));
+        CHECK(WaitFor([&] { return b.Count(3, "SVM1") == 1 && b.Count(kFrameCh, "STD1") == 1 && a.Count(kFrameCh, "STD1") == 1; }, 3000));
+        CHECK(a.Count(3, "SVM1") == 0);
+        const std::vector<Bytes> fb = Take(b, kFrameCh, "STD1"), fa = Take(a, kFrameCh, "STD1");
+        CHECK(fb.size() == 1 && Serial(fb[0]) == 514 && fa.size() == 1 && Serial(fa[0]) == 515);
+        CHECK(b.SendFrame(drive));
+        Sleep(100);
+        std::uint8_t raw[256];
+        std::size_t size = 0;
+        std::uint32_t gen = 0;
+        CHECK(!L::PopDrive(raw, sizeof(raw), size, gen));
     }
     CHECK(b.SendReliable(6, Capped(0, 0x1234)) && b.SendReliable(6, Capped(11, 7)) && b.SendReliable(6, Scn(18, 502)) && b.SendReliable(6, Scn(20, 503)));
     {

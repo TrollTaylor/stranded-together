@@ -498,6 +498,53 @@ void Flush() {
     }
 }
 
+// ---- More than two players (docs/coop-session.md "More than two players"): a host's further guests (link slots 1 and up), each with
+// her own world, outbox and requests. Slot 0, the first guest, keeps the plain variables of this file: with two players there is
+// nobody here and nothing below is used.
+struct FurtherGuest {
+    bool up = false;
+    std::uint32_t gen = 0;                      // her link session
+    std::uint32_t world = 0;                    // the load counter her newest SNAP_REQ named (0: none yet)
+    std::deque<std::vector<std::uint8_t>> out;  // her own: a slow guest holds up nobody else
+    bool behind = false;                        // it was full once: the whole table again when it is empty
+    std::deque<vwire::SnapReq> snap_reqs;
+    vwire::RateLimit req_limit{4, 10000};
+    std::vector<trucks::Fact> facts_sent;       // STK1, as g_facts_sent
+    double facts_sent_ms = -1e18;
+};
+FurtherGuest g_further[link::kMaxGuests];
+unsigned Slots() noexcept { return g_role == 1 ? link::Slots() : 1; }
+// "the guest" with two players, "guest 2" with more (the log).
+const char* GuestName(unsigned slot) noexcept {
+    static const char* const kNames[link::kMaxGuests] = {"guest 1", "guest 2", "guest 3", "guest 4", "guest 5", "guest 6", "guest 7"};
+    return Slots() == 1 || slot >= link::kMaxGuests ? "the guest" : kNames[slot];
+}
+bool QueueTo(unsigned slot, const std::uint8_t* b, std::size_t n) {
+    if (slot == 0) return Queue(b, n);
+    if (slot >= link::kMaxGuests || !n || n > vwire::kMaxMessage) return false;
+    FurtherGuest& f = g_further[slot];
+    if (f.out.size() >= kOutCap) {
+        if (!f.behind) Log("[vshare] host: %s's outbox is full: she gets the whole table again once it is empty", GuestName(slot));
+        f.behind = true;
+        return false;
+    }
+    f.out.emplace_back(b, b + n);
+    return true;
+}
+void FlushFurther() {
+    for (unsigned k = 1; k < Slots(); ++k) {
+        auto& out = g_further[k].out;
+        while (!out.empty() && g_further[k].up && link::VehicleQueuedTo(k) < 24) {
+            if (!link::SendVehicleTo(k, out.front().data(), out.front().size())) {
+                ++g_send_fail;
+                break;
+            }
+            ++g_sent;
+            out.pop_front();
+        }
+    }
+}
+
 // ---------------------------------------------------------------- common
 bool g_ready = false;              // coop::WorldReady
 std::uint32_t g_counter = 0;       // its load counter
@@ -602,6 +649,7 @@ struct HostPendingReq {
     vwire::Req req;
     double t = 0;
     std::uint8_t path = 0;
+    unsigned slot = 0;           // whose request it is
     std::vector<Before> before;  // the units alive of that kind when it was spawned (and where they stood)
 };
 void SetSig(HostSeen& s, const PUnit& p) noexcept {
@@ -657,18 +705,43 @@ bool BuildAdd(const PUnit& p, vwire::AddSource src, std::uint32_t token, vwire::
     return true;
 }
 
-void SendAdd(const PUnit& p, vwire::AddSource src, std::uint32_t token) {
-    vwire::Add a;
-    BuildAdd(p, src, token, &a);
+void QueueAdd(vwire::Add& a, const PUnit& p, vwire::AddSource src, std::uint32_t token, unsigned slot) {
+    a.source = src;
+    a.token = token;
     std::uint8_t buf[vwire::kMaxMessage];
     const std::size_t n = vwire::EncodeAdd(a, buf, sizeof(buf));
-    if (n && Queue(buf, n)) {
+    if (n && QueueTo(slot, buf, n)) {
         ++g_adds;
         const bool online = a.has_entry && garagerules::EntryOnline(a.entry, sizeof(a.entry));  // round 44 (G85)
-        if (online) ++g_online_adds;
-        Log("[vshare] host: ADD %s 0x%06X (%s%s%s) at (%.2f, %.2f, %.2f)%s", vwire::KindName(static_cast<std::uint8_t>(p.pool_kind)), p.id,
+        if (online && slot == 0) ++g_online_adds;
+        Log("[vshare] host: ADD %s 0x%06X (%s%s%s) at (%.2f, %.2f, %.2f)%s%s%s", vwire::KindName(static_cast<std::uint8_t>(p.pool_kind)), p.id,
             src == vwire::AddSource::host_own ? "our spawn" : src == vwire::AddSource::guest_request ? "the guest's request" : "announced again",
-            a.has_entry ? ", entry" : ", no entry", online ? ", ONLINE (another player's)" : "", p.xf.pos.x, p.xf.pos.y, p.xf.pos.z, token ? " (request)" : "");
+            a.has_entry ? ", entry" : ", no entry", online ? ", ONLINE (another player's)" : "", p.xf.pos.x, p.xf.pos.y, p.xf.pos.z, token ? " (request)" : "",
+            slot ? " to " : "", slot ? GuestName(slot) : "");
+    }
+}
+// To one guest: the answer to what she asked.
+void SendAdd(const PUnit& p, vwire::AddSource src, std::uint32_t token, unsigned slot) {
+    vwire::Add a;
+    BuildAdd(p, src, token, &a);
+    QueueAdd(a, p, src, token, slot);
+}
+// The guests an ADD or a REM goes to.
+unsigned Announce() noexcept {
+    bool up[link::kMaxGuests] = {};
+    std::uint32_t world[link::kMaxGuests] = {};
+    for (unsigned k = 1; k < Slots(); ++k) up[k] = g_further[k].up, world[k] = g_further[k].world;
+    return vwire::AnnounceMask(up, world, Slots(), g_ready ? g_counter : 0);
+}
+// To every guest of this world: a new vehicle (`token`: it answers a request of guest slot `asker`; 0 none).
+void AnnounceAdd(const PUnit& p, std::uint32_t token, unsigned asker) {
+    vwire::Add a;
+    BuildAdd(p, vwire::AddSource::host_own, 0, &a);
+    const unsigned to = Announce();
+    for (unsigned k = 0; k < Slots(); ++k) {
+        if (!(to & (1u << k))) continue;
+        const vwire::AddTo t = vwire::AddFor(token, asker, k);
+        QueueAdd(a, p, t.source, t.token, k);
     }
 }
 
@@ -682,20 +755,24 @@ void SendRem(const vwire::VKey& k, vwire::RemReason why, std::uint8_t from, bool
     r.world = g_counter;
     std::uint8_t buf[128];
     const std::size_t n = vwire::EncodeRem(r, buf, sizeof(buf));
-    if (n && Queue(buf, n)) ++g_rems;
+    if (!n) return;
+    if (Queue(buf, n)) ++g_rems;
+    const unsigned to = Announce();
+    for (unsigned s = 1; s < Slots(); ++s)
+        if ((to & (1u << s)) && QueueTo(s, buf, n)) ++g_rems;
 }
 
-void SendResult(std::uint32_t token, vwire::ReqResult res, std::uint8_t path) {
+void SendResult(std::uint32_t token, vwire::ReqResult res, std::uint8_t path, unsigned slot) {
     vwire::Result r;
     r.token = token;
     r.result = res;
     r.path = path;
     std::uint8_t buf[64];
     const std::size_t n = vwire::EncodeResult(r, buf, sizeof(buf));
-    if (n) Queue(buf, n);
+    if (n) QueueTo(slot, buf, n);
 }
 
-void SendSnapshot(std::uint32_t req_id, const char* why) {
+void SendSnapshot(std::uint32_t req_id, const char* why, unsigned slot) {
     std::vector<vwire::SnapEntry> entries;
     for (const PUnit& p : g_poll.units)
         if (p.in_use) entries.push_back(EntryOf(p));
@@ -703,10 +780,19 @@ void SendSnapshot(std::uint32_t req_id, const char* why) {
     const auto chunks = vwire::EncodeSnapshot(++g_snap_id, req_id, g_counter, static_cast<std::uint16_t>(area < 0 ? 0 : area), entries);
     unsigned queued = 0;
     for (const auto& c : chunks)
-        if (Queue(c.data(), c.size())) ++queued;
+        if (QueueTo(slot, c.data(), c.size())) ++queued;
     ++g_snaps;
-    Log("[vshare] host: snapshot #%u (%s): %zu vehicles in %u chunk(s), world #%u, area %d", g_snap_id, why, entries.size(), queued, g_counter, area);
+    Log("[vshare] host: snapshot #%u (%s): %zu vehicles in %u chunk(s), world #%u, area %d%s%s", g_snap_id, why, entries.size(), queued, g_counter, area,
+        slot ? " to " : "", slot ? GuestName(slot) : "");
     LogTrucks("host: snapshot");  // round 23 D (vehicle_mule_log)
+}
+
+// Is that guest in this world (her newest SNAP_REQ named it)? The first guest: PeerInOurWorld().
+bool InWorld(unsigned slot) noexcept {
+    if (slot == 0) return PeerInOurWorld();
+    if (slot >= Slots()) return false;
+    const FurtherGuest& f = g_further[slot];
+    return g_on.load() && g_ready && g_counter != 0 && f.up && f.world == g_counter;
 }
 
 // The partner's place and vehicle against our units: the shared-active set the victim detour refuses.
@@ -714,6 +800,11 @@ void UpdateActive(double now) {
     double pv[3] = {};
     const float zero[3] = {0, 0, 0};
     const bool partner_vehicle = vsync::PartnerVehicleWorld(now, zero, pv);
+    // the further guests near it count as the first one does (they never drive one)
+    double far_p[link::kMaxGuests][3];
+    unsigned n_far = 0;
+    for (unsigned k = 1; k < Slots(); ++k)
+        if (InWorld(k) && link::GuestPlace(k, far_p[n_far])) ++n_far;
     std::uint32_t ids[kActCap];
     unsigned n = 0;
     for (const PUnit& p : g_poll.units) {
@@ -725,6 +816,8 @@ void UpdateActive(double now) {
                 const double pp[3] = {g_partner.pos.x, g_partner.pos.y, g_partner.pos.z};
                 if (DistXf(p.xf, pp) <= vwire::kActiveNearM) a.last_near = now;
             }
+            for (unsigned i = 0; i < n_far; ++i)
+                if (DistXf(p.xf, far_p[i]) <= vwire::kActiveNearM) a.last_near = now;
             if (partner_vehicle && DistXf(p.xf, pv) <= 4.0) {
                 a.riding = true;
                 a.last_drove = now;
@@ -815,41 +908,44 @@ void HostDiff(double now) {
             }
             // a guest's request this answers?
             std::uint32_t token = 0;
+            unsigned asker = 0;
             for (auto it = g_hreqs.begin(); it != g_hreqs.end(); ++it) {
                 if (!Answers(*it, p)) continue;
                 token = it->req.token;
-                Log("[vshare] host: the guest's request #%u became %s 0x%06X after %.1f s", token, vwire::KindName(it->req.kind), p.id,
+                asker = it->slot;
+                Log("[vshare] host: %s's request #%u became %s 0x%06X after %.1f s", GuestName(asker), token, vwire::KindName(it->req.kind), p.id,
                     (now - it->t) / 1000.0);
                 ++g_reqs_served;
                 g_hreqs.erase(it);
                 break;
             }
-            SendAdd(p, token ? vwire::AddSource::guest_request : vwire::AddSource::host_own, token);
+            AnnounceAdd(p, token, asker);
             s.announced = true;
         }
     }
 }
 
-void HostServeRequest(const vwire::Req& q, double now) {
+// `slot_from`: the guest who asks (each has her own limit).
+void HostServeRequest(const vwire::Req& q, double now, unsigned slot_from) {
     if (q.reason == vwire::ReqReason::dev) {
         // the guest's dev tools (dev_rules.hpp): a dev vehicle would stay in this game's real save
         if (const char* why = dev::HostRefusesGuestDev()) {
-            SendResult(q.token, vwire::ReqResult::refused, 0);
-            Log("[vshare] host: the guest's dev request #%u refused: %s", q.token, why);
+            SendResult(q.token, vwire::ReqResult::refused, 0, slot_from);
+            Log("[vshare] host: %s's dev request #%u refused: %s", GuestName(slot_from), q.token, why);
             ++g_reqs_refused;
             return;
         }
-        Log("[vshare] host: the guest's request #%u is a dev request: allowed (the dev tools are on, this game runs on a sandboxed save)", q.token);
+        Log("[vshare] host: %s's request #%u is a dev request: allowed (the dev tools are on, this game runs on a sandboxed save)", GuestName(slot_from), q.token);
     }
     if (!Settled(now)) {
-        SendResult(q.token, vwire::ReqResult::refused, 0);
-        Log("[vshare] host: the guest's request #%u refused (our world is not ready)", q.token);
+        SendResult(q.token, vwire::ReqResult::refused, 0, slot_from);
+        Log("[vshare] host: %s's request #%u refused (our world is not ready)", GuestName(slot_from), q.token);
         ++g_reqs_refused;
         return;
     }
-    if (!g_host_req_limit.Allow(now)) {
-        SendResult(q.token, vwire::ReqResult::refused, 0);
-        Log("[vshare] host: the guest's request #%u refused (more than 4 in 10 s)", q.token);
+    if (!(slot_from ? g_further[slot_from].req_limit : g_host_req_limit).Allow(now)) {
+        SendResult(q.token, vwire::ReqResult::refused, 0, slot_from);
+        Log("[vshare] host: %s's request #%u refused (more than 4 in 10 s)", GuestName(slot_from), q.token);
         ++g_reqs_refused;
         return;
     }
@@ -866,9 +962,9 @@ void HostServeRequest(const vwire::Req& q, double now) {
         if (slot && mem::Rd(slot + 0x50, sid) && sid != vwire::kNoRider) {
             const PUnit* p = PolledById(sid);
             if (p && p->alive()) {
-                SendResult(q.token, vwire::ReqResult::duplicate, 1);
-                SendAdd(*p, vwire::AddSource::reannounce, 0);
-                Log("[vshare] host: the guest's request #%u: garage slot %d's vehicle 0x%06X is out already (announced again)", q.token, q.garage_slot,
+                SendResult(q.token, vwire::ReqResult::duplicate, 1, slot_from);
+                SendAdd(*p, vwire::AddSource::reannounce, 0, slot_from);
+                Log("[vshare] host: %s's request #%u: garage slot %d's vehicle 0x%06X is out already (announced again)", GuestName(slot_from), q.token, q.garage_slot,
                     sid);
                 return;
             }
@@ -876,14 +972,15 @@ void HostServeRequest(const vwire::Req& q, double now) {
     }
     for (const PUnit& p : g_poll.units) {
         if (!p.alive() || p.pool_kind != q.kind || !p.has_xf || DistXf(p.xf, q.pos) > 6.0) continue;
-        SendResult(q.token, vwire::ReqResult::duplicate, 0);
-        SendAdd(p, vwire::AddSource::reannounce, 0);
-        Log("[vshare] host: the guest's request #%u: %s 0x%06X stands there already (announced again)", q.token, vwire::KindName(q.kind), p.id);
+        SendResult(q.token, vwire::ReqResult::duplicate, 0, slot_from);
+        SendAdd(p, vwire::AddSource::reannounce, 0, slot_from);
+        Log("[vshare] host: %s's request #%u: %s 0x%06X stands there already (announced again)", GuestName(slot_from), q.token, vwire::KindName(q.kind), p.id);
         return;
     }
     HostPendingReq h;
     h.req = q;
     h.t = now;
+    h.slot = slot_from;
     for (const PUnit& p : g_poll.units)
         if (p.alive() && p.pool_kind == q.kind) {
             Before b;
@@ -893,8 +990,8 @@ void HostServeRequest(const vwire::Req& q, double now) {
             h.before.push_back(b);
         }
     if (q.pos[0] == 0 && q.pos[1] == 0 && q.pos[2] == 0) {  // DecodeReq refuses it too
-        SendResult(q.token, vwire::ReqResult::refused, 0);
-        Log("[vshare] host: the guest's request #%u refused (no place)", q.token);
+        SendResult(q.token, vwire::ReqResult::refused, 0, slot_from);
+        Log("[vshare] host: %s's request #%u refused (no place)", GuestName(slot_from), q.token);
         ++g_reqs_refused;
         return;
     }
@@ -906,11 +1003,11 @@ void HostServeRequest(const vwire::Req& q, double now) {
         mem::Rd(slot + 8, rec0);
         if ((rec0 & 0xF) == q.kind) {
             const int r = CallGarage(pm, slot, &xf);
-            Log("[vshare] host: the guest's request #%u: garage slot %d (state %u) spawn -> %d", q.token, q.garage_slot, state, r);
+            Log("[vshare] host: %s's request #%u: garage slot %d (state %u) spawn -> %d", GuestName(slot_from), q.token, q.garage_slot, state, r);
             ok = r == 1;
             h.path = 1;
         } else {
-            Log("[vshare] host: the guest's request #%u: garage slot %d holds a %s here: a plain spawn instead", q.token, q.garage_slot,
+            Log("[vshare] host: %s's request #%u: garage slot %d holds a %s here: a plain spawn instead", GuestName(slot_from), q.token, q.garage_slot,
                 vwire::KindName(static_cast<std::uint8_t>(rec0 & 0xF)));
         }
     }
@@ -918,8 +1015,8 @@ void HostServeRequest(const vwire::Req& q, double now) {
         std::uint16_t rec0 = 0;
         std::uint8_t p4 = 0, p6 = 0;
         if (!vwire::RecordFromRequestFlags(q.req_flags, q.kind, &rec0, &p4, &p6)) {
-            SendResult(q.token, vwire::ReqResult::refused, 0);
-            Log("[vshare] host: the guest's request #%u refused (request flags 0x%X are not a record's)", q.token, q.req_flags);
+            SendResult(q.token, vwire::ReqResult::refused, 0, slot_from);
+            Log("[vshare] host: %s's request #%u refused (request flags 0x%X are not a record's)", GuestName(slot_from), q.token, q.req_flags);
             ++g_reqs_refused;
             return;
         }
@@ -927,11 +1024,11 @@ void HostServeRequest(const vwire::Req& q, double now) {
         rec.Set(rec0, q.rec2, q.rec14);
         ok = CallSpawn(reinterpret_cast<std::uintptr_t>(rec.b), &xf, p4, false);
         h.path = 2;
-        Log("[vshare] host: the guest's request #%u: spawn %s (record 0x%04X, p4 %u, p6 %u -> 0) at (%.2f, %.2f, %.2f) %s", q.token,
+        Log("[vshare] host: %s's request #%u: spawn %s (record 0x%04X, p4 %u, p6 %u -> 0) at (%.2f, %.2f, %.2f) %s", GuestName(slot_from), q.token,
             vwire::KindName(q.kind), rec0, p4, p6, xf.pos.x, xf.pos.y, xf.pos.z, ok ? "requested" : "FAULTED");
     }
     if (!ok) {
-        SendResult(q.token, vwire::ReqResult::failed, h.path);
+        SendResult(q.token, vwire::ReqResult::failed, h.path, slot_from);
         ++g_reqs_refused;
         return;
     }
@@ -952,7 +1049,7 @@ bool HostUnitDestroyed(const PUnit& p) noexcept {
     return p.entity && mem::Rd(p.entity + 0xBD8, latch) && (latch & 0x100000u) != 0;
 }
 
-void HostGuestRemoval(const vwire::Rem& r) {
+void HostGuestRemoval(const vwire::Rem& r, unsigned slot) {
     ++g_guest_rems;
     const PUnit* p = PolledById(r.key.id);
     if (!p || !p->alive()) return;  // gone here too
@@ -964,7 +1061,8 @@ void HostGuestRemoval(const vwire::Rem& r) {
     // body within 60 m of it.
     const bool owns = g_guest_owns && g_guest_owns(r.key);
     const char* why = nullptr;
-    if (!owns) why = "it does not own it";
+    if (slot) why = "only the host and the first guest own vehicles";
+    else if (!owns) why = "it does not own it";
     else if (!HostUnitDestroyed(*p)) why = "it is not destroyed here (storing or removing a shared vehicle works in the host's game only)";
     else if (!PartnerNear(*p, 60.0)) why = "the guest's Sam is not near it";
     if (!why) {
@@ -980,8 +1078,8 @@ void HostGuestRemoval(const vwire::Rem& r) {
         why = "the guard refused it (id / GUID / place differ, or no place given)";
     }
     // the host keeps it: the guest mirrors it again
-    SendAdd(*p, vwire::AddSource::reannounce, 0);
-    Log("[vshare] host: the guest removed %s 0x%06X: kept, announced again (%s)", vwire::KindName(r.key.kind), r.key.id, why);
+    SendAdd(*p, vwire::AddSource::reannounce, 0, slot);
+    Log("[vshare] host: %s removed %s 0x%06X: kept, announced again (%s)", GuestName(slot), vwire::KindName(r.key.kind), r.key.id, why);
 }
 
 void HostTick(double now) {
@@ -990,14 +1088,22 @@ void HostTick(double now) {
     UpdateActive(now);
     // snapshot requests (in order)
     while (!g_snap_reqs.empty() && Settled(now)) {
-        SendSnapshot(g_snap_reqs.front().req_id, "asked");
+        SendSnapshot(g_snap_reqs.front().req_id, "asked", 0);
         g_snap_reqs.pop_front();
+    }
+    for (unsigned k = 1; k < Slots() && Settled(now); ++k) {
+        FurtherGuest& f = g_further[k];
+        for (; !f.snap_reqs.empty(); f.snap_reqs.pop_front()) SendSnapshot(f.snap_reqs.front().req_id, "asked", k);
+        if (f.behind && f.out.empty()) {
+            f.behind = false;
+            if (InWorld(k)) SendSnapshot(0, "she missed messages", k);
+        }
     }
     // guest requests that produced nothing
     for (auto it = g_hreqs.begin(); it != g_hreqs.end();) {
         if (now - it->t > kReqTimeoutMs) {
-            SendResult(it->req.token, vwire::ReqResult::timeout, it->path);
-            Log("[vshare] host: the guest's request #%u produced no vehicle within %.0f s", it->req.token, kReqTimeoutMs / 1000.0);
+            SendResult(it->req.token, vwire::ReqResult::timeout, it->path, it->slot);
+            Log("[vshare] host: %s's request #%u produced no vehicle within %.0f s", GuestName(it->slot), it->req.token, kReqTimeoutMs / 1000.0);
             ++g_reqs_refused;
             it = g_hreqs.erase(it);
         } else {
@@ -1656,7 +1762,8 @@ void GuestTick(double now) {
 }
 
 // ---------------------------------------------------------------- incoming
-void OnMessage(const std::uint8_t* b, std::size_t n, std::uint32_t gen, double now) {
+// `slot`: the guest it is from (a guest: 0, the host).
+void OnMessage(const std::uint8_t* b, std::size_t n, std::uint32_t gen, double now, unsigned slot) {
     std::uint8_t type = 0;
     if (!vwire::PeekType(b, n, &type)) {
         ++g_rx_bad;
@@ -1664,6 +1771,12 @@ void OnMessage(const std::uint8_t* b, std::size_t n, std::uint32_t gen, double n
     }
     ++g_rx;
     if (vwire::IsExternalType(type)) {
+        // (a further guest's: her CLAIM only, players_rules.hpp; vehicle_drive asks link::RxSlot who sent it. The other modules know
+        // the first guest only.)
+        if (slot && type != static_cast<std::uint8_t>(vwire::OwnType::claim)) {
+            ++g_rx_bad;
+            return;
+        }
         if (g_handlers[type]) g_handlers[type](type, b, n, gen, now);
         return;
     }
@@ -1671,12 +1784,14 @@ void OnMessage(const std::uint8_t* b, std::size_t n, std::uint32_t gen, double n
         case vwire::MsgType::snap_req: {
             vwire::SnapReq r;
             if (g_role != 1 || !vwire::DecodeSnapReq(b, n, r)) break;
-            if (r.load_counter != g_peer_world)
-                Log("[vshare] host: the guest is in world #%u now (ours #%u)%s", r.load_counter, g_counter,
+            std::uint32_t& world = slot ? g_further[slot].world : g_peer_world;
+            auto& reqs = slot ? g_further[slot].snap_reqs : g_snap_reqs;
+            if (r.load_counter != world)
+                Log("[vshare] host: %s is in world #%u now (ours #%u)%s", GuestName(slot), r.load_counter, g_counter,
                     r.load_counter == g_counter ? "" : ": its vehicle messages are dropped until it is in ours");
-            g_peer_world = r.load_counter;
-            Log("[vshare] host: the guest asks for our vehicles (#%u, its world #%u)", r.req_id, r.load_counter);
-            if (g_snap_reqs.size() < 4) g_snap_reqs.push_back(r);
+            world = r.load_counter;
+            Log("[vshare] host: %s asks for our vehicles (#%u, its world #%u)", GuestName(slot), r.req_id, r.load_counter);
+            if (reqs.size() < 4) reqs.push_back(r);
             return;
         }
         case vwire::MsgType::snap: {
@@ -1759,13 +1874,14 @@ void OnMessage(const std::uint8_t* b, std::size_t n, std::uint32_t gen, double n
             vwire::Rem r;
             if (!vwire::DecodeRem(b, n, r)) break;
             if (g_role == 2 && r.from == 0) g_peer_world = r.world;
-            if (r.world != g_counter || (g_role == 1 && g_peer_world != g_counter)) {
+            const std::uint32_t peer_world = slot ? g_further[slot].world : g_peer_world;
+            if (r.world != g_counter || (g_role == 1 && peer_world != g_counter)) {
                 Log("[vshare] %s: dropped a REM of 0x%06X from world #%u (ours #%u%s)", g_role == 1 ? "host" : "guest", r.key.id, r.world, g_counter,
-                    g_role == 1 && g_peer_world != g_counter ? ", the guest not in it" : "");
+                    g_role == 1 && peer_world != g_counter ? ", the guest not in it" : "");
                 return;
             }
             if (g_role == 1 && r.from == 1) {
-                HostGuestRemoval(r);
+                HostGuestRemoval(r, slot);
                 return;
             }
             if (g_role == 2 && r.from == 0) {
@@ -1783,9 +1899,9 @@ void OnMessage(const std::uint8_t* b, std::size_t n, std::uint32_t gen, double n
         case vwire::MsgType::req: {
             vwire::Req q;
             if (g_role != 1 || !vwire::DecodeReq(b, n, q)) break;
-            Log("[vshare] host: the guest's game asks for a %s (request #%u%s) at (%.2f, %.2f, %.2f)", vwire::KindName(q.kind), q.token,
+            Log("[vshare] host: %s's game asks for a %s (request #%u%s) at (%.2f, %.2f, %.2f)", GuestName(slot), vwire::KindName(q.kind), q.token,
                 q.garage_slot >= 0 ? ", garage slot" : "", q.pos[0], q.pos[1], q.pos[2]);
-            HostServeRequest(q, now);
+            HostServeRequest(q, now, slot);
             return;
         }
         case vwire::MsgType::req_result: {
@@ -1807,8 +1923,8 @@ void OnMessage(const std::uint8_t* b, std::size_t n, std::uint32_t gen, double n
             vwire::Need m;
             if (g_role != 1 || !vwire::DecodeNeed(b, n, m)) break;
             const PUnit* p = PolledById(m.key.id);
-            if (p && p->alive() && p->pool_kind == m.key.kind) SendAdd(*p, vwire::AddSource::reannounce, 0);
-            else Log("[vshare] host: the guest needs 0x%06X, which we no longer have", m.key.id);
+            if (p && p->alive() && p->pool_kind == m.key.kind) SendAdd(*p, vwire::AddSource::reannounce, 0, slot);
+            else Log("[vshare] host: %s needs 0x%06X, which we no longer have", GuestName(slot), m.key.id);
             return;
         }
         default:
@@ -1818,18 +1934,36 @@ void OnMessage(const std::uint8_t* b, std::size_t n, std::uint32_t gen, double n
     Log("[vshare] dropped a %s message (%zu bytes): not valid here", vwire::MsgTypeName(type), n);
 }
 
+void ForgetRequests(unsigned slot) {
+    g_hreqs.erase(std::remove_if(g_hreqs.begin(), g_hreqs.end(), [&](const HostPendingReq& h) { return h.slot == slot; }), g_hreqs.end());
+}
 void NewLinkSession() {
     g_out.clear();
     g_asm.Reset();
     g_snap_reqs.clear();
-    g_hreqs.clear();
+    ForgetRequests(0);
     g_have_table = false;  // asked again
     g_asked_ms = -1e18;
-    g_hbase = false;       // the host's diff starts over (the guest asks for a snapshot)
+    // the host's diff starts over (the guest asks for a snapshot); with further guests it goes on, or they would miss a change
+    if (Slots() == 1) g_hbase = false;
     g_peer_world = 0;      // the partner names its world again
     g_host_answered = false;
     g_snap_wait_since = 0;
     Log("[vshare] a new link session: the vehicle tables start over");
+}
+// Host: who of the further guests is there; a new link session of one starts her over, and only her.
+void FurtherSessions() {
+    for (unsigned k = 1; k < Slots(); ++k) {
+        FurtherGuest& f = g_further[k];
+        f.up = link::SlotUp(k);
+        const std::uint32_t gen = link::SlotGeneration(k);
+        if (gen == f.gen) continue;
+        ForgetRequests(k);
+        f = FurtherGuest{};
+        f.up = link::SlotUp(k);
+        f.gen = gen;
+        Log("[vshare] host: a new link session of %s: she asks for the vehicles again", GuestName(k));
+    }
 }
 
 // ---------------------------------------------------------------- round 23 D: MULE trucks (vehicle_truck_rules.hpp)
@@ -1991,8 +2125,32 @@ void PlayerLastLine(std::uint32_t key, const char* text) {
     else Log("[vshare] MULE truck 0x%06X: %s", key, text);
 }
 
+// One guest's (or the host's) copy, when it is due: `sent` is what she has.
+void SendFactsTo(unsigned slot, const std::vector<trucks::Fact>& cur, std::vector<trucks::Fact>& sent, double& sent_ms, double now) {
+    bool changed = cur.size() != sent.size();
+    for (std::size_t i = 0; !changed && i < cur.size(); ++i) changed = cur[i].host_id != sent[i].host_id || trucks::FactChanged(cur[i], sent[i]);
+    const double since = now - sent_ms;
+    if (!((changed && since >= trucks::kFactsMinGapMs) || since >= trucks::kFactsAllMs)) return;
+    static trucks::FactsMsg m;
+    m.from = static_cast<std::uint8_t>(g_role);
+    m.world = static_cast<std::uint16_t>((g_role == 1 ? g_counter : g_peer_world) & 0xFFFFu);
+    m.n = static_cast<std::uint8_t>(cur.size());
+    for (std::size_t i = 0; i < cur.size(); ++i) m.e[i] = cur[i];
+    std::uint8_t buf[vwire::kMaxMessage];
+    const std::size_t hs = vwire::WriteHeader(trucks::kFactsType, buf, sizeof(buf));
+    const std::size_t bs = hs ? trucks::EncodeFacts(m, buf + hs, sizeof(buf) - hs) : 0;
+    if (!bs) return;
+    sent_ms = now;  // (a full outbox: tried again in 1 / 10 s)
+    if (!QueueTo(slot, buf, hs + bs)) return;
+    sent = cur;
+    ++g_facts_tx;
+}
+
 void SendTruckFacts(double now) {
-    if (!g_connected || !g_ready || !PeerInOurWorld()) return;
+    const bool first = g_connected && g_ready && PeerInOurWorld();
+    bool any = first;
+    for (unsigned k = 1; k < Slots(); ++k) any = any || InWorld(k);
+    if (!any) return;
     std::vector<trucks::Fact> cur;
     for (const auto& kv : g_trucks) {
         const TruckSt& t = kv.second;
@@ -2006,26 +2164,11 @@ void SendTruckFacts(double now) {
         return ma != mb ? ma : a.host_id < b.host_id;
     });
     if (cur.size() > trucks::kMaxFacts) cur.resize(trucks::kMaxFacts);
-    bool changed = cur.size() != g_facts_sent.size();
-    for (std::size_t i = 0; !changed && i < cur.size(); ++i)
-        changed = cur[i].host_id != g_facts_sent[i].host_id || trucks::FactChanged(cur[i], g_facts_sent[i]);
-    const double since = now - g_facts_sent_ms;
-    if (!((changed && since >= trucks::kFactsMinGapMs) || since >= trucks::kFactsAllMs)) return;
-    static trucks::FactsMsg m;
-    m.from = static_cast<std::uint8_t>(g_role);
-    m.world = static_cast<std::uint16_t>((g_role == 1 ? g_counter : g_peer_world) & 0xFFFFu);
-    m.n = static_cast<std::uint8_t>(cur.size());
-    for (std::size_t i = 0; i < cur.size(); ++i) m.e[i] = cur[i];
-    std::uint8_t buf[vwire::kMaxMessage];
-    const std::size_t hs = vwire::WriteHeader(trucks::kFactsType, buf, sizeof(buf));
-    const std::size_t bs = hs ? trucks::EncodeFacts(m, buf + hs, sizeof(buf) - hs) : 0;
-    if (!bs) return;
-    g_facts_sent_ms = now;  // (a full outbox: tried again in 1 / 10 s)
-    if (!Queue(buf, hs + bs)) return;
-    g_facts_sent.swap(cur);
-    ++g_facts_tx;
+    if (first) SendFactsTo(0, cur, g_facts_sent, g_facts_sent_ms, now);
+    // the further guests hold the same trucks as he does; they send none of their own (players_rules.hpp)
+    for (unsigned k = 1; k < Slots(); ++k)
+        if (InWorld(k)) SendFactsTo(k, cur, g_further[k].facts_sent, g_further[k].facts_sent_ms, now);
 }
-
 void OnTruckFacts(std::uint8_t, const std::uint8_t* msg, std::size_t size, std::uint32_t gen, double now) {
     if (gen != g_gen || !TrucksOn()) return;
     static trucks::FactsMsg m;
@@ -2143,6 +2286,7 @@ void TrucksReset() {
     g_holds.clear();
     g_facts_sent.clear();
     g_facts_sent_ms = -1e18;
+    for (FurtherGuest& f : g_further) f.facts_sent.clear(), f.facts_sent_ms = -1e18;
     g_hold_lines = 0;
     g_held_note.clear();
 }
@@ -2311,6 +2455,7 @@ void TickBody(const TickIn& in, double now) {
         NewLinkSession();
         TrucksLinkReset();
     }
+    FurtherSessions();
     std::uint32_t counter = 0;
     const bool ready = coop::WorldReady(&counter);
     if (ready != g_ready || (ready && counter != g_counter)) {
@@ -2378,10 +2523,12 @@ void TickBody(const TickIn& in, double now) {
         std::size_t n = 0;
         std::uint32_t g = 0;
         if (!link::PopVehicleEvent(buf, sizeof(buf), n, g)) break;
-        if (g != g_gen) continue;  // an older session's
-        OnMessage(buf, n, g, now);
+        const unsigned slot = g_role == 1 ? link::RxSlot() : 0;
+        if (slot >= link::kMaxGuests || g != (slot ? g_further[slot].gen : g_gen)) continue;  // an older session's
+        OnMessage(buf, n, g, now, slot);
     }
     Flush();
+    FlushFurther();
 }
 
 bool TickGuarded(const TickIn& in, double now) noexcept {
@@ -2862,6 +3009,13 @@ bool SendEvent(const std::uint8_t* msg, std::size_t size) noexcept {
     return Queue(msg, size);
 }
 
+bool SendEventTo(unsigned slot, const std::uint8_t* msg, std::size_t size) noexcept {
+    if (slot == 0) return SendEvent(msg, size);
+    std::uint8_t type = 0;
+    if (!g_on.load() || slot >= Slots() || !g_further[slot].up || !vwire::PeekType(msg, size, &type) || !vwire::IsExternalType(type)) return false;
+    return QueueTo(slot, msg, size);
+}
+
 void SetGuestOwnsQuery(KeyQuery q) noexcept { g_guest_owns = q; }
 void SetFollowedQuery(IdQuery q) noexcept { g_followed = q; }
 
@@ -2971,6 +3125,8 @@ bool WorldReadyNow(std::uint32_t* counter) noexcept {
 int Role() noexcept { return g_on.load() ? g_role : 0; }
 
 bool PeerInOurWorld() noexcept { return g_on.load() && g_ready && g_counter != 0 && g_peer_world == g_counter; }
+
+bool GuestInOurWorld(unsigned slot) noexcept { return InWorld(slot); }
 
 void NotePeerWorld(std::uint32_t w) noexcept {
     if (g_role == 2 && w) g_peer_world = w;
@@ -3187,6 +3343,9 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
                     static_cast<unsigned long long>(g_snaps), static_cast<unsigned long long>(g_adds), static_cast<unsigned long long>(g_rems),
                     static_cast<unsigned long long>(g_reqs_served), static_cast<unsigned long long>(g_reqs_refused),
                     static_cast<unsigned long long>(g_guest_rems), static_cast<unsigned long long>(g_guest_rems_applied));
+            for (unsigned k = 1; k < Slots(); ++k)
+                Log("[vshare] host: %s: %s, world #%u (%s), %zu message(s) waiting", GuestName(k), g_further[k].up ? "connected" : "not connected",
+                    g_further[k].world, InWorld(k) ? "ours" : "not ours", g_further[k].out.size());
             return true;
         }
         case 1: return DumpCommand({v[1], v[2], 0}, msg, cap);
@@ -3198,7 +3357,9 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
                 return std::snprintf(msg, cap, "asked the host for its vehicles"), true;
             }
             if (!g_poll.ok) return std::snprintf(msg, cap, "no pools (no world?)"), false;
-            SendSnapshot(0, "test");
+            SendSnapshot(0, "test", 0);
+            for (unsigned k = 1; k < Slots(); ++k)
+                if (InWorld(k)) SendSnapshot(0, "test", k);
             return std::snprintf(msg, cap, "snapshot #%u sent", g_snap_id), true;
         }
         case 4: {

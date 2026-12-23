@@ -1486,6 +1486,7 @@ void ExtraTick(double now) {
     }
     WorldTransform target{};
     ComposeTransform(pos, q, target);
+    vdrive::SeatTargetOf(who, &target);  // at the wheel of a vehicle we follow: her seat in it
     const bodies::PartnerChoice c = bodies::ChoosePartner("", true, g_x.body_id.Shown());
     const bodies::Body* want = !realbody::ExtraRefused(c.body->id) ? c.body : !realbody::ExtraRefused(bodies::Default().id) ? &bodies::Default() : nullptr;
     char why[200] = {};
@@ -2152,6 +2153,11 @@ static void TickBody() noexcept {
                     std::size_t dsz[8] = {};
                     const unsigned nd = vdrive::TakeSend(g_local, p.sender_ms, now, dbuf, dsz, 8);
                     for (unsigned i = 0; i < nd; ++i) link::SendDrive(dbuf[i], dsz[i]);
+                    // more than two players: every further guest her own (none with two)
+                    for (unsigned k = 1; k < link::Slots(); ++k) {
+                        const unsigned nk = vdrive::TakeSendTo(k, p.sender_ms, now, dbuf, dsz, 8);
+                        for (unsigned i = 0; i < nk; ++i) link::SendDriveTo(k, dbuf[i], dsz[i]);
+                    }
                 }
             }
             if (!g_net && have_joints) {

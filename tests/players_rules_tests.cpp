@@ -214,8 +214,8 @@ void TestTables() {
                                     (ch == 3 && is("SVM1") && In(t, {1, 4, 5, 7, 16})) || (ch == 6 && is("SCN1") && In(t, {0, 11, 17, 20})) ||
                                     (ch == 6 && is("LDG1") && t == 1) || (ch == 6 && is("SCB1") && In(t, {4, 8}));
                 CHECK(AcceptFromLater(ch, m.d, sizeof(m.d), kAll) == accept);
-                // as shipped: all of it but the vehicles
-                CHECK(AcceptFromLater(ch, m.d, sizeof(m.d)) == (accept && ch != 3));
+                // as shipped: all of it
+                CHECK(AcceptFromLater(ch, m.d, sizeof(m.d)) == accept);
                 CHECK(!AcceptFromLater(ch, m.d, sizeof(m.d), Open{}));
                 // host -> every guest
                 const bool scene = ch == 6 && is("SCN1") && ToEveryGuest(t);
@@ -242,14 +242,15 @@ void TestMasks() {
     // The open bits, by the modules' names.
     constexpr std::uint32_t c1 = R::kCapCut | R::kCapPause | R::kCapSkip | R::kCapArea | R::kCapStoryTag | R::kCapCutPlan | R::kCapNode | R::kCapFast;
     constexpr Open closed{};
-    static_assert(kOpen.story && kOpen.world && kOpen.enemies && !kOpen.vehicles);  // what is ready now
+    static_assert(kOpen.story && kOpen.world && kOpen.enemies && kOpen.vehicles);  // what is ready now
     static_assert(LaterCaps(closed) == c1 && LaterCaps(kOpen) == (c1 | R::kCapOrders | R::kCapSub | R::kCapPing | R::kCapLedger) && LaterCaps(kAll) == (c1 | R::kCapOrders | R::kCapSub | R::kCapPing | R::kCapLedger));
     static_assert(!(LaterCaps(kAll) & (R::kCapDown | R::kCapFaint | R::kCapCargo | R::kCapBb)));
     static_assert(LaterCaps2(closed) == R::kCap2Settings && LaterCaps2(kOpen) == (R::kCap2Settings | R::kCap2Hey | R::kCap2Bots | R::kCap2Time | R::kCap2WorldPods | R::kCap2Roads | R::kCap2EnemyIdtab |
-                                         R::kCap2EnemyCorpse));
+                                         R::kCap2EnemyCorpse | R::kCap2OnlineVehicles));
     static_assert(LaterCaps2(kAll) == (R::kCap2Settings | R::kCap2Hey | R::kCap2Bots | R::kCap2Time | R::kCap2WorldPods | R::kCap2Roads | R::kCap2EnemyIdtab |
-                                       R::kCap2EnemyCorpse | R::kCap2Garage | R::kCap2OnlineVehicles));
+                                       R::kCap2EnemyCorpse | R::kCap2OnlineVehicles));
     static_assert(!(LaterCaps2(kAll) & R::kCap2CutRelay));  // he drops her CUTASK: she must not wait for the answer
+    static_assert(!(LaterCaps2(kAll) & R::kCap2Garage));    // his parking census (PARK) goes to the first guest only
     static_assert(kLaterCaps3 == (R::kCap3FactMirror | R::kCap3Resync | R::kCap3Force | R::kCap3MovieFollow | R::kCap3GuestState) &&
                   (kLaterCaps3 & ~R::Caps3ForSecondGuest(0xFFFFFFFFu)) == 0);
     static_assert(kHeyVoiceSync == st::heyrules::kVoiceSync);

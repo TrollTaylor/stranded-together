@@ -1,6 +1,7 @@
 // Shared real vehicles, the pure part. See vehicle_wire.hpp.
 #include "vehicle_wire.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -817,7 +818,13 @@ std::size_t EncodeDrive(const DriveFrame& f, std::uint8_t* out, std::size_t cap)
     w.f32(f.life);
     w.f32(f.life_max);
     w.f32(f.battery);
-    if (f.type == DriveType::drive) w.bytes(f.input, kDriveInputBytes);
+    if (f.type == DriveType::drive) {
+        if (f.input[kDriveInputBytes - 1]) return 0;  // the padding byte is the driver's
+        w.bytes(f.input, kDriveInputBytes - 1);
+        w.u8(f.driver);
+    } else if (f.driver) {
+        return 0;
+    }
     if (!w.ok()) return 0;
     // the encoder only writes what the decoder accepts
     DriveFrame back;
@@ -865,7 +872,11 @@ bool DecodeDrive(const std::uint8_t* in, std::size_t size, DriveFrame& out) noex
     } else if (f.battery != 0) {
         return false;
     }
-    if (f.type == DriveType::drive && !InputsValid(f.input)) return false;
+    if (f.type == DriveType::drive) {
+        f.driver = f.input[kDriveInputBytes - 1];
+        f.input[kDriveInputBytes - 1] = 0;
+        if (f.driver > kMaxDriver || (f.driver && f.Has(kDrvNpc)) || !InputsValid(f.input)) return false;
+    }
     out = f;
     return true;
 }
@@ -1027,6 +1038,84 @@ OwnState GuestOnHostFrame(const OwnState& s, std::uint32_t frame_epoch, bool* ch
 }
 
 bool HostAcceptsGuestFrame(const OwnState& s, std::uint32_t frame_epoch) noexcept { return s.owner == kOwnerGuest && frame_epoch == s.epoch; }
+
+// ---------------------------------------------------------------- more than two players
+LaterView ViewForLater(const LaterIn& in) noexcept {
+    if (in.owner == kOwnerGuest) {
+        if (in.guest_plays) return LaterView::guest_drives;
+        return in.guest_park && !in.held ? LaterView::guest_parked : LaterView::none;
+    }
+    if (in.npc_drives) return LaterView::none;  // her own game's MULEs drive theirs
+    if (in.host_on) return LaterView::host_drives;
+    return in.unit_ready && !in.held ? LaterView::host_parked : LaterView::none;
+}
+
+bool LaterDriveDue(double dist_m, double since_last_ms) noexcept { return !(dist_m > kLaterNearM) || since_last_ms >= kLaterFarGapMs; }
+bool LaterParkDue(bool changed, double since_last_ms) noexcept { return since_last_ms >= (changed ? 100.0 : 1000.0); }
+
+OwnStep HostOnLaterClaim(const OwnState& s) noexcept {
+    OwnStep st;
+    st.next = s;
+    st.send = true;
+    st.type = OwnType::deny;
+    st.reason = kDenyBusy;
+    return st;
+}
+
+bool RelayFrame(const RelayIn& in, DriveFrame* out) noexcept {
+    if (!in.a || !in.b || !out || in.a->type != DriveType::drive || in.b->type != DriveType::drive || in.a->Has(kDrvNpc)) return false;
+    const DriveFrame &a = *in.a, &b = *in.b;
+    const double gap = in.key_b - in.key_a;
+    const double t = gap > 0 ? (std::min)(1.0, (std::max)(0.0, (in.play_ms - in.key_a) / gap)) : 0.0;
+    DriveFrame f = a;  // its key, state, flags, life and battery
+    if (gap > 0) {
+        HermitePos(a.pos, a.vel, b.pos, b.vel, gap / 1000.0, t, f.pos);
+        const double dot = static_cast<double>(a.quat[0]) * b.quat[0] + static_cast<double>(a.quat[1]) * b.quat[1] + static_cast<double>(a.quat[2]) * b.quat[2] +
+                           static_cast<double>(a.quat[3]) * b.quat[3];
+        double q[4], len = 0;
+        for (int i = 0; i < 4; ++i) q[i] = a.quat[i] + ((dot < 0 ? -b.quat[i] : b.quat[i]) - a.quat[i]) * t, len += q[i] * q[i];
+        len = std::sqrt(len);
+        if (!(len > 0.5)) return false;  // two opposite rotations: no motion between them
+        for (int i = 0; i < 4; ++i) f.quat[i] = static_cast<float>(q[i] / len);
+        for (int i = 0; i < 3; ++i) {
+            f.vel[i] = static_cast<float>(a.vel[i] + (b.vel[i] - a.vel[i]) * t);
+            f.avel[i] = static_cast<float>(a.avel[i] + (b.avel[i] - a.avel[i]) * t);
+        }
+        if (t >= 0.5) std::memcpy(f.input, b.input, sizeof(f.input));  // the inputs of the nearer frame
+    } else if (in.play_ms > in.key_a) {
+        const double ahead = in.play_ms - in.key_a;
+        Extrapolate(a.pos, a.vel, ahead, f.pos);
+        if (std::fabs(a.avel[2]) < 10.0f) {
+            // turned on about the world's z by the yaw rate (these quaternions are of the rotation rows: the turn comes from the right,
+            // with the angle's sign the other way)
+            const double h = a.avel[2] * (std::min)(ahead, kExtrapolateMaxMs) / 2000.0, c = std::cos(h), s = std::sin(h);
+            const double x = a.quat[0], y = a.quat[1], z = a.quat[2], w = a.quat[3];
+            f.quat[0] = static_cast<float>(c * x - s * y);
+            f.quat[1] = static_cast<float>(c * y + s * x);
+            f.quat[2] = static_cast<float>(c * z - s * w);
+            f.quat[3] = static_cast<float>(c * w + s * z);
+        }
+    }
+    f.epoch = in.epoch;
+    f.seq = in.seq;
+    f.sender_ms = in.sender_ms;
+    f.driver = 1;
+    *out = f;
+    return true;
+}
+
+unsigned AnnounceMask(const bool* up, const std::uint32_t* world, unsigned slots, std::uint32_t counter) noexcept {
+    unsigned m = 1u;
+    for (unsigned k = 1; k < slots; ++k)
+        if (up[k] && counter != 0 && world[k] == counter) m |= 1u << k;
+    return m;
+}
+
+AddTo AddFor(std::uint32_t token, unsigned asker, unsigned slot) noexcept {
+    AddTo a;
+    if (token && slot == asker) a.source = AddSource::guest_request, a.token = token;
+    return a;
+}
 
 bool ClaimNear(const Footprint& vehicle, bool have_partner, const double (&partner)[3], std::uint8_t claim_reason) noexcept {
     if (!have_partner) return false;

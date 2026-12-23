@@ -176,6 +176,9 @@ bool SendWorldTo(unsigned slot, const void* bytes, std::size_t size) noexcept;
 bool SendVehicleTo(unsigned slot, const void* bytes, std::size_t size) noexcept;
 bool SendCombatTo(unsigned slot, const void* bytes, std::size_t size) noexcept;
 bool SendCombatFrameTo(unsigned slot, const std::uint8_t* bytes, std::size_t size) noexcept;
+// A vehicle's frame (STD1, SendDrive below) to one guest: what the host sends a further guest is his own view of the vehicles
+// (vehicle_drive.hpp TakeSendTo), never a copy of the first guest's frames.
+bool SendDriveTo(unsigned slot, const std::uint8_t* bytes, std::size_t size) noexcept;
 // Queued for her and not yet acknowledged (0..288; 288 for a slot that is not there): the sender's flow control.
 unsigned WorldQueuedTo(unsigned slot) noexcept;
 unsigned VehicleQueuedTo(unsigned slot) noexcept;
