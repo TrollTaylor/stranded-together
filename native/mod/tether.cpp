@@ -36,6 +36,7 @@
 #include "partner_gear.hpp"
 #include "partner_source.hpp"
 #include "player_roster.hpp"
+#include "player_sync.hpp"
 #include "ride_together.hpp"
 #include "save_guard.hpp"
 #include "tether_rules.hpp"
@@ -455,6 +456,9 @@ double g_last_ms = 0, g_guard_until = 0, g_next_put = 0, g_placing_until = 0, g_
 double g_last_at[3] = {}, g_ground_z = 0;
 float g_last_speed = 0;
 bool g_have_last = false, g_cut = false;
+double g_stood_since = 0;    // he hangs, and the game stands still for him since then (a menu); 0: it runs
+std::uint32_t g_menu_calls = 0;  // the detour's calls as of the last tick, and the ticks without a new one
+unsigned g_menu_still = 0;
 const void* g_sam_was = nullptr;
 std::atomic<bool> g_on_rope{false};
 double g_sample_ms = -1e18;  // the newest sample of the detour, and the ticks since
@@ -518,7 +522,7 @@ void Rest(const char* why) noexcept {
     g_loads = T::Loads{};
     g_told = g_have_last = g_cut = false;
     g_hang_hit = -1;
-    g_placing_until = g_moon_since = 0;
+    g_placing_until = g_moon_since = g_stood_since = 0;
     g_on_rope.store(false, std::memory_order_relaxed);
     saveguard::SetRopeState(false);
     ++g_epoch;
@@ -600,6 +604,21 @@ void Drain(double now, const Body& b) noexcept {
 // Our Sam walks, swims or falls: the game runs the step the rope works in, and nothing else moves him.
 bool OnFoot(double now) noexcept { return (now - g_sample_ms <= kStaleMs || g_no_sample <= 10) && ModeOk(g_p.last.mode) && !g_p.last.off; }
 
+// This player's own menu and nothing else (the map, a terminal; in the pause menu Sam sleeps, which Tick sees by itself).
+bool InMenu() noexcept {
+    const std::uint16_t s = fun::OwnState();
+    return ((s & fun::kStfMenu) || sync::LocalStopped() || g_stood_since > 0) && !(s & (fun::kStfVehicle | fun::kStfDown | fun::kStfAway | fun::kStfCutscene));
+}
+// He hangs, and his mover stands still for a menu: true until it moves again (it may start a moment after the menu is gone).
+bool StandsStill() noexcept {
+    const std::uint32_t calls = g_n.calls.load(std::memory_order_relaxed);
+    const bool same = calls == g_menu_calls;
+    g_menu_calls = calls;
+    if (!OnRope() || !InMenu()) return g_menu_still = 0, false;
+    g_menu_still = same ? g_menu_still + 1 : 0;
+    return g_menu_still >= 2;
+}
+
 Him Look(int side) noexcept {
     Him h;
     if (g_test.on) {
@@ -634,7 +653,6 @@ Him Look(int side) noexcept {
 // Our Sam beside the partner: at the top of a haul, when the rope caught under an edge, and before a save. On his ground, away from the edge.
 void PutBeside(const End& e, const double (&me)[3], double now, const char* why) noexcept {
     if (now < g_next_put) return;
-    g_next_put = now + 600.0;
     const double* const base = e.stood ? e.ground : e.out.rope.hold;
     double dir[2] = {base[0] - e.out.rope.hold[0], base[1] - e.out.rope.hold[1]}, n = std::hypot(dir[0], dir[1]);
     if (n < 0.1) dir[0] = base[0] - me[0], dir[1] = base[1] - me[1], n = std::hypot(dir[0], dir[1]);
@@ -646,8 +664,10 @@ void PutBeside(const End& e, const double (&me)[3], double now, const char* why)
         break;
     }
     char msg[96] = "";
-    movefade::Cover("the rope");
     const bool ok = game::TeleportLocalPlayer(to[0], to[1], to[2], game::TeleportMode::place, msg, sizeof(msg));
+    // Black only over a move that is made (it is drawn after this tick): a game that refuses for long would keep its screen black.
+    if (ok) movefade::Cover("the rope");
+    g_next_put = now + (ok ? 600.0 : 2000.0);
     Log("[tether] put beside the partner (%.1f, %.1f, %.1f), %s: %s", to[0], to[1], to[2], why, ok ? "ok" : msg);
     if (!ok) return;  // he stays on the rope, and it is tried again
     g_cut = true;
@@ -665,6 +685,8 @@ void RopeTick(const fun::TickIn& in, const Sam& sam, const Body& b, bool rule, S
     if (!g_test.on) roster::Neighbours(fun::Me(), &near_p[0], &near_p[1]);
 
     const bool gate = g_test.on || (fun::Active(fun::kBitTether) && OnFoot(now));
+    // Whoever hangs is not let down for a menu of his own: while his game runs on under it, the rope holds him as before.
+    const bool hang_gate = gate || (fun::R().On(fun::kBitTether) && InMenu() && OnFoot(now));
     const bool can_hang = g_hang_ok && (saveguard::Active() || saveguard::GuestRefuseActive());
     const double me[3] = {in.pos[0], in.pos[1], in.pos[2] + kHipM};
     const float my_step = g_have_last ? static_cast<float>(T::Dist(me, g_last_at)) : 0.0f;
@@ -680,7 +702,7 @@ void RopeTick(const fun::TickIn& in, const Sam& sam, const Body& b, bool rule, S
         T::LinkIn li;
         li.now_ms = now, li.dt = dt;
         li.rule = g_test.on || rule, li.neighbour = h.there, li.fresh = h.fresh;
-        li.my_gate = gate, li.his_gate = h.gate;
+        li.my_gate = e.link.OnRope() ? hang_gate : gate, li.his_gate = h.gate;
         std::memcpy(li.me, me, sizeof(me));
         const double him[3] = {h.feet[0], h.feet[1], h.feet[2] + kHipM};
         if (h.there) {
@@ -863,6 +885,7 @@ void Tick(const fun::TickIn& in) noexcept {
     if (!sam.ok) {
         if (OnRope() && in.sam && in.sam == g_sam_was && !game::LoadOrSetup(nullptr, nullptr)) {
             g_have_last = false;  // he sleeps in a menu while he hangs, and hangs on when it closes
+            if (g_stood_since <= 0) g_stood_since = now;
             return;
         }
         const bool was = g_mover.load(std::memory_order_relaxed) != 0;
@@ -873,6 +896,16 @@ void Tick(const fun::TickIn& in) noexcept {
     if (g_sam_was != in.sam) {
         if (g_sam_was) Rest("another Sam");
         g_sam_was = in.sam;
+    }
+    if (StandsStill()) {  // the same in the map, where he stays awake
+        g_have_last = false;
+        if (g_stood_since <= 0) g_stood_since = now, Log("[tether] he hangs, and a menu is open: the rope waits for it");
+        return;
+    }
+    if (g_stood_since > 0) {
+        for (End& e : g_end) e.link.Stood(now - g_stood_since);
+        Log("[tether] the menu is closed after %.1f s: he hangs on", (now - g_stood_since) / 1000.0);
+        g_stood_since = 0;
     }
     const Body b = ReadBody(sam);
     Drain(now, b);

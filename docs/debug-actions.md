@@ -2697,7 +2697,7 @@ The status also has a line per rope: who is at the other end, its state and why,
 hold in kg, our drag. While a rope pulls, `[tether] 10 s: gap max .. mean .., taut .. %, e max .., drag max .., jolt max ..` (every 60 s
 outside a hidden run; the jolt is the biggest change of his speed from one update to the next).
 
-Scenarios: `two-games-tether` (75 ms late; `-20`, `-150`), `two-games-tether-hang`, `fun-moon-solo`, `fun-probe-solo`, `fun-pace-solo`,
+Scenarios: `two-games-tether` (75 ms late; `-20`, `-150`), `two-games-tether-hang`, `two-games-tether-menu`, `fun-moon-solo`, `fun-probe-solo`, `fun-pace-solo`,
 `two-games-fun-strike`.
 
 ### Rope (`rope`; the drawn rope of REALLY STRANDED TOGETHER, docs/coop-session.md "Fun modes")

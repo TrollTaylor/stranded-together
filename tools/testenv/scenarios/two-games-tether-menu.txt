@@ -1,0 +1,59 @@
+# REALLY STRANDED TOGETHER, a menu while hanging (v1.5.0, the Fun modes; docs/coop-session.md "Fun modes"), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-tether-menu -SeedSaves complete-100 -GuestSeed profile-only -WaitForGameSec 240
+# The place of two-games-tether-hang. She hangs over the edge and opens her map for 32 s (longer than one may hang): the rope must
+# neither let her down nor count the time. Then he hauls her up. (He opens no menu: that is his gate, and lets her down as before.)
+# covers: fun
+role host
+graphics low
+timeout 360
+launcherini local-test
+ini fun_tether=1
+@guest ini fun_expected=1
+ini test_net_latency_ms=75
+ini test_net_jitter_ms=20
+ini test_net_loss_permille=20
+@guest ini test_net_latency_ms=75
+@guest ini test_net_jitter_ms=20
+@guest ini test_net_loss_permille=20
+start control 200
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+@both goto -1303 322.2 359.5
+wait 3500
+@guest waitlog 30 \[sync\] partner body: real
+@both action tether 6 1 1
+pad none 300 lx=9000
+@guest pad none 300 lx=9000
+goto -1308.8 321.6 359.5
+@guest goto -1308.8 323.0 359.5
+wait 2500
+pad none 300 lt=255 rt=255 keep
+@guest pad none 600 lx=-27030 ly=-18550 keep
+@guest pad A 150 lx=-27030 ly=-18550 keep
+@guest wait 700
+@guest pad none 0
+@guest waitlog 4 \[tether\] link hang: over an edge, the rope holds
+wait 3000
+@both screenshot 01-she-hangs
+# ---- the map, 32 s
+@guest pad START 150
+wait 4000
+@guest action tether 0
+@both screenshot 02-her-map
+wait 28000
+@guest action tether 0
+@guest pad START 150
+wait 2500
+@guest action tether 0
+@both screenshot 03-map-closed
+@guest waitlog 2 \[tether\] status: .* link hang
+# ---- he hauls her up
+pad none 3000 lx=27030 ly=18550 keep
+pad none 5000 lx=27030 ly=18550 keep
+@guest waitlog 8 \[tether\] put beside the partner .*: ok
+pad none 0
+wait 2500
+@both action tether 0
+@both screenshot 04-beside
+@guest quit
+wait 3000
+quit
