@@ -695,6 +695,46 @@ inline const char* FpGateText(FpGate g) noexcept {
     return "?";
 }
 
+// ---------------------------------------------------------------- more than two players (the host; docs/enemy-sync.md)
+// One gate per guest: the host's enemies go out while any guest mirrors this world. Which gate speaks for all: the first that is on,
+// else the first guest heard at all, else the first.
+inline unsigned PickGate(const FpGate* gates, unsigned n) noexcept {
+    for (unsigned i = 0; i < n; ++i)
+        if (gates[i] == FpGate::on) return i;
+    for (unsigned i = 0; i < n; ++i)
+        if (gates[i] != FpGate::no_peer) return i;
+    return 0;
+}
+// Where the guests are: an enemy is near when any of them is near it.
+struct GuestPlaces {
+    static constexpr unsigned kCap = 7;
+    double p[kCap][3] = {};
+    unsigned n = 0;
+    void Add(const double (&at)[3]) noexcept {
+        if (n < kCap) std::memcpy(p[n++], at, sizeof(at));
+    }
+    double NearestM(const double (&at)[3]) const noexcept {  // -1: no guest has a place
+        double best = -1;
+        for (unsigned i = 0; i < n; ++i) {
+            const double x = p[i][0] - at[0], y = p[i][1] - at[1], z = p[i][2] - at[2], d = std::sqrt(x * x + y * y + z * z);
+            if (best < 0 || d < best) best = d;
+        }
+        return best;
+    }
+};
+// The host's answers go to whoever asked: one message holds one guest's, in order. The next one: the slot of the oldest waiting answer
+// that is not `blocked` (her window is full: a bit each; the others' go on), and the indices of up to `cap` of hers. 0: nothing to send.
+template <class Answer>
+unsigned NextAnswers(const std::vector<Answer>& q, unsigned blocked, unsigned cap, unsigned* slot, unsigned* idx) noexcept {
+    unsigned n = 0;
+    for (unsigned i = 0; i < q.size() && n < cap; ++i) {
+        if (n ? q[i].slot != *slot : (blocked & (1u << q[i].slot)) != 0) continue;
+        *slot = q[i].slot;
+        idx[n++] = i;
+    }
+    return n;
+}
+
 // ---------------------------------------------------------------- round 34 D: sections (the section print and the id map)
 // The scripted sections (WW1 500, WW2 510, VW 520, the Beach fight 600: scene_sync's SectionLabel != "?"). Nightmares
 // (1100 / 1200 / 1400) and 700 stay out until probed. The open world keeps FingerprintGate, unchanged.

@@ -170,7 +170,6 @@ unsigned g_attack_tries = 0, g_attack_narrowed = 0, g_attack_refused_logged = 0;
 std::uint16_t g_enemy_count = 0;
 std::uint32_t g_enemy_ids = 0, g_enemy_guids = 0;
 std::uint32_t g_enemy_world = 0;  // round 45 review (G87 fix): enemy sync's world load counter (0 unknown), the beacon's world
-shotw::Beacon g_peer_beacon;
 // the enemy shots' counters (game thread) and the kept enemy rounds on our Sam (worker threads)
 unsigned g_e_sent = 0, g_e_pulls = 0, g_e_frames = 0, g_e_capped = 0, g_e_no_peer = 0, g_e_rx = 0, g_e_replayed = 0, g_e_muzzle = 0, g_e_mag = 0, g_e_late = 0;
 unsigned g_e_nothold = 0;  // round 23 B: replays from a not-holding (hidden) copy's owner place
@@ -336,10 +335,31 @@ bool g_have_rx = false;
 std::uint8_t g_cur_weapon = 0, g_cur_mag = 0;
 
 // the beacon
-std::uint8_t g_peer_parts = 0;
-bool g_have_peer = false;
-double g_peer_ms = -1e18, g_beacon_next = 0, g_beacon_fast_until = 0;
-std::uint32_t g_gen = 0xFFFFFFFFu;
+struct PeerBeat {
+    shotw::Beacon b;
+    std::uint8_t parts = 0;
+    bool have = false;
+    double ms = -1e18;
+    std::uint32_t gen = 0xFFFFFFFFu;  // her link session
+    std::uint8_t logged = 0;          // a further guest: her parts as last logged
+};
+PeerBeat g_beat[link::kMaxGuests];  // [0] the partner; the rest: a host's further guests
+double g_beacon_next = 0, g_beacon_fast_until = 0;
+// What goes out goes to every guest: worth sending when one of them has `part`; whole only when all of them can read it.
+bool AnyPeerHas(std::uint8_t part) noexcept {
+    for (const PeerBeat& p : g_beat)
+        if (p.parts & part) return true;
+    return false;
+}
+bool AllPeersHave(std::uint8_t part) noexcept {
+    bool any = false;
+    for (const PeerBeat& p : g_beat) {
+        if (!p.have) continue;
+        if (!(p.parts & part)) return false;
+        any = true;
+    }
+    return any;
+}
 std::uint8_t g_last_logged_parts = 0xFF, g_last_logged_peer = 0xFF;
 
 // the receiver side
@@ -1343,7 +1363,7 @@ void AttackRegistryTick() noexcept {
 }
 // The shots a partner without kPartAttackWide can decode (its decoder refuses a frame with an id above 0x18C): the others dropped.
 unsigned NarrowFor(shotw::Shot* s, unsigned n) noexcept {
-    if (g_peer_parts & shotw::kPartAttackWide) return n;
+    if (AllPeersHave(shotw::kPartAttackWide)) return n;
     unsigned k = 0;
     for (unsigned i = 0; i < n; ++i) {
         if (s[i].attack_id > shotw::kMaxAttackId) {
@@ -1633,7 +1653,7 @@ bool BuildEnemyShot(const Cap& c, shotw::Shot* out) {
 }
 
 void EnemyShooterTick(const TickIn& in, const Cap* caps, unsigned nc) {
-    const bool send = in.net && shotw::EnemyCaptureOn(g_enemy_role.load()) && shotw::BothHave(OurPartsFwd(), g_peer_parts, shotw::kPartEnemyFire);
+    const bool send = in.net && shotw::EnemyCaptureOn(g_enemy_role.load()) && (OurPartsFwd() & shotw::kPartEnemyFire) && AnyPeerHas(shotw::kPartEnemyFire);
     if (!nc) {
         if (g_e_resend.n && send) g_e_frames += SendFrames(g_e_resend, shotw::kEnemyShooters, nullptr, 0);
         else g_e_resend.n = 0;
@@ -1684,7 +1704,7 @@ void ShooterTick(const TickIn& in) {
     EnemyShooterTick(in, ecaps, ne);
     if (!g_on.load()) return;
     if (!nc) {
-        if (g_resend.n && in.net && shotw::BothHave(shotw::kPartFire, g_peer_parts, shotw::kPartFire)) g_sent_frames += SendFrames(g_resend, 0, nullptr, 0);  // the resend
+        if (g_resend.n && in.net && AnyPeerHas(shotw::kPartFire)) g_sent_frames += SendFrames(g_resend, 0, nullptr, 0);  // the resend
         else g_resend.n = 0;
         return;
     }
@@ -1756,7 +1776,7 @@ void ShooterTick(const TickIn& in) {
         }
     }
     if (in.net) {
-        if (shotw::BothHave(shotw::kPartFire, g_peer_parts, shotw::kPartFire)) nf = NarrowFor(fresh, nf), g_sent_frames += SendFrames(g_resend, 0, fresh, nf);
+        if (AnyPeerHas(shotw::kPartFire)) nf = NarrowFor(fresh, nf), g_sent_frames += SendFrames(g_resend, 0, fresh, nf);
         else g_no_peer += nf;
     }
 }
@@ -1780,58 +1800,67 @@ std::uint8_t OurPartsFwd() noexcept { return OurParts(); }
 
 void BeaconTick(const TickIn& in) {
     if (!in.net) return;
-    const std::uint32_t gen = link::Generation();
-    if (gen != g_gen) {
-        g_gen = gen;
-        g_have_peer = false;
-        g_peer_parts = 0;
-        g_peer_beacon = shotw::Beacon{};
-        g_peer_down_cap = false;
+    const unsigned slots = link::Slots();
+    for (unsigned k = 0; k < slots; ++k) {
+        const std::uint32_t gen = link::SlotGeneration(k);
+        PeerBeat& p = g_beat[k];
+        if (gen == p.gen) continue;
+        p = PeerBeat{};
+        p.gen = gen;
         g_beacon_fast_until = g_now + 10000;
         g_beacon_next = g_now;
+        if (k) continue;
+        g_peer_down_cap = false;
         g_dedupe.Reset();
         g_nhold = 0;
         g_nehold = 0;
     }
-    // the partner's
+    // the partner's (a host of more than two players: each guest's)
     std::uint8_t buf[64];
     std::size_t n = 0;
     std::uint32_t fgen = 0;
     while (link::PopCombatFrame(link::CombatFrame::beacon, buf, sizeof(buf), n, fgen)) {
         shotw::Beacon b;
-        if (fgen != gen || !shotw::DecodeBeacon(buf, n, b)) continue;
-        g_have_peer = true;
-        g_peer_ms = g_now;
-        g_peer_parts = b.parts;
-        g_peer_beacon = b;
+        const unsigned slot = link::RxSlot();
+        if (slot >= slots || fgen != g_beat[slot].gen || !shotw::DecodeBeacon(buf, n, b)) continue;
+        PeerBeat& p = g_beat[slot];
+        p.have = true;
+        p.ms = g_now;
+        p.parts = b.parts;
+        p.b = b;
         if (shotw::PeerTakesDown(g_peer_down_cap, b.parts) != g_peer_down_cap) {
             g_peer_down_cap = true;
             Log("[enemy] the partner's build takes our player's down code (beacon byte 22; kept for this link even if its restrain part drops)");
         }
     }
-    if (g_have_peer && g_now - g_peer_ms > 20000) {
-        g_have_peer = false;
-        g_peer_parts = 0;
-        g_peer_beacon = shotw::Beacon{};
+    for (unsigned k = 0; k < slots; ++k) {
+        PeerBeat& p = g_beat[k];
+        if (p.have && g_now - p.ms > 20000) p.have = false, p.parts = 0, p.b = shotw::Beacon{};
+        if (k && p.parts != p.logged) {
+            p.logged = p.parts;
+            Log("[link] combat parts of guest %u: 0x%02X%s", k + 1, p.parts, p.have ? "" : " (no beacon for 20 s)");
+        }
     }
+    const std::uint8_t theirs = g_beat[0].parts;
+    const bool have_peer = g_beat[0].have;
     const std::uint8_t ours = OurParts();
     static std::uint32_t sent_print = 0;
     const std::uint32_t print = static_cast<std::uint32_t>(g_enemy_count) ^ g_enemy_ids ^ (g_enemy_guids * 3u) ^ g_enemy_freeze ^ (g_enemy_world * 0x9E3779B1u);
     if (print != sent_print) sent_print = print, g_beacon_next = g_now;  // new fingerprints: at once
-    if (ours != g_last_logged_parts || g_peer_parts != g_last_logged_peer) {
+    if (ours != g_last_logged_parts || theirs != g_last_logged_peer) {
         const bool changed_ours = ours != g_last_logged_parts;
-        g_last_logged_parts = ours, g_last_logged_peer = g_peer_parts;
-        const bool fire = shotw::BothHave(ours, g_peer_parts, shotw::kPartFire);
-        const bool hits = shotw::BothHave(ours, g_peer_parts, shotw::kPartHits);
-        Log("[link] combat parts: ours 0x%02X theirs 0x%02X%s: fire %s%s%s; hits %s%s%s", ours, g_peer_parts, g_have_peer ? "" : " (no beacon yet)", fire ? "on" : "off",
+        g_last_logged_parts = ours, g_last_logged_peer = theirs;
+        const bool fire = shotw::BothHave(ours, theirs, shotw::kPartFire);
+        const bool hits = shotw::BothHave(ours, theirs, shotw::kPartHits);
+        Log("[link] combat parts: ours 0x%02X theirs 0x%02X%s: fire %s%s%s; hits %s%s%s", ours, theirs, have_peer ? "" : " (no beacon yet)", fire ? "on" : "off",
             fire                                   ? ""
             : !(ours & shotw::kPartFire)           ? (g_on.load() ? " (no replays here)" : " (shots off here)")
-            : g_have_peer                          ? " (the partner does not replay shots: shots_sync=0 or its damage drop is not installed)"
+            : have_peer                          ? " (the partner does not replay shots: shots_sync=0 or its damage drop is not installed)"
                                                    : "",
-            shotw::BothHave(ours, g_peer_parts, shotw::kPartEnemyFire) ? "; enemy fire on" : "", hits ? "on" : "off",
+            shotw::BothHave(ours, theirs, shotw::kPartEnemyFire) ? "; enemy fire on" : "", hits ? "on" : "off",
             hits                         ? ""
             : !(ours & shotw::kPartHits) ? " (here: "
-            : g_have_peer                ? " (the partner has not: enemy_hits=0 there, its hooks are off or its mirrors are off)"
+            : have_peer                ? " (the partner has not: enemy_hits=0 there, its hooks are off or its mirrors are off)"
                                          : " (no beacon yet)",
             hits || (ours & shotw::kPartHits) ? "" : !(g_enemy_parts & shotw::kPartMirror) ? "enemy sync off)" : g_hits_why);
         if (changed_ours) g_beacon_next = g_now;
@@ -2437,7 +2466,7 @@ void StatusLine(char* out, std::size_t cap) {
                   g_on.load() ? "ON" : "OFF: ", g_on.load() ? "" : g_off, g_hooked ? "on" : "off", g_filter_registered ? "on" : "off", g_npc_hooked ? "on" : "off",
                   g_captured.load(), g_others.load(), g_cap_full.load(), g_sent, g_sent_pulls, g_sent_frames, g_no_peer, g_cap_dropped, g_rx, g_rx_dup, g_rx_bad,
                   g_replayed, g_rep_muzzle, g_rep_mag, g_rep_late, g_rep_now, g_rep_no_enqueue, g_ref_weapon, g_ref_mag, g_ref_origin, g_ref_filter,
-                  g_ref_category, g_ref_speed, g_ref_set_full, g_rep_faults + g_det_faults.load(), g_drop_sam_ref.load(), g_seen_sam_dummy.load(), g_drop_npc.load(), g_kept_ff.load() + g_kept_test.load(), g_echo ? "on" : "off", g_peer_parts,
+                  g_ref_category, g_ref_speed, g_ref_set_full, g_rep_faults + g_det_faults.load(), g_drop_sam_ref.load(), g_seen_sam_dummy.load(), g_drop_npc.load(), g_kept_ff.load() + g_kept_test.load(), g_echo ? "on" : "off", g_beat[0].parts,
                   g_cur_weapon, g_cur_mag, static_cast<double>(Health()));
     if (k > 0 && static_cast<std::size_t>(k) < cap)
         std::snprintf(out + k, cap - static_cast<std::size_t>(k),
@@ -3046,10 +3075,10 @@ void SetEnemyBeacon(std::uint8_t parts, std::uint16_t count, std::uint32_t ids_f
     g_enemy_parts = parts, g_enemy_count = count, g_enemy_ids = ids_fp, g_enemy_guids = guids_fp, g_enemy_freeze = freeze, g_enemy_world = world;
 }
 
-bool PeerBeacon(shotw::Beacon* out, double* age_ms) noexcept {
-    if (!g_have_peer) return false;
-    if (out) *out = g_peer_beacon;
-    if (age_ms) *age_ms = g_now - g_peer_ms;
+bool PeerBeacon(shotw::Beacon* out, double* age_ms, unsigned slot) noexcept {
+    if (slot >= link::kMaxGuests || !g_beat[slot].have) return false;
+    if (out) *out = g_beat[slot].b;
+    if (age_ms) *age_ms = g_now - g_beat[slot].ms;
     return true;
 }
 
@@ -3102,7 +3131,7 @@ void SetHitsPart(bool on, const char* why_off) noexcept {
     g_hits_part.store(on, std::memory_order_relaxed);
 }
 void SetRestrainPart(bool on) noexcept { g_restrain_part.store(on, std::memory_order_relaxed); }
-bool PeerRestrain() noexcept { return g_have_peer && (g_peer_parts & shotw::kPartRestrain) != 0; }
+bool PeerRestrain() noexcept { return g_beat[0].have && (g_beat[0].parts & shotw::kPartRestrain) != 0; }
 bool DownChannel() noexcept { return PeerRestrain() && (OurParts() & shotw::kPartRestrain) != 0; }  // round 30 review (bt's VOID verdict)
 std::uint8_t SetPlayerDown(std::uint8_t code) noexcept {
     g_player_down = code <= shotw::kBeaconDownMax ? code : std::uint8_t{0};

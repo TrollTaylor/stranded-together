@@ -1019,6 +1019,10 @@ native/mod/coop_session.*   ~GuestSession|g_gs|Star\(|XferTurn|StoryTargets|ev\.
 native/launcher/*           ~host_players|kPlayersThreeNote|hostplayers                       launcher-ui
 native/mod/world_share.*    ~GuestLines|PeerRec|g_peer\[|GuestName|NewGuestSession                  players3
 native/mod/res_ledger.*     ~SpendQueue|RxSlot|PeerLabel                                          players3
+native/mod/shot_sync.*      ~PeerBeat|g_beat|AnyPeerHas|AllPeersHave                                 players3
+native/mod/enemy_sync.*     ~StarHost|LinkKey|g_guest_on|g_star_epoch|GuestPlaces|PickGate            players3
+native/mod/enemy_combat.*   ~SlotRes|GuestOut|g_guest\[|SendAnswers|GuestHits|FromGuest                players3
+native/mod/enemy_rules.hpp  ~PickGate|GuestPlaces|NextAnswers                                          players3
 native/net/link_session.cpp ~SessionSet                                                      players3
 native/testenv/supervisor.cpp ~g2\.|guest2                                                    players3
 native/launcher/core/*      ~second_guest|guest2|max_players|instance_number                 players3

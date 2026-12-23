@@ -614,7 +614,7 @@ bool FunRound(Guest& g, unsigned p, std::uint32_t serial, std::uint32_t gen) {
     return WaitFor([&] { return L::PopFun(buf, sizeof(buf), &n, &from, &got); }, 2000) && from == p && got == gen && n == 48 && Serial(Bytes(buf, buf + n)) == serial;
 }
 
-// As shipped (the story and the structures open, the others closed): the host's follow reaches a further guest, masked; of hers only what she takes and
+// As shipped (all but the vehicles open): the host's follow reaches a further guest, masked; of hers only what she takes and
 // her ask for a resync reach the modules.
 int RunThree() {
     const std::uint16_t port = StartHost(3);
@@ -630,8 +630,9 @@ int RunThree() {
     CHECK(!L::FreeSlot() && L::SlotGeneration(1) == 1 && L::SlotGeneration(0) == L::Generation());
     CHECK(SendC(Scn(9, 78)));   // NODE: every guest
     CHECK(SendC(Scn(16, 79)));  // CUTANS: the first guest only
-    CHECK(SendC(Msg("ORD1", 1, 1, 80)) && SendC(Msg("SCB1", 6, 1, 81)) && SendC(Msg("BTS1", 1, 1, 82)));  // SCB1: closed
-    CHECK(WaitFor([&] { return a.Count(6) == 10 && b.Count(6) == 6; }, 3000));
+    CHECK(SendC(Msg("ORD1", 1, 1, 80)) && SendC(Msg("SCB1", 6, 1, 81)) && SendC(Msg("BTS1", 1, 1, 82)));
+    CHECK(SendC(Msg("SCB1", 5, 1, 83)));  // HITRES: the first guest's answer
+    CHECK(WaitFor([&] { return a.Count(6) == 11 && b.Count(6) == 7; }, 3000));
     Sleep(100);
     {
         const std::vector<Bytes> got = Take(b, 6, "SCN1");
@@ -674,6 +675,25 @@ int RunThree() {
         CHECK(s.size() == 3);
         for (const Tagged& t : s) CHECK(t.slot == 1 && t.current && t.gen == 1);
         if (s.size() == 3) CHECK(s[0].b[5] == 0 && CapsOf(s[0].b) == 0x1234 && s[1].b[5] == 11 && Serial(s[2].b) == 503);
+    }
+    // Her beacon and her hits come with her slot; an answer goes to her alone; the host's beacon reaches both, hers without what only the
+    // first guest may do (ownership, tie-ups).
+    {
+        CHECK(b.SendFrame(Msg("SEH1", 1, 1, 520, 24)) && b.SendReliable(6, Msg("SCB1", 4, 1, 521)));
+        std::uint8_t raw[1100];
+        std::size_t size = 0;
+        std::uint32_t gen = 0;
+        CHECK(WaitFor([&] { return L::PopCombatFrame(L::CombatFrame::beacon, raw, sizeof(raw), size, gen); }, 2000) && L::RxSlot() == 1 && L::RxCurrent(gen));
+        const std::vector<Tagged> h = PopN(&L::PopCombat, 1);
+        CHECK(h.size() == 1 && Serial(h[0].b) == 521 && h[0].slot == 1 && h[0].current);
+        const unsigned was = a.Count(6, "SCB1");
+        const Bytes answer = Msg("SCB1", 5, 1, 522), beacon = Msg("SEH1", 1, 0xFF, 523, 24);
+        CHECK(L::SendCombatTo(1, answer.data(), answer.size()));
+        CHECK(WaitFor([&] { return b.Count(6, "SCB1") == 1; }, 3000) && a.Count(6, "SCB1") == was);
+        CHECK(L::SendCombatFrame(beacon.data(), beacon.size()));
+        CHECK(WaitFor([&] { return a.Count(kFrameCh, "SEH1") == 1 && b.Count(kFrameCh, "SEH1") == 1; }, 3000));
+        const std::vector<Bytes> fa = Take(a, kFrameCh, "SEH1"), fb = Take(b, kFrameCh, "SEH1");
+        CHECK(fa.size() == 1 && fb.size() == 1 && fa[0][5] == 0xFF && fb[0][5] == static_cast<std::uint8_t>(0xFF & ~st::players::kLaterBeaconClear));
     }
     // Presence: hers on the host (player 2) and at the first guest (RELAYED, origin 2), his at hers (origin 1), nobody her own.
     CHECK(L::FirstExtra() == 0 && L::GetExtraInfo(2).origin == -1);

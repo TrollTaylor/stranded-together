@@ -214,9 +214,8 @@ void TestTables() {
                                     (ch == 3 && is("SVM1") && In(t, {1, 4, 5, 7, 16})) || (ch == 6 && is("SCN1") && In(t, {0, 11, 17, 20})) ||
                                     (ch == 6 && is("LDG1") && t == 1) || (ch == 6 && is("SCB1") && In(t, {4, 8}));
                 CHECK(AcceptFromLater(ch, m.d, sizeof(m.d), kAll) == accept);
-                // as shipped: the story part (her hello and her ask for a resync), her structures and her spends, nothing else
-                CHECK(AcceptFromLater(ch, m.d, sizeof(m.d)) ==
-                      ((ch == 6 && is("SCN1") && In(t, {0, 11, 17, 20})) || (ch == 1 && accept) || (ch == 6 && is("LDG1") && t == 1)));
+                // as shipped: all of it but the vehicles
+                CHECK(AcceptFromLater(ch, m.d, sizeof(m.d)) == (accept && ch != 3));
                 CHECK(!AcceptFromLater(ch, m.d, sizeof(m.d), Open{}));
                 // host -> every guest
                 const bool scene = ch == 6 && is("SCN1") && ToEveryGuest(t);
@@ -224,8 +223,7 @@ void TestTables() {
                                  (ch == 6 && (is("ORD1") || is("SUB1") || is("BOT1") || is("HEY1") || is("PNG1"))) || (ch == 6 && is("BTS1") && In(t, {1, 9, 10, 18})) ||
                                  (ch == 6 && is("SCB1") && In(t, {6, 13, 14}));
                 CHECK(Broadcast(ch, m.d, sizeof(m.d), kAll) == all);
-                const bool story_part = ch == 6 && (is("ORD1") || is("SUB1") || is("BOT1") || is("HEY1") || is("PNG1") || (is("BTS1") && In(t, {1, 9, 10, 18})));
-                CHECK(Broadcast(ch, m.d, sizeof(m.d)) == (scene || story_part) && Broadcast(ch, m.d, sizeof(m.d), Open{}) == scene);
+                CHECK(Broadcast(ch, m.d, sizeof(m.d)) == all && Broadcast(ch, m.d, sizeof(m.d), Open{}) == scene);
             }
         }
     // Each part opens its own messages only.
@@ -244,10 +242,11 @@ void TestMasks() {
     // The open bits, by the modules' names.
     constexpr std::uint32_t c1 = R::kCapCut | R::kCapPause | R::kCapSkip | R::kCapArea | R::kCapStoryTag | R::kCapCutPlan | R::kCapNode | R::kCapFast;
     constexpr Open closed{};
-    static_assert(kOpen.story && kOpen.world && !kOpen.enemies && !kOpen.vehicles);  // what is ready now
+    static_assert(kOpen.story && kOpen.world && kOpen.enemies && !kOpen.vehicles);  // what is ready now
     static_assert(LaterCaps(closed) == c1 && LaterCaps(kOpen) == (c1 | R::kCapOrders | R::kCapSub | R::kCapPing | R::kCapLedger) && LaterCaps(kAll) == (c1 | R::kCapOrders | R::kCapSub | R::kCapPing | R::kCapLedger));
     static_assert(!(LaterCaps(kAll) & (R::kCapDown | R::kCapFaint | R::kCapCargo | R::kCapBb)));
-    static_assert(LaterCaps2(closed) == R::kCap2Settings && LaterCaps2(kOpen) == (R::kCap2Settings | R::kCap2Hey | R::kCap2Bots | R::kCap2Time | R::kCap2WorldPods | R::kCap2Roads));
+    static_assert(LaterCaps2(closed) == R::kCap2Settings && LaterCaps2(kOpen) == (R::kCap2Settings | R::kCap2Hey | R::kCap2Bots | R::kCap2Time | R::kCap2WorldPods | R::kCap2Roads | R::kCap2EnemyIdtab |
+                                         R::kCap2EnemyCorpse));
     static_assert(LaterCaps2(kAll) == (R::kCap2Settings | R::kCap2Hey | R::kCap2Bots | R::kCap2Time | R::kCap2WorldPods | R::kCap2Roads | R::kCap2EnemyIdtab |
                                        R::kCap2EnemyCorpse | R::kCap2Garage | R::kCap2OnlineVehicles));
     static_assert(!(LaterCaps2(kAll) & R::kCap2CutRelay));  // he drops her CUTASK: she must not wait for the answer

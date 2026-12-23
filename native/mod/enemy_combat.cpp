@@ -25,6 +25,7 @@
 #include "enemy_rules.hpp"
 #include "enemy_sync.hpp"
 #include "enemy_wire.hpp"
+#include "extra_bodies.hpp"
 #include "ff_rules.hpp"
 #include "friendly_fire.hpp"
 #include "game_actions.hpp"
@@ -739,8 +740,19 @@ struct GuestRec {
 };
 std::map<std::uint32_t, GuestRec> g_gout;
 // the host
-erules::RateLimit g_rate;
-std::vector<ewire::HitRes> g_res_out;
+erules::RateLimit g_rate[link::kMaxGuests];  // each guest her own
+struct SlotRes {
+    ewire::HitRes r;
+    unsigned slot = 0;  // the guest whose HIT it answers
+};
+std::vector<SlotRes> g_res_out;
+// The host of more than two players: what each guest is owed beyond what goes to everybody.
+struct GuestOut {
+    std::uint32_t gen = 0, epoch = 0;     // her link session; her resync epoch the outcomes were sent for
+    bool hits = false;                    // her beacon has the hits part and she mirrors this world
+    std::vector<ewire::Outcome> oc;       // the outcomes she asked for (RESYNC), or missed
+};
+GuestOut g_guest[link::kMaxGuests];
 std::vector<ewire::Outcome> g_oc_out;
 std::uint8_t g_oc_epoch = 0;   // the host's outcome epoch (1..255, a new one each ResetWorld: its versions start again)
 double g_oc_full_next = 0;     // the host's full outcome read (10 Hz; every tick only the enemies she hit in the last 3 s)
@@ -1119,11 +1131,12 @@ void HitsFault(const char* step) {
 }
 
 // The owner entity of the host's context by mode (0 credit, 1 body, 2 none, 3 sam).
-std::uintptr_t OwnerFor(int mode, bool* fell_back) noexcept {
+std::uintptr_t OwnerFor(int mode, bool* fell_back, unsigned slot = 0) noexcept {
     *fell_back = false;
     if (mode == 2) return 0;
     if (mode == 3) return g_sam.load();
-    game::Entity* b = g_body ? g_body : realbody::LiveEntity();
+    // a further guest's hit is her own body's, never the first one's
+    game::Entity* b = slot ? extras::Body(slot + 1) : g_body ? g_body : realbody::LiveEntity();
     if (!b) *fell_back = true;
     return reinterpret_cast<std::uintptr_t>(b);
 }
@@ -1162,7 +1175,7 @@ struct ApplyResult {
 };
 // Applies one hit to this game's copy of id (the host's HIT, or enemy_hit's test). `local`: the point in its yaw frame.
 void ApplyOne(std::uint32_t id, const ewire::Hit& h, const double (&local)[3], const double (&normal_l)[3], const double (&impulse_l)[3], int owner_mode,
-              int path, std::uint32_t host_serial, ApplyResult& res) {
+              int path, std::uint32_t host_serial, ApplyResult& res, unsigned slot = 0) {
     res.owner_mode = owner_mode;
     const std::uintptr_t actor = ActorOf(id);
     if (!actor || !ReadMule(actor, id, res.m) || !res.m.realized || !res.m.have_xf) {
@@ -1189,7 +1202,7 @@ void ApplyOne(std::uint32_t id, const ewire::Hit& h, const double (&local)[3], c
     }
     ApplyArgs a;
     a.recv = recv, a.entity = res.m.entity;
-    a.owner = OwnerFor(owner_mode, &res.owner_fell_back);
+    a.owner = OwnerFor(owner_mode, &res.owner_fell_back, slot);
     a.filter = a.owner;
     a.attack = h.attack, a.b12E = h.b12E, a.b180 = h.b180;
     a.serial = host_serial, a.v130 = h.v130, a.v184 = h.v184, a.v188 = h.v188;
@@ -1258,7 +1271,7 @@ void EffectsTick() {
 }
 
 // ---------------------------------------------------------------- the host: HITs in, HITRES and OUTCOMEs out
-// HITRES out (the host's for her HITs; round 23: the guest's for the host's relayed restrains)
+// HITRES out (round 23: the guest's for the host's relayed restrains; the host's for her HITs: SendAnswers)
 void SendRes(std::vector<ewire::HitRes>& out, std::uint32_t guids) {
     std::uint8_t buf[1024];
     while (!out.empty()) {
@@ -1275,22 +1288,46 @@ void SendRes(std::vector<ewire::HitRes>& out, std::uint32_t guids) {
         out.erase(out.begin(), out.begin() + n);
     }
 }
-void SendOut(std::uint32_t guids) {
+// The host's: each guest gets the answers to her own HITs; one whose window is full waits alone.
+void SendAnswers(std::uint32_t guids) {
     std::uint8_t buf[1024];
-    SendRes(g_res_out, guids);
-    while (!g_oc_out.empty()) {
-        const unsigned n = static_cast<unsigned>(g_oc_out.size() < ewire::kOutcomeMax ? g_oc_out.size() : ewire::kOutcomeMax);
+    ewire::HitRes res[ewire::kHitResMax];
+    unsigned idx[ewire::kHitResMax], slot = 0, blocked = 0;
+    while (const unsigned n = erules::NextAnswers(g_res_out, blocked, ewire::kHitResMax, &slot, idx)) {
+        for (unsigned i = 0; i < n; ++i) res[i] = g_res_out[idx[i]].r;
         ewire::ScbHeader h;
         h.guids_fp = guids, h.seq = g_scb_seq + 1;
-        const std::size_t size = ewire::EncodeOutcomes(h, g_oc_out.data(), n, buf, sizeof(buf));
+        if (const std::size_t size = ewire::EncodeHitRes(h, res, n, buf, sizeof(buf))) {
+            if (!link::SendCombatTo(slot, buf, size)) {  // the window is full: the next tick
+                blocked |= 1u << slot;
+                continue;
+            }
+            ++g_scb_seq;
+        }
+        for (unsigned i = n; i-- > 0;) g_res_out.erase(g_res_out.begin() + idx[i]);
+    }
+}
+// Outcomes: `slot` < 0 to everybody, else to that guest alone.
+void SendOutcomes(std::vector<ewire::Outcome>& out, std::uint32_t guids, int slot) {
+    std::uint8_t buf[1024];
+    while (!out.empty()) {
+        const unsigned n = static_cast<unsigned>(out.size() < ewire::kOutcomeMax ? out.size() : ewire::kOutcomeMax);
+        ewire::ScbHeader h;
+        h.guids_fp = guids, h.seq = g_scb_seq + 1;
+        const std::size_t size = ewire::EncodeOutcomes(h, out.data(), n, buf, sizeof(buf));
         if (!size) {
-            g_oc_out.erase(g_oc_out.begin(), g_oc_out.begin() + n);
+            out.erase(out.begin(), out.begin() + n);
             continue;
         }
-        if (!link::SendCombat(buf, size)) break;
+        if (!(slot < 0 ? link::SendCombat(buf, size) : link::SendCombatTo(static_cast<unsigned>(slot), buf, size))) break;
         ++g_scb_seq;
-        g_oc_out.erase(g_oc_out.begin(), g_oc_out.begin() + n);
+        out.erase(out.begin(), out.begin() + n);
     }
+}
+void SendOut(std::uint32_t guids) {
+    SendAnswers(guids);
+    SendOutcomes(g_oc_out, guids, -1);
+    for (unsigned k = 0; k < link::Slots(); ++k) SendOutcomes(g_guest[k].oc, guids, static_cast<int>(k));
 }
 ewire::Outcome OutcomeMsg(std::uint32_t id, const HostRec& r, std::uint8_t cause) {
     ewire::Outcome o;
@@ -1301,9 +1338,47 @@ ewire::Outcome OutcomeMsg(std::uint32_t id, const HostRec& r, std::uint8_t cause
     o.epoch = g_oc_epoch;
     return o;
 }
+// Every defeat known here (a RESYNC's answer): how many.
+unsigned QueueOutcomes(std::vector<ewire::Outcome>& to) {
+    unsigned k = 0;
+    for (const auto& kv : g_hout)
+        if (kv.second.have && kv.second.defeat) to.push_back(OutcomeMsg(kv.first, kv.second, static_cast<std::uint8_t>(erules::Cause::resync))), ++k;
+    return k;
+}
+// " from guest 2" with more than two players, else nothing.
+const char* FromGuest(unsigned slot) noexcept {
+    static const char* const kFrom[link::kMaxGuests] = {" from guest 1", " from guest 2", " from guest 3", " from guest 4", " from guest 5", " from guest 6", " from guest 7"};
+    return g_role != 1 || link::Slots() == 1 || slot >= link::kMaxGuests ? "" : kFrom[slot];
+}
+// The host of more than two players: does this guest hit his enemies (her beacon, her gate)? With two the session's own switch says it.
+bool GuestHits(unsigned slot) noexcept { return link::Slots() == 1 || (slot < link::kMaxGuests && g_guest[slot].hits); }
+// Her session and her switch, each tick (before the drain).
+void GuestTickAll(bool ours) {
+    for (unsigned k = 0; k < link::Slots(); ++k) {
+        GuestOut& g = g_guest[k];
+        if (const std::uint32_t gen = link::SlotGeneration(k); gen != g.gen) {
+            // her game started over, or somebody else has the place: nothing waits for the one before
+            g.gen = gen, g.oc.clear(), g_rate[k].Reset();
+            for (std::size_t i = g_res_out.size(); i-- > 0;)
+                if (g_res_out[i].slot == k) g_res_out.erase(g_res_out.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+        shotw::Beacon b;
+        const bool on = ours && esync::GuestMirrors(k) && shots::PeerBeacon(&b, nullptr, k) && (b.parts & shotw::kPartHits);
+        if (on != g.hits) {
+            g.hits = on;
+            Log("[enemy] hits: guest %u's %s", k + 1, on ? "are applied to our enemies" : "are not taken (she does not mirror this world, or has them off)");
+        }
+        // she missed some of what went to everybody (or just came): what is down here, again
+        if (const std::uint32_t e = link::ResyncEpoch(k); on && e != g.epoch) {
+            g.epoch = e;
+            g.oc.clear();
+            if (const unsigned n = QueueOutcomes(g.oc)) Log("[enemy] hits: guest %u's outcomes again: %u", k + 1, n);
+        }
+    }
+}
 // relay (P1c, on the guest): the host's hit on one she owns. Its own counters and log (review rv-correctness N3: the host-side
 // g_rx / g_applied / g_refused_by count her HITs on the host's enemies only); no HITRES.
-erules::HitResult HostHit(const ewire::Hit& h, std::uint32_t msg_guids, const esync::GateView& gv, bool relay = false) {
+erules::HitResult HostHit(const ewire::Hit& h, std::uint32_t msg_guids, const esync::GateView& gv, bool relay = false, unsigned slot = 0) {
     if (!relay) ++g_rx;
     // Friendly visits (visit_rules.hpp Rule::lethal): while a visit is set up or runs, a lethal round of the visitor's (its flag,
     // or the host's own registry entry for the attack) is refused here, before anything else is read: whatever her game sent.
@@ -1321,7 +1396,7 @@ erules::HitResult HostHit(const ewire::Hit& h, std::uint32_t msg_guids, const es
             ewire::HitRes hr;
             hr.key = h.key, hr.hit_seq = h.hit_seq, hr.result = static_cast<std::uint8_t>(erules::HitResult::lethal);
             hr.owner = static_cast<std::uint8_t>(g_cfg.enemy_hit_owner);
-            g_res_out.push_back(hr);
+            g_res_out.push_back({hr, slot});
             return erules::HitResult::lethal;
         }
     }
@@ -1331,7 +1406,7 @@ erules::HitResult HostHit(const ewire::Hit& h, std::uint32_t msg_guids, const es
     erules::ApplyIn in;
     in.host = g_role == 1 || relay;  // (relay: the guest applies the host's hit on one she owns, P1c)
     in.mirroring = gv.mirroring;
-    in.hits_on = g_hits_on && !g_stop.load();
+    in.hits_on = g_hits_on && !g_stop.load() && (relay || GuestHits(slot));
     in.fp_equal = msg_guids == gv.key_guids && gv.key_guids != 0;
     in.attack_ok = erules::AttackOk(h.attack);
     in.kind_ok = h.kind != ewire::kKindTest || automation::Enabled();  // a test HIT (real damage) only in a hidden run
@@ -1352,38 +1427,39 @@ erules::HitResult HostHit(const ewire::Hit& h, std::uint32_t msg_guids, const es
     in.point_m = std::sqrt(local[0] * local[0] + local[1] * local[1] + local[2] * local[2]);
     // the rate last (only a HIT that would be applied counts against it)
     erules::HitResult r = erules::ApplyGate(in);
-    if (r == erules::HitResult::applied && !g_rate.Allow(h.key, g_now, static_cast<unsigned>(g_cfg.enemy_hit_rate), 60)) r = erules::HitResult::rate;
+    if (r == erules::HitResult::applied && !g_rate[slot].Allow(h.key, g_now, static_cast<unsigned>(g_cfg.enemy_hit_rate), 60)) r = erules::HitResult::rate;
     ApplyResult ar;
     const std::uint32_t hs = erules::HostSerial(h.serial, h.hit_seq);
     if (r == erules::HitResult::applied) {
         const double nl[3] = {h.normal[0], h.normal[1], h.normal[2]}, il[3] = {h.impulse[0], h.impulse[1], h.impulse[2]};
-        ApplyOne(h.key, h, local, nl, il, g_cfg.enemy_hit_owner, g_cfg.enemy_hit_path, hs, ar);
+        ApplyOne(h.key, h, local, nl, il, g_cfg.enemy_hit_owner, g_cfg.enemy_hit_path, hs, ar, slot);
         r = ar.r;
-        if (r == erules::HitResult::applied) etarget::NoteHit(h.key, true);  // round 27 M3 (H3): her hit on this MULE, for its target pick
+        // (the target pick knows our Sam and the first guest: a further one's hit is no reason to go for either)
+        if (r == erules::HitResult::applied && !slot) etarget::NoteHit(h.key, true);  // round 27 M3 (H3): her hit on this MULE, for its target pick
     }
     if (relay) return r;
     if (r == erules::HitResult::applied) {
         ++g_applied;
         if (visit::RulesOn()) visit::NoteHitApplied();  // friendly visits: the thank-you counts her applied hits
         if (LogNth(g_applied))
-            Log("[enemy] HIT applied #%u id=%05X attack 0x%X kind %u part %d owner %s%s (ctx %p, serial 0x%08X, attacker id 0x%X -> 0x%X%s), local (%.2f, %.2f, %.2f) "
+            Log("[enemy] HIT applied #%u%s id=%05X attack 0x%X kind %u part %d owner %s%s (ctx %p, serial 0x%08X, attacker id 0x%X -> 0x%X%s), local (%.2f, %.2f, %.2f) "
                 "world (%.2f, %.2f, %.2f), %s delivered%s",
-                h.hit_seq, h.key, h.attack, h.kind, static_cast<int>(h.part), cfgval::HitOwnerName(g_cfg.enemy_hit_owner), ar.owner_fell_back ? " (no body: owner 0)" : "",
+                h.hit_seq, FromGuest(slot), h.key, h.attack, h.kind, static_cast<int>(h.part), cfgval::HitOwnerName(g_cfg.enemy_hit_owner), ar.owner_fell_back ? " (no body: owner 0)" : "",
                 reinterpret_cast<void*>(ar.out.ctx), hs, ar.out.p20_before, ar.out.p20_after, ar.out.res_stamped ? ", resource stamped" : "", local[0], local[1],
                 local[2], ar.world_pt[0], ar.world_pt[1], ar.world_pt[2], g_cfg.enemy_hit_path ? "query" : "direct", esync::SectionTag());
     } else {
         ++g_refused_by[static_cast<unsigned>(r) < erules::kHitResults ? static_cast<unsigned>(r) : static_cast<unsigned>(erules::HitResult::fault)];
         if (LogNth(g_rx - g_applied))
-            Log("[enemy] HIT refused #%u id=%05X attack 0x%X kind %u: %s (state %u, realized %d, a88 0x%X, ea4 0x%X, point %.2f m; amount %.2f mult %.2f a20 %.2f "
+            Log("[enemy] HIT refused #%u%s id=%05X attack 0x%X kind %u: %s (state %u, realized %d, a88 0x%X, ea4 0x%X, point %.2f m; amount %.2f mult %.2f a20 %.2f "
                 "part %d; lethal %d, enemy_hits_lethal %d, section key %d)%s",
-                h.hit_seq, h.key, h.attack, h.kind, erules::HitResultText(static_cast<std::uint8_t>(r)), in.state, in.realized ? 1 : 0, found ? m.a88 : 0,
+                h.hit_seq, FromGuest(slot), h.key, h.attack, h.kind, erules::HitResultText(static_cast<std::uint8_t>(r)), in.state, in.realized ? 1 : 0, found ? m.a88 : 0,
                 found ? m.ea4 : 0, in.point_m, static_cast<double>(h.amount), static_cast<double>(h.mult), static_cast<double>(h.a20), static_cast<int>(h.part),
                 in.lethal ? 1 : 0, g_cfg.enemy_hits_lethal ? 1 : 0, g_cfg.enemy_hits_lethal_section ? 1 : 0, esync::SectionTag());
     }
     ewire::HitRes hr;
     hr.key = h.key, hr.hit_seq = h.hit_seq, hr.result = static_cast<std::uint8_t>(r), hr.owner = static_cast<std::uint8_t>(g_cfg.enemy_hit_owner);
     hr.defeat = static_cast<std::uint8_t>(found ? erules::OutcomeOf(m.ea0, m.ea4) : erules::Defeat::none);
-    g_res_out.push_back(hr);
+    g_res_out.push_back({hr, slot});
     return r;
 }
 // The outcome reader: the 10 Hz class and every enemy hit in the last 30 s.
@@ -1619,14 +1695,14 @@ bool RestrainAnswer(const ewire::HitRes& r) {
     return false;
 }
 // The owner: one HIT of kind 5 (the host: hers; the guest: the host's on one she owns, relayed). Answers with a HITRES.
-void OwnerRestrain(const ewire::Hit& h, std::uint32_t msg_guids, const esync::GateView& gv, bool relay) {
+void OwnerRestrain(const ewire::Hit& h, std::uint32_t msg_guids, const esync::GateView& gv, bool relay, unsigned slot = 0) {
     ++g_r_rx;
     const std::uintptr_t actor = ActorOf(h.key);
     MuleNow m;
     const bool found = actor && ReadMule(actor, h.key, m);
     erules::RestrainIn in;
     in.on = g_cfg.enemy_restrain_relay && g_hits_on && !g_stop.load() && CarryReady();
-    in.peer_part = shots::PeerRestrain();
+    in.peer_part = !slot && shots::PeerRestrain();  // (a further guest is never told that we take them: hers go as plain HITs)
     in.k_ok = h.b180 == erules::kRestrainK || h.b180 == erules::kFaintK;
     in.fp_equal = msg_guids == gv.key_guids && gv.key_guids != 0;
     in.owned = relay ? esync::OwnedHere(h.key) : !esync::MirrorOf(h.key, nullptr, nullptr);  // the host freezes only her owned ones
@@ -1664,7 +1740,8 @@ void OwnerRestrain(const ewire::Hit& h, std::uint32_t msg_guids, const esync::Ga
     ewire::HitRes hr;
     hr.key = h.key, hr.hit_seq = h.hit_seq, hr.result = static_cast<std::uint8_t>(r), hr.owner = static_cast<std::uint8_t>(g_cfg.enemy_hit_owner);
     hr.defeat = found ? static_cast<std::uint8_t>(OutcomeNow(actor, h.key) >= 0 ? OutcomeNow(actor, h.key) : 0) : 0;
-    (relay ? g_rres_out : g_res_out).push_back(hr);
+    if (relay) g_rres_out.push_back(hr);
+    else g_res_out.push_back({hr, slot});
 }
 void TieStart(const RBack& b);  // round 45 (M11 G91; below)
 // The owner: a deferred setter tried again (up to 1 s), the readback 1 s after it.
@@ -2223,7 +2300,8 @@ void DrainCombat(const esync::GateView& gv) {
     static ewire::HitRes res[ewire::kHitResMax];
     static ewire::Outcome oc[ewire::kOutcomeMax];
     while (link::PopCombat(buf, sizeof(buf), n, gen)) {
-        if (gen != link::Generation()) continue;
+        if (!link::RxCurrent(gen)) continue;
+        const unsigned slot = link::RxSlot();  // (a guest: 0, the host)
         ewire::ScbHeader h;
         if (!ewire::DecodeScbHeader(buf, n, h)) {
             ++g_bad_msg;
@@ -2266,18 +2344,16 @@ void DrainCombat(const esync::GateView& gv) {
                 continue;
             }
             for (unsigned i = 0; i < h.n; ++i) {
-                if (hits[i].kind == ewire::kKindRestrain) OwnerRestrain(hits[i], h.guids_fp, gv, false);  // round 23
-                else HostHit(hits[i], h.guids_fp, gv);
+                if (hits[i].kind == ewire::kKindRestrain) OwnerRestrain(hits[i], h.guids_fp, gv, false, slot);  // round 23
+                else HostHit(hits[i], h.guids_fp, gv, false, slot);
             }
         } else if (h.type == ewire::kScbResync) {
             if (g_role != 1) {
                 ++g_wrong_role;
                 continue;
             }
-            unsigned k = 0;
-            for (const auto& kv : g_hout)
-                if (kv.second.have && kv.second.defeat) g_oc_out.push_back(OutcomeMsg(kv.first, kv.second, static_cast<std::uint8_t>(erules::Cause::resync))), ++k;
-            Log("[enemy] hits: RESYNC from the guest: %u outcome(s) sent", k);
+            const unsigned k = QueueOutcomes(link::Slots() == 1 ? g_oc_out : g_guest[slot].oc);
+            Log("[enemy] hits: RESYNC from %s: %u outcome(s) sent", link::Slots() == 1 ? "the guest" : FromGuest(slot) + 6, k);
         } else if (h.type == ewire::kScbHitRes) {
             // round 23: the host takes HITRES only for its relayed restrains (her answers)
             const bool host_restrain = g_role == 1 && (g_relay_on || !g_rsent.empty());
@@ -2351,7 +2427,8 @@ void ResetWorld() {
     g_oc_out.clear();
     g_effects.clear();
     g_dedupe.Reset();
-    g_rate.Reset();
+    for (erules::RateLimit& r : g_rate) r.Reset();
+    for (GuestOut& g : g_guest) g.oc.clear();
     g_rwatch.clear(), g_rsent.clear(), g_rback.clear(), g_rres_out.clear(), g_scan_was.clear();
     if (!g_ties.empty()) Log("[enemy] tie keep: %zu record(s) dropped (a reset)", g_ties.size());
     g_ties.clear();
@@ -2441,7 +2518,7 @@ void TickBody(const TickIn& in, double now) {
     std::uint32_t counter = 0;
     // the session's world; without a session (solo, the P2-0 probe) our Sam in the world (no outcome leaves this game then)
     const bool ready = coop::WorldReady(&counter) || (coop::SessionRole() == 0 && g_role == 0 && in.local_ok);
-    const std::uint32_t gen = link::Generation();
+    const std::uint32_t gen = esync::LinkKey(g_role);
     if (ready != g_world_ready || counter != g_world || gen != g_gen) {
         // the probe's stimulus belongs to the old world's pool: forgotten, never removed there (review r20 enemy 5)
         if (!ready || counter != g_world) StimForget("the world changed");
@@ -2456,8 +2533,14 @@ void TickBody(const TickIn& in, double now) {
     shots::SetHitsPart(ours && (g_role == 1 || g_role == 2), !g_want ? "enemy_hits=0)" : g_stop.load() ? "stopped after a fault)" : "solo)");
     shotw::Beacon peer;
     double age = 1e18;
-    const bool have_peer = shots::PeerBeacon(&peer, &age);
-    const bool on = ours && (g_role == 1 || g_role == 2) && gv.mirroring && have_peer && (peer.parts & shotw::kPartHits);
+    bool have_peer = shots::PeerBeacon(&peer, &age), peer_hits = have_peer && (peer.parts & shotw::kPartHits);
+    if (g_role == 1 && link::Slots() > 1) {
+        // more than two players: on while any guest's hits are taken
+        GuestTickAll(ours && gv.mirroring);
+        have_peer = link::AnyUp(), peer_hits = false;
+        for (unsigned k = 0; k < link::Slots(); ++k) peer_hits = peer_hits || g_guest[k].hits;
+    }
+    const bool on = ours && (g_role == 1 || g_role == 2) && gv.mirroring && peer_hits;
     if (on != g_hits_on) {
         const char* who = g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo";
         if (on)
@@ -2538,7 +2621,10 @@ void TickBody(const TickIn& in, double now) {
     }
     if ((g_role == 1 && gv.mirroring) || g_role == 0) HostOutcomes(on && g_role == 1);  // solo: the test hits' enemies
     if (g_role == 1 && on) SendOut(gv.key_guids);
-    else if (g_role == 1) g_res_out.clear(), g_oc_out.clear();
+    else if (g_role == 1) {
+        g_res_out.clear(), g_oc_out.clear();
+        for (GuestOut& g : g_guest) g.oc.clear();
+    }
     VitalsTick(gv, on);  // round 49 (r12-health): after the drain and the outcome read
     EffectsTick();
 }

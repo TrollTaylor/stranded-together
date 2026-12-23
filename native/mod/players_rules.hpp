@@ -161,7 +161,7 @@ struct Open {
     bool enemies = false;   // the shared enemies (SEH1, SEN1, SEP1, SFX1, SCB1)
     bool vehicles = false;  // the shared vehicles (SVM1, STD1)
 };
-inline constexpr Open kOpen{true, true, false, false};
+inline constexpr Open kOpen{true, true, true, false};
 
 inline constexpr unsigned kChFrame = 0, kChWorld = 1, kChVehicle = 3, kChCombat = 6;  // the link's channels; 0: a FRAME (a datagram)
 

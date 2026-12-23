@@ -1608,6 +1608,11 @@ Config LoadConfig(const std::wstring& dir) {
         const cfgval::EnemyKeys k = cfgval::EnemyDefaults(c.host_save, c.enemy_sync_set, c.enemy_sync, c.enemy_hits_set, c.enemy_hits, c.enemy_owner_set,
                                                           c.enemy_owner);
         c.enemy_sync = k.sync, c.enemy_hits = k.hits, c.enemy_owner = k.owner;
+        // more than two players: the host keeps all his enemies (handing them over is made for one partner)
+        if (c.enemy_owner && !cfgval::EnemyOwnerAllowed(c.role == Role::host, c.max_players)) {
+            c.enemy_owner = false;
+            Log("[config] enemy_owner off: with more than two players the host keeps all enemies");
+        }
     }
     // Round 27 M4 (docs/enemy-sync.md 16.1): enemy targeting follows enemy_hits (enemy_partner_stim 1, enemy_target_pick 71,
     // enemy_target_redirect 35); a key given is kept (cfgval::TargetDefaults, tested in st_enemy_target_rules_tests)

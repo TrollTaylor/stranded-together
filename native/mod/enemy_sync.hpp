@@ -96,6 +96,11 @@ struct GateView {
     std::uint32_t key_guids = 0;
 };
 GateView Gate() noexcept;
+// Game thread. The host of more than two players: the link session the enemies' state belongs to is never one guest's (the others
+// still use it): always 1. Everybody else: link::Generation().
+std::uint32_t LinkKey(int role) noexcept;
+// The host: does the guest of `slot` mirror this world now (her own gate)? What she asks for is refused while she does not.
+bool GuestMirrors(unsigned slot) noexcept;
 // Game thread, the host: its 10 Hz class (the enemies realized within enemy_mirror_radius of the guest), up to cap.
 unsigned NearEnemies(std::uint32_t* ids, std::uintptr_t* actors, unsigned cap) noexcept;
 // Game thread, the guest: a live frozen mirror's actor and entity.

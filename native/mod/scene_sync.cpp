@@ -4402,6 +4402,8 @@ bool SendSettings(const scenerules::SetsMsg& m) noexcept {
 bool PeerCapsKnown() noexcept { return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps; }
 bool PeerHelloKnown() noexcept { return g_hello_known.load(); }
 bool LaterListens() noexcept { return LaterCan(0); }
+bool AnyGuestTakesEnemyIdtab() noexcept { return PeerTakesEnemyIdtab() || LaterCan(0, R::kCap2EnemyIdtab); }
+bool AnyGuestTakesEnemyCorpses() noexcept { return PeerTakesEnemyCorpses() || LaterCan(0, R::kCap2EnemyCorpse); }
 bool GuestTakesWorldPods(unsigned slot) noexcept { return slot && slot < link::Slots() && g_lp[slot].ready && (g_lp[slot].caps2 & R::kCap2WorldPods) != 0; }
 std::uint32_t StateEpoch() noexcept { return g_state_epoch; }
 bool SendNode(const scenerules::NodeMsg& m) noexcept {

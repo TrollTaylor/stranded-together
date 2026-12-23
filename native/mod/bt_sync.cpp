@@ -59,7 +59,6 @@
 #include "log.hpp"
 #include "native_ui.hpp"
 #include "partner_source.hpp"
-#include "player_roster.hpp"
 #include "player_sync.hpp"
 #include "real_body.hpp"
 #include "ride_together.hpp"
@@ -3733,9 +3732,7 @@ void FeatTick(double now_ms) {
         // Two missed beacons: the SEH1 beacon goes every 5 s (shot_sync.cpp BeaconTick), so 5 s plus the link's latency read as
         // gone (gate batch 20261128-01*: spurious partner_gone in bt_hunt, bt_wx, bt_mirror and bt_void). No beacon yet on this
         // link session (a reconnect clears it; the hello comes first): gone only 12 s after the hello (run 20261128-010942 91.672).
-        // A further guest may get no beacon of the host's at all: her link alone says that he is there.
-        const bool beacon = shots::PeerBeacon(&b, &age);
-        gone = beacon ? !(age <= 12000.0) : now_ms - g_f_peer_ms > 12000.0 && roster::Get().me < 2;
+        gone = shots::PeerBeacon(&b, &age) ? !(age <= 12000.0) : now_ms - g_f_peer_ms > 12000.0;
     } else {
         g_f_peer_ms = -1;
     }

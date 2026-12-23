@@ -219,6 +219,8 @@ bool PeerHelloKnown() noexcept;
 // StateEpoch moves when somebody needs the host's whole state again (a guest begins to listen, or missed something): who sends
 // only changes sends everything once more. With two players it stays 0.
 bool LaterListens() noexcept;
+bool AnyGuestTakesEnemyIdtab() noexcept;    // the host: PeerTakesEnemyIdtab / PeerTakesEnemyCorpses of any guest
+bool AnyGuestTakesEnemyCorpses() noexcept;
 bool GuestTakesWorldPods(unsigned slot) noexcept;  // a further guest (slot 1 and up): PeerTakesWorldPods, for her
 std::uint32_t StateEpoch() noexcept;
 bool SendNode(const scenerules::NodeMsg& m) noexcept;
