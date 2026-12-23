@@ -587,6 +587,13 @@ public:
     Link State() const noexcept { return state_; }
     // In the air on the rope: no save is taken now.
     bool OnRope() const noexcept { return state_ == Link::hang || state_ == Link::lower; }
+    // The game stood still for him this long (a menu of his own while he hangs): that is no time on the rope.
+    void Stood(double ms) noexcept {
+        if (!(ms > 0.0)) return;
+        for (double* t : {&open_ms_, &support_ms_, &up_ms_, &still_ms_, &lower_ms_}) *t += ms;
+        for (double* t : {&asked_ms_, &rise_ms_})
+            if (*t >= 0.0) *t += ms;
+    }
 
     LinkOut Step(const Tune& t, const LinkIn& in) noexcept {
         const Link was = state_;

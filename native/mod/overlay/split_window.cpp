@@ -10,6 +10,7 @@
 
 #include "log.hpp"
 #include "overlay_input.hpp"
+#include "split_block_map.hpp"
 
 namespace st::overlay::splitwin {
 namespace {
@@ -204,20 +205,14 @@ HANDLE CreateForHiddenRun(const std::string& name) noexcept {
 void OpenBlock() noexcept {
     if (g_block || !g_cfg.control[0]) return;
     const std::string name = split::ControlName(g_cfg.control);
-    HANDLE map = OpenFileMappingA(FILE_MAP_READ | FILE_MAP_WRITE, FALSE, name.c_str());
-    bool made = false;
-    if (!map) map = CreateForHiddenRun(name), made = map != nullptr;
-    if (!map) {
-        if (!g_block_logged) Log("[split] control: the launcher's block is not there (error %lu): the start values stay until it is", GetLastError());
-        g_block_logged = true;
-        return;
-    }
-    g_block = static_cast<split::SplitBlock*>(MapViewOfFile(map, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(split::SplitBlock)));
-    const DWORD error = GetLastError();
-    if (!made) CloseHandle(map);  // the view keeps the memory (a block of our own needs the handle: its name goes with it)
+    split::BlockMap m = split::OpenBlockByName(name);  // its handle stays open (split_block_map.hpp)
+    if (!m.block && m.error == ERROR_FILE_NOT_FOUND)
+        if (const HANDLE made = CreateForHiddenRun(name)) m = split::ViewBlock(made);
+    g_block = m.block;
     g_shared.store(g_block);
     if (g_block) Log("[split] control: connected to the launcher (player %d)", g_cfg.player);
-    else if (!g_block_logged) Log("[split] control: the launcher's block could not be opened (error %lu): the start values stay", error);
+    else if (!g_block_logged)
+        Log("[split] control: the launcher's block %s (error %lu): the start values stay until it is", m.error == ERROR_FILE_NOT_FOUND ? "is not there" : "could not be opened", m.error);
     g_block_logged = true;
 }
 
@@ -436,6 +431,7 @@ void ApplyLive(const Live& live, const char* who) noexcept {
     if (before.input != live.input) {
         // As at the start (dllmain): the keyboard player's game takes no pad, the others' take no keyboard and leave the cursor alone.
         input::SetLocalMode(live.input == Input::pad ? input::LocalMode::guest : input::LocalMode::host);
+        input::SetMouseLock(live.input == Input::kbm);  // the mouse stays in the window of the player who has it
         Ask_(kActivation);
     }
     if ((before.volume != live.volume || before.mute != live.mute) && g_parts.volume) g_parts.volume(live.volume, live.mute);

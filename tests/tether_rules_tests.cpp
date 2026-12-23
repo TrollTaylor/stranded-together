@@ -553,6 +553,26 @@ void TestLink() {
         r.in.fresh = false;
         CHECK(r.Run(50) == Link::lower && r.out.hang && !r.out.held && r.out.len == 6.0f);
     }
+    {  // He hangs and opens his map for a minute: his game stands still, and so do the hang's clocks
+        Rig r;
+        r.Hang();
+        CHECK(r.Run(20000) == Link::hang);
+        r.in.triggers = true;
+        r.Run(500);
+        const float len = r.out.len;
+        r.in.now_ms += 60000, r.side.Stood(60000);
+        CHECK(r.Run(400) == Link::hang && !r.out.rescue && r.out.len == len);
+        CHECK(r.Run(300) == Link::lower);  // the second of holding both triggers goes on where it was
+        Rig q;
+        q.Hang();
+        q.Run(20000);
+        q.in.now_ms += 60000, q.side.Stood(60000);
+        CHECK(q.Run(4000) == Link::hang && q.Run(3000) == Link::lower);  // 25 s on the rope, without the menu's minute
+        q.in.me[2] -= 0.5;
+        q.Run(50);
+        q.in.now_ms += 60000, q.side.Stood(60000);
+        CHECK(q.Run(50) == Link::lower && !q.out.rescue);  // nor is he stuck or let down for too long
+    }
     {  // Let me down: both triggers, but not those he held already when he fell
         Rig r;
         r.in.triggers = true;

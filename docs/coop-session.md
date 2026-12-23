@@ -7123,7 +7123,7 @@ Measured with `fun-probe-solo`, `fun-pace-solo` and `two-games-fun-strike` (the 
 * Over an edge: `link hang`, he hangs below the edge; the one on top is dragged toward it unless he braces, and hauls him up by
   walking away, about 1 m/s. At the edge he is put beside him (`put beside the partner`). Both triggers held for a second let him
   down (`link lower`, 1.5 m/s); so does whatever ends the hold (the other one's menu, a lost link, the other one falling as well): from the last good
-  place, never dropped. In a menu of his own he hangs on. A save waits for him (`save_guard`, `FollowSaveBlock`); the game itself refuses one in the air (reason 0x400).
+  place, never dropped. In a menu of his own he hangs on, and its time does not count (`the rope waits for it`; photo mode opens in the air, the map does not: `two-games-tether-menu`). A save waits for him (`save_guard`, `FollowSaveBlock`); the game itself refuses one in the air (reason 0x400).
 * The rope rests on both sides, `link suspended: our gate | his gate`, whenever one of the two is in a state above, on a ladder or
   a zipline; without news for half a second `no news from him`; farther than 60 m `parted`, tied again within 16 m. A long one comes in 1 m/s.
 * The game's strike 343 (`friendly_fire 1 343`, the vehicle's tackle) knocks a standing Sam down over about 4 m, with the partner's

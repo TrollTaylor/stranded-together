@@ -1178,11 +1178,12 @@ void HostDiff() {
         if (remover >= 0) g_picked_up.erase(picked);
         else if (lr && why == wrules::Removal::pickup) g_host_picked.insert(kv.first);
         const unsigned share = guests.Share(now.type);
+        const bool part = SharedType(now.type);  // for the log: the part is on in both games, whoever is there now
         // a guest's own pick-up (REMREQ): she removed hers already; the others hear of a pick-up (one who picked it up too gives hers back)
         const unsigned to = wrules::RemMask(share & in_world, remover);
         if (remover >= 0 && to) why = wrules::Removal::pickup;
         Log("[world] host: hid %u (%s) removed (%s)%s -> %s%s", kv.first, wrules::TypeName(now.type), wwire::RemName(static_cast<std::uint8_t>(why)),
-            flagged_now ? "" : ", gone", share ? "REM" : "not sent (the partner does not share this part)", ToWhom(to, whom, sizeof(whom)));
+            flagged_now ? "" : ", gone", part ? "REM" : "not sent (the partner does not share this part)", ToWhom(to, whom, sizeof(whom)));
         if (to) SendRem(kv.first, now.type, now.pos, static_cast<wwire::RemReason>(why), to);
     }
     // then the new ones
@@ -1191,8 +1192,9 @@ void HostDiff() {
         HostNew hn;
         const bool known = HostNewTake(id, &hn);
         g_rem_sent.erase(id);
-        const unsigned share = guests.Share(c.type), to = share & in_world;
-        if (!share && wrules::Pod(c.type) && g_pods_ok && !g_pods_unshared_told && scene::PeerHelloKnown()) {
+        const unsigned to = guests.Share(c.type) & in_world;
+        const bool part = SharedType(c.type);  // for the log, as above
+        if (!part && wrules::Pod(c.type) && g_pods_ok && !g_pods_unshared_told && scene::PeerHelloKnown()) {
             g_pods_unshared_told = true;
             Log("[world] host: cargo pods are not shared: the partner's game does not take them (no kCap2WorldPods: an older build or world_pods=0); "
                 "our pods stay in our world");
@@ -1200,7 +1202,7 @@ void HostDiff() {
         Log("[world] host: new structure hid %u type %u (%s) origin %s anim %d printer %d offline %d -> %s%s", id, c.type, wrules::TypeName(c.type),
             known ? (hn.origin == wwire::Origin::guest ? "guest" : "host") : "other", known && hn.anim ? 1 : 0, known && hn.has_pcc ? 1 : 0,
             (c.ab & 0x80) ? 1 : 0,
-            !share ? "not sent (the partner does not share this part)" : to ? "ADD" : "not sent (the guest is not in this world)", ToWhom(to, whom, sizeof(whom)));
+            !part ? "not sent (the partner does not share this part)" : to ? "ADD" : "not sent (the guest is not in this world)", ToWhom(to, whom, sizeof(whom)));
         if (to) SendAdd(id, c.cp, known ? &hn : nullptr, to);
     }
     g_prev.swap(cur);

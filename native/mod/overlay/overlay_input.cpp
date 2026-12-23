@@ -1533,8 +1533,9 @@ PadState VirtualPad() noexcept {
 
 // ---------------------------------------------------------------- mouse lock
 void SetMouseLock(bool on) noexcept {
-    g_lock_cfg.store(on);
+    const bool was = g_lock_cfg.exchange(on);
     g_lock_on.store(on);
+    if (was && !on) LockReleaseOurs("the mouse is the other player's now");
 }
 bool MouseLockConfigured() noexcept { return g_lock_cfg.load(); }
 void SetMouseLockOn(bool on) noexcept {

@@ -195,7 +195,8 @@ HookCounts GetHookCounts() noexcept;
 // Always false in a hidden run (the keyboard and the desktop are the user's).
 bool RealForegroundIsOurs() noexcept;
 
-// Mouse lock (mouse_lock.hpp; session.ini mouse_lock=1, the launcher's Local test). Set before Attach.
+// Mouse lock (mouse_lock.hpp; session.ini mouse_lock=1, the launcher's Local test and split screen). Set before Attach; split screen
+// changes it when the players swap controllers (render thread).
 void SetMouseLock(bool on) noexcept;
 bool MouseLockConfigured() noexcept;
 void SetMouseLockOn(bool on) noexcept;  // the debug menu's switch (only with mouse_lock=1)

@@ -67,6 +67,7 @@ bool IsSplitDevice(const std::string& id);                  // kbm, xinput:0..3,
 std::string SplitDeviceLabel(const std::string& id);        // "Keyboard and mouse", "Xbox controller 1"
 std::vector<SplitDevice> SplitDevices(const std::vector<PadRow>& pads, const SplitOptions& options);   // connected ones and the picks
 split::SplitPlayerCmd SplitCmd(const SplitPlayer& player);   // for the control block
+bool SplitPlayerFollows(SplitPlayer& player, const split::Live& live);   // ... and back; false and nothing changed: no choice of ours
 
 // ---- The two session.ini ------------------------------------------------------------------------
 struct SplitIniParts {
@@ -120,6 +121,7 @@ struct SplitRun {
     bool closing = false;               // Close both games was pressed
     bool shown = false;
     std::int64_t guest_close_ms = 0, host_close_ms = 0;   // when the window took our close
+    std::int64_t guest_asked_ms = 0;    // the first try to close player 2's game, taken or not (a game that hangs may have no window)
     std::int64_t next_close_ms = 0;     // the next try after a window that did not take it
 };
 struct SplitNow {

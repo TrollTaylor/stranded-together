@@ -355,7 +355,7 @@ bool Prop(Rope& r, double now) noexcept {
 bool PlaceProp(Rope& r, const V& want) noexcept {
     r.hair = !r.hair;
     r.origin = want + V{0, 0, r.hair ? 0.0005 : 0.0};
-    if (!r.live) return true;
+    if (!r.live || !holo::SpawnAlive(r.sp)) return true;  // a load took it with the old world: Prop sees that next, and nothing here may touch it
     game::WorldTransform t{};
     t.pos.x = r.origin.x, t.pos.y = r.origin.y, t.pos.z = r.origin.z;
     t.rot.m[0][0] = t.rot.m[1][1] = t.rot.m[2][2] = 1.0f;
@@ -510,7 +510,7 @@ void ReadSide(Rope& r, int k, const Who& who, double pace) noexcept {
 // How well the last drawn frame's knot sat on the waist it is tied to.
 void MeasureGap(const Rope& r, int k) noexcept {
     const Side& s = r.side[k];
-    if (!r.visible || !s.have || !r.angle_ok) return;
+    if (!r.visible || !s.have || !r.angle_ok || !holo::SpawnAlive(r.sp)) return;
     double j[3];
     if (!realbody::JointWorldN(r.sp.e, k ? R::SpanLastJoint(r.span) : R::SpanFirstJoint(), R::kJoints, j)) return;
     V want = R::TiePoint(s.w, g_look, r.angle[k]);

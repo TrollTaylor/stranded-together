@@ -85,11 +85,12 @@ inline std::uint32_t GuestWorldCounter(stx::Reason reason, std::uint32_t offer_c
     return offer_counter;
 }
 // The host's last STORYs: one can come for a newer offer while an older offer's save still loads. The newest with a number counts
-// (a restarted host's numbers start over).
+// (a restarted host's numbers start over). `session`: the link session it came in.
 class StoryBook {
 public:
-    void Put(const stx::Story& s) noexcept {
+    void Put(const stx::Story& s, std::uint32_t session = 0) noexcept {
         s_[at_] = s;
+        session_[at_] = session;
         at_ = (at_ + 1) % kKeep;
         if (n_ < kKeep) ++n_;
     }
@@ -98,10 +99,18 @@ public:
             if (const stx::Story& s = s_[(at_ + kKeep - i) % kKeep]; s.load_counter == load_counter) return &s;
         return nullptr;
     }
+    // ... of that link session only: a late join with two players brings no STORY, and one with its number from before the host's
+    // game was restarted must not speak for it.
+    const stx::Story* Find(std::uint32_t load_counter, std::uint32_t session) const noexcept {
+        for (unsigned i = 1; i <= n_; ++i)
+            if (const unsigned k = (at_ + kKeep - i) % kKeep; s_[k].load_counter == load_counter && session_[k] == session) return &s_[k];
+        return nullptr;
+    }
 
 private:
     static constexpr unsigned kKeep = 8;
     stx::Story s_[kKeep];
+    std::uint32_t session_[kKeep] = {};
     unsigned at_ = 0, n_ = 0;
 };
 

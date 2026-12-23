@@ -271,6 +271,7 @@ struct PendingLoad {
     int slot = -1;
     stx::Offer offer;
     std::string title;   // the save's [Slot] Title
+    std::uint32_t session = 0;  // the link session it came in: its STORY is of the same one (LoadedWorld)
 };
 PendingLoad g_pending;
 // Round 38 (G32): the host save the guest's world came from (set when its load reached the world), and a redirected load
@@ -1848,7 +1849,7 @@ void GuestOnMessage(const stx::Message& m, double now) {
     }
     if (m.h.kind == stx::Kind::story) {
         Lock l;
-        g_story_rx.Put(m.story);
+        g_story_rx.Put(m.story, g_gen);
         g_ui.last_host_msg_ms = now;
         Log("[coop] guest: the host's story for offer #%u (xfer %u): episode %d, main %u, sub %u done, done crc 0x%08X, world #%u", m.story.load_counter,
             m.h.xfer_id, m.story.episode == 0xFF ? -1 : static_cast<int>(m.story.episode), m.story.main_done, m.story.sub_done, m.story.done_crc,
@@ -1964,6 +1965,7 @@ void GuestWork(double now) {
                 g_pending.slot = slot;
                 g_pending.offer = offer;
                 g_pending.title = info.title;
+                g_pending.session = g_gen;
             }
         }
     }
@@ -2368,12 +2370,13 @@ const char* StoryGateRecheck() {
 
 // The world she is in after a load that is no story follow (rules::GuestWorldCounter: the host's STORY names it for a late join in a
 // session of more than two players).
-std::uint32_t LoadedWorld(const stx::Offer& offer) {
+std::uint32_t LoadedWorld(const PendingLoad& job) {
+    const stx::Offer& offer = job.offer;
     std::uint32_t w = 0;
     bool named = false;
     {
         Lock l;
-        const stx::Story* st = g_story_rx.Find(offer.load_counter);
+        const stx::Story* st = g_story_rx.Find(offer.load_counter, job.session);
         named = st && st->world_counter;
         w = rules::GuestWorldCounter(offer.reason, offer.load_counter, st);
     }
@@ -2854,7 +2857,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
                     Log("[coop] guest: in-world load request #%u (%s): the host's save #%u is loaded instead; the teleport to the host follows",
                         t.redirect_n, t.redirect_kind, t.job.offer.load_counter);
                 if (t.job.offer.reason == stx::Reason::story_follow) StoryFollowLoaded(now, t.job.offer);
-                else if (!redirect || t.redirect_pending) t.loaded_counter = LoadedWorld(t.job.offer);
+                else if (!redirect || t.redirect_pending) t.loaded_counter = LoadedWorld(t.job);
                 if (ngt::GuestCoStarted()) {
                     // GitHub issue #3: the host's save in her co-started world: one world again; the teleport to the host (he played on
                     // since the save)

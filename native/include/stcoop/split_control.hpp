@@ -145,6 +145,10 @@ inline bool BlockOk(const SplitBlock* b) noexcept {
     return b && *const_cast<const volatile std::uint32_t*>(&b->magic) == kSplitMagic && b->version == kSplitVersion && b->size == sizeof(SplitBlock) && b->players >= 2 &&
            b->players <= static_cast<std::uint32_t>(kSplitSlots);
 }
+// A launcher that takes a running block over: the games watch the launcher that is there now.
+inline void TakeBlock(SplitBlock* b, std::uint32_t launcher_pid) noexcept {
+    if (BlockOk(b)) *const_cast<volatile std::uint32_t*>(&b->launcher_pid) = launcher_pid;
+}
 // The launcher (one writer): all players' commands at once, so a swap is never seen by half. False: not written (CmdsOk).
 // A block left with an odd seq by a launcher that died in the middle of a write is right again after this.
 inline bool WriteCmds(SplitBlock* b, const SplitPlayerCmd* cmd) noexcept {

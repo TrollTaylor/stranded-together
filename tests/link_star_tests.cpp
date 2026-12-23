@@ -158,6 +158,12 @@ public:
         hold_ = on;
         ReleaseSRWLockExclusive(&lock_);
     }
+    // While on, nothing of hers reaches the host, and she hears him: his side loses her, her own session stays as it is.
+    void Mute(bool on) {
+        AcquireSRWLockExclusive(&lock_);
+        mute_ = on;
+        ReleaseSRWLockExclusive(&lock_);
+    }
     bool SendReliable(unsigned ch, const Bytes& b) {
         AcquireSRWLockExclusive(&lock_);
         bool ok = false;
@@ -222,6 +228,7 @@ private:
     }
     static bool Send(void* ctx, const lab::Endpoint& to, const std::uint8_t* d, std::size_t n) noexcept {
         const lab::WireChunk c{d, n};
+        if (static_cast<Guest*>(ctx)->mute_) return true;
         return static_cast<Guest*>(ctx)->sock_->transmit_to(to, &c, 1, true);
     }
     static bool Random(void*, std::uint8_t* out, std::size_t n) noexcept {
@@ -307,7 +314,7 @@ private:
     lk::ReliableReceiver rx_[lk::kReliableChannels];
     lk::ChannelSeal seal_;
     std::uint8_t body_[lk::kLinkMaxBody];
-    bool on_ = false, hold_ = false;
+    bool on_ = false, hold_ = false, mute_ = false;
     std::vector<Got> got_;
 };
 
@@ -903,6 +910,33 @@ int RunOpen() {
         if (m.size() == kWaits + 3) CHECK(m[kWaits][5] == 0 && Is(m[kWaits + 1], "BTS1") && Serial(m[kWaits + 2]) == 30000);
     }
     CHECK(L::ResyncEpoch(1) == rb && L::ResyncEpoch(0) == L::Generation());
+    // A line that is away for some seconds and comes back in the same session: what the others were told meanwhile is missing there, and
+    // her epoch says so. The first guest, then a further one; nobody else's epoch moves.
+    for (unsigned k = 0; k < 2; ++k) {
+        Guest &gone = k ? b : a, &other = k ? a : b;
+        (void)gone.Take(), (void)other.Take();
+        std::uint32_t was[3], gen[3];
+        for (unsigned i = 0; i < 3; ++i) was[i] = L::ResyncEpoch(i), gen[i] = L::SlotGeneration(i);
+        gone.Mute(true);
+        CHECK(WaitFor([&] { return !L::SlotUp(k); }, 6000));
+        CHECK(SendC(Scn(9, 40000 + k)));
+        CHECK(WaitFor([&] { return other.Count(6, "SCN1") == 1; }, 3000));
+        CHECK(L::ResyncEpoch(k) == was[k]);  // not yet: she is not there
+        gone.Mute(false);
+        CHECK(WaitFor([&] { return L::SlotUp(k) && L::ResyncEpoch(k) == was[k] + 1; }, 3000));
+        CHECK(L::SlotGeneration(k) == gen[k]);  // the old session, no new handshake
+        for (unsigned i = 0; i < 3; ++i) CHECK(i == k || L::ResyncEpoch(i) == was[i]);
+        Sleep(100);
+        CHECK(L::ResyncEpoch(k) == was[k] + 1);  // once
+        // a line that was away with nothing said meanwhile: nothing is missing
+        if (k) continue;
+        gone.Mute(true);
+        CHECK(WaitFor([&] { return !L::SlotUp(k); }, 6000));
+        gone.Mute(false);
+        CHECK(WaitFor([&] { return L::SlotUp(k); }, 3000));
+        Sleep(100);
+        CHECK(L::ResyncEpoch(k) == was[k] + 1);
+    }
     return g_fail;
 }
 
