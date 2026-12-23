@@ -7165,8 +7165,8 @@ ordered messages of every channel, both ways, with a transcript recorded from v1
   sender; a kind on channel 6 that no module reads gives way after 10 s (SCB1 never).
 * **What may pass** is in three tables (`players_rules.hpp`): `AcceptFromLater` (a further guest to the host), `Broadcast` (the host
   to every guest) and `MaskForLater` (what his HELLO, CAPS, CAPS3, SETS, BT hello and enemy beacon say to a further guest). Anything not
-  named is refused. `kOpen` switches the parts on as their modules learn to use `RxSlot`. The story part is on (below); the world, the
-  enemies and the vehicles wait for their modules. New with it: a further guest no longer sees the
+  named is refused. `kOpen` switches the parts on as their modules learn to use `RxSlot`. The story part, the world and the enemies
+  are on (below); the vehicles wait for their module. New with it: a further guest no longer sees the
   caps of parts the host does not do with her. Above all `kCap2CutRelay`: with it her own cutscenes waited for an answer that never came.
 * **Sending.** A message for everybody goes to the further guests when the first one took it, or when he is not there; then
   `SendCombat` is true when any of them took it. (Before, a full window of the first guest gave the others a copy per tick.) Behind each
@@ -7223,7 +7223,7 @@ ordered messages of every channel, both ways, with a transcript recorded from v1
   lose nothing. Log: `[scene] guest 2 listens: your cutscene, area and story steps go out again`.
 * **Weather and clock.** The host's BTS1 HELLO is kept by the link and goes to every further guest with the weather and clock bits only
   (`MaskForLater`), so her game never waits for BTs of his. The host sends WXROW, WXBEAT and CLOCK while anybody listens, and his HELLO
-  does not wait for the first guest. A further guest's game takes her link for the sign that he is there (no enemy beacon comes to her yet).
+  does not wait for the first guest.
 * **What she is told he takes** (`kLaterCaps3`) is the facts, the resync, the forced cutscene, the flashbacks and the guest states. Health of enemies
   and BTs, carriers, lost cargo and likes are the first guest's, and a Hey comes to her without "my voice lines come too": they do not, and
   her game then plays the shout itself.
@@ -7236,6 +7236,33 @@ ordered messages of every channel, both ways, with a transcript recorded from v1
   her likes, looks and pings.
 * **Proof.** `st_players_rules_tests`, `st_scene_rules_tests`, `st_link_star_tests three` (her HELLO, CAPS and RESYNC come in, everything else of hers
   does not). Scenario `three-games-guest1-leaves`; the runs: docs/open-work.md.
+
+### More than two players: structures, what the host pays, and enemies (v1.5.0)
+
+* **Structures** (`world_share.cpp`, docs/world-sync.md). The host keeps `g_peer[slot]` for each guest: her HELLO, what her game shares, whether
+  she is in his world, her duplicate window and an outbox of her own, so a slow guest holds up nobody. His census stays one. Who gets what is in
+  `world_rules.hpp` (`GuestLine`, `ShareMask`, `InWorldMask`, `ContribMask`, `RemMask`): a new structure goes to every guest whose game shares
+  that kind, a removal to everybody but the one who picked it up, and SUM, DIGEST, refusals and repeats to the one who asked. One guest's
+  contribution changes the numbers in every world; what was left over is told to her alone.
+* **Once only.** A request's key is her game's random number (`random_nonce.hpp`, was the clock and the process id) and her own count, never her
+  slot: the same guest back in another slot is still herself, and two guests' first requests stay two.
+* **Two guests pick up the same ladder:** the first one keeps it, the other hears of the pick-up and her game takes the piece back.
+* **The game's own limit.** Each kind of structure has a limit per player in the game's settings, and the host's game removes his oldest when it
+  is reached. A **further** guest's build is refused when his world is within 8 of it (an eighth of a small limit): her tool comes back, and his
+  log says why. The first guest is not limited, as before.
+* **What the host pays** (`res_ledger.cpp`): one queue (`ledger_rules.hpp` `SpendQueue`, 8 waiting per guest) and one log of the last 1024 paid
+  spends. A spend that comes again, over any link, is answered "seen before". The answer goes to who sent it.
+* **Enemies** (`shot_sync.cpp`, `enemy_sync.cpp`, `enemy_combat.cpp`, docs/enemy-sync.md). A beacon and a gate for each guest; his enemies go out
+  while **any** guest mirrors his world. An enemy is near when the guest nearest to it is near. The id table and the corpses go out again when a
+  guest comes or fell behind, and nothing starts over when the first guest leaves.
+* **Her hits** are taken when her own beacon and gate say so, each guest with her own limit a second. They are applied as her own body's
+  (`extras::Body`; with none, without an owner), answered to her alone (`NextAnswers`), and the defeat goes to everybody. One who missed some
+  gets every defeat again.
+* **The host keeps all his enemies:** `enemy_owner` is forced off with `max_players` above 2 (`cfgval::EnemyOwnerAllowed`).
+* **Still the first guest's only:** tie-ups as tie-ups (a further guest's strand is a plain hit), carried down MULEs, the MULEs' health on her copies,
+  her camp alerts. MULEs notice the host and the first guest; a further guest's hit makes them go for neither of the two.
+* **Proof.** `st_world_wire_tests` (`TestGuests`, `TestOnceOnly`), `st_ledger_rules_tests` (`TestQueue`), `st_enemy_rules_tests` (`TestGuests`),
+  `st_players_rules_tests`, `st_link_star_tests three`. Scenario `three-games-share`; the runs: docs/open-work.md.
 
 ### More than two players (stage 1: presence, 2026-12-10)
 

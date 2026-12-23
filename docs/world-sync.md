@@ -919,6 +919,12 @@ RE (Ghidra on ds.exe, static, then run 20261217-134834 / its rerun):
   from his registry and his like counter had grown by 60 (476762 -> 476822; the results list 0 -> 1, left for his next result
   screen). 0 game-server writes.
 
+## More than two players (v1.5.0)
+
+The host answers each guest for herself and tells everybody what changed; a guest's side is the same as with two. Who gets what, the pick-up by
+two guests and the refusal near the game's limit: [coop-session.md](coop-session.md) "More than two players: structures, what the host pays, and
+enemies".
+
 ## Not shared yet (after W4)
 
 What else a player changes in the world, and why it is not shared:

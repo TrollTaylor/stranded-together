@@ -797,13 +797,21 @@ body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2
   weather and clock for the second guest, also after the first one's game quit (she got Order 39, loaded his autosave, followed his area change).
   Her copy of his bot was posed as a mirror (log only: it was 1.2 km away). Seen in no run: the subtitles, his Hey and pings on the second guest's game, a cutscene with her alone, her RESYNC,
   the first guest coming back, and more than three games (unit tests only).
+- v1.5.0, structures, what the host pays and enemies (2026-12-22, hidden run `20261222-192655-three-games-share` PASS, 169 steps): guest 2's
+  watchtower stood once in all three worlds; her 32 crystals for it were debited once from the host's, a resend was "seen before", and a spend of
+  guest 1 with the same number was paid as its own; guest 1 dismantled the tower everywhere. In a MULE camp with guest 1 far away guest 2 had 10
+  copies of the host's MULEs, her 11 hits and guest 1's one were applied and answered each to the one who hit, and the faint reached both. Not seen
+  in a run: the refusal near the game's limit, two guests picking up the same ladder, a guest who comes back in another slot, a real shot of guest
+  2's (the hits were the test action's), the hits' owner as her own body (they had none in this build). Unit tests only.
+- A further guest is not noticed by the MULEs (only the host and guest 1 are), her strand is a plain hit, and carried down MULEs and the MULEs'
+  health on the copies stay guest 1's.
 - No slot promotion: if guest 1 leaves, guest 2 stays the host's second slot. Since v1.5.0 she keeps the whole follow, the weather and the clock
   (docs/coop-session.md "the story, weather and clock for every guest"); what is the first guest's only stays off until somebody takes his slot.
 - The third local game shares the pad split with the first guest (`local_input=guest`) and the right window slot.
 - Steam: the accept policy holds a peer set and the unit tests pass (`st_net_tests` star tests), but no Steam run with
   three accounts has been done. `max_players` stays 2 in the ini; the launcher offers 3 (default 2) and its "3 players"
   note now says three players over Steam (three PCs) has not been tested.
-- Enemies, BTs, vehicles, cargo and other interactions stay between the host and the first guest (said on the launcher card).
+- BTs, vehicles, cargo and other interactions stay between the host and the first guest (the launcher's notes still name enemies too).
 - Round 11 review fixes (2026-12-10; `three-games-presence` 20261210-035013 PASS on them). Not proven in a run:
   - The first guest's late join and down ask now go to her only (`HostEvent::to = 1`): no three-player run drops the first
     guest's link or lets her go down, so the routing is checked by reading only.
