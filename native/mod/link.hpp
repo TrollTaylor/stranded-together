@@ -135,7 +135,7 @@ bool GuestSlotConnected(unsigned slot, std::uint32_t* generation = nullptr) noex
 // game), different for every player, so the caller resets its state.
 bool PopExtraPose(unsigned p, wire::Pose& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept;
 bool PopExtraJoints(unsigned p, wire::JointFrame& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept;
-// Her gear frames as they came (STC1 layout, STR1 resource, STV1 look), oldest first (a queue of 12, the oldest dropped when full:
+// Her gear frames as they came (STC1 layout, STR1 resource, STV1 look, STK1 the backpack's pose only), oldest first (a queue of 12, the oldest dropped when full:
 // all of them come again), with the same generation. `out` needs 1200 bytes; a larger frame than `cap` is dropped.
 bool PopExtraRaw(unsigned p, std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept;
 // The player to draw while only one body past the first partner is drawn: the lowest number whose frames come (the last 10 s), kept

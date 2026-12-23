@@ -670,6 +670,14 @@ int RunThree() {
         std::size_t size = 0;
         CHECK(WaitFor([&] { return L::PopExtraRaw(2, raw, sizeof(raw), size, gen); }, 2000) && size == 300 && gen == epoch);
         CHECK(!L::PopExtraRaw(2, raw, sizeof(raw), size, gen));
+        // her backpack's pose comes in the same queue, a held item's pose (flags 1) does not
+        std::vector<std::uint8_t> held = Msg("STK1", 1, 1, 7, 100), pack = Msg("STK1", 1, 1, 8, 200);
+        held[13] = 1;
+        pack[13] = 0;
+        CHECK(b.SendFrame(held) && b.SendFrame(pack));
+        CHECK(WaitFor([&] { return L::PopExtraRaw(2, raw, sizeof(raw), size, gen); }, 2000) && size == 200 && raw[2] == 'K');
+        CHECK(!L::PopExtraRaw(2, raw, sizeof(raw), size, gen));
+        CHECK(WaitFor([&] { return a.Count(kRelayedCh + 2) == 8; }, 2000));  // both are relayed as before
     }
     // The first guest's window full: the caller calls again every tick; the second guest gets the message once.
     a.Hold(true);
