@@ -7444,3 +7444,8 @@ menu, BaggageSelect), whose Sam-asleep mechanism is the same by B1's watchtower 
 unnamed-screen rule (`ScreenSleep`), the 20 s host tail and the pause-menu cap are unit-tested only. Not covered: the partner's
 side of an unnamed screen (her keepalive goes only with a stop state or a named activity, so the host sees silence or hidden poses,
 not a menu): her own keep holds her mirrors through it, but the host does not keep her camps hers or hold her place for it.
+
+## 44. More than two players (v1.5.0)
+
+The host has a beacon, a gate, a hit limit and answers for each guest; each guest's side is the same as with two. `enemy_owner` is off for a host
+with `max_players` above 2. [coop-session.md](coop-session.md) "More than two players: structures, what the host pays, and enemies".

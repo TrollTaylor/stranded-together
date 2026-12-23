@@ -58,6 +58,8 @@ bool WorldReady(std::uint32_t* load_counter) noexcept;
 // ---- Friendly visits (visit.cpp; docs/coop-session.md "Friendly visits"). Game thread.
 // The host: its partner's GSTATE says "in the world" (fresh: under 3 s old) on a connected link.
 bool PartnerInWorld() noexcept;
+// More than two players: the same for the guest of link slot `slot` (0: the first guest). A two-player host: always false.
+bool GuestInWorld(unsigned slot) noexcept;
 // The host: the first reason this is no safe point for a save now (the follow save's FollowSaveBlock: a cutscene, menu,
 // terminal, boss fight, load, ride, drive, ...), nullptr when safe; "no session" off the host of a running session.
 const char* HostSafeBlock() noexcept;
@@ -120,6 +122,7 @@ void HostPostGameReturn(double after_s) noexcept;
 // asks for a resync after a followed cutscene of the host's cut `cut_no` (`reason`: scenerules::ResyncReason). At the end of
 // his own cutscene (a chain's last link) his story follow is armed whatever the story (SectionArm::cut_resync) and, with
 // story_follow_quicksave=1 and a partner linked, his game is asked for its own autosave (the follow save). Logged.
-void HostCutResync(std::uint32_t cut_no, int reason) noexcept;
+// `slot`: the link slot of the guest who asks; with more than two players the save goes to those who asked, unless one for everybody waits.
+void HostCutResync(std::uint32_t cut_no, int reason, unsigned slot = 0) noexcept;
 
 }  // namespace st::coop

@@ -52,6 +52,7 @@
 #include "sub_relay.hpp"
 #include "overlay/overlay_input.hpp"
 #include "partner_source.hpp"
+#include "player_roster.hpp"
 #include "player_sync.hpp"
 #include "real_body.hpp"
 #include "rescue_rules.hpp"
@@ -66,6 +67,7 @@
 #include "enemy_sync.hpp"
 #include "enemy_phit.hpp"
 #include "friendly_fire.hpp"
+#include "fun.hpp"
 #include "guest_state.hpp"
 #include "shot_wire.hpp"
 #include "story_catalogue.hpp"
@@ -446,6 +448,18 @@ struct Link {
     std::uint64_t tx_movie = 0, rx_movie = 0;  // GitHub issue #2 extra D3
     std::uint64_t tx_facts = 0, rx_facts = 0, rx_factreq = 0;  // GitHub issue #2 r5 stage 4
 } g_ln;
+// More than two players, the host (docs/coop-session.md "More than two players"): what each further guest (link slot 1 and up) takes, by
+// her own HELLO / CAPS / CAPS3. g_ln, g_pc and all that comes from the partner stay the first guest's. What the host tells everybody
+// goes out while anybody takes it (AnyCan), so the others keep following him when the first guest leaves.
+struct LaterPeer {
+    std::uint32_t gen = 0, resync = 0;
+    bool hello = false, ready = false;  // ready: linked, her HELLO is here and ours went out
+    R::HelloMsg peer;
+    std::uint32_t caps2 = 0, caps3 = 0;
+};
+LaterPeer g_lp[link::kMaxGuests];
+bool g_said_hello = false;          // the host's HELLO, CAPS and CAPS3 went out once: the link keeps them for whoever joins later
+std::uint32_t g_state_epoch = 0;    // StateEpoch
 R::Episode g_ep;
 double g_link_ms = 0;  // round 33 S3: the episode linked since (local clock; 0 not linked)
 View g_view;
@@ -692,6 +706,13 @@ bool Send(const std::uint8_t* b, std::size_t n) {
     return true;
 }
 
+// Does a further guest take it: one of these bits of her caps, caps2 or caps3? All 0: does any of them listen at all?
+bool LaterCan(std::uint32_t caps, std::uint32_t caps2 = 0, std::uint32_t caps3 = 0) {
+    for (unsigned k = 1; k < link::Slots(); ++k)
+        if (const LaterPeer& p = g_lp[k]; p.ready && ((!caps && !caps2 && !caps3) || (p.peer.caps & caps) || (p.caps2 & caps2) || (p.caps3 & caps3))) return true;
+    return false;
+}
+
 void SendHello(double now) {
     R::HelloMsg h;
     h.caps = static_cast<std::uint16_t>(R::kCapCut | (g_mirror_ok ? R::kCapPause : 0) | (g_skipctl_ok ? R::kCapSkip : 0) |
@@ -771,6 +792,7 @@ void SendHello(double now) {
     if (!Send(c3, R::EncodeCaps3(g_ln.seq, caps3, c3, sizeof(c3)))) return;
     ++g_ln.tx_caps3;
     if (g_ln.tx_caps3 == 1) Log("[scene] caps3 sent (caps3 0x%X)", caps3);
+    g_said_hello = true;
 }
 
 R::CutMsg CurrentCut(double now) {
@@ -821,6 +843,7 @@ void NewGeneration(std::uint32_t gen) {
     g_pc = PartnerCut{};
     moviefollow::OnNewLink();  // issue #2 extra D3 review fix: the host's flashback serials are per process
     ff::OnNewLink();           // friendly fire: off until the new link's CAPS3
+    fun::OnNewLink();          // Fun modes: the host sends his rule again, the guest waits for it
     g_stag.have_peer = false;   // Stage D: the new link's partner sends its own tag
     g_stag.sent_any = false;
     g_al.sent_any = false;      // Stage E: the host's AREA again at once
@@ -889,11 +912,94 @@ void OnRemotePause(const R::PauseMsg& m, double now);
 void OnRemoteResume(const R::ResumeMsg& m, double now);
 void OnRemoteSkip(const R::SkipMsg& m, double now);
 
+// More than two players, the host: his whole state goes out again, for a guest who begins to listen or who missed some of it. The others
+// get it once more; all of it is absolute.
+void SendStateAgain() {
+    ++g_state_epoch;
+    g_ln.sent_any = false;
+    g_al.sent_any = false;
+    g_stag.sent_any = false;
+}
+// A message of a further guest: what she takes, and her ask for a resync (the link lets nothing else of hers through:
+// players_rules.hpp AcceptFromLater).
+void OnLaterMessage(unsigned k, const std::uint8_t* b, std::size_t n, std::uint32_t gen) {
+    if (k >= link::kMaxGuests || !link::RxCurrent(gen)) {
+        ++g_ln.rx_stale;
+        return;
+    }
+    LaterPeer& p = g_lp[k];
+    if (gen != p.gen) p = LaterPeer{}, p.gen = gen;
+    R::ScnHeader h;
+    if (!R::DecodeScnHeader(b, n, h)) {
+        ++g_ln.rx_bad;
+        return;
+    }
+    if (h.type == R::kScnHello) {
+        R::HelloMsg m;
+        if (!R::DecodeHello(b, n, m) || m.role != 2) {
+            ++g_ln.rx_bad;
+            return;
+        }
+        if (!p.hello) Log("[scene] guest %u hello (caps 0x%X)", k + 1, m.caps);
+        p.hello = true;
+        p.peer = m;
+    } else if (h.type == R::kScnCaps || h.type == R::kScnCaps3) {
+        const bool three = h.type == R::kScnCaps3;
+        std::uint32_t& mine = three ? p.caps3 : p.caps2;
+        std::uint32_t c = 0;
+        if (three ? !R::DecodeCaps3(b, n, c) : !R::DecodeCaps(b, n, c)) {
+            ++g_ln.rx_bad;
+            return;
+        }
+        if (c != mine) Log("[scene] guest %u caps%d 0x%X", k + 1, three ? 3 : 2, c);
+        mine = c;
+    } else if (h.type == R::kScnResync) {
+        R::ResyncMsg m;
+        if (!R::DecodeResync(b, n, m)) {
+            ++g_ln.rx_bad;
+            return;
+        }
+        if (!p.hello || g_cfg.role != 1) return;
+        Log("[scene] cut resync: guest %u asks for a resync (your cut #%u: %s)%s", k + 1, m.cut_no, R::ResyncReasonName(m.reason),
+            g_cfg.resync ? "" : ": not taken here (cut_resync=0)");
+        if (g_cfg.resync) coop::HostCutResync(m.cut_no, static_cast<int>(m.reason), k);
+    } else {
+        ++g_ln.rx_reserved;
+    }
+}
+// Each tick after the drain: who still listens, who began to, who missed something. True: a further guest is linked.
+bool LaterTick() {
+    bool up = false;
+    for (unsigned k = 1; k < link::Slots(); ++k) {
+        LaterPeer& p = g_lp[k];
+        if (!link::SlotUp(k)) {
+            if (p.ready) Log("[scene] guest %u is gone", k + 1);
+            p.ready = false;
+            continue;
+        }
+        up = true;
+        if (const std::uint32_t gen = link::SlotGeneration(k); gen != p.gen) p = LaterPeer{}, p.gen = gen;
+        const bool ready = p.hello && g_said_hello;
+        const std::uint32_t resync = link::ResyncEpoch(k);
+        if (ready && (!p.ready || resync != p.resync)) {
+            Log("[scene] guest %u %s: your cutscene, area and story steps go out again", k + 1, p.ready ? "missed some messages" : "listens");
+            SendStateAgain();
+        }
+        p.ready = ready;
+        p.resync = resync;
+    }
+    return up;
+}
+
 void Drain(double now) {
     std::uint8_t b[link::kSceneMax];
     std::size_t n = 0;
     std::uint32_t gen = 0;
     for (int i = 0; i < 32 && link::PopScene(b, sizeof(b), n, gen); ++i) {
+        if (const unsigned k = link::RxSlot()) {
+            OnLaterMessage(k, b, n, gen);
+            continue;
+        }
         // The message's generation is the authority (odradek_sync.cpp's rule): one of a newer link session (queued before the
         // 100 ms Generation() check moved on) starts that session here first, so its HELLO is not lost; only older ones are stale.
         if (static_cast<std::int32_t>(gen - g_ln.gen) < 0) {
@@ -929,6 +1035,7 @@ void Drain(double now) {
                 // one. Its hello proves channel 6 as its SEH1 beacon would. Then what we play now, at once.
                 g_ln.beacon = true;
                 SendHello(now);
+                if (link::Slots() > 1) SendStateAgain();  // what went to the others before her HELLO passed her by
                 if (g_ln.hello_sent) SendCut(now);
             }
         } else if (h.type == R::kScnCut) {
@@ -1082,6 +1189,10 @@ void Drain(double now) {
         } else if (h.type == R::kScnFhit) {  // friendly fire: the partner's strike on our Sam (friendly_fire.cpp gates and applies it)
             ++g_ln.rx_fhit;
             if (g_ln.peer_hello) ff::OnFhit(b, n);
+        } else if (h.type == R::kScnFun) {  // Fun modes: the host's rule (the guest)
+            if (g_ln.peer_hello && g_cfg.role == 2) fun::OnRule(b, n);
+        } else if (h.type == R::kScnRoster) {  // more than two players: who is in the session (the guest; needs no HELLO)
+            if (g_cfg.role != 2 || !roster::OnMessage(b, n, gen)) ++g_ln.rx_bad;
         } else if (h.type == R::kScnMovie) {  // GitHub issue #2 extra D3: the host's private-room flashback (the guest)
             moviefollow::MovieMsg m;
             if (!moviefollow::DecodeMovie(b, n, m)) {
@@ -1364,8 +1475,11 @@ void LinkTick(double now) {
         g_ln.up = link::GetInfo().connected;
     }
     Drain(now);
-    if (!g_cfg.sync || !g_ln.up) return;
-    if (!g_ln.beacon) {
+    const bool later_up = LaterTick();
+    if (!g_cfg.sync || (!g_ln.up && !later_up)) return;
+    // for the further guests, once (the link gives it to every later one); it goes to the first guest too and he takes a second one
+    if (later_up && !g_said_hello) SendHello(now);
+    if (g_ln.up && !g_ln.beacon) {
         shotw::Beacon b;
         double age = 0;
         g_ln.beacon = shots::PeerBeacon(&b, &age);
@@ -1374,12 +1488,12 @@ void LinkTick(double now) {
             Log("[scene] waiting for the partner's SEH1 beacon (it proves channel 6) before the hello");
         }
     }
-    if (g_ln.beacon && (!g_ln.hello_sent || (!g_ln.peer_hello && g_ln.hellos < 3 && now - g_ln.hello_ms > 10000))) SendHello(now);
-    if (g_ln.hello_sent && !g_ln.peer_hello && !g_ln.silent_logged && now - g_ln.hello_ms > 30000) {
+    if (g_ln.up && g_ln.beacon && (!g_ln.hello_sent || (!g_ln.peer_hello && g_ln.hellos < 3 && now - g_ln.hello_ms > 10000))) SendHello(now);
+    if (g_ln.up && g_ln.hello_sent && !g_ln.peer_hello && !g_ln.silent_logged && now - g_ln.hello_ms > 30000) {
         g_ln.silent_logged = true;
         Log("[scene] no partner SCN1 hello after 30 s (its cutscene_sync is 0): the presence is off");
     }
-    if (!g_ln.peer_hello || !g_ln.hello_sent) return;
+    if (!(g_ln.up && g_ln.peer_hello && g_ln.hello_sent) && !LaterCan(0)) return;
     const R::CutMsg m = CurrentCut(now);
     if (!g_ln.sent_any || R::CutChanged(m, g_ln.last_sent) || (m.kind != 0 && now >= g_ln.next_cut_ms)) SendCut(now);
 }
@@ -1399,11 +1513,12 @@ R::StoryTagMsg TagOf(const storyrules::Summary& s) {
 int EpisodeOf(std::uint8_t e) { return e == 0xFF ? -1 : static_cast<int>(e); }
 
 bool PeerCan(std::uint16_t cap);   // defined with the pause calls below
+bool AnyCan(std::uint16_t cap);
 
 void StoryTagTick(double now) {
     if (!g_cfg.story_warn || now < g_stag.next_cmp_ms) return;
     g_stag.next_cmp_ms = now + 1000;
-    const bool peer_ok = PeerCan(R::kCapStoryTag);
+    const bool peer_ok = AnyCan(R::kCapStoryTag);
     storyrules::Summary s;
     const bool mine = story::ReadNow(&s) && s.valid;
     R::StoryTagMsg me;
@@ -1856,12 +1971,21 @@ void SkipFinishTick(double now) {
 
 // ---------------------------------------------------------------- Stage C: the pause mirror and the skip (section 45)
 bool PeerCan(std::uint16_t cap) { return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && (g_ln.peer.caps & cap) != 0; }
+// ... or, for what the host tells everybody, a further guest does. With two players the same as PeerCan. AnyCan2 / AnyCan3: a CAPS / CAPS3 bit.
+bool AnyCan(std::uint16_t cap) { return PeerCan(cap) || LaterCan(cap); }
+bool AnyCan2(std::uint32_t bit) {
+    return (g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps && (g_ln.peer_caps2 & bit) != 0) || LaterCan(0, bit);
+}
+bool AnyCan3(std::uint32_t bit) {
+    return (g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & bit) != 0) || LaterCan(0, 0, bit);
+}
 
 R::MirrorIn MirrorNow(double now) {
     R::MirrorIn in;
     in.pause_sync = g_cfg.pause_sync && g_mirror_ok;
     in.host_save = g_cfg.host_save;
-    in.partner = PeerCan(R::kCapPause);
+    in.partner = AnyCan(R::kCapPause);
+    in.others = LaterCan(R::kCapPause);
     in.local_cut = g_lc.kind != 0;
     in.local_cut_no = g_lc.cut_no;
     in.partner_cut = g_pc.have && g_pc.cut.kind != 0 && now - g_pc.rx_ms <= R::kPartnerStaleMs;
@@ -2127,7 +2251,7 @@ void OnHookEvents(double now) {
             char gt[40], nm[192];
             R::GuidText(g_lc.guid, gt, sizeof(gt));
             CutTag(g_lc.guid, nm, sizeof(nm));
-            const char* why = !g_cfg.host_save ? "host_save=0" : g_lc.kind == 0 ? "no cutscene here" : !PeerCan(R::kCapSkip) ? "no partner with the skip"
+            const char* why = !g_cfg.host_save ? "host_save=0" : g_lc.kind == 0 ? "no cutscene here" : !AnyCan(R::kCapSkip) ? "no partner with the skip"
                               : g_cfg.skip_relay_test ? "cut_skip_relay_test=1 (a hidden-run test: the skip does not reach the guest)"
                                                       : nullptr;
             if (!why) {
@@ -2356,7 +2480,7 @@ void HostSectionTick(double now, const Local& l) {
 
 // The host's AREA: on a change and every 2 s, to a guest that can read it.
 void AreaSendTick(double now) {
-    if (g_cfg.role != 1 || !g_cfg.section || !g_hs.have || !PeerCan(R::kCapArea)) return;
+    if (g_cfg.role != 1 || !g_cfg.section || !g_hs.have || !AnyCan(R::kCapArea)) return;
     // round 38 (G33): scene 8's fake moment (hidden runs) rides on the real state bits until it runs out
     if (g_fake_mom.until > 0 && now >= g_fake_mom.until) {
         Log("[scene] fake host moment over (gs 0x%llX): the AREA carries the real state again", static_cast<unsigned long long>(g_fake_mom.gs));
@@ -3401,7 +3525,7 @@ void FastTick(double now, const Local& l, game::Entity* local) {
     for (int i = 0; i < 3; ++i) in.pos[i] = pos[i];
     in.now = now;
     const R::FaintOut o = R::FaintStep(g_fast.self, in, R::kFastJumpM);
-    const bool peer = PeerCan(R::kCapFast);
+    const bool peer = AnyCan(R::kCapFast);
     const std::uint8_t mine = guest ? R::kFastFlagGuest : 0;
     if (o.edge == R::FaintEdge::start) {
         const bool sent = peer && SendFast(R::kFastStart, mine, g_fast.self.have_from ? g_fast.self.from : nullptr, nullptr, -1, l);
@@ -3882,23 +4006,21 @@ void Tick(double now_ms, game::Entity* local) noexcept {
         HostSectionTick(now_ms, l);  // Stage E: the host's area tracker (section_follow=1 needs cutscene_sync=1)
     }
     LinkTick(now_ms);
-    g_orders_peer.store(g_cfg.orders && PeerCan(R::kCapOrders));  // round 39 (G40)
+    g_orders_peer.store(g_cfg.orders && AnyCan(R::kCapOrders));  // round 39 (G40)
     g_cargo_peer.store(g_cfg.orders && PeerCan(R::kCapOrders) && PeerCan(R::kCapCargo));  // round 40 (M6 G51-G53)
-    g_nodes_peer.store(g_cfg.mission && PeerCan(R::kCapNode));     // round 39 (G45)
-    g_sub_peer.store(g_cfg.sub && PeerCan(R::kCapSub));            // round 39 (G48)
-    g_ping_peer.store(ping::Takes() && PeerCan(R::kCapPing));     // round 41 (G60)
+    g_nodes_peer.store(g_cfg.mission && AnyCan(R::kCapNode));     // round 39 (G45)
+    g_sub_peer.store(g_cfg.sub && AnyCan(R::kCapSub));            // round 39 (G48)
+    g_ping_peer.store(ping::Takes() && AnyCan(R::kCapPing));     // round 41 (G60)
     g_ledger_peer.store(ledger::Takes() && PeerCan(R::kCapLedger));  // round 42 (G63)
     g_bb_peer.store(bbstate::Takes() && PeerCan(R::kCapBb));         // round 42 (G64)
-    g_hey_peer.store(hey::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
-                     (g_ln.peer_caps2 & R::kCap2Hey) != 0);  // round 42 (the Hey relay)
+    g_hey_peer.store(hey::Takes() && AnyCan2(R::kCap2Hey));  // round 42 (the Hey relay)
     g_wcargo_peer.store(wcargo::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
                         (g_ln.peer_caps2 & R::kCap2WorldCargo) != 0);  // round 43 (G68)
     g_hand_peer.store(handover::Takes() && g_wcargo_peer.load() && (g_ln.peer_caps2 & R::kCap2Handover) != 0);  // round 43 (G69)
     g_dlv_peer.store(delivery::Takes() && g_hand_peer.load() && (g_ln.peer_caps2 & R::kCap2Delivery) != 0);     // round 43 (G67)
     g_vcar_peer.store(vcargo::Takes() && g_wcargo_peer.load() && (g_ln.peer_caps2 & R::kCap2VehicleCargo) != 0);  // round 43 (G71)
     g_mtheft_peer.store(mtheft::Takes() && g_hand_peer.load() && (g_ln.peer_caps2 & R::kCap2MuleTheft) != 0);    // round 43 (G73)
-    g_bots_peer.store(botshare::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
-                      (g_ln.peer_caps2 & R::kCap2Bots) != 0);  // round 44 (G75)
+    g_bots_peer.store(botshare::Takes() && AnyCan2(R::kCap2Bots));  // round 44 (G75)
     g_carriers_peer.store(carshare::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
                           (g_ln.peer_caps2 & R::kCap2Carriers) != 0);  // round 44 (G76)
     g_vbat_peer.store(vbattery::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
@@ -3935,8 +4057,7 @@ void Tick(double now_ms, game::Entity* local) noexcept {
                           (g_ln.peer_caps2 & R::kCap2WarShells) != 0);  // round 47 (M13 G111)
     g_bthunt_peer.store(bt::sense::TakesHunt() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
                         (g_ln.peer_caps2 & R::kCap2BtHunt) != 0);  // round 47 (M13 D3)
-    g_time_peer.store(bt::clock::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
-                      (g_ln.peer_caps2 & R::kCap2Time) != 0);  // round 48 (M14 G115)
+    g_time_peer.store(bt::clock::Takes() && AnyCan2(R::kCap2Time));  // round 48 (M14 G115)
     // round 48 (M14 G123): the host shows the guest's likes (it says kCap2Like); the guest sends them only to a host that says it. On
     // the host: the guest is linked (her likes can come).
     g_like_peer.store(likes::On() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
@@ -3945,8 +4066,7 @@ void Tick(double now_ms, game::Entity* local) noexcept {
     g_look_peer.store(plook::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
                       (g_ln.peer_caps2 & R::kCap2Look) != 0);
     // round 48 (M14 G126): either game sends its difficulty only to a partner that says kCap2Settings
-    g_sets_peer.store(setmatch::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
-                      (g_ln.peer_caps2 & R::kCap2Settings) != 0);
+    g_sets_peer.store(setmatch::Takes() && AnyCan2(R::kCap2Settings));
     // GitHub issue #3: the host invites the guest to a New Game together only when she says kCap2NewGameTogether (and we take it)
     g_ngt_peer.store(ngt::Takes() && g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps &&
                      (g_ln.peer_caps2 & R::kCap2NewGameTogether) != 0);
@@ -3998,7 +4118,7 @@ CutSync GetCutSync() noexcept {
     c.area = g_lc.area;
     c.pause_open = g_pause_open.load();
     c.link_up = g_ln.up;
-    c.peer_plan = PeerCan(R::kCapCutPlan);
+    c.peer_plan = AnyCan(R::kCapCutPlan);
     c.partner_cut = g_ln.up && g_ln.peer_hello && g_pc.have && g_pc.cut.kind != 0 && now - g_pc.rx_ms <= R::kPartnerStaleMs;
     c.partner_kind = g_pc.cut.kind;
     c.partner_flags = g_pc.cut.flags;
@@ -4022,10 +4142,10 @@ CutSync GetCutSync() noexcept {
 
 bool SendCutPlan(const scenerules::CutPlanMsg& m, const char** why) noexcept {
     const char* w = !g_cfg.cut_follow             ? "cut follow is off here"
+                    : AnyCan(R::kCapCutPlan)      ? nullptr
                     : !g_ln.up                    ? "no link"
                     : !g_ln.peer_hello            ? "no partner SCN1 hello yet"
-                    : !PeerCan(R::kCapCutPlan)    ? "the partner does not take CUTPLAN (an older build, or its cut_follow / host_save is off)"
-                                                  : nullptr;
+                                                  : "the partner does not take CUTPLAN (an older build, or its cut_follow / host_save is off)";
     if (!w) {
         std::uint8_t b[R::kScnCutPlanSize];
         const std::size_t n = R::EncodeCutPlan(g_ln.seq, m, b, sizeof(b));
@@ -4093,9 +4213,7 @@ bool SendResync(const scenerules::ResyncMsg& m, const char** why) noexcept {
     return w == nullptr;
 }
 // GitHub issue #2 r5 stage 4: FACTS / FACTREQ, only to a partner whose CAPS3 say kCap3FactMirror (cut_mirror.cpp sends them).
-bool PeerTakesFacts() noexcept {
-    return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3FactMirror) != 0;
-}
+bool PeerTakesFacts() noexcept { return AnyCan3(R::kCap3FactMirror); }
 bool SendFacts(const scenerules::FactsMsg& m, const char** why) noexcept {
     const char* w = !cutmirror::MirrorTakes() ? "the fact mirror is off here" : !PeerTakesFacts() ? "the partner does not take FACTS" : nullptr;
     if (!w) {
@@ -4135,10 +4253,21 @@ bool SendFhit(const ffrules::FhitMsg& m, const char** why) noexcept {
     if (why) *why = w;
     return w == nullptr;
 }
-// GitHub issue #2 extra D3: MOVIE, only to a guest whose CAPS3 say kCap3MovieFollow (movie_follow.cpp sends it).
-bool PeerTakesMovie() noexcept {
-    return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps3_seen && (g_ln.peer_caps3 & R::kCap3MovieFollow) != 0;
+// Fun modes: FUN. No CAPS bit: two builds that differ never connect (HELLO's build check).
+bool PeerTakesFun() noexcept { return g_cfg.role == 1 && ((g_ln.up && g_ln.peer_hello && g_ln.hello_sent) || LaterCan(0)); }
+bool SendFunRule(const fun::Rule& r, const char** why) noexcept {
+    const char* w = !PeerTakesFun() ? "no guest on the link" : nullptr;
+    if (!w) {
+        std::uint8_t b[R::kScnFunSize];
+        const std::size_t n = fun::EncodeRule(g_ln.seq, r, b, sizeof(b));
+        if (!n) w = "the rule does not encode";
+        else if (!Send(b, n)) w = "the link refused the send";
+    }
+    if (why) *why = w;
+    return w == nullptr;
 }
+// GitHub issue #2 extra D3: MOVIE, only to a guest whose CAPS3 say kCap3MovieFollow (movie_follow.cpp sends it).
+bool PeerTakesMovie() noexcept { return AnyCan3(R::kCap3MovieFollow); }
 bool SendMovie(const moviefollow::MovieMsg& m, const char** why) noexcept {
     const char* w = !moviefollow::Takes() ? "the flashback follow is off here" : !PeerTakesMovie() ? "the guest does not take MOVIE" : nullptr;
     if (!w) {
@@ -4272,6 +4401,11 @@ bool SendSettings(const scenerules::SetsMsg& m) noexcept {
 }
 bool PeerCapsKnown() noexcept { return g_ln.up && g_ln.peer_hello && g_ln.hello_sent && g_ln.peer_caps; }
 bool PeerHelloKnown() noexcept { return g_hello_known.load(); }
+bool LaterListens() noexcept { return LaterCan(0); }
+bool AnyGuestTakesEnemyIdtab() noexcept { return PeerTakesEnemyIdtab() || LaterCan(0, R::kCap2EnemyIdtab); }
+bool AnyGuestTakesEnemyCorpses() noexcept { return PeerTakesEnemyCorpses() || LaterCan(0, R::kCap2EnemyCorpse); }
+bool GuestTakesWorldPods(unsigned slot) noexcept { return slot && slot < link::Slots() && g_lp[slot].ready && (g_lp[slot].caps2 & R::kCap2WorldPods) != 0; }
+std::uint32_t StateEpoch() noexcept { return g_state_epoch; }
 bool SendNode(const scenerules::NodeMsg& m) noexcept {
     if (!g_nodes_peer.load()) return false;
     std::uint8_t b[R::kScnNodeSize];

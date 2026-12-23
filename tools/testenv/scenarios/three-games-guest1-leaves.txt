@@ -1,0 +1,78 @@
+# More than two players (docs/coop-session.md "More than two players: the story, weather and clock for every guest"): the first guest
+# quits and the second one keeps following the host. Three games on one PC on the launcher's own Local test files with "A second
+# guest", hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios three-games-guest1-leaves -SeedSaves story-pack -GuestSeed profile-only
+# Pass:
+#   L1 with everybody there: the second guest says her own HELLO to the host and gets his; she gets his orders, his clock and his forecast
+#      (the BT hello reaches her) and the roster says who she is;
+#   L2 the first guest's game quits: the host knows, the second guest's roster is without him;
+#   L3 the host starts Order 39: his orders still reach her (ORD1), then his game's own save is offered to her and she is in his story,
+#      with the order;
+#   L4 the host changes area (East -> Central): she follows him by the same area change, at his position. (Last: story_area drops both
+#      at the origin of the new area, in the air, where the game refuses to save: run 20261222-181655.)
+# Saves unchanged and no game server write (every run checks).
+# covers: players3 section-follow story-follow orders bt-weather host-save
+role host
+graphics low
+timeout 580
+launcherini local-test
+players 3
+start story 13 control 200
+waitlog 120 \[link\] CONNECTED
+waitlog 120 \[link\] guest 2 CONNECTED
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest2 waitlog 180 \[coop\] guest: in the world after
+# her game says so itself when she can play: a third game beside two others can load for minutes (run 20261222-172121)
+@guest2 waitlog 240 \[quick\] in the world after
+# ---- L1: what the host tells everybody reaches the second guest
+waitlog 30 \[scene\] guest 2 hello
+waitlog 10 \[scene\] guest 2 listens: your cutscene, area and story steps go out again
+@guest2 waitlog 30 \[scene\] partner hello \(role host
+# story point 13 (two-games-host-orders: Order 39 can start there)
+@guest2 waitlog 30 \[orders\] host: Order 5 \(main, id 60\), Order 6 \(sub, id 65\)
+@guest2 waitlog 60 \[bt\] wx: the host's forecast in
+@guest2 waitlog 30 \[bt\] wx applied: slot
+@guest2 waitlog 30 \[bt\] clock: guest: in step
+@guest2 waitlog 60 \[roster\] from the host: 3 of 3 players, this game is p2, line 0 1 2, in the world 0x07
+screenshot L1-host
+@guest2 screenshot L1-guest2
+# ---- L2: the first guest quits
+log HOST: THE FIRST GUEST QUITS
+@guest quit
+@guest2 waitlog 60 \[roster\] from the host: 2 of 3 players, this game is p2, line 0 2, in the world 0x05
+wait 5000
+@guest2 screenshot L2-guest2
+# ---- L3: the orders and the story follow
+log HOST: ORDER 39 STARTS
+action story_order 0 39
+until 90 5000 \[story\] order 39: id 320 .*; start gate free => action story_order 0 39
+action story_order 1 39
+waitlog 40 \[story\] order 39 started: attempt [0-9]+ after
+@guest2 waitlog 20 \[orders\] host: .*Order 39 \(main, id 320\)
+waitlog 60 \[coop\] host: guest 2: offer #[0-9]+ \(xfer [0-9]+\): [a-z]+save[0-9]+ for story follow
+@guest2 waitlog 240 \[coop\] guest: story follow: in the host's world #1 again
+@guest2 waitlog 60 \[coop\] guest: story follow verified \(episode .*Order 39 \(main, id 320\)
+@guest2 waitplayer 60
+wait 3000
+screenshot L3-host
+@guest2 screenshot L3-guest2
+# ---- L4: the section follow
+log HOST: AREA JUMP TO 200 (CENTRAL), THE SECOND GUEST FOLLOWS
+action story_area 200
+waitlog 90 \[story\] area jump: in area 200 after
+@guest2 waitlog 40 \[scene\] section follow: the host is in Central \(area 200\): this game follows by the same area change \(area 100 -> 200, at the host's position\)
+@guest2 waitlog 90 \[story\] area jump: in area 200 after
+@guest2 waitlog 10 \[scene\] section follow: in area 200 with the host after
+@guest2 waitplayer 60
+wait 3000
+screenshot L4-host-central
+@guest2 screenshot L4-guest2-central
+@guest2 action story_follow 0
+nolog \[link\] guest 2 (lost|pinned)
+@guest2 nolog \[link\] (lost|rejected)
+@guest2 nolog \[coop\] guest: story follow MISMATCH
+@guest2 nolog \[coop\] ERROR
+@guest2 quit
+wait 3000
+quit

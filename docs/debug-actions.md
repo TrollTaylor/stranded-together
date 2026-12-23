@@ -2577,6 +2577,9 @@ off the straight bearing, s shorter, t steep; the largest drop m; v via(s) skipp
 `FAILED: <why>` / `STOPPED: our Sam no longer drives (after n hops in t s; the vehicle 0xID still in our world, life l of m, at
 (...) | gone from our world (ruined or removed))`, each with a per-game `(#n)`. `22 0 0` stops it. Its DRIVE / PARK frames go
 to the partner as any drive's (her follower teleports along; the vehicle leaves her streaming range).
+`26` (hidden runs, a guest; more than two players) sends a claim of the vehicle another player drives here, or drove last, as if our Sam had
+got on it: the host refuses a further guest's and the driver notices nothing. `9` and `vehicle_sync 18 6` take that vehicle too when the partner
+drives none now. With more than two players the host's `0` also logs what each further guest was sent.
 
 ### Riding together (`ride_state`, `ride_board`, `ride_exit`, `seat_measure`, `ride_test`; `session.ini ride_together=1` with `vehicle_sync=5`)
 
@@ -2653,6 +2656,19 @@ an apply test on our own Sam (`[ff] FHIT struck` / `[ff] FHIT applied #n attack 
 d (hurt: ...|no drop)`), `2 <0|1>` the 60 s probe (`[ff] probe (query): our Sam's attack ... gap g m: a hit (FHIT)|a miss|not a
 relayed attack`, `[ff] probe: a hit on the partner body ...` at OnHit), `3 <attack> [dx m]` a test FHIT to the partner. Proven:
 `20261208-201606-two-games-ff-melee`, `20261208-203228-two-games-ff-shots` (docs/dev-tools.md "Friendly fire").
+
+### Fun (`fun`; the host's `session.ini fun_*` keys, docs/coop-session.md "Fun modes")
+
+Tools tab. `0` the status (any session): `[fun] status (host|guest|solo, pN): rule #n <modes with their options>; epoch 0x..;
+active 0x..; sent 0|1; frames out n (refused n) in n (bad n); events out n in n (rested n)`, then one line per other player with
+a state. Hidden runs or dev_tools=1 only: `1 <bit> <0|1>` a mode off or on now (0 the rope, 1 big heads, 2 bonk, 3 speed, 4 shared
+pain, 5 moon boots): on the host his rule changes for both games, on a guest it is refused, in a solo game it makes a rule as if a
+partner were there. `2 <kind 1 bonk | 2 pain> <player, -1 all>` a test event to the others (`[fun] event #n kind k from pN: ...`
+in their logs).
+
+### Tether (`tether`; the rope of REALLY STRANDED TOGETHER, docs/coop-session.md "Fun modes")
+
+Tools tab. `0` the status of the rope (native/mod/tether.hpp).
 
 ### Move fade (`move_fade`; GitHub issue #27, docs/coop-session.md "Fewer teleports (issue #27)")
 

@@ -18,6 +18,7 @@
 
 #include "config.hpp"
 #include "ff_rules.hpp"
+#include "fun_rules.hpp"
 #include "game_api.hpp"
 #include "movie_follow_rules.hpp"
 #include "scene_rules.hpp"
@@ -212,6 +213,16 @@ bool PeerTakesNewGameTogether() noexcept;
 // Round 45 (M11 G87): the partner's HELLO and CAPS have arrived on this link (its caps2 are known: an old peer says none).
 bool PeerCapsKnown() noexcept;
 bool PeerHelloKnown() noexcept;
+// More than two players (docs/coop-session.md; game thread). On the host the PeerTakes of what he tells everybody (orders, story steps,
+// subtitles, pings, Hey, bots, clock, difficulty, facts, flashbacks, the Fun modes' rule) is true while any guest takes it; the others, and
+// PeerCapsKnown and PeerHelloKnown, are about the first guest. LaterListens: a further guest is linked and said hello.
+// StateEpoch moves when somebody needs the host's whole state again (a guest begins to listen, or missed something): who sends
+// only changes sends everything once more. With two players it stays 0.
+bool LaterListens() noexcept;
+bool AnyGuestTakesEnemyIdtab() noexcept;    // the host: PeerTakesEnemyIdtab / PeerTakesEnemyCorpses of any guest
+bool AnyGuestTakesEnemyCorpses() noexcept;
+bool GuestTakesWorldPods(unsigned slot) noexcept;  // a further guest (slot 1 and up): PeerTakesWorldPods, for her
+std::uint32_t StateEpoch() noexcept;
 bool SendNode(const scenerules::NodeMsg& m) noexcept;
 // Round 38 (G31, the host, any thread): the guest's newest ask for the host's newest save (her SCN1 DOWN, down_rejoin=1) that
 // coop_session has not taken yet: its number (her asks count up), else 0 (none, she is up again, or her DOWN went stale).
@@ -292,6 +303,10 @@ bool SendMovie(const moviefollow::MovieMsg& m, const char** why) noexcept;
 // (SCN1 type 22: our Sam's strike on the partner body) to it. false: not sent (`why`).
 bool PeerTakesFhit() noexcept;
 bool SendFhit(const ffrules::FhitMsg& m, const char** why) noexcept;
+// Fun modes (game thread; fun.cpp): the first guest is on this link session (her HELLO came, ours went), and FUN (SCN1 type 23: the
+// host's rule) to every guest. false: not sent (`why`).
+bool PeerTakesFun() noexcept;
+bool SendFunRule(const fun::Rule& r, const char** why) noexcept;
 // Debug action "scene" (debug_actions.cpp; game thread): 0 the state once; 1 <1|0> the probe; hidden runs or dev_tools:
 // 2 [mode] open the cutscene pause (DemoPause, mode default 3), 3 close it (OnContinue), 4 skip (OnSkip, while it is open);
 // 5 / 6 pause / resume (Stage C); 7 the linear section state once (Stage E, any mode).

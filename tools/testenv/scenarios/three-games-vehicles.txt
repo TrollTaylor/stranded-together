@@ -1,0 +1,184 @@
+# More than two players (docs/coop-session.md "More than two players: vehicles"). Three games on one PC on the launcher's own Local test files with "A second guest", hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios three-games-vehicles -SeedSaves complete-100 -WaitForGameSec 240
+# Pass:
+#   V1 the host drives the truck: both guests see it driven (a follower in each game);
+#   V2 the first guest drives it: the second guest's game follows it too (its frames come from the host and name guest 1), his body on
+#      its seat; after the stop it stands at the same place in all three games (vehicle_sync 7);
+#   V3 the second guest claims it meanwhile: refused, the first guest still owns it and still drives it;
+#   V4 the host goes to South Knot City, 3 km away, where his game has no actor of the truck: the second guest still sees it driven;
+#   V5 the second guest gets on the parked truck: her Sam is put off again and the game's info log tells her why;
+#   V6 the first guest quits and the host drives: the second guest still sees it.
+# Saves unchanged and no game server write (every run checks).
+# covers: players3 vehicle-share
+role host
+graphics low
+timeout 590
+launcherini local-test
+players 3
+start control 200
+waitlog 10 \[vshare\] shared real vehicles ON \(host
+waitlog 10 \[vdrive\] remote driving ON \(host
+waitlog 120 \[link\] guest 2 CONNECTED
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 180 \[quick\] in the world after
+@guest2 waitlog 240 \[quick\] in the world after
+@guest2 waitlog 10 \[vdrive\] remote driving ON \(guest
+@guest waitlog 60 \[vshare\] guest: the host's snapshot #[0-9]+ is complete
+@guest2 waitlog 60 \[vshare\] guest: the host's snapshot #[0-9]+ is complete
+@guest2 waitlog 30 \[vshare\] guest: binding:
+waitlog 10 \[vshare\] host: guest 2 asks for our vehicles
+waitlog 10 \[vshare\] host: snapshot #[0-9]+ \(asked\): [0-9]+ vehicles .* to guest 2
+wait 8000
+# ---- V1: the host drives
+log V1: THE HOST DRIVES
+@guest action vehicle_sync 8 9 2
+@guest2 action vehicle_sync 8 12 2
+action vehicle_sync 8 1.8 2
+wait 2000
+until 20 4000 \[vdrive\] host: our Sam drives truck => pad X 150
+waitlog 10 \[vdrive\] host: truck 0x[0-9A-F]+, which our Sam drives, goes to guest 2
+@guest waitlog 20 \[vdrive\] follower of truck 0x[0-9A-F]+ attached
+@guest2 waitlog 20 \[vdrive\] follower of truck 0x[0-9A-F]+ attached
+wait 1500
+action vehicle_drive 14 1
+wait 4000
+@guest action vehicle_drive 9 9
+@guest2 action vehicle_drive 9 12
+wait 1500
+@guest2 action vehicle_sync 18 6
+?@guest2 until 12 150 camera aimed #1 => pad none 200 rx=32767
+pad none 2500 rt=150 keep
+@guest2 screenshot V1a-guest2-host-drives
+wait 500
+screenshot V1-host-drives
+@guest screenshot V1-guest-host-drives
+pad none 1200 lt=255 keep
+pad none 0
+wait 1500
+action vehicle_drive 1
+@guest action vehicle_drive 1
+@guest2 action vehicle_drive 1
+pad X 150
+@guest waitlog 20 \[vdrive\] follower of truck 0x[0-9A-F]+ detached
+@guest2 waitlog 20 \[vdrive\] follower of truck 0x[0-9A-F]+ detached
+wait 3000
+# ---- V2: the first guest drives
+log V2: GUEST 1 DRIVES
+@guest action vehicle_sync 8 1.8 2
+wait 2000
+@guest until 20 4000 \[vdrive\] guest: our Sam drives truck => pad X 150
+waitlog 10 \[vdrive\] host: the guest claims truck 0x[0-9A-F]+ \(get on, epoch [0-9]+\): granted
+waitlog 10 \[vdrive\] host: truck 0x[0-9A-F]+, which the first guest drives, goes to guest 2 \(epoch [0-9]+\)
+@guest2 waitlog 10 \[vdrive\] guest: truck 0x[0-9A-F]+ is driven by guest 1
+@guest2 waitlog 20 \[vdrive\] follower of truck 0x[0-9A-F]+ attached #2
+wait 2500
+@guest action vehicle_drive 14 1
+wait 4000
+@guest2 action vehicle_drive 9 5
+action vehicle_drive 9 12
+wait 1500
+@guest2 action vehicle_sync 18 6
+?@guest2 until 12 150 camera aimed #2 => pad none 200 rx=32767
+@guest2 screenshot V2a-guest2-guest1-sits
+@guest action vehicle_drive 12 8 1
+wait 1200
+@guest2 screenshot V2b-guest2-guest1-drives
+screenshot V2b-host-guest1-drives
+wait 5000
+@guest action vehicle_drive 12 0
+@guest pad none 1200 lt=255 keep
+@guest pad none 0
+wait 2500
+action vehicle_drive 1
+@guest action vehicle_drive 1
+@guest2 action vehicle_drive 1
+action vehicle_sync 7
+@guest action vehicle_sync 7
+@guest2 action vehicle_sync 7
+@guest2 action vehicle_drive 9 5
+wait 1500
+@guest2 action vehicle_sync 18 6
+?@guest2 until 12 150 camera aimed #3 => pad none 200 rx=32767
+@guest2 screenshot V2c-guest2-guest1-stopped
+# ---- V3: a claim of the second guest while the first one drives
+log V3: GUEST 2 CLAIMS WHAT GUEST 1 DRIVES
+@guest2 action vehicle_drive 26
+waitlog 10 \[vdrive\] host: guest 2 claims truck 0x[0-9A-F]+ \(get on\): DENIED \(.*its owner stays the first guest
+@guest2 waitlog 10 \[vdrive\] guest: DENY for truck 0x[0-9A-F]+: owner host
+wait 1500
+@guest nolog our Sam put off truck
+# ---- V4: the host is far away
+log V4: THE HOST FAR AWAY, GUEST 1 DRIVES ON
+goto south-knot
+waitlog 20 \[vdrive\] host: truck 0x[0-9A-F]+, which the first guest drives, goes to guest 2 \(epoch [0-9]+; not spawned here\)
+@guest action vehicle_drive 14 1
+wait 4000
+@guest2 action vehicle_drive 9 5
+wait 1500
+@guest2 action vehicle_sync 18 6
+?@guest2 until 12 150 camera aimed #4 => pad none 200 rx=32767
+@guest action vehicle_drive 12 8 1
+wait 1200
+@guest2 screenshot V4a-guest2-host-far
+wait 5000
+@guest2 waitnew 5 \[vdrive\] truck 0x[0-9A-F]+ followed: placement error
+@guest action vehicle_drive 12 0
+@guest pad none 1200 lt=255 keep
+@guest pad none 0
+wait 2500
+action vehicle_drive 0
+@guest action vehicle_sync 7
+@guest2 action vehicle_sync 7
+@guest2 action vehicle_drive 1
+@guest2 action vehicle_drive 9 5
+wait 1500
+@guest2 action vehicle_sync 18 6
+?@guest2 until 12 150 camera aimed #5 => pad none 200 rx=32767
+@guest2 screenshot V4b-guest2-stopped
+goto road-holo
+wait 5000
+# ---- V5: the second guest gets on
+log V5: GUEST 2 GETS ON THE PARKED TRUCK
+@guest pad X 150
+@guest waitlog 20 \[vdrive\] guest: our Sam got off truck
+@guest2 waitlog 20 \[vdrive\] follower of truck 0x[0-9A-F]+ detached.*
+wait 2500
+@guest2 action vehicle_sync 8 1.8 2
+wait 2000
+@guest2 until 20 4000 \[vdrive\] guest: our Sam put off truck 0x[0-9A-F]+ \(only the host and the first guest drive\) => pad X 150
+wait 1200
+@guest2 screenshot V5-guest2-put-off
+wait 6000
+@guest2 waitlog 10 \[vdrive\] guest: our Sam got off truck
+# ---- V6: the first guest quits, the host drives
+log V6: GUEST 1 QUITS, THE HOST DRIVES
+@guest quit
+wait 5000
+action vehicle_sync 8 1.8 2
+wait 2000
+until 30 4000 \[vdrive\] host: our Sam drives truck 0x[0-9A-F]+ .*#2 => pad X 150
+@guest2 waitlog 20 \[vdrive\] follower of truck 0x[0-9A-F]+ attached #3
+wait 2000
+@guest2 action vehicle_drive 9 5
+wait 1500
+@guest2 action vehicle_sync 18 6
+?@guest2 until 12 150 camera aimed #6 => pad none 200 rx=32767
+@guest2 screenshot V6a-guest2-host-sits
+pad none 1200 rt=150 keep
+@guest2 screenshot V6b-guest2-host-drives
+wait 800
+@guest2 waitnew 5 \[vdrive\] truck 0x[0-9A-F]+ followed: placement error
+pad none 1200 lt=255 keep
+pad none 0
+wait 1500
+action vehicle_drive 0
+@guest2 action vehicle_drive 0
+@guest2 action vehicle_drive 1
+action vehicle_share 0
+nolog \[vshare\].*FAULT
+@guest2 nolog \[vshare\].*FAULT
+nolog \[vdrive\].*FAULT
+@guest2 nolog \[vdrive\].*FAULT
+@guest2 quit
+wait 3000
+quit

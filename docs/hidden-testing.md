@@ -1661,6 +1661,11 @@ faults 0`); the host's story follow reaches both guests (P3: `story_follow 9` + 
 offer #2`, both guests load save #2 and verify the host's story). Since stage 1 the second guest writes the host's save
 too, so `three-games-link`'s old "guest2 never writes the host's save" line is gone.
 
+Vehicles (v1.5.0): `three-games-vehicles` (seed `complete-100`). The host, then the first guest drive the truck while the second guest's game
+follows it; the second guest claims it meanwhile and is refused; the host goes 3 km away and the second guest still sees it driven; she gets on
+the parked truck herself and is put off with a line in the info log; the first guest quits and the host drives on. In the second guest's log every
+`[vdrive] truck ... followed: placement error` line of the driving must stay under 0.5 m (mean).
+
 ## Fragile's textures: the extraction check (`Test-TextureExtract.ps1`, round 6)
 
 The launcher's "Extract textures" (docs/textures.md) starts no game, so it has no scenario file: the check is a script

@@ -25,6 +25,7 @@
 #include "notice_rules.hpp"
 #include "overlay/overlay_input.hpp"
 #include "partner_source.hpp"
+#include "player_roster.hpp"
 #include "pose_wire.hpp"
 #include "real_body.hpp"
 #include "rescue_rules.hpp"
@@ -1955,7 +1956,8 @@ struct BoardView {
 BoardView ViewBoard(bool native) {
     BoardView b;
     rwire::BoardIn in;
-    in.feature_on = g_on.load();
+    // a second guest and later is not asked: the host takes ride requests of the first guest only (players_rules.hpp)
+    in.feature_on = g_on.load() && roster::Get().me < 2;
     in.link_up = g_now - g_in.partner_rx_ms < rwire::kLinkSilentMs && vshare::PeerInOurWorld();
     in.partner_drives = vdrive::PartnerDriving(&b.v);
     in.kind = b.v.key.kind;

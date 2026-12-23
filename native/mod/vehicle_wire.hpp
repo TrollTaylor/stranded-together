@@ -374,6 +374,7 @@ inline constexpr std::uint8_t kDrvPhysVel = 64u;    // v0.21: vel / avel are the
 inline constexpr std::uint8_t kDrvNpc = 128u;
 inline constexpr std::uint8_t kDrvAllFlagsV1 = 127u;  // the flags every build since v0.21 knows
 inline constexpr std::uint8_t kDrvAllFlags = 255u;
+inline constexpr std::uint8_t kMaxDriver = 7;  // DriveFrame::driver: the last player number of an eight-player session
 struct DriveFrame {
     DriveType type = DriveType::park;
     std::uint8_t flags = 0;
@@ -390,6 +391,10 @@ struct DriveFrame {
     float life = 0, life_max = 0;  // +0x6E8 / +0x6EC
     float battery = 0;             // +0x5A4 when kDrvBattery
     std::uint8_t input[kDriveInputBytes] = {};  // DRIVE only
+    // DRIVE only, more than two players: whose Sam drives it, 0 the sender's own, 1..7 a guest's (player_roster.hpp's numbers). The
+    // host tells a further guest with it that the first guest is the driver. On the wire it is the last input byte, which is the
+    // game's padding and 0 in every two-player frame: an older decoder refuses any other value.
+    std::uint8_t driver = 0;
     bool Has(std::uint8_t f) const noexcept { return (flags & f) != 0; }
 };
 // The 48 input bytes as the game's input object holds them: 11 floats (+0x08..+0x30), finite and |x| <= 4, then the bytes
@@ -398,7 +403,8 @@ bool InputsValid(const std::uint8_t (&in)[kDriveInputBytes]) noexcept;
 std::size_t EncodeDrive(const DriveFrame& f, std::uint8_t* out, std::size_t cap) noexcept;
 // Strict: the magic, version 1, type 1 or 2 with its exact size, known flag bits (seated and npc on DRIVE only, seated always there),
 // ride state <= 15, a valid key, finite numbers in range (|pos| <= 1e7, a unit quaternion within 10 %, |vel| <= 200 m/s,
-// |avel| <= 50 rad/s, |speed| <= 1000, 0 <= life <= max <= 1e6, battery 0..1e6 only with its flag, else 0) and valid inputs.
+// |avel| <= 50 rad/s, |speed| <= 1000, 0 <= life <= max <= 1e6, battery 0..1e6 only with its flag, else 0), valid inputs and a driver
+// of 0..7 (0 on PARK and with kDrvNpc).
 bool DecodeDrive(const std::uint8_t* in, std::size_t size, DriveFrame& out) noexcept;
 // The frame's magic and size class (a quick test for the link's frame dispatch).
 bool LooksLikeDrive(const std::uint8_t* in, std::size_t size) noexcept;
@@ -410,7 +416,7 @@ inline constexpr std::uint8_t kOwnerHost = 0, kOwnerGuest = 1;
 inline constexpr std::uint8_t kClaimDrive = 0, kClaimPush = 1;
 // GRANT reasons (host -> guest: who owns it now and why)
 inline constexpr std::uint8_t kGrantClaim = 0, kGrantHostTook = 1, kGrantHandback = 2, kGrantTimeout = 3;
-// DENY reasons (kDenyNotThere: the host does not see the guest's Sam at the vehicle)
+// DENY reasons (kDenyNotThere: the host does not see the guest's Sam at the vehicle; kDenyBusy: a further guest's claim, always)
 inline constexpr std::uint8_t kDenyHostDrives = 0, kDenyHostFirst = 1, kDenyBusy = 2, kDenyNotThere = 3;
 // RELEASE reasons (the owner, either way)
 inline constexpr std::uint8_t kReleaseGotOff = 0, kReleaseAtRest = 1;
@@ -609,6 +615,58 @@ struct DriveTpIn {
     double since_last_tp_ms = 1e9;
 };
 DriveTp DriveTeleport(const DriveTpIn& in) noexcept;
+
+// ---------------------------------------------------------------- more than two players (docs/coop-session.md "More than two players")
+// Only the host and the first guest own vehicles. To a further guest (guest 2 and up) every vehicle is the host's: he sends her
+// DRIVE and PARK frames for the ones he owns and for the ones the first guest owns, always under his own epoch, and refuses her
+// claims without a look at who owns it.
+//
+// What she is sent about one vehicle now.
+enum class LaterView : std::uint8_t {
+    none,
+    host_drives,   // DRIVE from the host's unit
+    guest_drives,  // DRIVE from the first guest's frames (RelayFrame): the host needs no spawned vehicle for it
+    host_parked,   // PARK from the host's unit
+    guest_parked,  // PARK from the first guest's newest PARK frame
+};
+struct LaterIn {
+    std::uint8_t owner = kOwnerHost;
+    bool host_on = false;      // the host's Sam drives it (its actor live)
+    bool npc_drives = false;   // a MULE of the host's game drives it
+    bool held = false;         // a MULE truck left to each game (vehicle_truck_rules.hpp)
+    bool guest_plays = false;  // the first guest's DRIVE frames play now
+    bool guest_park = false;   // her newest frame is a PARK that came less than kLaterParkMs ago
+    bool unit_ready = false;   // the host's own unit is spawned, was measured now and has no follower on it
+};
+LaterView ViewForLater(const LaterIn& in) noexcept;
+inline constexpr double kLaterParkMs = 5000.0;
+// Is a DRIVE frame due for a further guest `dist_m` from the vehicle (under 0: not known, counts as near)? Every tick near her, 10 a
+// second beyond. A PARK frame, `changed` as for the first guest: at most 10 a second on a change, else once a second.
+inline constexpr double kLaterNearM = 150.0, kLaterFarGapMs = 100.0;
+bool LaterDriveDue(double dist_m, double since_last_ms) noexcept;
+bool LaterParkDue(bool changed, double since_last_ms) noexcept;
+// Host: a further guest claims it. The state is never changed: the first guest (or the host) keeps what she or he has.
+OwnStep HostOnLaterClaim(const OwnState& s) noexcept;
+// Host: the first guest's motion between two of her DRIVE frames (`a` == `b`: past her newest one, dead reckoning as the follower
+// does) at the play time, as the host's own DRIVE frame for a further guest: the host's epoch, sequence and clock, driver 1. The
+// follower on the host is steered to this same place at this same time. False: nothing valid came out.
+struct RelayIn {
+    const DriveFrame* a = nullptr;
+    const DriveFrame* b = nullptr;
+    double key_a = 0, key_b = 0, play_ms = 0;
+    std::uint32_t epoch = 0, seq = 0, sender_ms = 0;
+};
+bool RelayFrame(const RelayIn& in, DriveFrame* out) noexcept;
+// Which guests an ADD or a REM of the host goes to, a bit per guest slot: always the first guest (as with two players), a further one
+// once she is connected and her newest SNAP_REQ named this world (her snapshot holds everything before that).
+unsigned AnnounceMask(const bool* up, const std::uint32_t* world, unsigned slots, std::uint32_t counter) noexcept;
+// A vehicle that answers a guest's request (`token`, 0 none, of guest slot `asker`) is that guest's request to her and the host's
+// own spawn to everybody else: a token means nothing in another guest's game.
+struct AddTo {
+    AddSource source = AddSource::host_own;
+    std::uint32_t token = 0;
+};
+AddTo AddFor(std::uint32_t token, unsigned asker, unsigned slot) noexcept;
 
 // A vehicle's footprint for the teleport clearance: an oriented box (rows right, forward, up) around its centre.
 struct Footprint {

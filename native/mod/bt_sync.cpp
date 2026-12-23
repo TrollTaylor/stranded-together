@@ -1659,6 +1659,8 @@ void SyncTick(double now_ms) {
     HpTick(now_ms);   // round 49 (r12-health): BTHP (5 Hz)
     if (now_ms < g_s_next_ms) return;
     g_s_next_ms = now_ms + 1000.0;
+    // for the further guests at once (the link keeps it for whoever joins later): nothing of ours counts there before it
+    if (g_role == 1 && !g_s_hello_sent && scene::LaterListens()) SendHello(now_ms);
     if (link::GetInfo().connected) {
         if (!g_s_beacon) {
             shotw::Beacon b;
@@ -3579,7 +3581,12 @@ PeerHello PeerNow() {
 }
 
 // review (wire 1): nothing before our own hello (the partner would drop it as stale)
-bool FeatSend(const std::uint8_t* b, std::size_t n) noexcept { return g_s_peer && g_s_hello_sent && Send(b, n); }
+// With more than two players the host's weather and clock go out while a further guest listens; nothing else before the first one's hello.
+bool OthersListen() { return g_role == 1 && g_s_hello_sent && scene::LaterListens(); }
+bool FeatSend(const std::uint8_t* b, std::size_t n) noexcept {
+    if (!g_s_peer && !(OthersListen() && n > 4 && (b[4] == R::kBtsWxRow || b[4] == R::kBtsWxBeat || b[4] == R::kBtsClock))) return false;
+    return g_s_hello_sent && Send(b, n);
+}
 std::uint32_t FeatSeq() noexcept { return g_s_seq; }
 
 void FeatureInstall(const Config& config) {
@@ -3695,6 +3702,7 @@ void FeatTick(double now_ms) {
     c.link_up = link::GetInfo().connected;
     c.peer = g_s_peer;
     c.partner = PeerNow();
+    c.others = OthersListen(), c.others_epoch = scene::StateEpoch();
     c.real_save = RealSaveHere();
     c.saves_redirected = automation::SavesRedirected();
     c.hidden_run = automation::Enabled();

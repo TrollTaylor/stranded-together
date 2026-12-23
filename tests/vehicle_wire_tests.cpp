@@ -1049,6 +1049,21 @@ void TestDriveFrames() {
         f = Drive(DriveType::drive);
         f.input[45] = 2;
         rejects(f, "input byte 2");
+        // whose Sam drives it (more than two players)
+        f = Drive(DriveType::drive);
+        f.driver = 8;
+        rejects(f, "driver 8");
+        f = Drive(DriveType::drive);
+        f.driver = 1;
+        f.flags |= kDrvNpc;
+        rejects(f, "a MULE and a player at the wheel");
+        f = Drive(DriveType::drive);
+        f.driver = 1;
+        f.input[47] = 1;
+        rejects(f, "a padding byte with a driver");
+        f = Drive(DriveType::park);
+        f.driver = 1;
+        rejects(f, "a driver of a parked vehicle");
         f = Drive(DriveType::drive);
         const float big = 5.0f;
         std::memcpy(f.input + 4, &big, 4);
@@ -1099,6 +1114,159 @@ void TestDriveFrames() {
         std::memcpy(in + 40, &m41, 4);
         CHECK(!InputsValid(in));
     }
+}
+
+// ---------------------------------------------------------------- more than two players
+DriveFrame DriveAt(double x, float vx, double yaw, float yaw_rate) {
+    DriveFrame f = Drive(DriveType::drive);
+    f.pos[0] = x, f.pos[1] = 100, f.pos[2] = 20;
+    const float c = static_cast<float>(std::cos(yaw)), s = static_cast<float>(std::sin(yaw));
+    const float rows[9] = {c, s, 0, -s, c, 0, 0, 0, 1};  // turned by `yaw`, counter-clockwise from above
+    QuatFromRows(rows, f.quat);
+    f.vel[0] = vx, f.vel[1] = f.vel[2] = 0;
+    f.avel[0] = f.avel[1] = 0, f.avel[2] = yaw_rate;
+    return f;
+}
+double YawOf(const DriveFrame& f) {
+    float r[9];
+    RowsFromQuat(f.quat, r);
+    return std::atan2(static_cast<double>(r[1]), static_cast<double>(r[0]));
+}
+
+void TestFurtherGuests() {
+    // ---- the driver's number travels in the padding byte: 0 leaves the frame as every two-player build sends it
+    {
+        std::uint8_t a[256], b[256];
+        DriveFrame f = Drive(DriveType::drive), back;
+        const std::size_t n = EncodeDrive(f, a, sizeof(a));
+        CHECK(n == kDriveFrameSize && a[n - 1] == 0 && DecodeDrive(a, n, back) && back.driver == 0);
+        for (std::uint8_t d = 1; d <= kMaxDriver; ++d) {
+            f.driver = d;
+            CHECK(EncodeDrive(f, b, sizeof(b)) == n && b[n - 1] == d && std::memcmp(a, b, n - 1) == 0);
+            CHECK(DecodeDrive(b, n, back) && back.driver == d && back.input[47] == 0 && SameDrive(f, back));
+        }
+    }
+    // ---- the owner view of a further guest
+    {
+        LaterIn in;
+        CHECK(ViewForLater(in) == LaterView::none);  // not spawned at the host, nobody drives it: nothing to say
+        in.unit_ready = true;
+        CHECK(ViewForLater(in) == LaterView::host_parked);
+        in.held = true;
+        CHECK(ViewForLater(in) == LaterView::none);  // a MULE truck left to each game
+        in.host_on = true;
+        CHECK(ViewForLater(in) == LaterView::host_drives);  // ... unless the host's Sam drives it
+        in.npc_drives = true;
+        CHECK(ViewForLater(in) == LaterView::none);
+        // the first guest owns it: hers, spawned at the host or not
+        in = LaterIn{};
+        in.owner = kOwnerGuest;
+        CHECK(ViewForLater(in) == LaterView::none);
+        in.unit_ready = true;
+        CHECK(ViewForLater(in) == LaterView::none);  // never the host's own place of a vehicle he does not own
+        in.guest_park = true;
+        CHECK(ViewForLater(in) == LaterView::guest_parked);
+        in.guest_plays = true;
+        CHECK(ViewForLater(in) == LaterView::guest_drives);
+        in.unit_ready = false;
+        CHECK(ViewForLater(in) == LaterView::guest_drives);
+        in.guest_plays = false;
+        CHECK(ViewForLater(in) == LaterView::guest_parked);
+        in.held = true;
+        CHECK(ViewForLater(in) == LaterView::none);
+        // her old PARK frame says nothing once the host owns it again
+        in = LaterIn{};
+        in.guest_park = in.guest_plays = true;
+        CHECK(ViewForLater(in) == LaterView::none);
+    }
+    CHECK(LaterDriveDue(0, 0) && LaterDriveDue(kLaterNearM, 1) && LaterDriveDue(-1, 1));  // near, or not known where she is
+    CHECK(!LaterDriveDue(kLaterNearM + 1, 99) && LaterDriveDue(kLaterNearM + 1, 100));
+    CHECK(!LaterParkDue(true, 99) && LaterParkDue(true, 100) && !LaterParkDue(false, 999) && LaterParkDue(false, 1000));
+    // ---- her claim never changes who owns it, whoever that is
+    for (const std::uint8_t owner : {kOwnerHost, kOwnerGuest}) {
+        OwnState s;
+        s.owner = owner;
+        s.epoch = 7;
+        const OwnStep st = HostOnLaterClaim(s);
+        CHECK(st.send && st.type == OwnType::deny && st.reason == kDenyBusy && st.next.owner == owner && st.next.epoch == 7);
+        // the DENY she gets: a valid message, and it leaves her with the host as the owner, her epoch behind or ahead of his (he may
+        // have started over with the first guest's new link session)
+        Own m;
+        m.type = st.type;
+        m.key = Key(0x020005, 2, 0x40);
+        m.reason = st.reason;
+        m.epoch = st.next.epoch;
+        std::uint8_t buf[256];
+        const std::size_t n = EncodeOwn(m, buf, sizeof(buf));
+        Own back;
+        CHECK(n && DecodeOwn(buf, n, back));
+        for (const std::uint32_t hers : {0u, 7u, 12u}) {
+            OwnState g;
+            g.epoch = hers;
+            CHECK(GuestOnAnswer(g, back, nullptr).owner == kOwnerHost && GuestOnHostFrame(g, st.next.epoch, nullptr).owner == kOwnerHost);
+        }
+    }
+    // ... and the first guest's own claim and release go on as if nobody had asked
+    {
+        OwnState s = HostOnClaim(OwnState{}, kClaimDrive, false, -1).next;
+        CHECK(s.owner == kOwnerGuest && s.epoch == 1);
+        s = HostOnLaterClaim(s).next;
+        CHECK(HostAcceptsGuestFrame(s, 1));
+        const OwnStep back = HostOnRelease(s, kReleaseAtRest, 1);
+        CHECK(back.send && back.next.owner == kOwnerHost && back.next.epoch == 2);
+    }
+    // ---- the first guest's motion as the host's frame
+    {
+        const DriveFrame a = DriveAt(10, 10, 0.1, 0.5f), b = DriveAt(11, 10, 0.2, 0.7f);
+        RelayIn in;
+        in.a = &a, in.b = &b, in.key_a = 1000, in.key_b = 1100, in.play_ms = 1050;
+        in.epoch = 9, in.seq = 77, in.sender_ms = 5555;
+        DriveFrame f;
+        CHECK(RelayFrame(in, &f));
+        CHECK(std::fabs(f.pos[0] - 10.5) < 1e-6 && f.pos[1] == 100 && f.pos[2] == 20 && std::fabs(f.vel[0] - 10) < 1e-6);
+        CHECK(std::fabs(YawOf(f) - 0.15) < 1e-4 && std::fabs(f.avel[2] - 0.6f) < 1e-5);
+        CHECK(f.epoch == 9 && f.seq == 77 && f.sender_ms == 5555 && f.driver == 1 && f.key == a.key && f.life == a.life && f.Has(kDrvSeated));
+        std::uint8_t buf[256];
+        const std::size_t n = EncodeDrive(f, buf, sizeof(buf));
+        DriveFrame back;
+        CHECK(n == kDriveFrameSize && DecodeDrive(buf, n, back) && back.driver == 1);  // a frame the further guest takes
+        // opposite signs of the same rotation: the short way round
+        DriveFrame neg = b;
+        for (float& q : neg.quat) q = -q;
+        in.b = &neg;
+        CHECK(RelayFrame(in, &f) && std::fabs(YawOf(f) - 0.15) < 1e-4);
+        // past her newest frame: carried on by its velocity and yaw rate, at most kExtrapolateMaxMs
+        in.a = in.b = &b, in.key_a = in.key_b = 1100, in.play_ms = 1200;
+        CHECK(RelayFrame(in, &f) && std::fabs(f.pos[0] - 12.0) < 1e-6 && std::fabs(YawOf(f) - (0.2 + 0.7 * 0.1)) < 1e-4);
+        in.play_ms = 9000;
+        CHECK(RelayFrame(in, &f) && std::fabs(f.pos[0] - (11 + 10 * kExtrapolateMaxMs / 1000.0)) < 1e-6);
+        in.play_ms = 1100;
+        CHECK(RelayFrame(in, &f) && f.pos[0] == 11);
+        // not hers: a parked frame, a MULE's, nothing at all
+        const DriveFrame park = Drive(DriveType::park);
+        DriveFrame mule = a;
+        mule.flags |= kDrvNpc;
+        in.a = &park;
+        CHECK(!RelayFrame(in, &f));
+        in.a = in.b = &mule;
+        CHECK(!RelayFrame(in, &f));
+        in.a = nullptr;
+        CHECK(!RelayFrame(in, &f));
+    }
+    // ---- who hears of a spawn or a removal
+    {
+        const bool up[4] = {true, true, false, true};
+        const std::uint32_t world[4] = {3, 3, 3, 2};
+        CHECK(AnnounceMask(up, world, 4, 3) == 0x3u);  // guest 3 is gone, guest 4 still in the world before
+        CHECK(AnnounceMask(up, world, 4, 2) == 0x9u);
+        CHECK(AnnounceMask(up, world, 1, 3) == 0x1u);  // two players: the partner, as ever
+        const bool nobody[2] = {false, false};
+        const std::uint32_t none[2] = {0, 0};
+        CHECK(AnnounceMask(nobody, none, 2, 0) == 0x1u);
+    }
+    CHECK(AddFor(5, 2, 2).source == AddSource::guest_request && AddFor(5, 2, 2).token == 5);
+    CHECK(AddFor(5, 2, 0).source == AddSource::host_own && AddFor(5, 2, 0).token == 0);
+    CHECK(AddFor(0, 0, 0).source == AddSource::host_own && AddFor(5, 0, 0).token == 5);  // two players
 }
 
 void TestOwnMessages() {
@@ -1696,6 +1864,7 @@ int main() {
     TestDriveFrames();
     TestOwnMessages();
     TestOwnership();
+    TestFurtherGuests();
     TestBandsAndClearance();
     TestIdentity();
     TestRoundTrips();

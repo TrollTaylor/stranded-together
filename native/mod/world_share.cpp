@@ -32,6 +32,7 @@
 #include "net_census_rules.hpp"
 #include "online_gate.hpp"
 #include "partner_source.hpp"
+#include "random_nonce.hpp"
 #include "res_ledger.hpp"
 #include "road_rules.hpp"
 #include "scene_sync.hpp"
@@ -300,7 +301,8 @@ bool g_pods_ok = false;
 bool g_pods_unshared_told = false;
 bool PodsShare() noexcept { return g_pods_ok && scene::PeerTakesWorldPods(); }
 bool Tracked(int type) noexcept { return wrules::IsSynced(type, g_ladders_ok, g_zip_ok, g_pods_ok); }
-// ... and shares with the partner now (ladders / ropes, ziplines only when both games have that part; pods by the scene CAPS).
+// ... and shares with the partner now (ladders / ropes, ziplines only when both games have that part; pods by the scene CAPS). On a
+// host of more than two players: with any of the guests (who gets what: GuestLines and the masks of world_rules.hpp).
 bool SharedType(int type) noexcept {
     return wrules::IsSynced(type, g_ladders_ok && g_ladders_share.load(std::memory_order_acquire), g_zip_ok && g_zip_share.load(std::memory_order_acquire),
                             PodsShare());
@@ -424,21 +426,27 @@ bool g_have_partner = false;
 WorldTransform g_partner{};
 
 std::uint32_t g_seq = 0;
-wrules::SenderWindow g_rx_seq;  // round 5: per sender process (its HELLO's nonce): a restarted partner starts a fresh window
-std::deque<std::vector<std::uint8_t>> g_out;
 std::uint32_t g_nonce = 0;
 std::uint16_t g_req_n = 0;
 
-// peer
-bool g_peer_hello = false, g_peer_on = false;
-std::uint8_t g_peer_parts = 0;
-bool g_hello_sent = false;
-bool g_peer_off_logged = false;
+// The other end of each link: g_peer[0] is the partner (a guest's host, a host's first guest), the rest a host's further guests
+// (docs/coop-session.md "More than two players").
+struct PeerRec {
+    bool hello = false, on = false;
+    std::uint8_t parts = 0;
+    bool hello_sent = false;
+    bool off_logged = false;
+    bool in_world = false;         // host: her SNAP_REQ named our world
+    bool behind = false;           // host, a further guest: her outbox was full once: the numbers again when it is empty
+    std::uint32_t gen = 0;         // the link session all of this belongs to
+    wrules::SenderWindow rx_seq;   // round 5: per sender process (its HELLO's nonce): a restarted partner starts a fresh window
+    std::deque<std::vector<std::uint8_t>> out;  // one each: a slow guest holds up nobody else
+};
+PeerRec g_peer[link::kMaxGuests];
 
 // host
 bool g_host_base = false;                  // the census diff has a base for this world
 std::map<std::uint32_t, CEnt> g_prev;      // the previous census's synced set
-bool g_guest_in_world = false;             // the guest's SNAP_REQ named our world
 double g_last_check = 0;
 std::uint16_t g_digest_serial = 0;
 struct HostReq {
@@ -450,11 +458,13 @@ std::vector<HostReq> g_host_reqs;
 struct PendingGb {
     wwire::GBuild gb;
     std::uint16_t flags = 0;
+    unsigned slot = 0;                     // the guest who built it
     double t = 0;
 };
 std::vector<PendingGb> g_pending_gb;       // the host was not ready yet
 std::set<std::uint32_t> g_rem_sent;
-std::set<std::uint32_t> g_picked_up;       // W3: ladders / ropes the guest picked up (REMREQ pickup): no REM back
+std::map<std::uint32_t, unsigned> g_picked_up;  // W3: ladders / ropes a guest picked up (REMREQ pickup), and her slot: no REM back to her
+std::map<std::uint32_t, unsigned> g_picked_by;  // ... still known once ours is gone too: another guest's pick-up of it comes too late
 std::set<std::uint32_t> g_host_picked;     // round 5: ladders / ropes the host picked up itself (a guest REMREQ pickup after it: both did)
 
 // guest
@@ -685,12 +695,15 @@ std::uint32_t LocalOf(std::uint32_t hid) noexcept {
     auto it = g_h2g.find(hid);
     return it == g_h2g.end() ? hid : it->second;
 }
-std::vector<wwire::Entry> Entries() {
+bool SharesWith(unsigned slot, int type) noexcept;  // (below, with the outbox)
+std::vector<wwire::Entry> Entries(unsigned slot = 0) {
     std::vector<wwire::Entry> out;
+    bool shares[wrules::kTypeCount];  // ladders / ropes while the partner does not share them: left out
+    for (int t = 0; t < wrules::kTypeCount; ++t) shares[t] = SharesWith(slot, t);
     for (const auto& kv : g_cen.synced) {
         const CEnt& c = g_cen.all[kv.second];
         if (g_role == 2 && std::find(g_local_only.begin(), g_local_only.end(), c.id) != g_local_only.end()) continue;
-        if (!SharedType(c.type)) continue;  // ladders / ropes while the partner does not share them
+        if (!wrules::TypeKnown(c.type) || !shares[c.type]) continue;
         wwire::Entry e;
         e.hid = HidOf(c.id);
         e.type = c.type;
@@ -967,19 +980,68 @@ void RepairDurability(std::uintptr_t cp, float seconds) {
 }
 
 // ---------------------------------------------------------------- outbox
-bool Peer() noexcept { return g_connected && g_peer_hello && g_peer_on; }
-void Queue(std::uint8_t* buf, std::size_t n, std::uint8_t type) {
+bool Peer() noexcept { return g_connected && g_peer[0].hello && g_peer[0].on; }
+bool LinkUp(unsigned slot) noexcept { return slot ? link::SlotUp(slot) : g_connected; }
+unsigned Slots() noexcept { return g_role == 1 ? link::Slots() : 1; }
+// The host's guests, for world_rules.hpp's "who gets what" (game thread).
+struct GuestLines {
+    wrules::GuestLine g[link::kMaxGuests];
+    unsigned n = 0;
+    wrules::HostParts have;
+    GuestLines() {
+        n = Slots();
+        have.contrib = g_contrib_ok, have.ladders = g_ladders_ok, have.ziplines = g_zip_ok, have.pods = g_pods_ok;
+        for (unsigned k = 0; k < n; ++k) {
+            const PeerRec& p = g_peer[k];
+            g[k].up = LinkUp(k), g[k].hello = p.hello, g[k].on = p.on, g[k].in_world = p.in_world, g[k].parts = p.parts;
+            g[k].pods = k ? scene::GuestTakesWorldPods(k) : scene::PeerTakesWorldPods();
+        }
+    }
+    unsigned Share(int type) const noexcept { return wrules::ShareMask(g, n, type, have); }
+    unsigned InWorld() const noexcept { return wrules::InWorldMask(g, n); }
+    unsigned Contrib() const noexcept { return wrules::ContribMask(g, n, have); }
+};
+bool SharesWith(unsigned slot, int type) noexcept {
+    if (g_role != 1 || Slots() == 1) return SharedType(type);
+    const GuestLines l;
+    return slot < l.n && wrules::SharesType(l.g[slot], type, l.have);
+}
+// "the guest" with two players, "guest 2" with more; and the guests of a mask for the lines about who gets something.
+const char* GuestName(unsigned slot) noexcept {
+    static const char* const kNames[link::kMaxGuests] = {"guest 1", "guest 2", "guest 3", "guest 4", "guest 5", "guest 6", "guest 7"};
+    return Slots() == 1 || slot >= link::kMaxGuests ? "the guest" : kNames[slot];
+}
+const char* ToWhom(unsigned mask, char* out, std::size_t cap) noexcept {
+    out[0] = 0;
+    if (Slots() == 1) return out;
+    std::size_t w = 0;
+    for (unsigned k = 0; k < link::kMaxGuests; ++k)
+        if (mask & (1u << k)) {
+            const int n = std::snprintf(out + w, cap - w, "%s%u", w ? ", " : " (to guest ", k + 1);
+            if (n < 0 || static_cast<std::size_t>(n) >= cap - w - 1) return out;
+            w += static_cast<std::size_t>(n);
+        }
+    if (w) out[w++] = ')', out[w] = 0;
+    return out;
+}
+// `to`: the guests it is for, a bit each (a guest's own messages: the host, bit 0).
+void Queue(std::uint8_t* buf, std::size_t n, std::uint8_t type, unsigned to = 1u) {
     if (!n) {
         ++c_bad;
         Log("[world] encode FAILED for %s (not sent)", wwire::MsgName(type));
         return;
     }
-    if (g_out.size() >= 512) {
-        Log("[world] outbox full: %s dropped", wwire::MsgName(type));
-        return;
+    for (unsigned k = 0; k < link::kMaxGuests; ++k) {
+        if (!(to & (1u << k))) continue;
+        PeerRec& p = g_peer[k];
+        if (p.out.size() >= 512) {
+            if (!p.behind) Log("[world] outbox full: %s%s%s dropped", wwire::MsgName(type), k ? " for " : "", k ? GuestName(k) : "");
+            p.behind = k != 0;
+            continue;
+        }
+        p.out.emplace_back(buf, buf + n);
+        if (type < 17) ++c_tx[type];
     }
-    g_out.emplace_back(buf, buf + n);
-    if (type < 17) ++c_tx[type];
 }
 wwire::Header Hdr(wwire::Msg t, std::uint16_t flags = 0) {
     wwire::Header h;
@@ -990,13 +1052,16 @@ wwire::Header Hdr(wwire::Msg t, std::uint16_t flags = 0) {
     return h;
 }
 void Flush() {
-    while (!g_out.empty() && g_connected && link::WorldEventsQueued() < 24) {
-        if (!link::SendWorldEvent(g_out.front().data(), g_out.front().size())) break;
-        g_out.pop_front();
+    for (unsigned k = 0; k < Slots(); ++k) {
+        auto& out = g_peer[k].out;
+        while (!out.empty() && LinkUp(k) && link::WorldQueuedTo(k) < 24) {
+            if (!link::SendWorldTo(k, out.front().data(), out.front().size())) break;
+            out.pop_front();
+        }
     }
 }
 
-void SendHello() {
+void SendHello(unsigned slot) {
     wwire::Hello b;
     b.on = 1;
     b.parts = static_cast<std::uint8_t>(1u | (g_contrib_ok ? 2u : 0u) | (g_ladders_ok ? 4u : 0u) | (g_zip_ok ? 8u : 0u));
@@ -1005,14 +1070,14 @@ void SendHello() {
     b.world = g_world;
     b.sender = g_nonce;
     std::uint8_t buf[wwire::kMaxMessage];
-    Queue(buf, wwire::EncodeHello(Hdr(wwire::Msg::hello), b, buf, sizeof(buf)), 1);
-    g_hello_sent = true;
+    Queue(buf, wwire::EncodeHello(Hdr(wwire::Msg::hello), b, buf, sizeof(buf)), 1, 1u << slot);
+    g_peer[slot].hello_sent = true;
 }
 
 // ---------------------------------------------------------------- host
 std::uint64_t g_bucket_cache[wwire::kBuckets];
-void Buckets(std::uint64_t (&b)[wwire::kBuckets], std::uint32_t* count) {
-    const std::vector<wwire::Entry> e = Entries();
+void Buckets(std::uint64_t (&b)[wwire::kBuckets], std::uint32_t* count, unsigned slot = 0) {
+    const std::vector<wwire::Entry> e = Entries(slot);
     wwire::BucketHashes(e, b);
     if (count) *count = static_cast<std::uint32_t>(e.size());
 }
@@ -1031,7 +1096,7 @@ bool HostNewTake(std::uint32_t id, HostNew* out) {
     return got;
 }
 
-void SendAdd(std::uint32_t hid, std::uintptr_t cp, const HostNew* hn) {
+void SendAdd(std::uint32_t hid, std::uintptr_t cp, const HostNew* hn, unsigned to) {
     wwire::Add a;
     a.hid = hid;
     if (hn) {
@@ -1049,7 +1114,17 @@ void SendAdd(std::uint32_t hid, std::uintptr_t cp, const HostNew* hn) {
     }
     const bool anim = hn && hn->anim;
     std::uint8_t buf[wwire::kMaxMessage];
-    Queue(buf, wwire::EncodeAdd(Hdr(wwire::Msg::add, anim ? wwire::kFlagAnim : 0), a, buf, sizeof(buf)), 7);
+    Queue(buf, wwire::EncodeAdd(Hdr(wwire::Msg::add, anim ? wwire::kFlagAnim : 0), a, buf, sizeof(buf)), 7, to);
+}
+
+void SendRem(std::uint32_t hid, int type, const double (&pos)[3], wwire::RemReason why, unsigned to) {
+    wwire::Rem r;
+    r.hid = hid;
+    r.type = static_cast<std::uint8_t>(type);
+    std::memcpy(r.pos, pos, sizeof(r.pos));
+    r.reason = why;
+    std::uint8_t buf[wwire::kMaxMessage];
+    Queue(buf, wwire::EncodeRem(Hdr(wwire::Msg::rem, why == wwire::RemReason::manual ? wwire::kFlagAnim : 0), r, buf, sizeof(buf)), 10, to);
 }
 
 void HostDiff() {
@@ -1065,6 +1140,9 @@ void HostDiff() {
         // structures created before the base (a build in the first census tick) are announced by the census of the next one
         return;
     }
+    const GuestLines guests;
+    const unsigned in_world = guests.InWorld();
+    char whom[48];
     // added ones and the categories they are in (an eviction is a removal in such a category in the same tick)
     std::set<int> added_cats;
     std::vector<std::uint32_t> added;
@@ -1093,22 +1171,19 @@ void HostDiff() {
         // the last census's durability for a ladder / rope that is gone (a picked-up one leaves the live list at once)
         const float dur = flagged_now ? now.dur : kv.second.dur;
         const bool lr = wrules::LadderOrRope(now.type);
-        const wrules::Removal why = wrules::ClassifyRemoval((now.ad & 0x80) != 0, noted, dur, added_cats.count(now.cat) != 0, lr);
+        wrules::Removal why = wrules::ClassifyRemoval((now.ad & 0x80) != 0, noted, dur, added_cats.count(now.cat) != 0, lr);
         if (!g_rem_sent.insert(kv.first).second) continue;
-        if (lr && why == wrules::Removal::pickup && !g_picked_up.count(kv.first)) g_host_picked.insert(kv.first);
-        const bool share = SharedType(now.type);
-        Log("[world] host: hid %u (%s) removed (%s)%s -> %s", kv.first, wrules::TypeName(now.type), wwire::RemName(static_cast<std::uint8_t>(why)),
-            flagged_now ? "" : ", gone", share ? "REM" : "not sent (the partner does not share this part)");
-        if (lr && g_picked_up.erase(kv.first)) continue;  // the guest's own pick-up (REMREQ): she removed hers already
-        if (share && g_guest_in_world && Peer()) {
-            wwire::Rem r;
-            r.hid = kv.first;
-            r.type = now.type;
-            std::memcpy(r.pos, now.pos, sizeof(r.pos));
-            r.reason = static_cast<wwire::RemReason>(why);
-            std::uint8_t buf[wwire::kMaxMessage];
-            Queue(buf, wwire::EncodeRem(Hdr(wwire::Msg::rem, why == wrules::Removal::manual ? wwire::kFlagAnim : 0), r, buf, sizeof(buf)), 10);
-        }
+        const auto picked = lr ? g_picked_up.find(kv.first) : g_picked_up.end();
+        const int remover = picked != g_picked_up.end() ? static_cast<int>(picked->second) : -1;
+        if (remover >= 0) g_picked_up.erase(picked);
+        else if (lr && why == wrules::Removal::pickup) g_host_picked.insert(kv.first);
+        const unsigned share = guests.Share(now.type);
+        // a guest's own pick-up (REMREQ): she removed hers already; the others hear of a pick-up (one who picked it up too gives hers back)
+        const unsigned to = wrules::RemMask(share & in_world, remover);
+        if (remover >= 0 && to) why = wrules::Removal::pickup;
+        Log("[world] host: hid %u (%s) removed (%s)%s -> %s%s", kv.first, wrules::TypeName(now.type), wwire::RemName(static_cast<std::uint8_t>(why)),
+            flagged_now ? "" : ", gone", share ? "REM" : "not sent (the partner does not share this part)", ToWhom(to, whom, sizeof(whom)));
+        if (to) SendRem(kv.first, now.type, now.pos, static_cast<wwire::RemReason>(why), to);
     }
     // then the new ones
     for (std::uint32_t id : added) {
@@ -1116,17 +1191,17 @@ void HostDiff() {
         HostNew hn;
         const bool known = HostNewTake(id, &hn);
         g_rem_sent.erase(id);
-        const bool share = SharedType(c.type);
+        const unsigned share = guests.Share(c.type), to = share & in_world;
         if (!share && wrules::Pod(c.type) && g_pods_ok && !g_pods_unshared_told && scene::PeerHelloKnown()) {
             g_pods_unshared_told = true;
             Log("[world] host: cargo pods are not shared: the partner's game does not take them (no kCap2WorldPods: an older build or world_pods=0); "
                 "our pods stay in our world");
         }
-        Log("[world] host: new structure hid %u type %u (%s) origin %s anim %d printer %d offline %d -> %s", id, c.type, wrules::TypeName(c.type),
+        Log("[world] host: new structure hid %u type %u (%s) origin %s anim %d printer %d offline %d -> %s%s", id, c.type, wrules::TypeName(c.type),
             known ? (hn.origin == wwire::Origin::guest ? "guest" : "host") : "other", known && hn.anim ? 1 : 0, known && hn.has_pcc ? 1 : 0,
             (c.ab & 0x80) ? 1 : 0,
-            !share ? "not sent (the partner does not share this part)" : g_guest_in_world && Peer() ? "ADD" : "not sent (the guest is not in this world)");
-        if (share && g_guest_in_world && Peer()) SendAdd(id, c.cp, known ? &hn : nullptr);
+            !share ? "not sent (the partner does not share this part)" : to ? "ADD" : "not sent (the guest is not in this world)", ToWhom(to, whom, sizeof(whom)));
+        if (to) SendAdd(id, c.cp, known ? &hn : nullptr, to);
     }
     g_prev.swap(cur);
 }
@@ -1183,18 +1258,30 @@ void WatchTick() {
 }
 
 void HostCheck() {
-    if (!g_guest_in_world || !Peer() || g_now - g_last_check < kCheckMs) return;
+    if (g_now - g_last_check < kCheckMs) return;
+    const GuestLines guests;
+    unsigned left = guests.InWorld();
+    if (!left) return;
     g_last_check = g_now;
-    wwire::Check c;
-    std::uint64_t b[wwire::kBuckets];
-    Buckets(b, &c.count);
-    c.hash = wwire::CheckHash(b);
-    std::uint8_t buf[wwire::kMaxMessage];
-    Queue(buf, wwire::EncodeCheck(Hdr(wwire::Msg::check), c, buf, sizeof(buf)), 15);
+    // one hash for all whose games share the same kinds (nearly always everybody)
+    const auto kinds = [&](unsigned k) { return (guests.g[k].parts & 12u) | (guests.g[k].pods ? 1u : 0u); };
+    for (unsigned k = 0; left; ++k) {
+        if (!(left & (1u << k))) continue;
+        unsigned to = 0;
+        for (unsigned j = k; j < guests.n; ++j)
+            if ((left & (1u << j)) && kinds(j) == kinds(k)) to |= 1u << j;
+        left &= ~to;
+        wwire::Check c;
+        std::uint64_t b[wwire::kBuckets];
+        Buckets(b, &c.count, k);
+        c.hash = wwire::CheckHash(b);
+        std::uint8_t buf[wwire::kMaxMessage];
+        Queue(buf, wwire::EncodeCheck(Hdr(wwire::Msg::check), c, buf, sizeof(buf)), 15, to);
+    }
 }
 
 // ---------------------------------------------------------------- W2: contributions (host)
-bool ContribOn() noexcept { return g_contrib_ok && (g_peer_parts & 2u) && Peer(); }
+bool ContribOn() noexcept { return g_contrib_ok && (g_peer[0].parts & 2u) && Peer(); }  // (a guest: with the host)
 const char* MatName(int i) noexcept {
     static const char* kNames[6] = {"crystals", "resins", "metals", "ceramics", "chemicals", "alloys"};
     return i >= 0 && i < 6 ? kNames[i] : "?";
@@ -1223,7 +1310,8 @@ SKey KeyOf(const CEnt& c) noexcept {
     return k;
 }
 float DurClamp(float d) noexcept { return !std::isfinite(d) ? 0.0f : d < -1000.0f ? -1000.0f : d > 1.0e8f ? 1.0e8f : d; }
-void SendState(const CEnt& c, wwire::StateWhy why, const wwire::ReqId* req = nullptr, const std::int32_t* excess = nullptr) {
+void SendState(const CEnt& c, wwire::StateWhy why, unsigned to, const wwire::ReqId* req = nullptr, const std::int32_t* excess = nullptr) {
+    if (!to) return;
     wwire::State st;
     st.hid = c.id;
     st.type = c.type;
@@ -1241,7 +1329,7 @@ void SendState(const CEnt& c, wwire::StateWhy why, const wwire::ReqId* req = nul
     st.dur = DurClamp(c.dur);
     if (req) st.req = *req;
     std::uint8_t buf[wwire::kMaxMessage];
-    Queue(buf, wwire::EncodeState(Hdr(wwire::Msg::state), st, buf, sizeof(buf)), 13);
+    Queue(buf, wwire::EncodeState(Hdr(wwire::Msg::state), st, buf, sizeof(buf)), 13, to);
 }
 // A fresh look at one structure (after the mod changed it), as the census reads it.
 bool FreshEnt(std::uintptr_t cp, CEnt& e) {
@@ -1261,7 +1349,7 @@ void HostStateDiff() {
         Log("[world] host: contributions: %zu structures tracked (level, materials, durability)%s", g_cen.contrib.size(), g_contrib_ok ? "" : " (contributions OFF)");
         return;
     }
-    const bool send = ContribOn() && g_guest_in_world;
+    const unsigned send = GuestLines().Contrib();
     for (const auto& kv : g_cen.contrib) {
         const CEnt& c = g_cen.all[kv.second];
         const SKey k = KeyOf(c);
@@ -1275,7 +1363,7 @@ void HostStateDiff() {
         it->second = k;
         g_state_dirty.insert(kv.first);
         if (!send) continue;
-        SendState(c, wwire::StateWhy::change);
+        SendState(c, wwire::StateWhy::change, send);
         if (lvl)
             Log("[world] host: hid %u (%s) level %u%s -> STATE", c.id, wrules::TypeName(c.type), c.level,
                 k.lu == 2 ? " (a level-up runs)" : k.lu == 1 ? " (a level-up queued)" : "");
@@ -1308,7 +1396,9 @@ void HostStateDiff() {
 
 // Every 5 s: the durabilities that moved (timefall, repair) -> DUR, at most 200 per round.
 void HostDur() {
-    if (!ContribOn() || !g_guest_in_world || g_now - g_last_dur < kDurMs) return;
+    if (g_now - g_last_dur < kDurMs) return;
+    const unsigned to = GuestLines().Contrib();
+    if (!to) return;
     g_last_dur = g_now;
     wwire::Dur d;
     unsigned msgs = 0;
@@ -1322,7 +1412,7 @@ void HostDur() {
         if (d.e.size() == wwire::kDurMax) {
             std::uint8_t buf[wwire::kMaxMessage];
             c_dur_sent += static_cast<unsigned>(d.e.size());
-            Queue(buf, wwire::EncodeDur(Hdr(wwire::Msg::dur), d, buf, sizeof(buf)), 14);
+            Queue(buf, wwire::EncodeDur(Hdr(wwire::Msg::dur), d, buf, sizeof(buf)), 14, to);
             d.e.clear();
             if (++msgs >= 2) return;
         }
@@ -1340,7 +1430,7 @@ void HostDur() {
         if (d.e.size() == wwire::kDurMax) {
             std::uint8_t buf[wwire::kMaxMessage];
             c_dur_sent += static_cast<unsigned>(d.e.size());
-            Queue(buf, wwire::EncodeDur(Hdr(wwire::Msg::dur), d, buf, sizeof(buf)), 14);
+            Queue(buf, wwire::EncodeDur(Hdr(wwire::Msg::dur), d, buf, sizeof(buf)), 14, to);
             d.e.clear();
             if (++msgs >= 3) return;
         }
@@ -1348,29 +1438,40 @@ void HostDur() {
     if (!d.e.empty()) {
         std::uint8_t buf[wwire::kMaxMessage];
         c_dur_sent += static_cast<unsigned>(d.e.size());
-        Queue(buf, wwire::EncodeDur(Hdr(wwire::Msg::dur), d, buf, sizeof(buf)), 14);
+        Queue(buf, wwire::EncodeDur(Hdr(wwire::Msg::dur), d, buf, sizeof(buf)), 14, to);
     }
 }
 
-// The guest joined our world (its SNAP_REQ): the numbers that changed since this world loaded, then every durability.
-void HostJoinState() {
-    if (!ContribOn()) return;
+// The guest joined our world (its SNAP_REQ): the numbers that changed since this world loaded, then every durability (all absolute:
+// another guest who gets them once more is told what she has).
+void HostJoinState(unsigned slot) {
+    const unsigned to = GuestLines().Contrib() & (1u << slot);
+    if (!to) return;
     unsigned n = 0;
     for (std::uint32_t id : g_state_dirty) {
         auto ci = g_cen.contrib.find(id);
         if (ci == g_cen.contrib.end()) continue;
-        SendState(g_cen.all[ci->second], wwire::StateWhy::join);
+        SendState(g_cen.all[ci->second], wwire::StateWhy::join, to);
         ++n;
     }
     g_dur_sent.clear();
     g_last_dur = -1e18;
-    Log("[world] host: contributions: STATE for %u structure(s) changed since this world loaded; durabilities follow (%zu tracked)", n, g_cen.contrib.size());
+    char whom[48];
+    Log("[world] host: contributions: STATE for %u structure(s) changed since this world loaded; durabilities follow (%zu tracked)%s", n, g_cen.contrib.size(),
+        ToWhom(to, whom, sizeof(whom)));
+}
+
+// A guest's name for the contributor lines (log only).
+void NameOf(unsigned slot, char* out, std::size_t cap) {
+    if (slot ? link::PeerName(slot, out, cap) && out[0] : link::PeerName(out, cap, nullptr, nullptr) && out[0]) return;
+    std::snprintf(out, cap, "%s", GuestName(slot));
 }
 
 // The guest's contribution (MATS) on the host's structure: the game's own "others contributed" bucket (AddOthers: no
 // telemetry, likes or stats), the game's own Status decides the level-up (QueueLevelUp: the level-up and its animation),
 // then STATE (absolute) back.
-void HostApplyMats(const wwire::Mats& b, std::uint16_t flags) {
+void HostApplyMats(const wwire::Mats& b, std::uint16_t flags, unsigned slot) {
+    const unsigned asker = 1u << slot;  // the refused and the repeated ones are answered to her alone
     char rq[24];
     std::snprintf(rq, sizeof(rq), "#%u", b.req.n);
     const char* kind = b.kind == wwire::MatsKind::repair ? "repair" : "contribution";
@@ -1378,8 +1479,8 @@ void HostApplyMats(const wwire::Mats& b, std::uint16_t flags) {
     CEnt c;
     if (g_mats_log.Seen(b.req.nonce, b.req.n)) {
         ++c_mats_retry;
-        Log("[world] host: the guest's %s %s on hid %u again (retry): answered, not applied twice", kind, rq, b.hid);
-        if (cp && FreshEnt(cp, c)) SendState(c, wwire::StateWhy::retry, &b.req);
+        Log("[world] host: %s's %s %s on hid %u again (retry): answered, not applied twice", GuestName(slot), kind, rq, b.hid);
+        if (cp && FreshEnt(cp, c)) SendState(c, wwire::StateWhy::retry, asker, &b.req);
         return;
     }
     const char* why = nullptr;
@@ -1391,8 +1492,8 @@ void HostApplyMats(const wwire::Mats& b, std::uint16_t flags) {
     if (why) {
         ++c_mats_dropped;
         g_mats_log.Add(b.req.nonce, b.req.n);
-        Log("[world] host: the guest's %s %s on hid %u DROPPED: %s%s", kind, rq, b.hid, why, cp ? " (STATE back)" : "");
-        if (cp && FreshEnt(cp, c)) SendState(c, wwire::StateWhy::applied, &b.req, b.m);
+        Log("[world] host: %s's %s %s on hid %u DROPPED: %s%s", GuestName(slot), kind, rq, b.hid, why, cp ? " (STATE back)" : "");
+        if (cp && FreshEnt(cp, c)) SendState(c, wwire::StateWhy::applied, asker, &b.req, b.m);
         return;
     }
     char ms[64], es[64] = "0";
@@ -1440,19 +1541,28 @@ void HostApplyMats(const wwire::Mats& b, std::uint16_t flags) {
     g_skey[c.id] = KeyOf(c);
     g_state_dirty.insert(c.id);
     if (b.kind == wwire::MatsKind::build)
-        Log("[world] host: the guest's %s %s on hid %u (%s): applied %s, excess %s, level %u, status %u%s", kind, rq, c.id, wrules::TypeName(c.type), ms, es, lvl0, st,
+        Log("[world] host: %s's %s %s on hid %u (%s): applied %s, excess %s, level %u, status %u%s", GuestName(slot), kind, rq, c.id, wrules::TypeName(c.type), ms, es, lvl0, st,
             queued_now ? ": level-up queued" : "");
     else
-        Log("[world] host: the guest's %s %s on hid %u (%s): applied %s, %s, level %u", kind, rq, c.id, wrules::TypeName(c.type), ms, es, lvl0);
+        Log("[world] host: %s's %s %s on hid %u (%s): applied %s, %s, level %u", GuestName(slot), kind, rq, c.id, wrules::TypeName(c.type), ms, es, lvl0);
     {
         char who[64] = {};
-        if (!link::PeerName(who, sizeof(who), nullptr, nullptr) || !who[0]) std::snprintf(who, sizeof(who), "the guest");
+        NameOf(slot, who, sizeof(who));
         Log("[world] host: contributor: %s %s hid %u (%s): %s (log only, no UI row)", who, b.kind == wwire::MatsKind::build ? "contributed to" : "repaired", c.id,
             wrules::TypeName(c.type), ms);
     }
-    SendState(c, wwire::StateWhy::applied, &b.req, excess);
+    SendState(c, wwire::StateWhy::applied, asker | GuestLines().Contrib(), &b.req, excess);
 }
 
+// How many player structures of a category the game allows (its config, as RaiseGuestLimits reads it); 0: not read.
+std::uint32_t CategoryLimit(int cat) noexcept {
+    const std::uintptr_t mcfg = cat >= 0 && cat < 18 && g_cen.mgr ? mem::Q(g_cen.mgr + kMgrCfg) : 0;
+    const std::uintptr_t cfg = mcfg ? mem::Q(mcfg + 0x40 + static_cast<std::uintptr_t>(cat) * 8) : 0;
+    const char* rn = cfg ? mem::RttiName(mem::RttiOf(cfg)) : nullptr;
+    std::uint32_t lim = 0;
+    if (!rn || !std::strstr(rn, "ConstructionPointConfig") || !mem::Rd(cfg + kCfgLimitPlayer, lim) || lim > 100000) return 0;
+    return lim;
+}
 // round 5: a request bound earlier still names that structure: same type and place (an id is reused after a reload).
 std::uintptr_t ReqCp(const HostReq& r, int type, const double (&place)[3]) {
     const std::uintptr_t cp = FindCp(g_cen.mgr, r.hid);
@@ -1461,7 +1571,8 @@ std::uintptr_t ReqCp(const HostReq& r, int type, const double (&place)[3]) {
     ReadCEnt(cp, e);
     return !e.removing() && wrules::GuardOk(e.type, e.pos, type, place) ? cp : 0;
 }
-void HostApplyGBuild(const wwire::GBuild& gb, std::uint16_t flags) {
+void HostApplyGBuild(const wwire::GBuild& gb, std::uint16_t flags, unsigned slot) {
+    const unsigned asker = 1u << slot;  // answers go to her; the new structure itself reaches everybody through the census (HostDiff)
     char rq[32];
     std::snprintf(rq, sizeof(rq), "#%u", gb.req.n);
     double place[3];
@@ -1470,7 +1581,7 @@ void HostApplyGBuild(const wwire::GBuild& gb, std::uint16_t flags) {
     for (const HostReq& r : g_host_reqs)
         if (r.req == gb.req) {
             const std::uintptr_t cp = ReqCp(r, gb.rec.Type(), place);
-            Log("[world] host: the guest's build %s again (retry): answered with hid %u", rq, r.hid);
+            Log("[world] host: %s's build %s again (retry): answered with hid %u", GuestName(slot), rq, r.hid);
             if (cp) {
                 HostNew hn;
                 hn.id = r.hid;
@@ -1479,14 +1590,14 @@ void HostApplyGBuild(const wwire::GBuild& gb, std::uint16_t flags) {
                 hn.anim = false;
                 hn.rec = gb.rec;
                 if (!ExportRecord(cp, &hn.rec)) hn.rec = gb.rec;
-                SendAdd(r.hid, cp, &hn);
+                SendAdd(r.hid, cp, &hn, asker);
             }
             return;
         }
     const wrules::PosKey key = wrules::MakePosKey(gb.rec.Type(), place);
     for (const HostReq& r : g_host_reqs)
         if (r.key == key && ReqCp(r, gb.rec.Type(), place)) {
-            Log("[world] host: the guest's build %s matches hid %u (same type and place): bound, not created again", rq, r.hid);
+            Log("[world] host: %s's build %s matches hid %u (same type and place): bound, not created again", GuestName(slot), rq, r.hid);
             g_host_reqs.push_back({gb.req, r.hid, key});
             HostNew hn;
             hn.id = r.hid;
@@ -1494,7 +1605,7 @@ void HostApplyGBuild(const wwire::GBuild& gb, std::uint16_t flags) {
             hn.req = gb.req;
             hn.anim = false;
             hn.rec = gb.rec;
-            SendAdd(r.hid, ReqCp(r, gb.rec.Type(), place), &hn);
+            SendAdd(r.hid, ReqCp(r, gb.rec.Type(), place), &hn, asker);
             return;
         }
     wrules::GuestBuildIn in;
@@ -1506,30 +1617,43 @@ void HostApplyGBuild(const wwire::GBuild& gb, std::uint16_t flags) {
     std::memcpy(in.place, place, sizeof(place));
     in.has_pcc = gb.has_pcc;
     std::memcpy(in.pcc, gb.pcc.pos, sizeof(in.pcc));
-    if (g_have_partner) {
+    double at[3];
+    if (slot && link::GuestPlace(slot, at)) {
+        std::memcpy(in.body, at, sizeof(in.body));
+    } else if (!slot && g_have_partner) {
         in.body[0] = g_partner.pos.x, in.body[1] = g_partner.pos.y, in.body[2] = g_partner.pos.z;
     } else {
         std::memcpy(in.body, gb.body, sizeof(in.body));
     }
     in.dev = (flags & wwire::kFlagDev) != 0;
+    std::uint32_t have = 0, limit = 0;
+    if (slot) {
+        const int cat = wrules::CategoryOf(in.type);
+        for (const CEnt& e : g_cen.all) have += e.cat == cat && e.net == 1 && !e.removing() ? 1u : 0u;
+        limit = CategoryLimit(cat);
+        in.nearly_full = wrules::NearlyFull(have, limit);
+    }
     in.host_allows_dev = dev::DecideNow(devrules::Tool::structure).ok();
     wrules::GuestBuild v = wrules::ValidateGuestBuild(in);
     if (v == wrules::GuestBuild::ok && g_test_refuse > 0 && automation::Enabled()) {
         // round 44 (G79, hidden runs: world_sync 30 n): refused as if this part were off, to prove her refund
         --g_test_refuse;
         v = wrules::GuestBuild::disabled;
-        Log("[world] host: test: the guest's build %s is refused (world_sync 30; %d more)", rq, g_test_refuse);
+        Log("[world] host: test: %s's build %s is refused (world_sync 30; %d more)", GuestName(slot), rq, g_test_refuse);
     }
     if (v != wrules::GuestBuild::ok) {
         static const wwire::RejReason kMap[] = {wwire::RejReason::invalid, wwire::RejReason::invalid, wwire::RejReason::type, wwire::RejReason::disabled,
-                                                wwire::RejReason::too_far, wwire::RejReason::not_ready, wwire::RejReason::host_real};
+                                                wwire::RejReason::too_far, wwire::RejReason::not_ready, wwire::RejReason::host_real, wwire::RejReason::disabled};
         const wwire::RejReason why = kMap[static_cast<int>(v)];
-        Log("[world] host: the guest's build %s type %u (%s) REFUSED: %s", rq, in.type, wrules::TypeName(in.type), wwire::RejName(static_cast<std::uint8_t>(why)));
+        Log("[world] host: %s's build %s type %u (%s) REFUSED: %s", GuestName(slot), rq, in.type, wrules::TypeName(in.type), wwire::RejName(static_cast<std::uint8_t>(why)));
+        if (v == wrules::GuestBuild::full)
+            Log("[world] host: our world has %u of its %u %ss: one more would soon take away one of our own, so a further guest's is refused (her tool comes back)", have, limit,
+                wrules::TypeName(in.type));
         wwire::Rej rj;
         rj.req = gb.req;
         rj.reason = why;
         std::uint8_t buf[wwire::kMaxMessage];
-        Queue(buf, wwire::EncodeRej(Hdr(wwire::Msg::rej), rj, buf, sizeof(buf)), 9);
+        Queue(buf, wwire::EncodeRej(Hdr(wwire::Msg::rej), rj, buf, sizeof(buf)), 9, asker);
         ++c_rej;
         return;
     }
@@ -1540,7 +1664,7 @@ void HostApplyGBuild(const wwire::GBuild& gb, std::uint16_t flags) {
     const bool printer = wrules::PartnerPrinter(g_partner_printer ? 1 : 0) && gb.has_pcc;
     const std::uint32_t hid = CreateStructure(gb.rec, 0, true, anim, printer ? &gb.pcc : nullptr);
     if (!hid) {
-        Log("[world] host: the guest's build %s: the structure could not be created", rq);
+        Log("[world] host: %s's build %s: the structure could not be created", GuestName(slot), rq);
         return;
     }
     ++c_created_for_guest;
@@ -1557,22 +1681,24 @@ void HostApplyGBuild(const wwire::GBuild& gb, std::uint16_t flags) {
     AcquireSRWLockExclusive(&g_box);
     g_host_new.push_back(hn);
     ReleaseSRWLockExclusive(&g_box);
-    Log("[world] host: the guest's build %s: created hid %u type %u (%s) offline 1 anim %d printer %d%s", rq, hid, in.type, wrules::TypeName(in.type), anim ? 1 : 0,
+    Log("[world] host: %s's build %s: created hid %u type %u (%s) offline 1 anim %d printer %d%s", GuestName(slot), rq, hid, in.type, wrules::TypeName(in.type), anim ? 1 : 0,
         anim && printer && wrules::HasPrinter(in.type) ? 1 : 0, in.dev ? " (dev)" : "");
     if (anim && gb.has_pcc && !printer && wrules::HasPrinter(in.type)) {
-        std::int32_t slot = -1;
+        std::int32_t print = -1;
         const std::uintptr_t mgr = Mgr();
-        if (MgrValid(mgr)) mem::Rd(mgr + kMgrPrintId, slot);
-        Log("[world] host: the guest's build %s: no printer queue (world_partner_printer=0): our print slot holds %d (-1 = free for our own build); "
-            "its build-up may stay at level 0 without the queue", rq, slot);
+        if (MgrValid(mgr)) mem::Rd(mgr + kMgrPrintId, print);
+        Log("[world] host: %s's build %s: no printer queue (world_partner_printer=0): our print slot holds %d (-1 = free for our own build); "
+            "its build-up may stay at level 0 without the queue", GuestName(slot), rq, print);
     }
     char who[64] = {};
-    if (!link::PeerName(who, sizeof(who), nullptr, nullptr) || !who[0]) std::snprintf(who, sizeof(who), "the guest");
+    NameOf(slot, who, sizeof(who));
     Log("[world] host: contributor: %s built hid %u (%s) (log only, no UI row)", who, hid, wrules::TypeName(in.type));
     if (visit::RulesOn()) visit::NoteBuilt(hid);  // friendly visits: hers to dismantle again during this visit (Rule::remreq)
 }
 
-void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n) {
+void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n, unsigned slot) {
+    PeerRec& p = g_peer[slot];
+    const unsigned asker = 1u << slot;
     const auto t = static_cast<wwire::Msg>(h.type);
     if (t == wwire::Msg::snap_req) {
         wwire::Header hh;
@@ -1584,16 +1710,18 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n)
         }
         if (b.guest_world != g_world) {
             Log("[world] host: SNAP_REQ names world %u, ours is %u: not answered (the guest loads ours)", b.guest_world, g_world);
-            g_guest_in_world = false;
+            p.in_world = false;
             return;
         }
-        g_guest_in_world = true;
+        p.in_world = true;
+        p.behind = false;
         wwire::Sum s;
-        Buckets(s.buckets, &s.count);
+        Buckets(s.buckets, &s.count, slot);
         std::uint8_t buf[wwire::kMaxMessage];
-        Queue(buf, wwire::EncodeSum(Hdr(wwire::Msg::sum), s, buf, sizeof(buf)), 3);
-        Log("[world] host: SNAP_REQ (reason %u): SUM sent (%u shared structures)", b.reason, s.count);
-        HostJoinState();
+        Queue(buf, wwire::EncodeSum(Hdr(wwire::Msg::sum), s, buf, sizeof(buf)), 3, asker);
+        char whom[48];
+        Log("[world] host: SNAP_REQ (reason %u): SUM sent (%u shared structures)%s", b.reason, s.count, ToWhom(asker, whom, sizeof(whom)));
+        HostJoinState(slot);
         return;
     }
     if (h.host_world != g_world) return void(++c_stale);
@@ -1602,12 +1730,12 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n)
             wwire::Header hh;
             wwire::BucketReq b;
             if (!wwire::DecodeBucketReq(m, n, &hh, &b)) return void(++c_bad);
-            const auto parts = wwire::ChunkDigest(Entries(), b.mask, ++g_digest_serial);
+            const auto parts = wwire::ChunkDigest(Entries(slot), b.mask, ++g_digest_serial);
             std::size_t total = 0;
             for (const auto& d : parts) {
                 total += d.entries.size();
                 std::uint8_t buf[wwire::kMaxMessage];
-                Queue(buf, wwire::EncodeDigest(Hdr(wwire::Msg::digest), d, buf, sizeof(buf)), 5);
+                Queue(buf, wwire::EncodeDigest(Hdr(wwire::Msg::digest), d, buf, sizeof(buf)), 5, asker);
             }
             Log("[world] host: BUCKET_REQ mask %016llX: DIGEST #%u, %zu entries in %zu part(s)", static_cast<unsigned long long>(b.mask), g_digest_serial, total,
                 parts.size());
@@ -1621,7 +1749,7 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n)
             for (std::uint32_t hid : b.hids) {
                 const CEnt* c = CenById(hid);
                 if (!c) continue;
-                SendAdd(hid, c->cp, nullptr);
+                SendAdd(hid, c->cp, nullptr, asker);
                 ++sent;
             }
             Log("[world] host: NEED %zu: ADD (anim 0) for %u", b.hids.size(), sent);
@@ -1632,21 +1760,22 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n)
             wwire::Lost b;
             if (!wwire::DecodeLost(m, n, &hh, &b)) return void(++c_bad);
             const CEnt* c = CenById(b.hid);
-            Log("[world] host: LOST hid %u from the guest: %s", b.hid, c ? "ADD again (anim 0)" : "we do not have it either");
-            if (c) SendAdd(b.hid, c->cp, nullptr);
+            Log("[world] host: LOST hid %u from %s: %s", b.hid, GuestName(slot), c ? "ADD again (anim 0)" : "we do not have it either");
+            if (c) SendAdd(b.hid, c->cp, nullptr, asker);
             break;
         }
         case wwire::Msg::gbuild: {
             wwire::Header hh;
             wwire::GBuild b;
             if (!wwire::DecodeGBuild(m, n, &hh, &b)) return void(++c_bad);
-            Log("[world] host: GBUILD #%u (nonce %08X) type %u (%s)%s%s", b.req.n, b.req.nonce, b.rec.Type(), wrules::TypeName(b.rec.Type()),
-                (h.flags & wwire::kFlagDev) ? " dev" : "", (h.flags & wwire::kFlagRetry) ? " retry" : "");
+            Log("[world] host: GBUILD #%u (nonce %08X) type %u (%s)%s%s%s%s", b.req.n, b.req.nonce, b.rec.Type(), wrules::TypeName(b.rec.Type()),
+                (h.flags & wwire::kFlagDev) ? " dev" : "", (h.flags & wwire::kFlagRetry) ? " retry" : "", Slots() > 1 ? " from " : "",
+                Slots() > 1 ? GuestName(slot) : "");
             if (!g_ready || !g_host_base) {
-                g_pending_gb.push_back({b, h.flags, g_now});
+                g_pending_gb.push_back({b, h.flags, slot, g_now});
                 return;
             }
-            HostApplyGBuild(b, h.flags);
+            HostApplyGBuild(b, h.flags, slot);
             break;
         }
         case wwire::Msg::mats: {
@@ -1657,7 +1786,7 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n)
                 Log("[world] host: MATS #%u: contributions are off here: dropped", b.req.n);
                 break;
             }
-            HostApplyMats(b, h.flags);
+            HostApplyMats(b, h.flags, slot);
             break;
         }
         case wwire::Msg::remreq: {
@@ -1672,14 +1801,14 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n)
                 std::snprintf(d, sizeof(d), "REMREQ hid %u (%s, %s): REFUSED%s", b.hid, c ? wrules::TypeName(c->type) : "not here",
                               wwire::RemName(static_cast<std::uint8_t>(b.reason)), c ? ", ADD again (anim 0)" : "");
                 visit::Refused(visit::Rule::remreq, d);
-                if (c) SendAdd(b.hid, c->cp, nullptr);
+                if (c) SendAdd(b.hid, c->cp, nullptr, asker);
                 break;
             }
             // round 5: a dev removal (dev_build_remove on the guest) only where our own saves are sandboxed
             if ((h.flags & wwire::kFlagDev) && !dev::DecideNow(devrules::Tool::structure).ok()) {
                 Log("[world] host: REMREQ hid %u (%s) is a dev removal and our saves are real: REFUSED%s", b.hid, wwire::RemName(static_cast<std::uint8_t>(b.reason)),
                     c ? ", ADD again (anim 0)" : "");
-                if (c) SendAdd(b.hid, c->cp, nullptr);
+                if (c) SendAdd(b.hid, c->cp, nullptr, asker);
                 break;
             }
             if (c && b.reason == wwire::RemReason::pickup && wrules::LadderOrRope(c->type) && g_pickup_one) {
@@ -1690,19 +1819,20 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n)
                 CEnt now;
                 if (live) ReadCEnt(live, now);
                 if (!live || live != c->cp || now.removing()) {
+                    // (more than two players: "ours" may be gone through another guest's pick-up a moment ago; she has hers, and
+                    // everybody else hears of it here: our census sends nothing more for it)
                     g_rem_sent.insert(b.hid);
-                    g_host_picked.insert(b.hid);
-                    if (g_guest_in_world && Peer()) {
-                        wwire::Rem r;
-                        r.hid = b.hid;
-                        r.type = c->type;
-                        std::memcpy(r.pos, c->pos, sizeof(r.pos));
-                        r.reason = wwire::RemReason::pickup;
-                        std::uint8_t buf[wwire::kMaxMessage];
-                        Queue(buf, wwire::EncodeRem(Hdr(wwire::Msg::rem, 0), r, buf, sizeof(buf)), 10);
-                    }
-                    Log("[world] host: REMREQ pickup hid %u (%s): ours left the live list before our census saw it (both players did at once): REM pickup "
-                        "to her, nothing to remove here", b.hid, wrules::TypeName(c->type));
+                    const auto first = g_picked_up.find(b.hid);
+                    const int remover = first != g_picked_up.end() ? static_cast<int>(first->second) : -1;
+                    if (remover >= 0) g_picked_up.erase(first);
+                    else g_host_picked.insert(b.hid);
+                    const GuestLines guests;
+                    if (const unsigned to = wrules::RemMask(guests.Share(c->type) & guests.InWorld(), remover)) SendRem(b.hid, c->type, c->pos, wwire::RemReason::pickup, to);
+                    if (remover == static_cast<int>(slot))
+                        Log("[world] host: REMREQ pickup hid %u (%s) from %s again: ours is on its way out already", b.hid, wrules::TypeName(c->type), GuestName(slot));
+                    else
+                        Log("[world] host: REMREQ pickup hid %u (%s): ours left the live list before our census saw it (both players did at once): REM pickup "
+                            "to her, nothing to remove here", b.hid, wrules::TypeName(c->type));
                     break;
                 }
             }
@@ -1712,16 +1842,23 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n)
                 Log("[world] host: REMREQ pickup hid %u: we picked it up ourselves first (both players did at once): nothing to remove", b.hid);
                 break;
             }
+            if (const auto by = g_picked_by.find(b.hid); !c && b.reason == wwire::RemReason::pickup && by != g_picked_by.end() && by->second != slot) {
+                // two guests at once, and ours is gone from the census already: the first one's stands, this one gives her piece back
+                SendRem(b.hid, b.type, b.pos, wwire::RemReason::pickup, asker);
+                Log("[world] host: REMREQ pickup hid %u from %s: %s picked it up first: REM pickup to her, nothing to remove here", b.hid, GuestName(slot),
+                    GuestName(by->second));
+                break;
+            }
             if (!c || !wrules::GuardOk(c->type, c->pos, b.type, b.pos)) {
                 Log("[world] host: REMREQ hid %u (%s): %s: ADD again (anim 0)", b.hid, wwire::RemName(static_cast<std::uint8_t>(b.reason)),
                     c ? "the guard differs" : "we do not have it");
-                if (c) SendAdd(b.hid, c->cp, nullptr);
+                if (c) SendAdd(b.hid, c->cp, nullptr, asker);
                 break;
             }
             if (wrules::Pod(c->type)) {
                 // round 44 (G77): a pod's cargo is ours: her copy is empty; her removal never removes ours
                 Log("[world] host: REMREQ hid %u (cargo pod): our pod and its cargo stay ours: REFUSED, ADD again (anim 0)", b.hid);
-                SendAdd(b.hid, c->cp, nullptr);
+                SendAdd(b.hid, c->cp, nullptr, asker);
                 break;
             }
             if (wrules::LadderOrRope(c->type) || b.reason == wwire::RemReason::pickup) {
@@ -1732,15 +1869,16 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n)
                     gate::NoteModCp(c->cp);
                     RemoveBits(g_cen.mgr, c->cp);
                 }
-                g_picked_up.insert(b.hid);
+                g_picked_up[b.hid] = slot;
+                g_picked_by[b.hid] = slot;
                 ++c_rem_applied;
                 c_pickups_applied.fetch_add(1);
-                Log("[world] host: the guest picked up hid %u (%s): removed here too (removal bits, no item)", b.hid, wrules::TypeName(c->type));
+                Log("[world] host: %s picked up hid %u (%s): removed here too (removal bits, no item)", GuestName(slot), b.hid, wrules::TypeName(c->type));
                 break;
             }
             Dismantle(c->cp);
             ++c_rem_applied;
-            Log("[world] host: the guest dismantled hid %u (%s): removed here too (RemoveManually)", b.hid, wrules::TypeName(c->type));
+            Log("[world] host: %s dismantled hid %u (%s): removed here too (RemoveManually)", GuestName(slot), b.hid, wrules::TypeName(c->type));
             AcquireSRWLockExclusive(&g_box);
             g_manual_ids.push_back(b.hid);
             ReleaseSRWLockExclusive(&g_box);
@@ -2174,7 +2312,7 @@ void GuestOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n
             }
             const bool anim = (h.flags & wwire::kFlagAnim) != 0;
             const wwire::Xf* pcc = mine && hold.has_pcc ? &hold.pcc : b.has_pcc ? &b.pcc : nullptr;
-            const std::uint32_t id = GuestMirror(b.hid, b.rec, anim, pcc, b.origin == wwire::Origin::guest ? (mine ? "our build" : "a build of ours") : b.origin == wwire::Origin::host ? "the host's build" : "the host's world");
+            const std::uint32_t id = GuestMirror(b.hid, b.rec, anim, pcc, b.origin == wwire::Origin::guest ? (mine ? "our build" : b.req.nonce == g_nonce ? "a build of ours" : "a guest's build") : b.origin == wwire::Origin::host ? "the host's build" : "the host's world");
             if (mine) Log("[world] guest: build #%u confirmed as hid %u (gid %u)", b.req.n, b.hid, id);
             break;
         }
@@ -2662,7 +2800,16 @@ void GuestTick() {
 }
 
 // ---------------------------------------------------------------- messages
-void OnMessage(const std::uint8_t* m, std::size_t n) {
+// What the detours and the lines ask on any thread: on a host of more than two players, does any guest share ladders / ropes / ziplines?
+void PublishShares() {
+    std::uint8_t parts = 0;
+    for (unsigned k = 0; k < Slots(); ++k)
+        if (g_peer[k].on) parts |= g_peer[k].parts;
+    g_ladders_share.store(g_ladders_ok && (parts & 4u) != 0, std::memory_order_release);
+    g_zip_share.store(g_zip_ok && (parts & 8u) != 0, std::memory_order_release);
+}
+void OnMessage(const std::uint8_t* m, std::size_t n, unsigned slot) {
+    PeerRec& p = g_peer[slot];
     wwire::Header h;
     if (!wwire::ReadHeader(m, n, &h)) return void(++c_bad);
     if (h.type == static_cast<std::uint8_t>(wwire::Msg::hello)) {
@@ -2671,51 +2818,58 @@ void OnMessage(const std::uint8_t* m, std::size_t n) {
         wwire::Header hh;
         wwire::Hello b;
         if (!wwire::DecodeHello(m, n, &hh, &b)) return void(++c_bad);
-        const std::uint32_t was = g_rx_seq.sender();
-        if (g_rx_seq.Sender(b.sender) && was)
+        const std::uint32_t was = p.rx_seq.sender();
+        if (p.rx_seq.Sender(b.sender) && was)
             Log("[world] the partner's game is a new process (%08X, was %08X): its messages are numbered afresh", b.sender, was);
-        g_rx_seq.Fresh(h.seq);
+        p.rx_seq.Fresh(h.seq);
         ++c_rx[h.type];
-        const bool first = !g_peer_hello;
-        g_peer_hello = true;
-        g_peer_on = b.on == 1;
-        g_peer_parts = b.parts;
-        if (g_peer_on && g_contrib_ok && !(b.parts & 2u)) Log("[world] contributions OFF: the partner's game does not share them (each world keeps its own numbers)");
-        g_ladders_share.store(g_peer_on && g_ladders_ok && (b.parts & 4u) != 0, std::memory_order_release);
-        if (first && g_peer_on && g_ladders_ok && !(b.parts & 4u)) Log("[world] ladders and ropes OFF: the partner's game does not share them (each world keeps its own)");
-        g_zip_share.store(g_peer_on && g_zip_ok && (b.parts & 8u) != 0, std::memory_order_release);
-        if (first && g_peer_on && g_zip_ok && !(b.parts & 8u)) Log("[world] ziplines OFF: the partner's game does not share them (each world keeps its own)");
-        if (!g_peer_on && !g_peer_off_logged) {
-            g_peer_off_logged = true;
+        const bool first = !p.hello;
+        p.hello = true;
+        p.on = b.on == 1;
+        p.parts = b.parts;
+        if (p.on && g_contrib_ok && !(b.parts & 2u)) Log("[world] contributions OFF: the partner's game does not share them (each world keeps its own numbers)");
+        PublishShares();
+        if (first && p.on && g_ladders_ok && !(b.parts & 4u)) Log("[world] ladders and ropes OFF: the partner's game does not share them (each world keeps its own)");
+        if (first && p.on && g_zip_ok && !(b.parts & 8u)) Log("[world] ziplines OFF: the partner's game does not share them (each world keeps its own)");
+        if (!p.on && !p.off_logged) {
+            p.off_logged = true;
             Log("[world] OFF: the partner's game has world sync off: nothing is shared");
         }
-        if (first) Log("[world] %s: the partner's HELLO: world sync %s, parts %u, anim %u, its world %u", g_role == 1 ? "host" : "guest", g_peer_on ? "on" : "off",
-                       b.parts, b.anim_mode, b.world);
-        if (!g_hello_sent || first) SendHello();
+        if (first) Log("[world] %s: %s's HELLO: world sync %s, parts %u, anim %u, its world %u", g_role == 1 ? "host" : "guest", slot ? GuestName(slot) : "the partner",
+                       p.on ? "on" : "off", b.parts, b.anim_mode, b.world);
+        if (!p.hello_sent || first) SendHello(slot);
         return;
     }
-    if (!g_rx_seq.Fresh(h.seq)) return void(++c_dup);
+    if (!p.rx_seq.Fresh(h.seq)) return void(++c_dup);
     if (h.type < 17) ++c_rx[h.type];
-    if (!g_peer_on || !g_ready || !g_cen.ok) return;  // nothing to apply to; the join check catches up
-    if (g_role == 1) HostOnMessage(h, m, n);
+    if (!p.on || !g_ready || !g_cen.ok) return;  // nothing to apply to; the join check catches up
+    if (g_role == 1) HostOnMessage(h, m, n, slot);
     else GuestOnMessage(h, m, n);
 }
 
 // ---------------------------------------------------------------- the tick
+// The other end of link `slot` starts afresh (her sender window stays: the same process numbers its messages on).
+void ResetPeer(unsigned slot) {
+    PeerRec& p = g_peer[slot];
+    p.hello = p.on = p.hello_sent = p.in_world = p.behind = false;
+    p.parts = 0;
+    p.out.clear();
+    PublishShares();
+}
+// More than two players, the host: a further guest's link session began or ended.
+void NewGuestSession(unsigned slot, std::uint32_t gen) {
+    ResetPeer(slot);
+    g_peer[slot].gen = gen;
+    Log("[world] host: a new link session with %s (#%u): HELLO again", GuestName(slot), gen);
+}
 void NewLinkSession() {
-    g_peer_hello = false;
-    g_peer_on = false;
-    g_peer_parts = 0;
+    ResetPeer(0);
+    g_peer[0].gen = g_gen;
     g_contrib_share.store(false);
-    g_ladders_share.store(false);
-    g_zip_share.store(false);
-    g_hello_sent = false;
-    g_out.clear();
-    g_guest_in_world = false;
     g_snap_waiting = false;
     g_snap_asked = -1e18;
     g_asm.Reset();
-    // round 5: the guest joins again in the same world: the host forgot her (g_guest_in_world) and messages of the old session
+    // round 5: the guest joins again in the same world: the host forgot her (in_world) and messages of the old session
     // may be lost both ways (the link starts afresh): a new snapshot (SNAP_REQ reconnect) rebinds and heals, the REMREQs go again
     if (g_role == 2 && g_ready) {
         if (g_snap_ok) Log("[world] guest: a new link session in the same world: the snapshot again (SNAP_REQ reconnect), %zu REMREQ(s) again", g_remreq_pend.size());
@@ -2733,7 +2887,7 @@ void NewWorld(std::uint32_t counter, bool ready) {
     g_host_base = false;
     g_prev.clear();
     g_rem_sent.clear();
-    g_guest_in_world = false;
+    for (PeerRec& p : g_peer) p.in_world = p.behind = false;
     g_cen = Census{};
     g_snap_ok = false;
     g_snap_waiting = false;
@@ -2749,6 +2903,7 @@ void NewWorld(std::uint32_t counter, bool ready) {
     g_remreq_sent.clear();
     g_last_seen.clear();
     g_picked_up.clear();
+    g_picked_by.clear();
     g_host_picked.clear();
     g_remreq_pend.clear();
     g_snap_reason = 0;
@@ -2782,7 +2937,7 @@ void NewWorld(std::uint32_t counter, bool ready) {
     ReleaseSRWLockExclusive(&g_box);
     g_tools_ring.clear();
     g_pick_gain.clear();
-    g_hello_sent = false;  // tell the partner our new world
+    for (PeerRec& p : g_peer) p.hello_sent = false;  // tell the partner our new world
 }
 
 void TickBody(const TickIn& in, double now) {
@@ -2795,6 +2950,8 @@ void TickBody(const TickIn& in, double now) {
         g_gen = gen;
         NewLinkSession();
     }
+    for (unsigned k = 1; k < Slots(); ++k)
+        if (const std::uint32_t g = link::SlotGeneration(k); g != g_peer[k].gen) NewGuestSession(k, g);
     std::uint32_t counter = 0;
     const bool ready = coop::WorldReady(&counter);
     if (ready != g_ready || (ready && counter != g_world)) NewWorld(counter, ready);
@@ -2808,7 +2965,8 @@ void TickBody(const TickIn& in, double now) {
             if (g_contrib_ok) HostStateDiff();
         }
     }
-    if (g_connected && !g_hello_sent) SendHello();
+    for (unsigned k = 0; k < Slots(); ++k)
+        if (LinkUp(k) && !g_peer[k].hello_sent) SendHello(k);
     if (g_aim.on) AimTick(in.local, now);
     // incoming, in order
     std::uint8_t buf[wwire::kMaxMessage];
@@ -2816,23 +2974,31 @@ void TickBody(const TickIn& in, double now) {
         std::size_t n = 0;
         std::uint32_t g = 0;
         if (!link::PopWorldEvent(buf, sizeof(buf), n, g)) break;
-        if (g != g_gen) continue;
-        OnMessage(buf, n);
+        const unsigned slot = link::RxSlot();
+        if (slot >= Slots() || g != g_peer[slot].gen) continue;
+        OnMessage(buf, n, slot);
     }
     if (g_ready && g_cen.ok) {
         if (g_role == 1) {
             HostCheck();
             if (g_contrib_ok && g_state_base) HostDur();
+            for (unsigned k = 1; k < Slots(); ++k)
+                if (PeerRec& p = g_peer[k]; p.behind && p.out.empty()) {
+                    // she missed some of it: structures are put right by the CHECK, the numbers only by being sent again
+                    p.behind = false;
+                    Log("[world] host: %s caught up: the numbers again", GuestName(k));
+                    HostJoinState(k);
+                }
             for (auto it = g_pending_gb.begin(); it != g_pending_gb.end();) {
                 if (g_host_base) {
-                    HostApplyGBuild(it->gb, it->flags);
+                    HostApplyGBuild(it->gb, it->flags, it->slot);
                     it = g_pending_gb.erase(it);
                 } else if (now - it->t > kNotReadyHoldMs) {
                     wwire::Rej rj;
                     rj.req = it->gb.req;
                     rj.reason = wwire::RejReason::not_ready;
                     std::uint8_t b2[wwire::kMaxMessage];
-                    Queue(b2, wwire::EncodeRej(Hdr(wwire::Msg::rej), rj, b2, sizeof(b2)), 9);
+                    Queue(b2, wwire::EncodeRej(Hdr(wwire::Msg::rej), rj, b2, sizeof(b2)), 9, 1u << it->slot);
                     it = g_pending_gb.erase(it);
                 } else {
                     ++it;
@@ -2884,7 +3050,7 @@ std::uint32_t H_enqueue(std::uintptr_t mgr, std::uintptr_t info) {
     }
     if (g_role == 2) {
         ledger::OnLocalBuild(type, t_dev_build);  // round 42 (M8 G63): a PCC she builds with (guest_kit=0: the host pays for it)
-        if (g_peer_on && !SharedType(type)) {
+        if (g_peer[0].on && !SharedType(type)) {
             // W3 / W4: a ladder / rope or a zipline while the host's game does not share that part: hers stays hers
             AcquireSRWLockExclusive(&g_box);
             g_local_only.push_back(q);
@@ -2894,7 +3060,7 @@ std::uint32_t H_enqueue(std::uintptr_t mgr, std::uintptr_t info) {
             Log("[world] guest: local build id %u type %u (%s) NOT shared: the host's game does not share %s", q, type, wrules::TypeName(type), PartName(type));
             return o_enqueue(mgr, info);
         }
-        if (!g_peer_on) {
+        if (!g_peer[0].on) {
             // the host's game is not known to share structures (yet): her build stays hers, as without world sync
             AcquireSRWLockExclusive(&g_box);
             g_local_only.push_back(q);
@@ -3432,12 +3598,15 @@ bool Status(char* msg, std::size_t cap) {
     Log("[world] status: %s %s%s; world %u ready %d census %d (%zu shared); peer hello %d on %d; %s; bound %zu mapped %zu pending mirrors %zu holds %zu; "
         "anim %d; contributions %s; ladders and ropes %s; ziplines %s; gate %s",
         g_role == 1 ? "host" : g_role == 2 ? "guest" : "solo", Active() ? "ON" : "OFF", Active() ? "" : g_off, g_world, g_ready ? 1 : 0, g_cen.ok ? 1 : 0,
-        g_cen.synced.size(), g_peer_hello ? 1 : 0, g_peer_on ? 1 : 0,
-        g_role == 1 ? (g_guest_in_world ? "the guest is in our world" : "the guest is not in our world") : (g_snap_ok ? "snapshot complete" : "no snapshot yet"),
+        g_cen.synced.size(), g_peer[0].hello ? 1 : 0, g_peer[0].on ? 1 : 0,
+        g_role == 1 ? (g_peer[0].in_world ? "the guest is in our world" : "the guest is not in our world") : (g_snap_ok ? "snapshot complete" : "no snapshot yet"),
         g_bound.size(), g_h2g.size(), g_mirror_pending.size(), holds, g_anim_mode,
-        !g_contrib_ok ? "OFF" : (g_peer_parts & 2u) ? (g_role == 2 ? (g_contrib_share.load() ? "shared" : "not yet (joining)") : "shared") : "on here (the partner's: not yet)",
+        !g_contrib_ok ? "OFF" : (g_peer[0].parts & 2u) ? (g_role == 2 ? (g_contrib_share.load() ? "shared" : "not yet (joining)") : "shared") : "on here (the partner's: not yet)",
         !g_ladders_ok ? "OFF" : g_ladders_share.load() ? "shared" : "on here (the partner's: not yet)",
         !g_zip_ok ? "OFF" : g_zip_share.load() ? "shared" : "on here (the partner's: not yet)", gate::Ok() ? "on" : gate::OffReason());
+    for (unsigned k = 1; k < Slots(); ++k)
+        Log("[world] status: %s: linked %d, hello %d on %d parts %u, %s, %zu message(s) waiting", GuestName(k), LinkUp(k) ? 1 : 0, g_peer[k].hello ? 1 : 0, g_peer[k].on ? 1 : 0,
+            g_peer[k].parts, g_peer[k].in_world ? "in our world" : "not in our world", g_peer[k].out.size());
     Put(msg, cap, "world sync %s", Active() ? (g_role == 2 ? (g_snap_ok ? "ready" : "joining") : "on") : g_off);
     return true;
 }
@@ -3683,7 +3852,7 @@ bool DevPlace(int type, bool anim, double ahead, const DevSub& sub, char* msg, s
         t_dev_build = false;
         gi.Dtor();
         Log("[world] dev build: type %d (%s) at (%.2f, %.2f, %.2f): our local id %d %s", type, wrules::TypeName(type), pos[0], pos[1], pos[2], q,
-            g_peer_on ? "held for the host (GBUILD, dev)" : "NOT shared (no host sharing)");
+            g_peer[0].on ? "held for the host (GBUILD, dev)" : "NOT shared (no host sharing)");
         Put(msg, cap, "type %d: asked the host", type);
         return true;
     }
@@ -4133,7 +4302,7 @@ bool DevRoad(std::uint32_t id, int res, char* msg, std::size_t cap) {
 // own level-up builds the road; the road watch then arms the story follow). Nothing changes in his world when it refuses.
 unsigned c_road_applied = 0, c_road_refused = 0;
 int g_road_test_refuse = 0;  // world_sync 21 (hidden runs): the next n devotes refused as "his game does not take road contributions now"
-void HostRoadDevoteBody(const roadrules::DevoteIn& in, roadrules::DevoteOut* out) {
+void HostRoadDevoteBody(const roadrules::DevoteIn& in, roadrules::DevoteOut* out, const char* who) {
     using roadrules::DevoteWhy;
     *out = roadrules::DevoteOut{};
     const bool on = g_role == 1 && (g_groups_ok & kCore) && (g_groups_ok & kRoad) && (g_groups_ok & kContrib);
@@ -4199,8 +4368,6 @@ void HostRoadDevoteBody(const roadrules::DevoteIn& in, roadrules::DevoteOut* out
         "(the game's AddOthers%s)",
         in.seq, in.paver, in.road, out->level, out->max_level, ap, ex, bs, as, out->status, out->queued ? ": level-up queued" : "",
         out->queued ? " and QueueLevelUp: the game's own level-up builds the road" : "");
-    char who[64] = {};
-    if (!link::PeerName(who, sizeof(who), nullptr, nullptr) || !who[0]) std::snprintf(who, sizeof(who), "the guest");
     Log("[world] host: contributor: %s contributed to auto-paver id %u (road %d): %s (log only, no UI row)", who, in.paver, in.road, ap);
 }
 
@@ -4387,7 +4554,7 @@ void Install(const Config& config) noexcept {
         Log("[world] world_anim=bits is not in this build: the game's own new-build path (645) instead");
         g_anim_mode = 0;
     }
-    g_nonce = static_cast<std::uint32_t>(GetTickCount64() ^ (GetCurrentProcessId() << 16)) | 1u;
+    g_nonce = RandomNonce();
     bool wanted = false;
     if (!config.world_sync) std::snprintf(g_off, sizeof(g_off), "world_sync=0%s", config.world_sync_set ? "" : " (not in session.ini and no host-held save session)");
     else if (!config.host_save) std::snprintf(g_off, sizeof(g_off), "needs the host-held save session (host_save=1)");
@@ -4542,9 +4709,9 @@ bool RoadsGuarded(std::vector<roadrules::Paver>* out, bool* ok) noexcept {
         return false;
     }
 }
-bool RoadDevoteGuarded(const roadrules::DevoteIn& in, roadrules::DevoteOut* out) noexcept {
+bool RoadDevoteGuarded(const roadrules::DevoteIn& in, roadrules::DevoteOut* out, const char* who) noexcept {
     __try {
-        HostRoadDevoteBody(in, out);
+        HostRoadDevoteBody(in, out, who);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         // GitHub #32: the body's AddOthers runs inside a ScopeMirroring and world sync stays ON after this fault: a skipped
@@ -4574,8 +4741,8 @@ bool PaverReadGuarded(std::uint32_t id, std::int32_t (&inv)[6], std::uint32_t* l
     }
 }
 }  // namespace
-bool HostRoadDevote(const roadrules::DevoteIn& in, roadrules::DevoteOut* out) noexcept {
-    if (RoadDevoteGuarded(in, out)) return true;
+bool HostRoadDevote(const roadrules::DevoteIn& in, roadrules::DevoteOut* out, const char* who) noexcept {
+    if (RoadDevoteGuarded(in, out, who)) return true;
     *out = roadrules::DevoteOut{};
     out->why = roadrules::DevoteWhy::fault;
     Log("[world] FAULT in the guest's road contribution on auto-paver id %u (spend #%u): refused (nothing debited)", in.paver, in.seq);

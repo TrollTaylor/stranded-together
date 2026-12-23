@@ -74,7 +74,8 @@ bool Echo(bool on, double offset_m, char* msg, std::size_t cap) noexcept;
 // Round 45 review (G87 fix): world = enemy sync's world load counter while its world is ready (0 unknown), in the beacon's bytes
 // 16..19 (always 0 before; an older decoder reads and ignores them): the guest drops her adopted host print when his changes.
 void SetEnemyBeacon(std::uint8_t parts, std::uint16_t count, std::uint32_t ids_fp, std::uint32_t guids_fp, std::uint8_t freeze, std::uint32_t world = 0) noexcept;
-bool PeerBeacon(shotw::Beacon* out, double* age_ms) noexcept;
+// The newest beacon (under 20 s old) of the partner; `slot`: a host's further guest (link.hpp: slot 0 is the first).
+bool PeerBeacon(shotw::Beacon* out, double* age_ms, unsigned slot = 0) noexcept;
 void SetEnemyShots(int mask) noexcept;
 void SetEnemyShooters(const std::uint64_t* entities, const std::uint32_t* ids, unsigned n) noexcept;
 unsigned EnemyShooterCount() noexcept;

@@ -60,6 +60,8 @@ struct TickCtx {
     bool link_up = false;           // link::GetInfo().connected
     bool peer = false;              // the partner's hello arrived this link session (the relay is on)
     PeerHello partner;              // valid while peer
+    bool others = false;            // more than two players, the host: a further guest takes his weather and clock (nothing else of the BTs)
+    std::uint32_t others_epoch = 0;  // scene::StateEpoch: it moves when one of them needs all of it again
     bool real_save = false;         // THIS game is a guest on its own real save (host_save=0): never written beyond cosmetics
     bool saves_redirected = false;  // automation::SavesRedirected(): a sandboxed save (host_save=1 guest, a test save, a hidden run)
     bool hidden_run = false;        // automation::Enabled()

@@ -342,7 +342,7 @@ void Tick(game::Entity* local, bool local_active, game::Entity* partner, bool pa
         if (first_why && !extra) return Hide(first_why);
         if (extra) {
             char xname[wire::kMaxNameBytes + 1] = {};
-            const link::ExtraInfo xi = link::GetExtraInfo();
+            const link::ExtraInfo xi = link::GetExtraInfo(link::FirstExtra());
             if (xi.have_name) std::snprintf(xname, sizeof(xname), "%s", xi.name);
             char xlabel[96] = {};
             // the second partner is a guest on every screen (the host's second guest, a guest's other guest): never "Host"

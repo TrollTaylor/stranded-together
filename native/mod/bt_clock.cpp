@@ -75,7 +75,8 @@ void HostTick(const TickCtx& c, bool read_now) {
         Lg("[bt] clock: host: his clock runs at %.5f h/s (%.1f game minutes per real minute; %u samples)", static_cast<double>(g_track.rate),
            static_cast<double>(g_track.rate) * 3600.0, g_track.samples);
     }
-    if (!c.link_up || !c.peer || !c.send || !c.seq || !g_here.ok) return;
+    if ((!(c.link_up && c.peer) && !c.others) || !c.send || !c.seq || !g_here.ok) return;
+    if (static std::uint32_t s_epoch = 0; s_epoch != c.others_epoch) s_epoch = c.others_epoch, g_send_next = 0;  // a guest begins to listen
     if (!scene::PeerTakesTime()) {
         if (!g_cap_logged && scene::PeerCapsKnown()) {
             g_cap_logged = true;

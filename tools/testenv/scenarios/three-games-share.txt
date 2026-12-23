@@ -1,0 +1,186 @@
+# More than two players (docs/coop-session.md "More than two players: structures, what the host pays, and enemies"). Three games on one PC on the launcher's own Local test files with "A second guest", hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios three-games-share -SeedSaves complete-100 -WaitForGameSec 240
+# Pass:
+#   S1 the second guest builds a watchtower and the first guest a generator (each her own request #1): the host makes each once, all three
+#      worlds have one of each, under the host's ids;
+#   S2 the second guest pays 32 chiral crystals at her watchtower through the game's own upgrade screen: every world gets the materials,
+#      the host pays once; the first guest's spend, also her #1, is paid as well; the second guest's spend sent again debits nothing;
+#   S3 the first guest dismantles the watchtower the second one built: it goes from all three worlds;
+#   S4 at the MULE camp with the first guest far away: the second guest mirrors the host's MULEs, her test hit is applied by the host as
+#      hers and answered to her; then the first guest comes and hits too: answered to her; the MULE that the second guest knocks out is
+#      down for both guests.
+# Saves unchanged and no game server write (every run checks).
+# covers: players3 world-sync host-pays enemy-hits
+role host
+graphics low
+timeout 560
+launcherini local-test
+players 3
+start control 200
+waitlog 10 \[world\] world sync ON \(host\).*contributions shared
+waitlog 120 \[link\] guest 2 CONNECTED
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 180 \[quick\] in the world after
+@guest2 waitlog 240 \[quick\] in the world after
+@guest waitlog 60 \[world\] guest: snapshot #1 complete: bound [0-9]+, created 0, removed 0, replaced 0
+@guest2 waitlog 60 \[world\] guest: snapshot #1 complete: bound [0-9]+, created 0, removed 0, replaced 0
+waitlog 10 \[world\] host: guest 2's HELLO: world sync on, parts 1[0-9]
+waitlog 10 \[world\] host: SNAP_REQ \(reason 0\): SUM sent \([0-9]+ shared structures\) \(to guest 2\)
+@guest2 waitlog 10 \[kit\] resource ledger \(guest\): what she spends is sent to the host
+goto mknot-road
+@guest goto mknot-road
+@guest2 goto mknot-road
+wait 6000
+# ---- S1: both guests build
+log S1: GUEST 2 BUILDS A WATCHTOWER, GUEST 1 A GENERATOR
+@guest2 action dev_build 9 0 3
+@guest2 waitlog 10 \[world\] guest: local build type 9 \(watchtower\) held, request #1 sent
+waitlog 10 \[world\] host: guest 2's build #1: created hid [0-9]+ type 9 \(watchtower\) offline 1
+waitlog 10 \[world\] host: new structure hid [0-9]+ type 9 \(watchtower\) origin guest .* -> ADD \(to guest 1, 2\)
+@guest2 waitlog 10 \[world\] guest: build #1 confirmed as hid [0-9]+
+@guest waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 9 \(watchtower\) .*\(a guest's build\)
+wait 3000
+@guest pad none 1400 lx=32767
+@guest wait 1500
+@guest action dev_build 15 1 12
+@guest waitlog 10 \[world\] guest: local build type 15 \(generator\) held, request #1 sent
+waitlog 10 \[world\] host: guest 1's build #1: created hid [0-9]+ type 15 \(generator\) offline 1
+@guest waitlog 10 \[world\] guest: build #1 confirmed as hid [0-9]+
+@guest2 waitlog 10 \[world\] guest: mirror hid [0-9]+ -> gid [0-9]+ \(exact\) type 15 \(generator\) .*\(a guest's build\)
+wait 6000
+action world_sync 10 9 60
+waitnew 5 \[world\] check: type 9 within 60 m: 1 \(ids [0-9]+\) offline 1
+@guest action world_sync 10 9 60
+@guest waitnew 5 \[world\] check: type 9 within 60 m: 1 \(ids [0-9]+\) offline 1
+@guest2 action world_sync 10 9 60
+@guest2 waitnew 5 \[world\] check: type 9 within 60 m: 1 \(ids [0-9]+\) offline 1
+action world_sync 10 15 60
+waitnew 5 \[world\] check: type 15 within 60 m: 1 \(ids [0-9]+\) offline 1
+@guest action world_sync 10 15 60
+@guest waitnew 5 \[world\] check: type 15 within 60 m: 1 \(ids [0-9]+\) offline 1
+@guest2 action world_sync 10 15 60
+@guest2 waitnew 5 \[world\] check: type 15 within 60 m: 1 \(ids [0-9]+\) offline 1
+screenshot S1-host
+@guest screenshot S1-guest
+@guest2 screenshot S1-guest2
+# ---- S2: what they spend
+log S2: GUEST 2 PAYS 32 CRYSTALS THROUGH THE GAME'S UPGRADE SCREEN
+@guest2 pad X 150
+@guest2 wait 2000
+@guest2 pad START 1500
+@guest2 wait 2500
+@guest2 pad A 150
+@guest2 wait 2500
+@guest2 pad A 150
+@guest2 wait 1500
+@guest2 pad DPAD_RIGHT 2500
+@guest2 wait 1000
+@guest2 pad A 150
+@guest2 wait 1500
+@guest2 pad A 3000
+@guest2 wait 2500
+@guest2 screenshot S2-guest2-paid
+@guest2 waitlog 10 \[world\] guest: our contribution on hid [0-9]+ \(watchtower\) 32/0/0/0/0/0 -> MATS #[0-9]+
+waitlog 15 \[world\] host: guest 2's contribution #[0-9]+ on hid [0-9]+ \(watchtower\): applied
+@guest waitlog 15 \[world\] guest: STATE hid [0-9]+ \(watchtower\): invested
+@guest2 waitlog 15 \[world\] guest: our contribution #[0-9]+ on hid [0-9]+ answered by the host
+@guest2 waitlog 10 \[kit\] guest: spend #1, a contribution: chiral crystals 32
+waitlog 15 \[kit\] host paid for .*: spend #1 \(a contribution\): she spent chiral crystals 32; he paid chiral crystals 32 .*session total 1 spend\(s\): paid chiral crystals 32
+@guest2 waitlog 15 \[kit\] guest: spend #1 answered by the host: applied: paid chiral crystals 32; short nothing
+@guest2 pad B 150
+@guest2 wait 1000
+@guest2 pad B 150
+@guest2 wait 1000
+@guest2 pad B 150
+@guest2 wait 1500
+@guest action resource_ledger 2 7
+@guest waitlog 10 \[kit\] guest: spend #1 answered by the host: applied: paid chiral crystals 7; short nothing
+@guest2 action resource_ledger 1
+waitlog 10 \[kit\] host: spend #1 from .* seen before \(a resend\): not debited again
+@guest2 waitlog 10 \[kit\] guest: spend #1 answered by the host: seen before \(not debited again\): paid chiral crystals 32
+action resource_ledger 0
+waitnew 10 \[kit\] ledger status \(host\): .*2 spend\(s\) paid: chiral crystals 39; short nothing; 1 resend\(s\) answered seen before; 0 refused; 0 fault
+# ---- S3: the first guest takes the second one's watchtower down
+log S3: GUEST 1 DISMANTLES GUEST 2'S WATCHTOWER
+@guest action dev_build_remove 0 1 9
+@guest waitlog 10 \[world\] guest: we dismantled hid [0-9]+ \(watchtower\) -> REMREQ
+waitlog 10 \[world\] host: guest 1 dismantled hid [0-9]+ \(watchtower\): removed here too
+@guest2 waitlog 10 \[world\] guest: REM hid [0-9]+ \(watchtower\) manual: removed gid [0-9]+
+wait 15000
+action world_sync 10 9 60
+waitnew 5 \[world\] check: type 9 within 60 m: 0
+@guest action world_sync 10 9 60
+@guest waitnew 5 \[world\] check: type 9 within 60 m: 0
+@guest2 action world_sync 10 9 60
+@guest2 waitnew 5 \[world\] check: type 9 within 60 m: 0
+screenshot S3-host
+@guest2 screenshot S3-guest2
+action world_sync 0
+# ---- S4: the host's MULEs
+log S4: THE MULE CAMP, GUEST 1 FAR AWAY
+goto mule-camp-sw-lkc
+@guest2 goto 1521.90 992.00 0
+wait 5000
+?@both action dev_god 2
+?@guest2 action dev_god 2
+@both action dev_enemies 1
+@guest2 action dev_enemies 1
+waitlog 10 \[config\] enemy_owner off: with more than two players the host keeps all enemies
+waitlog 60 \[enemy\] guest 2 mirrors our enemies
+waitlog 30 \[enemy\] hits: guest 2's are applied to our enemies
+@guest2 waitlog 60 \[enemy\] sync on \(guest\)
+@guest2 waitlog 30 \[enemy\] mirror on id=
+@guest2 waitlog 30 \[enemy\] hits on \(guest\)
+wait 6000
+@guest nolog \[enemy\] mirror on id=
+@guest2 waitnew 20 \[enemy\] mirrors: n=[1-9]
+# the host at a MULE, then the second guest at the one he faces ("the partner" of every guest is the host; the host's is the first guest,
+# who is far away here)
+action enemy_look 0 10
+wait 1500
+@guest2 action enemy_look -1 6
+wait 2500
+screenshot S4-host-mule
+@guest2 screenshot S4-guest2-mule
+@guest2 action enemy_hit_send 0x47 1 0
+@guest2 waitnew 5 \[enemy\] HIT sent #1 id=
+waitlog 15 \[enemy\] HIT applied #1 from guest 2 id=
+@guest2 waitlog 10 \[enemy\] HITRES #1 id=[0-9A-F]{5} applied
+@guest nolog \[enemy\] HITRES
+log S4: GUEST 1 COMES TO THE CAMP AND HITS TOO
+@guest goto 1513.00 996.00 0
+@guest waitlog 60 \[enemy\] mirror on id=
+wait 4000
+@guest action enemy_look -1 6
+wait 1500
+@guest action enemy_hit_send 0x47 1 0
+waitlog 15 \[enemy\] HIT applied #1 from guest 1 id=
+@guest waitlog 10 \[enemy\] HITRES #1 id=[0-9A-F]{5} applied
+@guest2 until 90 5000 \[enemy\] OUTCOME id=[0-9A-F]{5} (none|[a-z]+) -> faint => action enemy_hit_send 0x47 5 0
+waitlog 10 \[enemy\] OUTCOME id=[0-9A-F]{5} none -> faint \(.*cause guest
+@guest waitlog 10 \[enemy\] OUTCOME id=[0-9A-F]{5} (none|[a-z]+) -> faint
+wait 2000
+screenshot S4-host-down
+@guest screenshot S4-guest-down
+@guest2 screenshot S4-guest2-down
+action enemy_sync 0
+@guest action enemy_sync 0
+@guest2 action enemy_sync 0
+wait 1500
+nolog \[world\].*FAULT
+@guest nolog \[world\].*FAULT
+@guest2 nolog \[world\].*FAULT
+nolog \[enemy\].*FAULT
+@guest nolog \[enemy\].*FAULT
+@guest2 nolog \[enemy\].*FAULT
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest2 nolog \[gate\] OTGC WRITE
+@guest nolog \[world\] guest: mirror FAIL
+@guest2 nolog \[world\] guest: mirror FAIL
+nolog \[link\] guest [12] (lost|pinned)
+@guest2 quit
+wait 2000
+@guest quit
+wait 3000
+quit

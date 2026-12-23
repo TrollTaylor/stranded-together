@@ -980,6 +980,51 @@ void TestG49() {
     CHECK(wr::WatchSlot(100005) == -1);  // a Net id (100000+): outside the watch
 }
 
+// More than two players: who gets which structure, its removal and its numbers, and when a further guest's build is refused.
+void TestGuests() {
+    const wr::HostParts all{true, true, true, true}, plain{true, false, false, false};
+    constexpr int kGenerator = 15, kLadder = 25, kRope = 28, kZip = 22, kPod = 37;
+    wr::GuestLine g[4];
+    const auto in = [&](unsigned k, std::uint8_t parts, bool pods) { g[k] = wr::GuestLine{true, true, true, true, parts, pods}; };
+    in(0, 15, true), in(1, 15, true), in(2, 1, false);  // guest 3's game shares plain structures only
+    CHECK(wr::ShareMask(g, 4, kGenerator, all) == 7u && wr::ShareMask(g, 4, kLadder, all) == 3u && wr::ShareMask(g, 4, kZip, all) == 3u);
+    CHECK(wr::ShareMask(g, 4, kPod, all) == 3u && wr::ShareMask(g, 4, 0, all) == 0u);
+    CHECK(wr::ShareMask(g, 4, kGenerator, plain) == 7u && wr::ShareMask(g, 4, kLadder, plain) == 0u && wr::ShareMask(g, 4, kPod, plain) == 0u);
+    CHECK(wr::InWorldMask(g, 4) == 7u && wr::ContribMask(g, 4, all) == 3u && wr::ContribMask(g, 4, wr::HostParts{}) == 0u);
+    CHECK(wr::ShareMask(g, 1, kGenerator, all) == 1u);  // two players: the partner alone
+    // one leaves, one has not said hello, one has world sync off, one still loads: none of them is sent anything
+    g[0].up = false;
+    CHECK(wr::ShareMask(g, 4, kGenerator, all) == 6u && wr::InWorldMask(g, 4) == 6u && wr::ContribMask(g, 4, all) == 2u);
+    g[0].up = true, g[0].hello = false;
+    CHECK(wr::ShareMask(g, 4, kGenerator, all) == 6u);
+    g[0].hello = true, g[0].on = false;
+    CHECK(wr::ShareMask(g, 4, kGenerator, all) == 6u);
+    g[0].on = true, g[0].in_world = false;
+    CHECK(wr::ShareMask(g, 4, kGenerator, all) == 7u && wr::InWorldMask(g, 4) == 6u && wr::ContribMask(g, 4, all) == 2u);
+    // a pick-up: to all but the one who has it in her hands
+    CHECK(wr::RemMask(7u, -1) == 7u && wr::RemMask(7u, 1) == 5u && wr::RemMask(1u, 0) == 0u && wr::RemMask(4u, 1) == 4u);
+    // the per-category limit (ladders and ropes: 128)
+    CHECK(!wr::NearlyFull(119, 128) && wr::NearlyFull(120, 128) && wr::NearlyFull(128, 128) && wr::NearlyFull(400, 128));
+    CHECK(!wr::NearlyFull(8, 10) && wr::NearlyFull(9, 10) && wr::NearlyFull(4, 4) && !wr::NearlyFull(3, 4) && !wr::NearlyFull(500, 0));
+    wr::GuestBuildIn b;
+    b.record_valid = b.host_ready = b.ladders = true, b.type = kRope;
+    CHECK(wr::ValidateGuestBuild(b) == wr::GuestBuild::ok);
+    b.nearly_full = true;
+    CHECK(wr::ValidateGuestBuild(b) == wr::GuestBuild::full);
+    b.place[0] = 100;
+    CHECK(wr::ValidateGuestBuild(b) == wr::GuestBuild::too_far);  // the plainer reason first
+}
+// Once only, whoever asks: two guests number their requests alike and are told apart by their games' numbers, never by the slot: the
+// same guest back in another slot is still herself.
+void TestOnceOnly() {
+    wr::ReqLog log;
+    log.Add(0xA1A1A1A1u, 1), log.Add(0xB2B2B2B2u, 1);
+    CHECK(log.Seen(0xA1A1A1A1u, 1) && log.Seen(0xB2B2B2B2u, 1) && !log.Seen(0xB2B2B2B2u, 2) && !log.Seen(0xC3C3C3C3u, 1));
+    wr::SenderWindow a, b;  // one duplicate window per guest: both games count their messages from 1
+    CHECK(a.Sender(0xA1A1A1A1u) && b.Sender(0xB2B2B2B2u) && a.Fresh(1) && b.Fresh(1) && !a.Fresh(1) && !b.Fresh(1));
+    // the host's messages are numbered through for everybody: a guest sees gaps, and takes each once
+    CHECK(a.Fresh(7) && a.Fresh(900) && a.Fresh(8) && !a.Fresh(900));
+}
 }  // namespace
 
 int main() {
@@ -992,6 +1037,8 @@ int main() {
     TestW3();
     TestW4();
     TestG49();
+    TestGuests();
+    TestOnceOnly();
     if (g_fail) {
         std::printf("st_world_wire_tests: %d of %d checks FAILED\n", g_fail, g_checks);
         return 1;

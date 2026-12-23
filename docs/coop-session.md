@@ -6449,7 +6449,8 @@ encrypted), the raw log showed peer IPs and SteamIDs, and the Steam invite code 
     launcher's Host code; `link::BuildJoinCode`) **only while the host waits for its first guest** (no guest pinned, not
     connected): a Steam friend
     sees "Join Game". Rich presence is visible to every Steam friend and the code is the credential, so `connect` is taken down
-    as soon as the first guest is pinned or connected (and with the pin no other account gets in anyway). A guest shows
+    as soon as the first guest is pinned or connected (and with the pin no other account gets in anyway). A host of more than two
+    players (`max_players` above 2) keeps it up until every place is taken (`link::FreeSlot`). A guest shows
     `status` "Stranded Together: in co-op (partner)" only. Checked once a second on the game thread, set only on change:
     `[invite] rich presence: status '...', connect set (...) | removed (...) | none`. Steam clears it when the game exits. The
     whole-mod emergency stop (a per-frame tick fault) clears both keys at once (`invite::EmergencyStop`; `[invite] emergency
@@ -7047,6 +7048,28 @@ neither has run on this build (the addresses and bytes were checked statically a
 Not covered by a run either: the link loss before the INVITE, a v1.0.2 partner in either role (unit tests of the protocol only),
 the 5 s "select to join" fallback, and an ABORT during her fade.
 
+### Fun modes (the host's `fun_*` keys)
+
+Six optional modes, all off by default, chosen by the host alone. The table is `native/mod/fun_table.cpp` (the mod and the
+launcher share it): `fun_tether` (bit 0), `fun_bighead` (1), `fun_bonk` (2), `fun_speed` (3), `fun_pain` (4), `fun_moon` (5), and each
+mode's options `fun_<id>_<option>` (whole numbers, brought into the table's range). Without a key on the host there is no message,
+no hook and no log line.
+
+* The rule: the host's keys, less the modes this session cannot play (a visit: all of them; more players than the mode's row
+  allows), go to every guest as FUN (SCN1 type 23, 32 bytes, reliable, kept for a late guest). Its epoch moves with every change.
+  A guest's own `fun_*` keys are ignored (`[fun] start (guest): this game's own fun_ keys are ignored: the host decides`), and she
+  gets the game's own info-log line "Fun modes on: ..." per change. The rule rides on the scene sync: with `cutscene_sync=0` on
+  the host no mode ever acts.
+* The state: while a mode is on, each game sends STF1 (48 bytes and up to four 16-byte events, unreliable): 2 Hz, 10 Hz while an
+  event is under way, 30 Hz with the rope. An event is repeated in every frame for 2 s and taken once (its id and the link
+  session's generation). Frames of another epoch keep the player's state but not his events.
+* The gate (`fun_rules.hpp GateBlock`): a mode rests without the partner under the same rule for 3 s, during a load, a cutscene, a
+  private room, a menu or photo mode, while down or fainted, in a boss fight and in a visit; the rope, the bonk and the moon boots also on
+  a vehicle. The weapon wheel and a radio call do not count as a menu. Line: `[fun] gate: moon acts, tether rests (...)`.
+* Lines: `[fun] start (host): modes ...`, `[fun] rule #n: ... (the host's setting; epoch 0x.., from the host | this game is the
+  host)`, `[fun] rule sent to the guest`. Debug action `fun` (docs/debug-actions.md "Fun"). Code: `fun_rules.hpp` (pure),
+  `fun.cpp` (the rule, the frames, the gate), `fun_modes.cpp`, `tether.cpp`, `rope_view.cpp`.
+
 ### Friendly fire (the host's launcher toggle)
 
 The host decides once, in the launcher: **Friendly fire** on Play > Host and on the Local test card, default off. Ticked, the
@@ -7155,10 +7178,10 @@ The user's choices: at most three players, presence first, the host as the hub (
 players may play the same character. Stage 0 is the link only.
 
 * **The star.** A host with `max_players=3` (session.ini, host only, default 2; `config.hpp`) runs
-  `stcoop::link::SessionSet`: one `link::Session` per guest slot (`kMaxGuests = 2`), each with its own handshake, keys,
+  `stcoop::link::SessionSet`: one `link::Session` per guest slot (`max_players` - 1 of them), each with its own handshake, keys,
   replay windows, reliable channel, RTT and stats. A datagram goes to its slot by endpoint (HELLO: the slot that owns or
   is pending for that endpoint, else a never-used free slot, else a lost one) or by session id (CONFIRM / DATA). With
-  `pin_guest=1` (default) the host keeps the first two accounts: a third is refused (REJECT pinned), a pinned guest
+  `pin_guest=1` (default) the host keeps the first accounts, one per slot: one more is refused (REJECT pinned), a pinned guest
   that drops gets her own slot back. The Steam accept policy holds the peer set (`SteamAcceptPolicy::SetPeerSlot`). A
   guest keeps one session to the host. With `max_players=2` none of this runs: `g_session` is slot 0 of the set and
   the two-player path is the same code as before.
@@ -7166,12 +7189,14 @@ players may play the same character. Stage 0 is the link only.
 * **Presence relayed.** Frames the host receives from a guest whose magic is a presence frame (`pose_wire.hpp`
   `IsPresenceFrame`: pose STP1, joints STJ1, name STN1, gear STC1 / STR1 / STV1 / STK1, sound STA1, ride STM1; not the
   STS1 talk yet) go to every other guest as a RELAYED
-  message (`link_protocol.hpp` `MsgType::relayed = 6`: an origin byte, 0 host / 1..2 guests, then the frame). The host's
+  message (`link_protocol.hpp` `MsgType::relayed = 6`: an origin byte, 0 host / 1..7 guests, then the frame). The host's
   own presence frames go to every guest; drive and combat frames (STD1 and the rest) only to guest 1. A guest counts
   what arrives by origin and keeps the name.
 * **Logs.** Host: `[link] max_players=3: this host takes up to 2 guests ...`, `[link] guest 2 CONNECTED ... (the star:
   guest slot 2 of 2)`, every 10 s `[link] star 10s: players=3 guests 2/2 connected | g1 ... | g2 connected rx=N
-  relayed_from=N relayed_to=N name='...' | further guests' reliable messages dropped=N`. Guest: `[link] relayed 10s:
+  relayed_from=N relayed_to=N name='...'`, then `[link] star 10s: further guests: g2 save sent=N received=N, messages=N
+  waiting=N missed=N overflows=N | scene to further guests=N | not relayed (far away)=N | Steam send ring full=N | their
+  messages dropped=N SCN1 N ...` (what was dropped, by kind). Guest: `[link] relayed 10s:
   frames from g1=N g2=N names g1='...' g2='...'`. `link::GetInfo()` carries `players`, `peers[]` and the relayed counts;
   `link::PeerName(slot)`.
 * **What stage 0 does not do.** The second guest gets no save (her native waiting screen says "No reply from
@@ -7184,18 +7209,159 @@ players may play the same character. Stage 0 is the link only.
   unchanged, no game-server write; peak 11.3 GB working set and 9.1 GB dedicated GPU memory for the three games at low
   settings).
 
+### More than two players: the link for up to eight (v1.5.0)
+
+The link, its tables and its tests take a host and seven guests (`link_protocol.hpp` `kMaxGuests`, `kMaxPlayers`; the launcher's
+choice and session.ini's range follow `kOfferedPlayers` once the game modules are ready). A player's number is 0 for the host and
+the guest slot + 1 for a guest, on every screen. At `max_players=2` none of this runs: `st_link_star_tests two` compares the
+ordered messages of every channel, both ways, with a transcript recorded from v1.0.18's link.
+
+* **Whose message it is.** Every further guest has a receive queue of her own (`star_queue.hpp` `InFifo`). `PopWorldEvent`,
+  `PopVehicleEvent`, `PopCombat`, `PopScene`, `PopLedger`, `PopDrive` and `PopCombatFrame` give the first guest's messages first and then
+  the others' in turn; `link::RxSlot()` says whose the last one was and `link::RxCurrent(gen)` whether her link session is still the
+  same. A new session of one guest clears her messages only. A full queue leaves the messages in the channel, which slows her
+  sender; a kind on channel 6 that no module reads gives way after 10 s (SCB1 never).
+* **What may pass** is in three tables (`players_rules.hpp`): `AcceptFromLater` (a further guest to the host), `Broadcast` (the host
+  to every guest) and `MaskForLater` (what his HELLO, CAPS, CAPS3, SETS, BT hello and enemy beacon say to a further guest). Anything not
+  named is refused. `kOpen` switches the parts on as their modules learn to use `RxSlot`. The story part, the world, the enemies
+  and the vehicles are on (below). New with it: a further guest no longer sees the
+  caps of parts the host does not do with her. Above all `kCap2CutRelay`: with it her own cutscenes waited for an answer that never came.
+* **Sending.** A message for everybody goes to the further guests when the first one took it, or when he is not there; then
+  `SendCombat` is true when any of them took it. (Before, a full window of the first guest gave the others a copy per tick.) Behind each
+  window of 32 a further guest has 256 messages of room. Past that, messages to everybody skip her until she caught up; then the
+  kept ones go to her again and `link::ResyncEpoch(slot)` moves: only she gets the whole state again. `SendWorldTo`, `SendVehicleTo`,
+  `SendCombatTo` and `SendCombatFrameTo` reach one guest.
+* **Presence.** One queue per player (`PopExtraPose(p)`, `PopExtraJoints(p)`, `PopExtraRaw(p)` for the gear frames, `GetExtraInfo(p)`).
+  While only one further body is drawn, `FirstExtra()` names the player.
+* **Thinned relay** (`relay_thin`, default 1; five or more players): guests more than 60 m apart get every 4th of each other's joint
+  frames, past 250 m every 16th, and no gear frames past 100 m. Poses always go. The body then plays 1.5 joint periods late instead of
+  `interp_delay_ms`, reached at a quarter of real time, so it does not stop and jump.
+* **Slots.** The first slot is given to a new guest again once its guest is gone for 2 minutes; `SessionSet::Reserve` keeps a slot for
+  one guest.
+* **Steam.** The send ring holds 512 datagrams and drains while a received batch is forwarded. A send to a further guest that finds
+  it full is counted.
+* **Proof.** `st_net_tests` (seven guests, the eighth refused, nobody gets her own frames, `Reserve`), `st_players_rules_tests` (every message
+  kind against the tables, the masks, the thinning, the queues), `st_link_star_tests` `two` / `three` / `open` / `eight` (the real
+  `link.cpp` over loopback UDP), `st_steam_transport_tests` (768 forwarded datagrams out of one pass). Not proven: more than three real
+  games, and more than two players over Steam.
+
+### More than two players: everybody's save, one world, and who is there (v1.5.0)
+
+* **A save session per guest.** `coop_session.cpp` `GuestSession g_gs[slot]` (slot 0 is still `g_sender`, `g_hw`, `g_ui`). A load of the
+  host's is offered to every guest; a late join, her answers and her version are hers alone. A guest who was away or at her title while
+  something went to everybody (`missed`) gets the newest save by a late join of her own.
+* **The world's number.** The vehicles, structures and BTs of two games belong together only when both say the same world number
+  (`coop::WorldReady`). A guest took it from her offer, and the host moved his with the first guest's late join only, so after any other
+  late join somebody was in "another world": guest 2 after her own, guest 2 again when guest 1 came back. Now a late join never moves the
+  host's number, and the STORY before the OFFER names it (`rules::GuestWorldCounter`). The OFFER waits until its STORY is queued, and in a
+  new link session the STORY goes again before it. A guest of three or more who gets no STORY says so with `[coop] ERROR`. With two
+  players nothing changed: no STORY comes with a late join and both count the offer.
+* **One transfer of data at a time.** `rules::XferTurn`: the guests' save data takes turns, and a guest whose data stands still for 10 s
+  loses hers. OFFER, WANT, STATE and ABORT never wait.
+* **The story follow** goes to whoever can take it (`rules::StoryTargetsOf`): not to a guest who is not in the world, and not one she has already
+  because she joined after it was written. A guest who is loading is waited for up to 45 s, then she counts as missed. The host's wait for
+  "a partner" is over as soon as any guest is there, so guests 2 and up follow when guest 1 is gone.
+* **The saved guest states** (`guest_state.cpp`) have a slot per guest.
+* **The roster.** SCN1 type 24 (`player_roster.hpp`), host to each guest over her own channel 6, on a change, at the start of her link session and
+  every 5 s: her number, `max_players`, who is connected, who is in the world, and the line. The line is the order of joining: who leaves is
+  taken out, who comes back goes to the end. `roster::Get`, `roster::Neighbours`. With two players nothing is sent and both sides know the answer.
+  Log: `[roster] from the host: 3 of 3 players, this game is p2, line 0 1 2, in the world 0x07 (epoch 5)`.
+* **Proof.** `st_player_roster_tests`, `st_save_xfer_tests` (the world number, the turns, the story's targets). The game runs: docs/open-work.md
+  "More than two players".
+
+### More than two players: the story, weather and clock for every guest (v1.5.0)
+
+* **Who listens.** `scene_sync.cpp` keeps `g_lp[slot]` for each further guest: her HELLO, CAPS and CAPS3, which reach the host now
+  (`players_rules.hpp` `kOpen.story`). `g_ln` and the partner's cutscene stay the first guest's. What the host tells everybody asks `AnyCan`: the
+  first guest **or** any further one takes it. That is the cutscene, its plan, pause and skip, the area, the story steps and tag, fast travel, the facts, the
+  flashbacks, the Fun modes' rule, the difficulty, the orders, the subtitles, the bots, the host's pings and Hey, and the clock. So nothing stops for the
+  others when the first guest leaves. With two players `AnyCan` is the old test.
+* **A guest who joins late, or whose messages overflowed** (`link::ResyncEpoch`): `scene::StateEpoch` moves and the modules which send only
+  changes send everything once more (cutscene, area, tag, steps, orders, difficulty, Fun rule, forecast). It is all absolute, so the others
+  lose nothing. Log: `[scene] guest 2 listens: your cutscene, area and story steps go out again`.
+* **Weather and clock.** The host's BTS1 HELLO is kept by the link and goes to every further guest with the weather and clock bits only
+  (`MaskForLater`), so her game never waits for BTs of his. The host sends WXROW, WXBEAT and CLOCK while anybody listens, and his HELLO
+  does not wait for the first guest.
+* **What she is told he takes** (`kLaterCaps3`) is the facts, the resync, the forced cutscene, the flashbacks and the guest states. Health of enemies
+  and BTs, carriers, lost cargo and likes are the first guest's, and a Hey comes to her without "my voice lines come too": they do not, and
+  her game then plays the shout itself.
+* **Her ask for a resync** (her copy of a cutscene was cut short) is heard: his next save is offered to those who asked, or to everybody when
+  a story save was under way already.
+* **The pause in a cutscene.** The host cannot see what a further guest plays, so his PAUSE and RESUME always go out in a cutscene and each guest's game
+  decides whether it is hers. A further guest's own pause does not stop the others.
+* **The bots** nearest to any player go first when there are more than one message holds (`link::GuestPlace`).
+* **Still the first guest's only:** a cutscene she starts pulling the host, cargo of the orders, the down and revive, the New Game together,
+  her likes, looks and pings.
+* **Proof.** `st_players_rules_tests`, `st_scene_rules_tests`, `st_link_star_tests three` (her HELLO, CAPS and RESYNC come in, everything else of hers
+  does not). Scenario `three-games-guest1-leaves`; the runs: docs/open-work.md.
+
+### More than two players: structures, what the host pays, and enemies (v1.5.0)
+
+* **Structures** (`world_share.cpp`, docs/world-sync.md). The host keeps `g_peer[slot]` for each guest: her HELLO, what her game shares, whether
+  she is in his world, her duplicate window and an outbox of her own, so a slow guest holds up nobody. His census stays one. Who gets what is in
+  `world_rules.hpp` (`GuestLine`, `ShareMask`, `InWorldMask`, `ContribMask`, `RemMask`): a new structure goes to every guest whose game shares
+  that kind, a removal to everybody but the one who picked it up, and SUM, DIGEST, refusals and repeats to the one who asked. One guest's
+  contribution changes the numbers in every world; what was left over is told to her alone.
+* **Once only.** A request's key is her game's random number (`random_nonce.hpp`, was the clock and the process id) and her own count, never her
+  slot: the same guest back in another slot is still herself, and two guests' first requests stay two.
+* **Two guests pick up the same ladder:** the first one keeps it, the other hears of the pick-up and her game takes the piece back.
+* **The game's own limit.** Each kind of structure has a limit per player in the game's settings, and the host's game removes his oldest when it
+  is reached. A **further** guest's build is refused when his world is within 8 of it (an eighth of a small limit): her tool comes back, and his
+  log says why. The first guest is not limited, as before.
+* **What the host pays** (`res_ledger.cpp`): one queue (`ledger_rules.hpp` `SpendQueue`, 8 waiting per guest) and one log of the last 1024 paid
+  spends. A spend that comes again, over any link, is answered "seen before". The answer goes to who sent it.
+* **Enemies** (`shot_sync.cpp`, `enemy_sync.cpp`, `enemy_combat.cpp`, docs/enemy-sync.md). A beacon and a gate for each guest; his enemies go out
+  while **any** guest mirrors his world. An enemy is near when the guest nearest to it is near. The id table and the corpses go out again when a
+  guest comes or fell behind, and nothing starts over when the first guest leaves.
+* **Her hits** are taken when her own beacon and gate say so, each guest with her own limit a second. They are applied as her own body's
+  (`extras::Body`; with none, without an owner), answered to her alone (`NextAnswers`), and the defeat goes to everybody. One who missed some
+  gets every defeat again.
+* **The host keeps all his enemies:** `enemy_owner` is forced off with `max_players` above 2 (`cfgval::EnemyOwnerAllowed`).
+* **Still the first guest's only:** tie-ups as tie-ups (a further guest's strand is a plain hit), carried down MULEs, the MULEs' health on her copies,
+  her camp alerts. MULEs notice the host and the first guest; a further guest's hit makes them go for neither of the two.
+* **Proof.** `st_world_wire_tests` (`TestGuests`, `TestOnceOnly`), `st_ledger_rules_tests` (`TestQueue`), `st_enemy_rules_tests` (`TestGuests`),
+  `st_players_rules_tests`, `st_link_star_tests three`. Scenario `three-games-share`; the runs: docs/open-work.md.
+
+### More than two players: vehicles (v1.5.0)
+
+Every guest sees the shared vehicles move with whoever drives them. Only the host and the first guest drive them.
+
+* **To a further guest every vehicle is the host's.** Her game runs the same follower as ever (docs/real-partner-body.md section 23) on
+  frames of his. `vehicle_drive.cpp` `TakeSendTo` makes them for each further guest: what his Sam drives comes from his truck, what the first
+  guest drives comes from **her** DRIVE frames as they play on his side (`vwire::RelayFrame`: the place between two frames, or carried on past
+  the newest one). So it also reaches the others while his own game has no actor of that vehicle, because he is far away. Every tick within
+  150 m of the vehicle, 10 a second beyond. Where it stopped is told however far away she is.
+* **Who drives** is `DriveFrame::driver`: 0 the host, 1 to 7 a guest. It sits in the last of the 48 input bytes, which is the game's padding
+  and 0 in every two-player frame. A frame with a driver never counts as the partner's: no seat for his body, no riding along, no hits. The body
+  of the guest who drives sits on that vehicle's driver seat (`SeatTargetOf`).
+* **Who owns** stays between the host and the first guest. A further guest's CLAIM is answered with DENY ("busy") before anything of the vehicle is
+  looked at for a change (`vwire::HostOnLaterClaim`), so the first guest never loses hers over it. Her game puts her Sam off the seat again and
+  the game's own info log says "Only the host and the first guest can drive the shared vehicles.", at most every 10 s.
+* **The table** (`vehicle_share.cpp`): `g_further[slot]` has her world, her outbox, her requests and what she was told about the MULEs' trucks. A spawn
+  or a removal goes to every guest in his world (`vwire::AnnounceMask`); a snapshot, a refusal and a request's answer to the one who asked. A guest whose
+  outbox was full gets the whole table again. Her link session starting over touches nobody else, and with more than two players the first
+  guest's does not reset the host's comparison either.
+* **Not for further guests:** riding along (the prompt is off: the host takes one passenger, the first guest), the parking census of the garages, the battery messages,
+  the cargo on a vehicle, hits by a vehicle, and a truck that a MULE of the host's drives (her own game's MULEs drive theirs, as with
+  `vehicle_mule_v3` off).
+* **Log.** Host: `[vdrive] host: truck 0x020005, which the first guest drives, goes to guest 2 (epoch 1; not spawned here)`, `[vdrive] host: guest 2 claims
+  truck ...: DENIED`. Guest: `[vdrive] guest: truck 0x020005 is driven by guest 1 (the host sends her driving)`. `action vehicle_drive 0` and
+  `action vehicle_share 0` have a line per further guest.
+* **Proof.** `st_vehicle_wire_tests` (`TestFurtherGuests`), `st_players_rules_tests`, `st_link_star_tests three`. Scenario `three-games-vehicles`; the runs:
+  docs/open-work.md.
+
 ### More than two players (stage 1: presence, 2026-12-10)
 
 The user's choices hold (at most three, presence first, the host as the hub, late join, two players may play the same
 character). Stage 1 makes the second guest a player of the session, not only a linked game. Everything here runs only
 with a host's `max_players=3`; at the default 2 no line of it runs (the two-player path is the same code as before).
 
-* **Every guest gets the host's save.** The host keeps one STX1 sender per guest (`coop_session.cpp` `Guest2`): every
+* **Every guest gets the host's save.** The host keeps one STX1 sender per guest (`coop_session.cpp` `GuestSession`): every
   load of the host's (title Continue / Load, New Game's first save, in-world Load, Retry, the story follow) is offered
   to both guests, the second over her own channel 4 (`link::SendSaveTo(1)` / `PopSaveFrom(1)`, sealed with her own
   session's keys in UDP mode, her own window and receive queue). Her WANT / RESULT / GSTATE / STATE are hers only; the
-  late-join rule runs for her apart (her own offer from the shared load counter; the host's world counter stays the
-  first guest's). A story-follow offer she already has (same sha256) is skipped for her. (Review, round 11:) a guest's
+  late-join rule runs for her apart (her own offer from the shared load counter; the host's world counter does not
+  move, see above). A story-follow offer she already has (same sha256) is skipped for her. (Review, round 11:) a guest's
   own late join and the first guest's down ask (`HostEvent::to` 1 / 2) go to that guest only: the other guest never
   reloads because of them. Logs: `[coop] host: guest 2
   connected (link session #N): her own save session (STX1 sender 2) starts`, `[coop] host: guest 2: offer #N (xfer
@@ -7217,7 +7383,7 @@ with a host's `max_players=3`; at the default 2 no line of it runs (the two-play
   second partner '<name>': shown`, `[players] second partner body: real '<body>' is live for '<name>'`, every 10 s
   `[players] second partner 10s: '<name>' body '<body>' live at (x, y, z), N m from its newest pose, N m from our Sam |
   poses +N joints +N | applies +N updates +N forced +N | torn +0 rejects +0 aba +0 wpm +0 faults 0`, `[tags] second
-  partner label`; the host's `[link] star 10s` line adds `g2 save sent=N received=N | scene to further guests=N`.
+  partner label`; the host's second `[link] star 10s` line carries `g2 save sent=N received=N` and `scene to further guests=N`.
 * **What stage 1 does not do** (said on the Host tab's "3 players" note): the second partner's voice, sounds, gear
   props, look, outfit, suit colour, textures and collision capsule are not drawn, and no NPC-double guard runs for it;
   enemies, BTs, vehicles, deliveries, handing over, world cargo, orders, subtitles, pings, Hey, likes and the ledger stay

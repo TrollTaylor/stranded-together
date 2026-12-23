@@ -59,6 +59,7 @@
 #include "game_api.hpp"
 #include "game_actions.hpp"
 #include "link.hpp"
+#include "player_roster.hpp"
 #include "players_rules.hpp"
 #include "log.hpp"
 #include "bt_markers.hpp"
@@ -84,7 +85,10 @@
 #include "enemy_l1_probe.hpp"
 #include "enemy_target.hpp"
 #include "enemy_phit.hpp"
+#include "extra_bodies.hpp"
+#include "extra_gear.hpp"
 #include "friendly_fire.hpp"
+#include "fun.hpp"
 #include "truck_v3.hpp"
 #include "odradek_sync.hpp"
 #include "enemy_sync.hpp"
@@ -1373,10 +1377,11 @@ void LocalCutUpdate(double now, bool own_not_sam, bool partner_not_sam) {
 }
 
 // Tear the body down whenever the world it lives in may be going away.
-Partner g_x;  // the second partner (stage 1)
+Partner g_x;  // the second partner (stage 1): the player link::FirstExtra names
+double g_x_delay = 0, g_x_tick_ms = 0;  // its playback delay (players::ExtraDelayMs) and when it was last moved
 
 const char* ExtraName(char (&out)[48]) {
-    const link::ExtraInfo xi = link::GetExtraInfo();
+    const link::ExtraInfo xi = link::GetExtraInfo(link::FirstExtra());
     std::snprintf(out, sizeof(out), "%s", xi.have_name ? xi.name : "");
     return out;
 }
@@ -1390,6 +1395,8 @@ void ExtraRemove(const char* why) {
 // Every tick (host and guest), after the first partner: the second partner's poses and joint frames, its body and its tag.
 void ExtraTick(double now) {
     if (!g_net) return;
+    const unsigned who = link::FirstExtra();
+    if (!who) return;
     wire::Pose p;
     std::uint64_t recv = 0;
     std::uint32_t gen = 0;
@@ -1399,11 +1406,12 @@ void ExtraTick(double now) {
         g_x.ring.Reset();
         g_x.hidden = false;
         g_x.body_id = bodies::StableId();
+        g_x_delay = 0;
         realbody::ResetExtraFrames();
         ExtraRemove("a new link session of the second partner");
         Log("[players] second partner: a new source (#%u): its pose ring starts over", g);
     };
-    while (link::PopExtraPose(p, recv, gen)) {
+    while (link::PopExtraPose(who, p, recv, gen)) {
         source(gen);
         const double r = static_cast<double>(recv);
         g_x.last_any_ms = r;
@@ -1423,7 +1431,7 @@ void ExtraTick(double now) {
         if (g_x.ring.Push(p.sender_ms, r, p.x, p.y, p.z, p.rot)) g_x.last_live_ms = r;
     }
     static wire::JointFrame jf;
-    while (link::PopExtraJoints(jf, recv, gen)) {
+    while (link::PopExtraJoints(who, jf, recv, gen)) {
         source(gen);
         if (!realbody::PushExtraFrame(jf, g_x.ring.Unwrapped(jf.sender_ms))) continue;
         const bool first = !g_x.body_id.Known();
@@ -1465,7 +1473,11 @@ void ExtraTick(double now) {
         nametags::SetExtra(nullptr, false);
         return;
     }
-    const double delay = static_cast<double>(g_cfg.interp_delay_ms);
+    // interp_delay_ms, unless the host sends us fewer of its joint frames (five or more players, far away): then later
+    g_x_delay = players::SlewDelay(g_x_delay, players::ExtraDelayMs(static_cast<double>(g_cfg.interp_delay_ms), link::GetExtraInfo(who).joint_period_ms),
+                                   g_x_tick_ms > 0 ? now - g_x_tick_ms : 0);
+    g_x_tick_ms = now;
+    const double delay = g_x_delay;
     double pos[3] = {};
     wire::Quat q;
     if (!g_x.ring.Sample(now, delay, pos, q)) {
@@ -1474,6 +1486,7 @@ void ExtraTick(double now) {
     }
     WorldTransform target{};
     ComposeTransform(pos, q, target);
+    vdrive::SeatTargetOf(who, &target);  // at the wheel of a vehicle we follow: her seat in it
     const bodies::PartnerChoice c = bodies::ChoosePartner("", true, g_x.body_id.Shown());
     const bodies::Body* want = !realbody::ExtraRefused(c.body->id) ? c.body : !realbody::ExtraRefused(bodies::Default().id) ? &bodies::Default() : nullptr;
     char why[200] = {};
@@ -1537,7 +1550,7 @@ void ExtraTick(double now) {
         g_x.next_status_ms = now + 10000;
         realbody::ExtraStats st;
         realbody::ExtraCounters(&st);
-        const link::ExtraInfo xi = link::GetExtraInfo();
+        const link::ExtraInfo xi = link::GetExtraInfo(who);
         WorldTransform bwt{}, lwt{};
         const bool have_b = body && game::TryGetTransform(body, &bwt);
         const bool have_l = g_local && game::TryGetTransform(g_local, &lwt);
@@ -2140,6 +2153,11 @@ static void TickBody() noexcept {
                     std::size_t dsz[8] = {};
                     const unsigned nd = vdrive::TakeSend(g_local, p.sender_ms, now, dbuf, dsz, 8);
                     for (unsigned i = 0; i < nd; ++i) link::SendDrive(dbuf[i], dsz[i]);
+                    // more than two players: every further guest her own (none with two)
+                    for (unsigned k = 1; k < link::Slots(); ++k) {
+                        const unsigned nk = vdrive::TakeSendTo(k, p.sender_ms, now, dbuf, dsz, 8);
+                        for (unsigned i = 0; i < nk; ++i) link::SendDriveTo(k, dbuf[i], dsz[i]);
+                    }
                 }
             }
             if (!g_net && have_joints) {
@@ -2618,7 +2636,7 @@ static void TickBody() noexcept {
         win.role = shin.role;
         ST_PERF("war::Tick", war::Tick(win, now));
         // round 17 (R3, actor_index.hpp): the shared registry index, a slice a frame, before its first consumer (enemy sync below)
-        ST_PERF("actidx::Tick", actidx::Tick(now, g_local_valid && !game::LoadOrSetup(nullptr, nullptr), scene::PeerHelloKnown()));
+        ST_PERF("actidx::Tick", actidx::Tick(now, g_local_valid && !game::LoadOrSetup(nullptr, nullptr), scene::PeerHelloKnown() || scene::LaterListens()));
         // enemy sync (enemy_sync.hpp; docs/enemy-sync.md 8): the host's sender, the guest's mirrors; and the P1-0 probe
         esync::TickIn ein;
         ein.local = g_local;
@@ -2650,10 +2668,22 @@ static void TickBody() noexcept {
                            : nullptr;
         collision::Tick(g_local, g_local_active && g_local_valid, real, g_rx_in_vehicle, g_last_remote_ms > 0 ? now - g_last_remote_ms : 1e9,
                         now);
+        // The Fun modes (fun.hpp): the host's rule, the players' states, the rope and the rest. Nothing without a fun_ key on the host
+        fun::TickIn fin;
+        fin.sam = g_local;
+        fin.sam_ok = g_local_active && g_local_valid;
+        fin.pos[0] = g_local_wt.pos.x, fin.pos[1] = g_local_wt.pos.y, fin.pos[2] = g_local_wt.pos.z;
+        fin.partner = real;
+        fin.net = g_net;
+        fin.host = g_cfg.role == Role::host;
+        fin.now_ms = now;
+        roster::Tick(now);  // more than two players: who is there and in which order (player_roster.hpp)
+        ST_PERF("fun::Tick", fun::Tick(fin));
     }
 
     // Gear (partner_gear.hpp): our gear read, the partner's and the self view's props kept on their bodies.
     ST_PERF("gear::Tick", gear::Tick(g_local, g_local_active && g_local_valid, now));
+    extragear::Tick(now);  // more than two players: the further players' gear (extra_gear.hpp)
 
     // Round 48 (M14 G129, npc_double.hpp): a story NPC of the partner's character near the partner body (the porter body meanwhile;
     // FollowPeerCharacter respawns the body on the guard's change next tick)
@@ -3083,3 +3113,11 @@ bool PartnerNewestPose(double (&pos)[3], float* yaw, bool* riding, double* rx_ms
 }
 
 }  // namespace st::sync
+
+// The players past the first partner (extra_bodies.hpp).
+namespace st::extras {
+
+game::Entity* Body(unsigned) noexcept { return nullptr; }
+bool Place(unsigned, double (&)[3], double*) noexcept { return false; }
+
+}  // namespace st::extras

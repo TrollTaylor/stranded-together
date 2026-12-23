@@ -7,8 +7,10 @@
 #include <windows.h>
 #include <bcrypt.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <new>
 
 #include "log.hpp"
 #include "native_ui.hpp"
@@ -16,6 +18,7 @@
 #include "players_rules.hpp"
 #include "visit_rules.hpp"   // friendly visits (review): VisitPeerOk
 #include "redact_rules.hpp"
+#include "star_queue.hpp"
 #include "steam_owner.hpp"
 #include "stcoop/link_crypto.hpp"
 #include "stcoop/link_protocol.hpp"
@@ -56,12 +59,53 @@ struct StarPeer {
     std::uint32_t generation = 0;
     wire::NameFrame name;     // under g_tx
     bool have_name = false;
+    // The host's messages to her (channels 1, 3, 6) that wait for room in the channel's window (StarQueueLocked). When that is
+    // full too, a message to every guest is lost for her: `overflow`; she gets none of them until the queue has emptied, and then
+    // `resync` moves, which tells the modules to send her their whole state again (link::ResyncEpoch).
+    star::OutFifo* out = nullptr;
+    bool overflow = false;
+    std::uint32_t resync = 0;
+    std::uint64_t sent = 0, lost = 0, overflows = 0;  // messages queued for her, lost in an overflow, overflows (all sessions)
 };
 StarPeer g_star_peers[lk::kMaxGuests];  // [0] unused: slot 0's state is the globals below
+// Her messages the game's modules may see (players_rules.hpp AcceptFromLater), for the Pop* calls. Under g_star_in_lock: taken inside
+// g_tx or alone, nothing inside it. Allocated by StartLink for a host of more than two players, never freed.
+SRWLOCK g_star_in_lock = SRWLOCK_INIT;
+star::InFifo* g_star_in[lk::kMaxGuests] = {};
+unsigned g_star_next = 1;                 // under g_star_in_lock: the further guest whose turn is first at the next Pop*
+players::Open g_star_open = players::kOpen;  // what is ready for further guests (changed by the unit tests only: TestOpenStar)
+thread_local unsigned g_rx_slot = 0;      // RxSlot: the guest slot of the record the last Pop* of this thread returned
 volatile LONG64 g_star_rx[lk::kMaxGuests] = {};           // host: presence frames received per slot
 volatile LONG64 g_star_relayed_from[lk::kMaxGuests] = {}; // host: RELAYED messages sent with frames of this slot
 volatile LONG64 g_star_relayed_to[lk::kMaxGuests] = {};   // host: RELAYED messages sent to this slot
-volatile LONG64 g_star_dropped_rel = 0;                   // host: a further guest's reliable messages (stage 0: dropped)
+volatile LONG64 g_star_dropped_rel = 0;                   // host: a further guest's messages no module may see yet (dropped)
+volatile LONG64 g_star_tx_full = 0;                       // host: datagrams to further guests Steam's send ring had no room for
+// What was dropped, by magic (under g_tx): the stats line names them.
+struct StarDrop {
+    std::uint32_t magic = 0;
+    std::uint64_t n = 0;
+};
+StarDrop g_star_drops[16];
+void StarDropLocked(const std::uint8_t* d, std::size_t n) noexcept {
+    InterlockedIncrement64(&g_star_dropped_rel);
+    const std::uint32_t magic = star::MagicOf(d, n);
+    for (StarDrop& s : g_star_drops)
+        if (s.magic == magic || !s.n) {
+            s.magic = magic;
+            ++s.n;
+            return;
+        }
+}
+// Where each guest is (her newest STP1), per slot (GuestPlace, and the relay thinning: players_rules.hpp RelayThin, five or more
+// players only), and each pair's counter. Under g_tx.
+struct StarPlace {
+    double x = 0, y = 0, z = 0;
+    std::uint64_t ms = 0;  // 0: unknown
+};
+StarPlace g_star_place[lk::kMaxGuests];
+players::RelayThin g_star_thin[lk::kMaxGuests][lk::kMaxGuests];
+volatile LONG64 g_star_thinned = 0;  // frames not relayed because of the distance
+bool g_relay_thin = true;            // session.ini relay_thin (Start; never changes after)
 // A guest: RELAYED frames received per origin player (0..kMaxGuests) and each origin's newest name.
 volatile LONG64 g_relayed_rx[lk::kMaxGuests + 1] = {};
 SRWLOCK g_relay_lock = SRWLOCK_INIT;
@@ -69,6 +113,8 @@ wire::NameFrame g_relay_name[lk::kMaxGuests + 1];
 bool g_have_relay_name[lk::kMaxGuests + 1] = {};
 std::uint32_t g_relay_name_generation[lk::kMaxGuests + 1] = {};
 static_assert(lab::SteamAcceptPolicy::kMaxPeers == lk::kMaxGuests, "the Steam accept policy's peer set is the host's guest slots");
+static_assert(kMaxGuests == lk::kMaxGuests && kMaxPlayers == lk::kMaxPlayers, "link.hpp's player counts are the protocol's");
+static_assert(star::kReliableMax == lk::kMaxReliableMessage, "star_queue.hpp keeps link_protocol.hpp's message size");
 
 lab::UdpTransport g_udp;
 bool g_test_impair_allowed = false;  // hidden runs only (dllmain: automation::Enabled()): the test_net_* impairment
@@ -135,10 +181,11 @@ unsigned g_jq_head = 0, g_jq_count = 0;
 std::uint32_t g_last_rx_jseq = 0;
 bool g_have_rx_jseq = false;
 
-// More than two players, stage 1: the second partner's presence (partner index 1; extra_partner.cpp draws it). A host: its guest
-// slot 2's own frames (StarDatagram). A guest: the other guest's frames the host relays (RELAYED, any origin 1..2). Poses and joint
-// frames with their own newer-seq filters, kept per source: a new source (another session of that slot, another origin) starts
-// them over and bumps `epoch` (the caller's generation). Under g_relay_lock (taken inside g_tx or alone, never the other way).
+// More than two players: the presence of every player past the first partner, one per player number p (0 the host, 1..7 a guest
+// slot + 1, the RELAYED origin). A host fills p = 2.. from her own frames (StarDatagram), a guest every p the host relays. Poses
+// and joint frames with their own newer-seq filters: another session of that player, or her new game (players_rules.hpp TakeSeq),
+// starts them over with a new `epoch` (the caller's generation; from one counter for all players, so a caller that moves from one
+// player to another sees a new one too). Under g_relay_lock (taken inside g_tx or alone, never the other way).
 struct ExtraRx {
     Rx q[32];
     unsigned head = 0, count = 0;
@@ -149,15 +196,30 @@ struct ExtraRx {
     std::uint32_t last_jseq = 0;
     bool have_jseq = false;
     std::uint32_t src_gen = 0;   // the source's session generation
-    int origin = -1;             // the source (a host: 1 = its guest slot 2; a guest: the RELAYED origin)
-    std::uint32_t epoch = 0;     // bumped by every new source
+    std::uint32_t epoch = 0;     // moved by every start over; 0: no frame of this player yet
+    std::uint32_t joint_ms = 0;  // the newest joint frame's sender clock
+    double joint_period = 0;     // how far apart they are (JointPeriod), 0 unknown
     std::uint64_t last_ms = 0;   // NowMs() of the newest frame taken
     std::uint64_t poses = 0, joints = 0;
     unsigned restarts = 0;       // the same source started over (players_rules.hpp TakeSeq)
     bool restart_note = false;   // one log line owed (the game thread's GetExtraInfo)
     std::uint32_t restart_seq = 0, restart_last = 0;
 };
-ExtraRx g_extra;
+ExtraRx g_extra[lk::kMaxPlayers];
+std::uint32_t g_extra_epoch = 0;
+unsigned g_extra_first = 0;  // FirstExtra's player (0: none yet)
+// Each player's gear frames (layout STC1, resource STR1, look STV1) as they came, for the body that wears them. The oldest goes
+// when full: every one of them comes again within seconds.
+struct ExtraRawQ {
+    struct Raw {
+        std::uint8_t bytes[star::kFrameMax];
+        std::uint16_t size;
+        std::uint32_t generation;
+    };
+    Raw q[12];
+    unsigned head = 0, count = 0;
+};
+ExtraRawQ g_extra_raw[lk::kMaxPlayers];
 
 // Name tags (STN1). Our own name: written by the game thread (SetLocalName), read under g_tx
 // by the senders. The schedule counter is per session (reset on a new session).
@@ -234,6 +296,37 @@ bool LooksLikeDriveFrame(const std::uint8_t* d, std::size_t n) noexcept {
     return d && (n == 124 || n == kDriveMax) && d[0] == 'S' && d[1] == 'T' && d[2] == 'D' && d[3] == '1';
 }
 
+// The Fun modes' state frames (STF1, fun_rules.hpp) as they came, with the player they are from and that link session's
+// generation (of a player whose frames the host relays: ExtraEpoch, which moves when she starts over), for PopFun (game thread, which decodes them). Under g_fun_lock: taken inside g_tx or alone, nothing inside it.
+// A full queue drops the oldest: the newest state counts, and an event is in every frame for 2 s.
+constexpr std::size_t kFunMax = 112;  // fun::kStfMax
+struct RxFun {
+    std::uint8_t bytes[kFunMax];
+    std::uint8_t size;
+    std::uint8_t p;
+    std::uint32_t generation;
+};
+constexpr unsigned kFunQueue = 64;  // seven players at 30 Hz: a hitch of 0.3 s loses nothing
+SRWLOCK g_fun_lock = SRWLOCK_INIT;
+RxFun g_fun_q[kFunQueue];
+unsigned g_fun_head = 0, g_fun_count = 0;
+bool LooksLikeFunFrame(const std::uint8_t* d, std::size_t n) noexcept {
+    return d && n >= 48 && n <= kFunMax && d[0] == 'S' && d[1] == 'T' && d[2] == 'F' && d[3] == '1';
+}
+// Transport thread. `p`: the player the frame is from (0 the host, 1..7 the guests).
+void FunTake(const std::uint8_t* d, std::size_t n, unsigned p, std::uint32_t generation) noexcept {
+    if (!LooksLikeFunFrame(d, n) || p > lk::kMaxGuests) return;
+    AcquireSRWLockExclusive(&g_fun_lock);
+    RxFun& slot = g_fun_q[(g_fun_head + g_fun_count) % kFunQueue];
+    std::memcpy(slot.bytes, d, n);
+    slot.size = static_cast<std::uint8_t>(n);
+    slot.p = static_cast<std::uint8_t>(p);
+    slot.generation = generation;
+    if (g_fun_count < kFunQueue) ++g_fun_count;
+    else g_fun_head = (g_fun_head + 1) % kFunQueue;
+    ReleaseSRWLockExclusive(&g_fun_lock);
+}
+
 // The reliable ordered channel (docs/link-protocol.md "Reliable channel"; under g_tx with the session):
 // channel 2 (wire::kSpeechChannel) carries STS1. Reset on every new session.
 lk::ReliableSender g_rel_tx[lk::kReliableChannels];
@@ -289,7 +382,7 @@ struct KeptScene {
     std::uint8_t bytes[64];
     std::uint16_t size = 0;
 };
-KeptScene g_kept_scene[players::kKeptTypes];
+KeptScene g_kept_scene[players::kKeptMessages];
 volatile LONG64 g_star_scene_sent = 0;
 // Received vehicle events (SVM1, channel 3; vehicle_wire.hpp; under g_veh_lock, taken inside g_tx or alone, never the other
 // way round), in delivery order, for PopVehicleEvent (game thread).
@@ -964,6 +1057,13 @@ void SteamLog(const char* line) noexcept {
 
 bool Transmit(void*, const lab::Endpoint& to, const std::uint8_t* data, std::size_t size) noexcept {
     const lab::WireChunk chunk{data, size};
+    if (g_star && g_use_steam && !lab::SameEndpoint(to, g_session.peer())) {
+        // more than two players: a full send ring is counted for the further guests (a relay storm would show here first); what was
+        // reliable goes again, a frame is replaced by the next one
+        const bool ok = g_steam.transmit_to(to, &chunk, 1, false);
+        if (!ok) InterlockedIncrement64(&g_star_tx_full);
+        return ok;
+    }
     return g_use_steam ? g_steam.transmit_to(to, &chunk, 1, true) : g_udp.transmit_to(to, &chunk, 1, true);
 }
 
@@ -1047,51 +1147,76 @@ void LogEvents(const lk::Event* events, unsigned count) noexcept {
     }
 }
 
-// g_relay_lock held: the second partner's queues and filters start over (a new source).
-void ExtraRestartLocked(ExtraRx& x) noexcept {
-    ++x.epoch;
+// g_relay_lock held: player p's queues and filters start over (another session, her new game).
+void ExtraRestartLocked(unsigned p) noexcept {
+    ExtraRx& x = g_extra[p];
+    x.epoch = ++g_extra_epoch;
     x.head = x.count = 0;
     x.have_seq = false;
     x.jhead = x.jcount = 0;
     x.have_jseq = false;
+    x.joint_period = 0;
+    g_extra_raw[p].head = g_extra_raw[p].count = 0;
 }
 
-// ---- More than two players, stage 1: one presence frame of the second partner (a host's guest slot 2, a guest's RELAYED
-// frame) into its queues (g_extra). `src_gen` / `origin` name the source: a new one starts the queues and filters over. A
-// guest's `src_gen` is her own link session (RELAYED names no session of the player behind the origin): a seq far behind, or
-// an old one after a quiet spell, is that player's new game or another player in the slot (players_rules.hpp TakeSeq): the
-// source starts over too, and that origin's relayed name is dropped until its new STN1.
-void ExtraTake(const std::uint8_t* d, std::size_t n, std::uint64_t now, std::uint32_t src_gen, int origin) noexcept {
-    if (!d || n < 4 || d[0] != 'S' || d[1] != 'T') return;
-    const bool pose = d[2] == 'P', joints = d[2] == 'J';
-    if (!pose && !joints) return;
+// The epoch of player `p` whose frames come from session `src_gen`: for the frames that are not queued here (STF1). A new session
+// starts her over exactly as her next pose would.
+std::uint32_t ExtraEpoch(unsigned p, std::uint32_t src_gen) noexcept {
     AcquireSRWLockExclusive(&g_relay_lock);
-    ExtraRx& x = g_extra;
-    if (x.origin != origin || x.src_gen != src_gen) {
-        x.origin = origin;
+    ExtraRx& x = g_extra[p];
+    if (!x.epoch || x.src_gen != src_gen) {
         x.src_gen = src_gen;
-        ExtraRestartLocked(x);
+        ExtraRestartLocked(p);
+    }
+    const std::uint32_t e = x.epoch;
+    ReleaseSRWLockExclusive(&g_relay_lock);
+    return e;
+}
+
+// ---- More than two players: one presence frame of player `p` (a host: a further guest's own; a guest: a RELAYED one) into her
+// queues. `src_gen` is her link session on a host. On a guest it is the guest's own one (RELAYED names no session of the player
+// behind it): a seq far behind, or an old one after a quiet spell, is that player's new game or another player in the slot
+// (players_rules.hpp TakeSeq): she starts over too, and her relayed name is dropped until her new STN1.
+void ExtraTake(unsigned p, const std::uint8_t* d, std::size_t n, std::uint64_t now, std::uint32_t src_gen) noexcept {
+    if (!p || p >= lk::kMaxPlayers || !d || n < 4 || d[0] != 'S' || d[1] != 'T') return;
+    const bool pose = d[2] == 'P', joints = d[2] == 'J', raw = d[2] == 'C' || d[2] == 'R' || d[2] == 'V';
+    if ((!pose && !joints && !raw) || (raw && n > star::kFrameMax)) return;
+    static thread_local wire::JointFrame f;  // transport thread; decoded before the lock (the game thread pops under it)
+    if (joints && !wire::DecodeJoints(d, n, f)) return;
+    AcquireSRWLockExclusive(&g_relay_lock);
+    ExtraRx& x = g_extra[p];
+    if (!x.epoch || x.src_gen != src_gen) {
+        x.src_gen = src_gen;
+        ExtraRestartLocked(p);
     }
     const auto restart = [&](std::uint32_t seq, std::uint32_t last) {
-        ExtraRestartLocked(x);
-        if (!g_host && origin >= 0 && origin <= static_cast<int>(lk::kMaxGuests)) g_have_relay_name[origin] = false;
+        ExtraRestartLocked(p);
+        if (!g_host) g_have_relay_name[p] = false;
         ++x.restarts;
         x.restart_note = true;
         x.restart_seq = seq;
         x.restart_last = last;
     };
-    if (pose) {
-        wire::Pose p;
-        const bool ok = wire::DecodePose(d, n, p);
+    if (raw) {
+        ExtraRawQ& r = g_extra_raw[p];
+        ExtraRawQ::Raw& slot = r.q[(r.head + r.count) % 12];
+        std::memcpy(slot.bytes, d, n);
+        slot.size = static_cast<std::uint16_t>(n);
+        slot.generation = x.epoch;
+        if (r.count < 12) ++r.count;
+        else r.head = (r.head + 1) % 12;
+    } else if (pose) {
+        wire::Pose ps;
+        const bool ok = wire::DecodePose(d, n, ps);
         if (ok) {
-            const players::SeqTake t = players::TakeSeq(x.have_seq, x.last_seq, p.seq, static_cast<double>(now - x.last_ms));
-            if (t == players::SeqTake::restart) restart(p.seq, x.last_seq);
+            const players::SeqTake t = players::TakeSeq(x.have_seq, x.last_seq, ps.seq, static_cast<double>(now - x.last_ms));
+            if (t == players::SeqTake::restart) restart(ps.seq, x.last_seq);
         }
-        if (ok && !(x.have_seq && static_cast<std::int32_t>(p.seq - x.last_seq) <= 0)) {
-            x.last_seq = p.seq;
+        if (ok && !(x.have_seq && static_cast<std::int32_t>(ps.seq - x.last_seq) <= 0)) {
+            x.last_seq = ps.seq;
             x.have_seq = true;
             Rx& slot = x.q[(x.head + x.count) % 32];
-            slot.pose = p;
+            slot.pose = ps;
             slot.ms = now;
             slot.generation = x.epoch;
             if (x.count < 32) ++x.count;
@@ -1100,13 +1225,11 @@ void ExtraTake(const std::uint8_t* d, std::size_t n, std::uint64_t now, std::uin
             ++x.poses;
         }
     } else {
-        static thread_local wire::JointFrame f;  // transport thread
-        const bool ok = wire::DecodeJoints(d, n, f);
-        if (ok) {
-            const players::SeqTake t = players::TakeSeq(x.have_jseq, x.last_jseq, f.seq, static_cast<double>(now - x.last_ms));
-            if (t == players::SeqTake::restart) restart(f.seq, x.last_jseq);
-        }
-        if (ok && !(x.have_jseq && static_cast<std::int32_t>(f.seq - x.last_jseq) <= 0)) {
+        const players::SeqTake t = players::TakeSeq(x.have_jseq, x.last_jseq, f.seq, static_cast<double>(now - x.last_ms));
+        if (t == players::SeqTake::restart) restart(f.seq, x.last_jseq);
+        if (!(x.have_jseq && static_cast<std::int32_t>(f.seq - x.last_jseq) <= 0)) {
+            if (x.have_jseq) x.joint_period = players::JointPeriod(x.joint_period, static_cast<double>(static_cast<std::int32_t>(f.sender_ms - x.joint_ms)));
+            x.joint_ms = f.sender_ms;
             x.last_jseq = f.seq;
             x.have_jseq = true;
             RxJ& slot = x.jq[(x.jhead + x.jcount) % 4];
@@ -1122,11 +1245,111 @@ void ExtraTake(const std::uint8_t* d, std::size_t n, std::uint64_t now, std::uin
     ReleaseSRWLockExclusive(&g_relay_lock);
 }
 
-// g_tx held: a further guest slot's link session started: the host's kept HELLO / CAPS go to it at once (stage 1).
+// g_tx held: one message to further guest slot `k` on channel 1, 3 or 6: into the channel's window, or behind what already waits
+// for it. False when she is not connected or both are full (nothing was taken: the caller keeps the message).
+bool StarQueueLocked(unsigned k, unsigned channel, const void* bytes, std::size_t size) noexcept {
+    StarPeer& p = g_star_peers[k];
+    if (!p.out || k >= g_set.guests() || !g_set.slot(k).CanSendData()) return false;
+    const bool ok = (!p.out->size(channel) && p.rel_tx[channel].Queue(bytes, size, lk::ReliableMode::append) == lk::ReliableResult::queued) ||
+                    p.out->Push(channel, bytes, size);
+    if (ok) ++p.sent;
+    return ok;
+}
+
+// g_tx held: a further guest slot's link session started, or her queue emptied after an overflow: the host's kept messages (his
+// HELLO, his CAPS, ...) go to her first.
 void StarKeptSceneLocked(unsigned k) noexcept {
     for (const KeptScene& m : g_kept_scene)
-        if (m.size && g_star_peers[k].rel_tx[lk::kCombatChannel].Queue(m.bytes, m.size, lk::ReliableMode::append) == lk::ReliableResult::queued)
-            InterlockedIncrement64(&g_star_scene_sent);
+        if (m.size && StarQueueLocked(k, lk::kCombatChannel, m.bytes, m.size)) InterlockedIncrement64(&g_star_scene_sent);
+}
+
+// g_tx held: what waits for slot k goes into her channels' windows while they have room. After an overflow, with her queue empty
+// again: the kept messages, and a new resync epoch, so the modules send her everything once more.
+void StarFlushLocked(unsigned k) noexcept {
+    StarPeer& p = g_star_peers[k];
+    if (!p.out || !g_set.slot(k).CanSendData()) return;
+    for (const unsigned ch : star::kChannelOf) {
+        const std::uint8_t* d = nullptr;
+        std::size_t n = 0;
+        while (p.out->Front(ch, d, n) && p.rel_tx[ch].Queue(d, n, lk::ReliableMode::append) == lk::ReliableResult::queued) p.out->PopFront(ch);
+    }
+    if (p.overflow && !p.out->size(lk::kCombatChannel)) {
+        p.overflow = false;
+        ++p.resync;
+        StarKeptSceneLocked(k);
+        LogLater("[link] guest %u caught up (%llu messages to every guest missed so far): the host's state goes to her again (resync #%u)", k + 1,
+                 static_cast<unsigned long long>(p.lost), p.resync);
+    }
+}
+
+// g_tx held: a message for every guest to the further ones (masked: players_rules.hpp MaskForLater). True when one took it.
+bool StarBroadcastLocked(unsigned channel, const std::uint8_t* bytes, std::size_t size) noexcept {
+    std::uint8_t later[players::kMaskedMax];
+    const std::uint8_t* d = bytes;
+    if (size <= sizeof(later)) {
+        std::memcpy(later, bytes, size);
+        if (players::MaskForLater(later, size, g_star_open)) d = later;
+    }
+    const int kept = channel == lk::kCombatChannel ? players::KeptMessage(d, size, g_star_open) : -1;
+    if (kept >= 0 && size <= sizeof(g_kept_scene[kept].bytes)) {  // for a guest whose session starts later (StarKeptSceneLocked)
+        std::memcpy(g_kept_scene[kept].bytes, d, size);
+        g_kept_scene[kept].size = static_cast<std::uint16_t>(size);
+    }
+    bool any = false;
+    for (unsigned k = 1; k < g_set.guests(); ++k) {
+        StarPeer& p = g_star_peers[k];
+        if (!p.out || !g_set.slot(k).CanSendData()) continue;
+        if (!p.overflow && StarQueueLocked(k, channel, d, size)) {
+            any = true;
+            if (players::SceneType(d, size) >= 0) InterlockedIncrement64(&g_star_scene_sent);
+            continue;
+        }
+        ++p.lost;
+        if (!p.overflow) {
+            p.overflow = true;
+            ++p.overflows;
+            LogLater("[link] guest %u is far behind (%u messages wait for her): messages to every guest skip her until she caught up", k + 1,
+                     p.out->size(channel) + p.rel_tx[channel].queued());
+        }
+    }
+    return any;
+}
+
+// g_tx held: slot k's messages out of her channels 1, 3 and 6: what the modules may see (players_rules.hpp AcceptFromLater) into
+// her queue while it has room, the rest dropped and counted. Without room they stay in the channel, whose window slows her down.
+void StarDrainLocked(unsigned k, std::uint64_t now) noexcept {
+    StarPeer& p = g_star_peers[k];
+    star::InFifo* in = g_star_in[k];
+    if (!in) return;
+    static thread_local std::uint8_t buf[lk::kMaxReliableMessage];  // transport thread
+    std::size_t got = 0;
+    AcquireSRWLockExclusive(&g_star_in_lock);
+    for (const unsigned ch : star::kChannelOf)
+        while (in->HasRoom(ch, now) && p.rel_rx[ch].Drain(buf, sizeof(buf), got, now)) {
+            if (players::AcceptFromLater(ch, buf, got, g_star_open)) in->Push(ch, p.generation, now, buf, got);
+            else StarDropLocked(buf, got);
+        }
+    ReleaseSRWLockExclusive(&g_star_in_lock);
+}
+
+// After slot 0's queue had nothing for a Pop* call: the further guests', in turn. `channel` 0: the frames. Sets RxSlot.
+bool StarPop(unsigned channel, std::uint32_t magic, std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    if (!g_star || !out) return false;
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_star_in_lock);
+    const unsigned later = g_players - 2;  // slots 1..later
+    for (unsigned i = 0; i < later && !ok; ++i) {
+        const unsigned k = 1 + (g_star_next - 1 + i) % later;
+        star::InFifo* in = g_star_in[k];
+        if (!in) continue;
+        ok = channel ? in->Pop(channel, magic, out, cap, size, generation) : in->PopFrame(magic, out, cap, size, generation);
+        if (ok) {
+            g_rx_slot = k;
+            g_star_next = 1 + k % later;
+        }
+    }
+    ReleaseSRWLockExclusive(&g_star_in_lock);
+    return ok;
 }
 
 // ---- More than two players, stage 0 (g_star: a host with max_players 3): the further guest slots.
@@ -1146,13 +1369,39 @@ struct RelayFrames {
 };
 
 // g_tx held: guest slot `from_slot`'s presence frames to every other connected guest slot, in RELAYED messages with the
-// origin player from_slot + 1, in as many datagrams as they need (a datagram's frames grow by 1 byte each).
-void StarRelayLocked(unsigned from_slot, const RelayFrames& f, std::uint64_t now) noexcept {
-    if (!g_star || !f.count) return;
+// origin player from_slot + 1, in as many datagrams as they need (a datagram's frames grow by 1 byte each). With five or more
+// players, guests far from each other get fewer joint and gear frames (players_rules.hpp RelayThin).
+void StarRelayLocked(unsigned from_slot, const RelayFrames& frames, std::uint64_t now) noexcept {
+    if (!g_star || !frames.count) return;
     const std::uint8_t origin = static_cast<std::uint8_t>(from_slot + 1);
+    const unsigned players_now = g_relay_thin ? g_set.connected() + 1 : 0;
+    for (unsigned i = 0; i < frames.count; ++i) {
+        wire::Pose p;
+        if (frames.data[i][2] != 'P' || !wire::DecodePose(frames.data[i], frames.size[i], p)) continue;
+        const bool known = (p.flags & wire::kPoseValid) && !(p.flags & wire::kPoseHidden);
+        g_star_place[from_slot] = StarPlace{p.x, p.y, p.z, known ? now : 0};
+    }
+    const auto distance = [&](unsigned to) noexcept {
+        const StarPlace &a = g_star_place[from_slot], &b = g_star_place[to];
+        if (!a.ms || !b.ms || now - a.ms > players::kThinStaleMs || now - b.ms > players::kThinStaleMs) return -1.0;
+        const double x = a.x - b.x, y = a.y - b.y, z = a.z - b.z;
+        return std::sqrt(x * x + y * y + z * z);
+    };
     for (unsigned to = 0; to < g_set.guests(); ++to) {
         lk::Session& s = g_set.slot(to);
         if (to == from_slot || !s.CanSendData()) continue;
+        RelayFrames thinned;
+        if (players_now >= players::kThinPlayers) {
+            const double m = distance(to);
+            for (unsigned i = 0; i < frames.count; ++i) {
+                const std::uint8_t kind = frames.data[i][2];
+                const bool go = kind == 'J' ? g_star_thin[from_slot][to].Joints(players_now, m)
+                                : kind == 'C' || kind == 'R' || kind == 'V' || kind == 'K' ? players::RelayThin::Gear(players_now, m) : true;
+                if (go) thinned.Add(frames.data[i], frames.size[i]);
+                else InterlockedIncrement64(&g_star_thinned);
+            }
+        }
+        const RelayFrames& f = players_now >= players::kThinPlayers ? thinned : frames;
         unsigned i = 0;
         while (i < f.count) {
             lk::BodyWriter w(g_body, sizeof(g_body));
@@ -1219,9 +1468,9 @@ void LogStarEvents(unsigned slot, const lk::Event* events, unsigned count) noexc
     }
 }
 
-// Transport thread: a datagram of further guest slot `k` (stage 0). Its handshake, keepalives and acknowledgements run on
-// its own session and reliable channels; its presence frames are relayed to the other guest slots; its reliable messages
-// (her scene HELLO, speech, ...) are acknowledged and dropped: nothing but the link and the presence is hers yet.
+// Transport thread: a datagram of further guest slot `k`. Its handshake, keepalives and acknowledgements run on its own session
+// and reliable channels; its presence frames are relayed to the other guest slots; of its other messages the modules get those
+// players_rules.hpp AcceptFromLater lists (in her own queue: StarPop), the rest is acknowledged, dropped and counted.
 void StarDatagram(unsigned k, const std::uint8_t* data, std::size_t size, const lab::Endpoint& from, std::uint64_t now) noexcept {
     constexpr unsigned kMaxEvents = 16;
     lk::Event events[kMaxEvents];
@@ -1237,6 +1486,15 @@ void StarDatagram(unsigned k, const std::uint8_t* data, std::size_t size, const 
         for (auto& r : p.rel_rx) r.Reset();
         ++p.generation;
         p.have_name = false;
+        ++p.resync;  // a new session: the modules send her everything
+        p.overflow = false;
+        if (p.out) p.out->Clear();
+        g_star_place[k] = StarPlace{};
+        if (g_star_in[k]) {  // hers only: what the other guests sent stays
+            AcquireSRWLockExclusive(&g_star_in_lock);
+            g_star_in[k]->Clear();
+            ReleaseSRWLockExclusive(&g_star_in_lock);
+        }
         // stage 1: her channel 4 (the host's save) with this session's own keys, and the host's kept HELLO / CAPS
         StarSave& ss = g_star_save[k];
         ss.head = ss.count = 0;
@@ -1265,12 +1523,19 @@ void StarDatagram(unsigned k, const std::uint8_t* data, std::size_t size, const 
                 if (wire::IsPresenceFrame(m.data, m.size)) {
                     frames.Add(m.data, m.size);
                     InterlockedIncrement64(&g_star_rx[k]);
-                    if (k == 1) ExtraTake(m.data, m.size, now, p.generation, 1);  // stage 1: the host's second partner
+                    ExtraTake(k + 1, m.data, m.size, now, p.generation);  // her body on the host's own screen
+                    FunTake(m.data, m.size, k + 1, p.generation);         // her Fun modes' state
                     wire::NameFrame name;
                     if (m.data[2] == 'N' && wire::DecodeName(m.data, m.size, name)) {
                         p.name = name;
                         p.have_name = true;
                     }
+                } else if (g_star_in[k] && players::AcceptFromLater(players::kChFrame, m.data, m.size, g_star_open)) {
+                    AcquireSRWLockExclusive(&g_star_in_lock);
+                    g_star_in[k]->PushFrame(p.generation, now, m.data, m.size);
+                    ReleaseSRWLockExclusive(&g_star_in_lock);
+                } else {
+                    StarDropLocked(m.data, m.size);
                 }
             } else if (m.type == static_cast<std::uint8_t>(lk::MsgType::reliable)) {
                 lk::ReliableMsg r{};
@@ -1316,8 +1581,10 @@ void StarDatagram(unsigned k, const std::uint8_t* data, std::size_t size, const 
                 }
                 continue;
             }
-            while (p.rel_rx[ch].Drain(buf, sizeof(buf), got, now)) InterlockedIncrement64(&g_star_dropped_rel);
+            if (star::ChannelIndex(ch) >= 0) continue;  // StarDrainLocked
+            while (p.rel_rx[ch].Drain(buf, sizeof(buf), got, now)) StarDropLocked(buf, got);  // her speech and assets: the first guest's only
         }
+        StarDrainLocked(k, now);
     }
     StarRelayLocked(k, frames, now);
     lk::Event e{};
@@ -1335,13 +1602,18 @@ void StarIdle(std::uint64_t now) noexcept {
     lk::Event events[lk::kMaxGuests][kMaxEvents];
     unsigned counts[lk::kMaxGuests] = {};
     AcquireSRWLockExclusive(&g_tx);
+    unsigned saving = 0;  // further guests a save goes to now: one alone may use twice the packets of a tick
+    for (unsigned k = 1; k < g_set.guests(); ++k) saving += g_star_peers[k].rel_tx[lk::kSaveChannel].queued() ? 1u : 0u;
     for (unsigned k = 1; k < g_set.guests(); ++k) {
         lk::Session& s = g_set.slot(k);
         StarPeer& p = g_star_peers[k];
+        StarDrainLocked(k, now);  // what waited for room in her queue
+        StarFlushLocked(k);
         if (s.CanSendData()) {
+            const unsigned packets_max = lk::kReliablePacketsPerTick * (saving == 1 && p.rel_tx[lk::kSaveChannel].queued() ? 2u : 1u);
             std::size_t budget = lk::kRetransmitBudgetBytes;
             const std::uint32_t rto = s.rtt().rto_ms();
-            for (unsigned packets = 0; packets < lk::kReliablePacketsPerTick; ++packets) {
+            for (unsigned packets = 0; packets < packets_max; ++packets) {
                 const bool due = lk::ReliableDue(p.rel_tx, now, rto, budget);
                 lk::RelAckState acks[lk::kReliableChannels];
                 bool any_ack = false;
@@ -1384,17 +1656,40 @@ void StarStatsLine() noexcept {
             if (k > 0 && g_star_peers[k].have_name) std::snprintf(names[k], sizeof(names[k]), "%s", g_star_peers[k].name.name);
         }
         ReleaseSRWLockShared(&g_tx);
-        char text[768];
+        char text[2048];
         int at = std::snprintf(text, sizeof(text), "[link] star 10s: players=%u guests %u/%u connected", g_players, connected, g_set.guests());
         for (unsigned k = 0; k < g_set.guests() && at > 0 && static_cast<std::size_t>(at) < sizeof(text); ++k)
             at += std::snprintf(text + at, sizeof(text) - static_cast<std::size_t>(at), " | g%u %s rx=%lld relayed_from=%lld relayed_to=%lld name='%s'",
                                 k + 1, state[k], static_cast<long long>(g_star_rx[k]), static_cast<long long>(g_star_relayed_from[k]),
                                 static_cast<long long>(g_star_relayed_to[k]), names[k]);
+        Log("%s", text);
+        // the further guests' messages, in a line of its own: with eight players both together would not fit one
+        at = std::snprintf(text, sizeof(text), "[link] star 10s: further guests:");
+        AcquireSRWLockShared(&g_tx);
+        for (unsigned k = 1; k < g_set.guests() && at > 0 && static_cast<std::size_t>(at) < sizeof(text); ++k) {
+            const StarPeer& p = g_star_peers[k];
+            if (!p.generation) continue;  // never here
+            at += std::snprintf(text + at, sizeof(text) - static_cast<std::size_t>(at),
+                                " g%u save sent=%llu received=%llu, messages=%llu waiting=%u missed=%llu overflows=%llu |", k + 1,
+                                static_cast<unsigned long long>(g_star_save[k].sent), static_cast<unsigned long long>(g_star_save[k].received),
+                                static_cast<unsigned long long>(p.sent), p.out ? p.out->size(1) + p.out->size(3) + p.out->size(6) : 0u,
+                                static_cast<unsigned long long>(p.lost), static_cast<unsigned long long>(p.overflows));
+        }
         if (at > 0 && static_cast<std::size_t>(at) < sizeof(text))
-            std::snprintf(text + at, sizeof(text) - static_cast<std::size_t>(at),
-                          " | further guests' reliable messages dropped=%lld | g2 save sent=%llu received=%llu | scene to further guests=%lld",
-                          static_cast<long long>(g_star_dropped_rel), static_cast<unsigned long long>(g_star_save[1].sent),
-                          static_cast<unsigned long long>(g_star_save[1].received), static_cast<long long>(g_star_scene_sent));
+            at += std::snprintf(text + at, sizeof(text) - static_cast<std::size_t>(at),
+                                " scene to further guests=%lld | not relayed (far away)=%lld | Steam send ring full=%lld | their messages dropped=%lld",
+                                static_cast<long long>(g_star_scene_sent), static_cast<long long>(g_star_thinned), static_cast<long long>(g_star_tx_full),
+                                static_cast<long long>(g_star_dropped_rel));
+        for (const StarDrop& s : g_star_drops) {
+            if (!s.n || at <= 0 || static_cast<std::size_t>(at) >= sizeof(text)) break;
+            char m[5] = {};
+            for (int i = 0; i < 4; ++i) {
+                const char ch = static_cast<char>(s.magic >> (8 * i));
+                m[i] = ch >= 0x20 && ch < 0x7F ? ch : '?';
+            }
+            at += std::snprintf(text + at, sizeof(text) - static_cast<std::size_t>(at), " %s %llu", m, static_cast<unsigned long long>(s.n));
+        }
+        ReleaseSRWLockShared(&g_tx);
         Log("%s", text);
         return;
     }
@@ -1406,8 +1701,15 @@ void StarStatsLine() noexcept {
     for (unsigned o = 0; o <= lk::kMaxGuests; ++o)
         if (g_have_relay_name[o]) std::snprintf(names[o], sizeof(names[o]), "%s", g_relay_name[o].name);
     ReleaseSRWLockShared(&g_relay_lock);
-    Log("[link] relayed 10s: frames from g1=%lld g2=%lld names g1='%s' g2='%s'", static_cast<long long>(g_relayed_rx[1]),
-        static_cast<long long>(g_relayed_rx[2]), names[1], names[2]);
+    char text[1024];
+    int at = std::snprintf(text, sizeof(text), "[link] relayed 10s: frames from");
+    const auto more = [&] { return at > 0 && static_cast<std::size_t>(at) < sizeof(text); };
+    for (unsigned o = 1; o <= lk::kMaxGuests && more(); ++o)
+        if (o <= 2 || g_relayed_rx[o]) at += std::snprintf(text + at, sizeof(text) - static_cast<std::size_t>(at), " g%u=%lld", o, static_cast<long long>(g_relayed_rx[o]));
+    if (more()) at += std::snprintf(text + at, sizeof(text) - static_cast<std::size_t>(at), " names");
+    for (unsigned o = 1; o <= lk::kMaxGuests && more(); ++o)
+        if (o <= 2 || g_relayed_rx[o]) at += std::snprintf(text + at, sizeof(text) - static_cast<std::size_t>(at), " g%u='%s'", o, names[o]);
+    Log("%s", text);
 }
 
 void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::Endpoint& from) noexcept {
@@ -1539,6 +1841,8 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
                     } else {
                         InterlockedIncrement64(&g_rx_drive_dropped);
                     }
+                } else if (LooksLikeFunFrame(m.data, m.size)) {  // Fun modes: from this link's other end (the host's first guest, or the host)
+                    FunTake(m.data, m.size, g_host ? 1u : 0u, g_generation + (new_session ? 1u : 0u));
                 } else if (const int ck = CombatKindOf(m.data, m.size); ck >= 0) {
                     if (combat_count < kMaxCombat) {
                         std::memcpy(combat[combat_count].bytes, m.data, m.size);
@@ -1565,7 +1869,9 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
                 lk::RelayedMsg rm{};
                 if (lk::DecodeRelayed(m, rm)) {
                     InterlockedIncrement64(&g_relayed_rx[rm.origin]);
-                    ExtraTake(rm.frame, rm.size, now, g_generation, rm.origin);  // stage 1: this guest's second partner
+                    ExtraTake(rm.origin, rm.frame, rm.size, now, g_generation);  // that player's body on this guest's screen
+                    if (rm.origin >= 1 && rm.origin < lk::kMaxPlayers && LooksLikeFunFrame(rm.frame, rm.size))
+                        FunTake(rm.frame, rm.size, rm.origin, ExtraEpoch(rm.origin, g_generation));  // and her Fun modes' state
                     if (rm.size >= 4 && rm.frame[2] == 'N' && wire::DecodeName(rm.frame, rm.size, relay_name)) relay_name_origin = rm.origin;
                 }
             }
@@ -1989,6 +2295,13 @@ void StatsTick(std::uint64_t now) noexcept {
     c.rx_bytes = ss.rx_bytes;
     for (unsigned ch = 1; ch < lk::kReliableChannels && ch < netstats::kChannels; ++ch) c.rel_bytes[ch] = g_rel_tx[ch].sent_bytes();
     for (const auto& t : g_rel_tx) c.retransmits += t.retransmits();
+    for (unsigned k = 1; g_star && k < g_set.guests(); ++k) {  // more than two players: this host's whole traffic, every guest's
+        const lk::SessionStats& gs = g_set.slot(k).stats();
+        c.tx_bytes += gs.tx_bytes;
+        c.rx_bytes += gs.rx_bytes;
+        for (unsigned ch = 1; ch < lk::kReliableChannels && ch < netstats::kChannels; ++ch) c.rel_bytes[ch] += g_star_peers[k].rel_tx[ch].sent_bytes();
+        for (const auto& t : g_star_peers[k].rel_tx) c.retransmits += t.retransmits();
+    }
     const lk::LinkState state = g_session.state();
     const std::uint32_t loss = state == lk::LinkState::connected ? g_session.loss().Permille(now) : 0;
     const std::uint32_t jitter = state == lk::LinkState::connected ? g_session.jitter().jitter_ms() : 0;
@@ -2125,11 +2438,22 @@ static bool StartLink(const Config& c) noexcept {
     if (g_seal_wanted) Log("[link] UDP: the save transfer (channel 4) is sealed with AES-256-GCM, keys fresh for every link session");
     // More than two players, stage 0: a host with max_players 3 runs one session per guest slot (the star).
     g_star = g_host && c.max_players > 2;
-    g_players = g_star ? static_cast<unsigned>(c.max_players) : 2u;
+    g_players = g_star ? static_cast<unsigned>(c.max_players > static_cast<int>(kMaxPlayers) ? static_cast<int>(kMaxPlayers) : c.max_players) : 2u;
+    for (unsigned k = 1; g_star && k < g_players - 1; ++k) {  // about 1 MB a guest, only on such a host; never freed
+        if (!g_star_peers[k].out) g_star_peers[k].out = new (std::nothrow) star::OutFifo;
+        if (!g_star_in[k]) g_star_in[k] = new (std::nothrow) star::InFifo;
+        if (g_star_peers[k].out && g_star_in[k]) continue;
+        g_players = k + 1;  // the guests that have their queues
+        g_star = g_players > 2;
+        Log("[link] max_players=%d: no memory for more than %u players", c.max_players, g_players);
+    }
+    g_relay_thin = c.relay_thin;
     if (g_star)
-        Log("[link] max_players=%u: this host takes up to %u guests (the star: one link session per guest; the second guest gets the "
-            "presence relay, the host's save and his story / cutscene follow; enemies, BTs, vehicles and cargo stay with the first guest)%s", g_players, g_players - 1,
-            sc.pin_first_peer ? "; pin_guest: the first accounts that connect are the only ones" : "");
+        Log("[link] max_players=%u: this host takes up to %u guests (the star: one link session per guest; every further guest gets the "
+            "presence relay, the host's save, his story / cutscene follow, structures, enemies and the sight of the shared vehicles; BTs, cargo and driving "
+            "a shared vehicle stay with the first guest)%s; relay_thin=%d (%s)",
+            g_players, g_players - 1, sc.pin_first_peer ? "; pin_guest: the first accounts that connect are the only ones" : "", g_relay_thin ? 1 : 0,
+            !g_relay_thin ? "every frame is relayed" : g_players < players::kThinPlayers ? "only with five or more players" : "far away players get fewer joint frames");
     std::strncpy(sc.build, ST_BUILD_ID, lk::kBuildSize);
     lk::DerivePsk(g_secret, sc.psk);
 
@@ -2605,15 +2929,22 @@ namespace {
 bool SendFrameBytes(const std::uint8_t* buf, std::size_t n) noexcept {
     if (!n) return false;
     bool sent = false;
-    // More than two players: only a presence frame (look, gear pose, ride) also goes to the further guests; the drive and
-    // combat frames stay between the host and his first guest.
-    const bool star = g_star && wire::IsPresenceFrame(buf, n);
+    // More than two players: a presence frame (look, gear pose, ride) also goes to the further guests, and of the others those
+    // players_rules.hpp Broadcast lists; the rest stays between the host and his first guest.
+    const bool star = g_star && (wire::IsPresenceFrame(buf, n) || players::Broadcast(players::kChFrame, buf, n, g_star_open));
+    std::uint8_t later[players::kMaskedMax];
+    const bool masked = star && n <= sizeof(later) && (std::memcpy(later, buf, n), players::MaskForLater(later, n, g_star_open));
     AcquireSRWLockExclusive(&g_tx);
     if (g_session.CanSendData() || (star && StarAnyLocked())) {
         lk::BodyWriter w(g_body, sizeof(g_body));
         if (w.Add(lk::MsgType::frame, buf, n)) {
             sent = g_session.SendData(g_body, w.size(), NowMs());
-            if (star) sent = StarSendLocked(g_body, w.size(), NowMs()) || sent;
+            std::size_t size = w.size();
+            if (masked) {
+                lk::BodyWriter lw(g_body, sizeof(g_body));
+                size = lw.Add(lk::MsgType::frame, later, n) ? lw.size() : 0;
+            }
+            if (star && size) sent = StarSendLocked(g_body, size, NowMs()) || sent;
             if (sent) InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(w.size()));
         }
     }
@@ -2673,6 +3004,26 @@ bool PopDrive(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32
         ok = true;
     }
     ReleaseSRWLockExclusive(&g_rx);
+    g_rx_slot = 0;
+    return ok || StarPop(0, star::Magic('S', 'T', 'D', '1'), out, cap, size, generation);
+}
+
+bool SendFun(const std::uint8_t* bytes, std::size_t size) noexcept { return LooksLikeFunFrame(bytes, size) && SendFrameBytes(bytes, size); }
+
+bool PopFun(std::uint8_t* out, std::size_t cap, std::size_t* size, unsigned* p, std::uint32_t* generation) noexcept {
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_fun_lock);
+    if (g_fun_count && out && cap >= kFunMax) {
+        const RxFun& f = g_fun_q[g_fun_head];
+        std::memcpy(out, f.bytes, f.size);
+        if (size) *size = f.size;
+        if (p) *p = f.p;
+        if (generation) *generation = f.generation;
+        g_fun_head = (g_fun_head + 1) % kFunQueue;
+        --g_fun_count;
+        ok = true;
+    }
+    ReleaseSRWLockExclusive(&g_fun_lock);
     return ok;
 }
 
@@ -2830,10 +3181,11 @@ bool GuestSlotConnected(unsigned slot, std::uint32_t* generation) noexcept {
     return ok;
 }
 
-bool PopExtraPose(wire::Pose& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept {
+bool PopExtraPose(unsigned p, wire::Pose& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept {
+    if (p >= lk::kMaxPlayers) return false;
     bool ok = false;
     AcquireSRWLockExclusive(&g_relay_lock);
-    ExtraRx& x = g_extra;
+    ExtraRx& x = g_extra[p];
     if (x.count) {
         out = x.q[x.head].pose;
         receive_ms = x.q[x.head].ms;
@@ -2846,10 +3198,11 @@ bool PopExtraPose(wire::Pose& out, std::uint64_t& receive_ms, std::uint32_t& gen
     return ok;
 }
 
-bool PopExtraJoints(wire::JointFrame& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept {
+bool PopExtraJoints(unsigned p, wire::JointFrame& out, std::uint64_t& receive_ms, std::uint32_t& generation) noexcept {
+    if (p >= lk::kMaxPlayers) return false;
     bool ok = false;
     AcquireSRWLockExclusive(&g_relay_lock);
-    ExtraRx& x = g_extra;
+    ExtraRx& x = g_extra[p];
     if (x.jcount) {
         out = x.jq[x.jhead].f;
         receive_ms = x.jq[x.jhead].ms;
@@ -2862,34 +3215,73 @@ bool PopExtraJoints(wire::JointFrame& out, std::uint64_t& receive_ms, std::uint3
     return ok;
 }
 
-ExtraInfo GetExtraInfo() noexcept {
+bool PopExtraRaw(unsigned p, std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32_t& generation) noexcept {
+    if (p >= lk::kMaxPlayers || !out) return false;
+    bool ok = false;
+    AcquireSRWLockExclusive(&g_relay_lock);
+    ExtraRawQ& r = g_extra_raw[p];
+    while (r.count && !ok) {
+        const ExtraRawQ::Raw& m = r.q[r.head];
+        if (m.size <= cap) {  // one larger than the caller's buffer is dropped, never left to block the queue
+            std::memcpy(out, m.bytes, m.size);
+            size = m.size;
+            generation = m.generation;
+            ok = true;
+        }
+        r.head = (r.head + 1) % 12;
+        --r.count;
+    }
+    ReleaseSRWLockExclusive(&g_relay_lock);
+    return ok;
+}
+
+unsigned FirstExtra() noexcept {
+    constexpr std::uint64_t kHereMs = 10000;
+    const std::uint64_t now = NowMs();
+    AcquireSRWLockExclusive(&g_relay_lock);
+    const auto here = [&](unsigned p) { return g_extra[p].last_ms && now < g_extra[p].last_ms + kHereMs; };
+    if (!g_extra_first || !here(g_extra_first))  // kept while her frames come, and afterwards until another player's do
+        for (unsigned p = 1; p < lk::kMaxPlayers; ++p)
+            if (here(p)) {
+                g_extra_first = p;
+                break;
+            }
+    const unsigned p = g_extra_first;
+    ReleaseSRWLockExclusive(&g_relay_lock);
+    return p;
+}
+
+ExtraInfo GetExtraInfo(unsigned p) noexcept {
     ExtraInfo e;
+    if (!p || p >= lk::kMaxPlayers) return e;
     bool restarted = false;
     unsigned restarts = 0;
     std::uint32_t r_seq = 0, r_last = 0;
     AcquireSRWLockExclusive(&g_relay_lock);
-    e.origin = g_extra.origin;
-    e.epoch = g_extra.epoch;
-    e.last_ms = g_extra.last_ms;
-    e.poses = g_extra.poses;
-    e.joints = g_extra.joints;
-    if (g_extra.restart_note) {
+    ExtraRx& x = g_extra[p];
+    e.origin = x.epoch ? static_cast<int>(p) : -1;
+    e.epoch = x.epoch;
+    e.last_ms = x.last_ms;
+    e.poses = x.poses;
+    e.joints = x.joints;
+    e.joint_period_ms = x.joint_period;
+    if (x.restart_note) {
         restarted = true;
-        restarts = g_extra.restarts;
-        r_seq = g_extra.restart_seq;
-        r_last = g_extra.restart_last;
-        g_extra.restart_note = false;
+        restarts = x.restarts;
+        r_seq = x.restart_seq;
+        r_last = x.restart_last;
+        x.restart_note = false;
     }
     ReleaseSRWLockExclusive(&g_relay_lock);
     if (restarted)
         Log("[players] second partner (origin %d): seq %u after %u: the player behind it started over (a new game, or another player "
             "in the slot): its frames and name start over (restart #%u)", e.origin, r_seq, r_last, restarts);
-    if (e.origin >= 0) e.have_name = PeerName(g_host ? 1u : static_cast<unsigned>(e.origin), e.name, sizeof(e.name));
+    if (e.origin >= 0) e.have_name = PeerName(g_host ? p - 1 : p, e.name, sizeof(e.name));
     e.scene_sent = static_cast<std::uint64_t>(InterlockedCompareExchange64(&g_star_scene_sent, 0, 0));
-    if (g_star) {
+    if (g_star && p >= 2) {
         AcquireSRWLockShared(&g_tx);
-        e.save_sent = g_star_save[1].sent;
-        e.save_received = g_star_save[1].received;
+        e.save_sent = g_star_save[p - 1].sent;
+        e.save_received = g_star_save[p - 1].received;
         ReleaseSRWLockShared(&g_tx);
     }
     return e;
@@ -2959,7 +3351,8 @@ bool PopVehicleEvent(std::uint8_t* out, std::size_t cap, std::size_t& size, std:
         ok = true;
     }
     ReleaseSRWLockExclusive(&g_veh_lock);
-    return ok;
+    g_rx_slot = 0;
+    return ok || StarPop(kVehicleEventChannel, 0, out, cap, size, generation);
 }
 
 void VehicleEventCounts(std::uint64_t* sent, std::uint64_t* received) noexcept {
@@ -3001,7 +3394,8 @@ bool PopWorldEvent(std::uint8_t* out, std::size_t cap, std::size_t& size, std::u
         ok = true;
     }
     ReleaseSRWLockExclusive(&g_world_lock);
-    return ok;
+    g_rx_slot = 0;
+    return ok || StarPop(kWorldEventChannel, 0, out, cap, size, generation);
 }
 
 void WorldEventCounts(std::uint64_t* sent, std::uint64_t* received) noexcept {
@@ -3011,45 +3405,24 @@ void WorldEventCounts(std::uint64_t* sent, std::uint64_t* received) noexcept {
 
 bool SendCombat(const void* bytes, std::size_t size) noexcept {
     if (!bytes || size == 0 || size > lk::kMaxReliableMessage) return false;
-    bool queued = false;
+    bool queued = false, later = false;
     AcquireSRWLockExclusive(&g_tx);
     if (g_session.CanSendData())
         queued = g_rel_tx[lk::kCombatChannel].Queue(bytes, size, lk::ReliableMode::append) == lk::ReliableResult::queued;
     if (g_star) {
-        // More than two players, stage 1: the host's story, section and cutscene follow goes to every guest (players_rules.hpp
-        // ToEveryGuest; everything else on channel 6 stays with the first guest). HELLO / CAPS are kept for a later guest.
-        const int type = players::SceneType(static_cast<const std::uint8_t*>(bytes), size);
-        if (players::ToEveryGuest(type)) {
-            // r15 (critique 17): a later guest's CAPS3 has every cargo bit from 0x8000 up masked (players_rules.hpp
-            // MaskCaps3ForLaterGuest): world cargo's BAG1 is host <-> first guest only, so she keeps v1.0.10 behaviour
-            std::uint8_t later[64];
-            const void* to_later = bytes;
-            if (type == players::kScnCaps3 && size <= sizeof(later)) {
-                std::memcpy(later, bytes, size);
-                if (players::MaskCaps3ForLaterGuest(later, size)) to_later = later;
-            }
-            // round 18 (review fix): a later guest's SETS has no language (players_rules.hpp MaskSetsForLaterGuest)
-            if (type == players::kScnSets && size <= sizeof(later)) {
-                std::memcpy(later, bytes, size);
-                if (players::MaskSetsForLaterGuest(later, size)) to_later = later;
-            }
-            const int kept = players::KeptIndex(type);
-            if (kept >= 0 && size <= sizeof(g_kept_scene[kept].bytes)) {  // kept only for a later guest (StarKeptSceneLocked)
-                std::memcpy(g_kept_scene[kept].bytes, to_later, size);
-                g_kept_scene[kept].size = static_cast<std::uint16_t>(size);
-            }
-            for (unsigned k = 1; k < g_set.guests(); ++k)
-                if (g_set.slot(k).CanSendData() &&
-                    g_star_peers[k].rel_tx[lk::kCombatChannel].Queue(to_later, size, lk::ReliableMode::append) == lk::ReliableResult::queued)
-                    InterlockedIncrement64(&g_star_scene_sent);
-        }
+        // More than two players: what concerns every guest (players_rules.hpp Broadcast: his story, section and cutscene follow, ...)
+        // goes to the further ones too. Not while the first guest is there and her window is full: the caller keeps the message
+        // and calls again on the next tick, and every such call would have been one more copy for the others.
+        const auto* d = static_cast<const std::uint8_t*>(bytes);
+        const bool first_up = g_session.CanSendData();
+        if ((queued || !first_up) && players::Broadcast(lk::kCombatChannel, d, size, g_star_open)) later = StarBroadcastLocked(lk::kCombatChannel, d, size) && !first_up;
     }
     ReleaseSRWLockExclusive(&g_tx);
     if (queued) {
         InterlockedIncrement64(&g_tx_combat);
         InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(size));
     }
-    return queued;
+    return queued || later;  // without the first guest: sent when a further one took it
 }
 
 unsigned CombatQueued() noexcept {
@@ -3072,7 +3445,8 @@ bool PopCombat(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint3
         ok = true;
     }
     ReleaseSRWLockExclusive(&g_combat_lock);
-    return ok;
+    g_rx_slot = 0;
+    return ok || StarPop(lk::kCombatChannel, star::Magic('S', 'C', 'B', '1'), out, cap, size, generation);
 }
 
 void CombatChannelCounts(std::uint64_t* sent, std::uint64_t* received) noexcept {
@@ -3155,7 +3529,8 @@ bool PopScene(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint32
         ok = true;
     }
     ReleaseSRWLockExclusive(&g_scn_lock);
-    return ok;
+    g_rx_slot = 0;
+    return ok || StarPop(lk::kCombatChannel, star::Magic('S', 'C', 'N', '1'), out, cap, size, generation);
 }
 
 void SceneCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
@@ -3410,7 +3785,8 @@ bool PopLedger(std::uint8_t* out, std::size_t cap, std::size_t& size, std::uint3
         ok = true;
     }
     ReleaseSRWLockExclusive(&g_ldg_lock);
-    return ok;
+    g_rx_slot = 0;
+    return ok || StarPop(lk::kCombatChannel, star::Magic('L', 'D', 'G', '1'), out, cap, size, generation);
 }
 
 void LedgerCounts(std::uint64_t* received, std::uint64_t* dropped) noexcept {
@@ -3472,7 +3848,8 @@ bool PopCombatFrame(CombatFrame kind, std::uint8_t* out, std::size_t cap, std::s
         ok = true;
     }
     ReleaseSRWLockExclusive(&g_rx);
-    return ok;
+    g_rx_slot = 0;
+    return ok || (kind == CombatFrame::beacon && StarPop(0, star::Magic('S', 'E', 'H', '1'), out, cap, size, generation));
 }
 
 void CombatCounts(CombatFrame kind, std::uint64_t* sent, std::uint64_t* received, std::uint64_t* dropped) noexcept {
@@ -3673,7 +4050,7 @@ Info GetInfo() noexcept {
     i.pinned = g_star ? g_set.AllPinned() : g_session.pinned();
     // More than two players (stage 0): the guest slots of a star host.
     i.players = g_players;
-    for (unsigned k = 0; g_star && k < g_set.guests() && k < 2; ++k) {
+    for (unsigned k = 0; g_star && k < g_set.guests(); ++k) {
         Info::PeerInfo& pi = i.peers[k];
         const lk::Session& ss = g_set.slot(k);
         pi.state = lk::LinkStateName(ss.state());
@@ -3692,9 +4069,9 @@ Info GetInfo() noexcept {
         if (g_have_peer_name) std::snprintf(i.peers[0].name, sizeof(i.peers[0].name), "%s", g_peer_name.name);
         ReleaseSRWLockShared(&g_rx);
     }
-    for (unsigned o = 0; o <= lk::kMaxGuests && o < 3; ++o) i.relayed_rx[o] = static_cast<std::uint64_t>(g_relayed_rx[o]);
+    for (unsigned o = 0; o < kMaxPlayers; ++o) i.relayed_rx[o] = static_cast<std::uint64_t>(g_relayed_rx[o]);
     AcquireSRWLockShared(&g_relay_lock);
-    for (unsigned o = 0; o <= lk::kMaxGuests && o < 3; ++o)
+    for (unsigned o = 0; o < kMaxPlayers; ++o)
         if (g_have_relay_name[o]) std::snprintf(i.relayed_name[o], sizeof(i.relayed_name[o]), "%s", g_relay_name[o].name);
     ReleaseSRWLockShared(&g_relay_lock);
     i.seal_failed = static_cast<std::uint64_t>(g_seal_failed);
@@ -3735,6 +4112,23 @@ bool GuestPinned() noexcept {  // round 48 (M14 G25)
     return pinned;
 }
 
+bool AnyUp() noexcept {
+    if (InterlockedCompareExchange(&g_state, 0, 0) == static_cast<long>(lk::LinkState::connected)) return true;
+    if (!g_star) return false;
+    AcquireSRWLockShared(&g_tx);
+    const bool up = g_set.connected() != 0;
+    ReleaseSRWLockShared(&g_tx);
+    return up;
+}
+
+bool FreeSlot() noexcept {
+    if (!g_running || !g_host) return false;
+    AcquireSRWLockShared(&g_tx);
+    const bool free = g_set.HasFreeSlot(NowMs());
+    ReleaseSRWLockShared(&g_tx);
+    return free;
+}
+
 bool BuildJoinCode(char* out, std::size_t capacity) noexcept {
     if (!g_host || !g_secret_valid || !g_use_steam) return false;
     const std::uint64_t self = steam::SelfId();
@@ -3745,6 +4139,133 @@ bool BuildJoinCode(char* out, std::size_t capacity) noexcept {
     stcoop::steam_code::VersionOfBuild(ST_BUILD_ID, version);
     return stcoop::steam_code::Format(g_secret, self, version[0] ? version : nullptr, out, capacity);
 }
+
+// ---- More than two players: one guest by her slot.
+namespace {
+// Further guest `slot`'s copy of a message (masked: players_rules.hpp MaskForLater) on channel 1, 3 or 6.
+bool SendToLater(unsigned slot, unsigned channel, const void* bytes, std::size_t size) noexcept {
+    if (!g_star || !slot || slot >= lk::kMaxGuests || !bytes || !size || size > lk::kMaxReliableMessage) return false;
+    std::uint8_t later[players::kMaskedMax];
+    if (size <= sizeof(later)) {
+        std::memcpy(later, bytes, size);
+        if (players::MaskForLater(later, size, g_star_open)) bytes = later;
+    }
+    AcquireSRWLockExclusive(&g_tx);
+    const bool ok = StarQueueLocked(slot, channel, bytes, size);
+    ReleaseSRWLockExclusive(&g_tx);
+    if (ok) InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(size));
+    return ok;
+}
+unsigned QueuedToLater(unsigned slot, unsigned channel) noexcept {
+    if (!g_star || !slot || slot >= lk::kMaxGuests || !g_star_peers[slot].out) return lk::kReliableWindow + star::OutFifo::kCap;
+    AcquireSRWLockShared(&g_tx);
+    const unsigned n = g_star_peers[slot].rel_tx[channel].queued() + g_star_peers[slot].out->size(channel);
+    ReleaseSRWLockShared(&g_tx);
+    return n;
+}
+// One frame to one guest, in a datagram of its own.
+bool FrameToSlot(unsigned slot, const std::uint8_t* bytes, std::size_t size) noexcept {
+    bool sent = false;
+    AcquireSRWLockExclusive(&g_tx);
+    if (slot == 0 || slot < g_set.guests()) {
+        lk::Session& s = g_set.slot(slot);
+        lk::BodyWriter w(g_body, sizeof(g_body));
+        sent = s.CanSendData() && w.Add(lk::MsgType::frame, bytes, size) && s.SendData(g_body, w.size(), NowMs());
+        if (sent) InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(w.size()));
+    }
+    ReleaseSRWLockExclusive(&g_tx);
+    return sent;
+}
+}  // namespace
+
+void TestOpenStar() noexcept {
+    AcquireSRWLockExclusive(&g_tx);
+    g_star_open = players::Open{true, true, true, true};
+    ReleaseSRWLockExclusive(&g_tx);
+}
+
+unsigned Slots() noexcept { return g_star ? g_players - 1 : 1; }
+
+bool SlotUp(unsigned slot) noexcept { return GuestSlotConnected(slot); }
+
+unsigned RxSlot() noexcept { return g_rx_slot; }
+
+std::uint32_t SlotGeneration(unsigned slot) noexcept {
+    if (slot == 0) return Generation();
+    if (!g_star || slot >= lk::kMaxGuests) return 0;
+    AcquireSRWLockShared(&g_tx);
+    const std::uint32_t g = g_star_peers[slot].generation;
+    ReleaseSRWLockShared(&g_tx);
+    return g;
+}
+
+bool RxCurrent(std::uint32_t generation) noexcept { return generation == SlotGeneration(g_rx_slot); }
+
+bool GuestPlace(unsigned slot, double (&p)[3]) noexcept {
+    if (!g_star || slot >= lk::kMaxGuests) return false;
+    AcquireSRWLockShared(&g_tx);
+    const StarPlace at = g_star_place[slot];
+    const bool up = slot < g_set.guests() && g_set.slot(slot).CanSendData();
+    ReleaseSRWLockShared(&g_tx);
+    if (!up || !at.ms || NowMs() - at.ms > players::kThinStaleMs) return false;
+    p[0] = at.x, p[1] = at.y, p[2] = at.z;
+    return true;
+}
+
+std::uint32_t ResyncEpoch(unsigned slot) noexcept {
+    if (slot == 0) return Generation();
+    if (!g_star || slot >= lk::kMaxGuests) return 0;
+    AcquireSRWLockShared(&g_tx);
+    const std::uint32_t e = g_star_peers[slot].resync;
+    ReleaseSRWLockShared(&g_tx);
+    return e;
+}
+
+bool SendWorldTo(unsigned slot, const void* bytes, std::size_t size) noexcept {
+    return slot == 0 ? SendWorldEvent(bytes, size) : SendToLater(slot, kWorldEventChannel, bytes, size);
+}
+
+bool SendVehicleTo(unsigned slot, const void* bytes, std::size_t size) noexcept {
+    return slot == 0 ? SendVehicleEvent(bytes, size) : SendToLater(slot, kVehicleEventChannel, bytes, size);
+}
+
+bool SendCombatTo(unsigned slot, const void* bytes, std::size_t size) noexcept {
+    if (slot) return SendToLater(slot, lk::kCombatChannel, bytes, size);
+    if (!bytes || size == 0 || size > lk::kMaxReliableMessage) return false;
+    AcquireSRWLockExclusive(&g_tx);  // the first guest alone: SendCombat without the further ones
+    const bool queued = g_session.CanSendData() && g_rel_tx[lk::kCombatChannel].Queue(bytes, size, lk::ReliableMode::append) == lk::ReliableResult::queued;
+    ReleaseSRWLockExclusive(&g_tx);
+    if (queued) {
+        InterlockedIncrement64(&g_tx_combat);
+        InterlockedAdd64(&g_tx_payload, static_cast<LONG64>(size));
+    }
+    return queued;
+}
+
+bool SendCombatFrameTo(unsigned slot, const std::uint8_t* bytes, std::size_t size) noexcept {
+    const int kind = CombatKindOf(bytes, size);
+    if (kind < 0 || slot >= lk::kMaxGuests || (slot && !g_star)) return false;
+    std::uint8_t later[players::kMaskedMax];
+    if (slot && size <= sizeof(later)) {
+        std::memcpy(later, bytes, size);
+        if (players::MaskForLater(later, size, g_star_open)) bytes = later;
+    }
+    const bool sent = FrameToSlot(slot, bytes, size);
+    if (sent) InterlockedIncrement64(&g_tx_cframes[kind]);
+    return sent;
+}
+
+bool SendDriveTo(unsigned slot, const std::uint8_t* bytes, std::size_t size) noexcept {
+    if (slot == 0) return SendDrive(bytes, size);
+    if (!g_star || slot >= lk::kMaxGuests || !g_star_open.vehicles || !LooksLikeDriveFrame(bytes, size)) return false;
+    const bool sent = FrameToSlot(slot, bytes, size);
+    if (sent) InterlockedIncrement64(&g_tx_drive);
+    return sent;
+}
+
+unsigned WorldQueuedTo(unsigned slot) noexcept { return slot == 0 ? WorldEventsQueued() : QueuedToLater(slot, kWorldEventChannel); }
+unsigned VehicleQueuedTo(unsigned slot) noexcept { return slot == 0 ? VehicleEventsQueued() : QueuedToLater(slot, kVehicleEventChannel); }
+unsigned CombatQueuedTo(unsigned slot) noexcept { return slot == 0 ? CombatQueued() : QueuedToLater(slot, lk::kCombatChannel); }
 
 void Shutdown() noexcept {
     InterlockedExchange(&g_restart_stop, 1);  // round 49 (M2 G10): no transport restart from here on

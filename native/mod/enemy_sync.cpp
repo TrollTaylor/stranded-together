@@ -1276,11 +1276,20 @@ erules::IdtabStats g_idt_last;          // the last stats logged
 bool g_idt_old_logged = false;
 double g_gen_ms = 0;                    // this link generation's start (an old peer's missing CAPS: 15 s)
 int g_idt_peer_last = -2;
+// The host of more than two players: which guests mirror this world, and the sum of the links' resync epochs (it moves when one of
+// them needs everything again: a new game, or one that fell behind).
+bool g_guest_on[link::kMaxGuests] = {};
+std::uint32_t g_star_epoch = 0;
+bool StarHost(int role) noexcept { return role == 1 && link::Slots() > 1; }
 // The partner's table capability: 1 it takes it, 0 it does not (an old build, or enemy_idtab=0 there), -1 not known yet (its CAPS
 // not here: at most 15 s into a link session).
 int IdtPeer(double now) {
     if (!g_idt_want) return 0;
     if (scene::PeerTakesEnemyIdtab()) return 1;
+    if (StarHost(g_role)) {
+        if (scene::AnyGuestTakesEnemyIdtab()) return 1;
+        if (!link::AnyUp()) return -1;
+    }
     if (scene::PeerCapsKnown() || now - g_gen_ms > 15000) return 0;
     return -1;
 }
@@ -1631,7 +1640,7 @@ void HostReset() {
 // change line (the first 24).
 erules::VehTest VehicleOf(std::uint32_t id, std::uintptr_t actor, std::uintptr_t entity, std::uint32_t* e20, std::int32_t* seat);
 void NoteVehicle(std::uint32_t id, const char* who, erules::VehTest was, erules::VehTest now_t, std::uint32_t e20, std::int32_t seat);
-void HostWalk(const double (&guest)[3], bool have_guest, double now) {
+void HostWalk(const erules::GuestPlaces& guests, double now) {
     std::vector<LocalEnemy> all;
     WalkEnemies(all);
     IdtWalk(all, now);  // round 45 (G87)
@@ -1646,7 +1655,7 @@ void HostWalk(const double (&guest)[3], bool have_guest, double now) {
             }
         h.id = le.id, h.actor = le.actor;
         if (!ReadActor(le.actor, le.id, h.now)) continue;
-        h.dist = have_guest && h.now.have_xf ? Dist3(h.now.pos, guest) : -1;
+        h.dist = h.now.have_xf ? guests.NearestM(h.now.pos) : -1;
         if (g_ecfg.enemy_mirror_vehicle && now >= h.veh_next) {
             // round 23 B: every 1 s for each enemy the host sends (not only at a mirror's entry)
             h.veh_next = now + erules::kVehicleCheckMs;
@@ -1667,9 +1676,9 @@ std::uint8_t PhaseOf(std::uintptr_t actor);
 bool HostSkips(std::uint32_t id);
 void OwnHostTick(const TickIn& in, double now, const double (&guest)[3], bool have_guest);
 // A fresh read of one enemy for its SEN1 entry (place, state, velocity from the last two samples).
-bool HostEntry(HostEnemy& h, double now, const double (&guest)[3], bool have_guest, ewire::Enemy& e) {
+bool HostEntry(HostEnemy& h, double now, const erules::GuestPlaces& guests, ewire::Enemy& e) {
     if (!ReadActor(h.actor, h.id, h.now) || !h.now.have_xf) return false;
-    if (have_guest) h.dist = Dist3(h.now.pos, guest);
+    if (guests.n) h.dist = guests.NearestM(h.now.pos);
     if (h.last_t > -1e17 && now - h.last_t > 20 && now - h.last_t < 3000) {
         const double dt = (now - h.last_t) / 1000.0;
         for (int k = 0; k < 3; ++k) h.vel[k] = static_cast<float>((h.now.pos[k] - h.last_pos[k]) / dt);
@@ -1741,13 +1750,18 @@ void HostTick(const TickIn& in, double now) {
     // reads in.body: PartnerPlace stays false while her body is gone, as the cargo and store code expects)
     const bool have_guest = MenuHostPlace(in, now, have_body, guest);
     OwnHostTick(in, now, guest, have_guest);  // P1b (the guest-owned ones are followed even with no partner body here)
-    if (!have_guest) {
+    // every guest's place (more than two players: the others' by their newest poses): an enemy counts by the guest nearest to it
+    erules::GuestPlaces guests;
+    if (have_guest) guests.Add(guest);
+    for (unsigned k = 1; k < link::Slots(); ++k)
+        if (double at[3]; g_guest_on[k] && link::GuestPlace(k, at)) guests.Add(at);
+    if (!guests.n) {
         ++g_ss.no_guest;
         return;  // the guest is in another region (no partner body here): nothing to mirror
     }
     if (now >= g_host_walk_next) {
         g_host_walk_next = now + 500;
-        HostWalk(guest, have_guest, now);
+        HostWalk(guests, now);
         HostCorpseTick(in, now);  // round 45 (M11 G90): its corpses' states (CORPSE to a guest that takes them)
         // the pose slots (2 Hz): the nearest realized within 120 m (P1b: not the guest's: they are her captures)
         std::vector<erules::PoseCand> pc;
@@ -1792,7 +1806,7 @@ void HostTick(const TickIn& in, double now) {
         for (; at < np && f.n < ewire::kSenMax; ++at) {
             HostEnemy& h = g_host[cidx[pick[at]]];
             ewire::Enemy e;
-            if (!HostEntry(h, now, guest, have_guest, e)) continue;
+            if (!HostEntry(h, now, guests, e)) continue;
             const erules::Class c = erules::ClassOf(h.dist, g_ecfg.enemy_mirror_radius);
             (c == erules::Class::near10 ? g_ss.c10 : c == erules::Class::mid2 ? g_ss.c2 : g_ss.c02)++;
             f.e[f.n++] = e;
@@ -2271,7 +2285,7 @@ void HostDownTick(std::uintptr_t sam, double now) {
 // The host's step (HostTick's 2 Hz walk): its dead enemies' states, the messages queued.
 void HostCorpseTick(const TickIn& in, double now) {
     if (!g_corpse_want || g_role != 1 || g_in_section) return;
-    const int p = scene::PeerTakesEnemyCorpses() ? 1 : scene::PeerCapsKnown() ? 0 : -1;
+    const int p = scene::AnyGuestTakesEnemyCorpses() ? 1 : scene::PeerCapsKnown() ? 0 : -1;
     if (p != g_corpse_peer_last && p >= 0) {
         if (p == 1) Log("[enemy] corpses: the partner takes them (kCap2EnemyCorpse): this game sends its corpses (lying, carried, hidden, unloaded, gone)");
         else Log("[enemy] corpses: the partner does not take them (an older build, or enemy_corpses=0 there): nothing sent (her dead mirror is hidden at its release)");
@@ -6332,7 +6346,7 @@ void OwnDrain(double now) {
         std::size_t n = 0;
         std::uint32_t gen = 0;
         while (link::PopCombat(buf, sizeof(buf), n, gen)) {
-            if (gen != link::Generation() || n < 5) continue;
+            if (!link::RxCurrent(gen) || n < 5) continue;
             if (buf[4] == ewire::kScbOwn || buf[4] == ewire::kScbOwnAck || buf[4] == ewire::kScbOwnReset || buf[4] == ewire::kScbIdMap || buf[4] == ewire::kScbCorpse ||
                 buf[4] == ewire::kScbAlert)
                 g_own_in.emplace_back(buf, buf + n);
@@ -7181,7 +7195,7 @@ void P1Tick(const TickIn& in, double now) {
     // the world: its counter, the link session, the private room
     std::uint32_t counter = 0;
     const bool ready = coop::WorldReady(&counter) && !InPrivateRoom();
-    const std::uint32_t gen = link::Generation();
+    const std::uint32_t gen = LinkKey(g_role);
     if (ready != g_ready || counter != g_world || gen != g_gen) {
         const bool world_changed = counter != g_world || ready != g_ready;
         if (g_mirroring || !g_mirrors.empty()) Log("[enemy] the world or the link changed (world %u -> %u%s, link %u -> %u): every mirror released", g_world, counter,
@@ -7230,6 +7244,16 @@ void P1Tick(const TickIn& in, double now) {
         g_ready_ms = now;
         g_mirroring = false;
     }
+    if (StarHost(g_role)) {
+        std::uint32_t e = 0;
+        for (unsigned k = 0; k < link::Slots(); ++k) e += link::ResyncEpoch(k);
+        if (e != g_star_epoch) {
+            // a guest came, came back or fell behind: the id table and the corpses again (to everybody: each keeps what is newer)
+            g_star_epoch = e;
+            g_gen_ms = now;
+            g_idt_sent_gen = ~g_gen, g_corpse_full_next = 0;
+        }
+    }
     // round 23 review: the not-holding copies shown and woken again once this game is no guest (link lost: GuestTick no longer runs)
     if (g_role != 2 && !g_nothold.empty()) UnhideNotHolding(true, "no guest role", now);
     // the fingerprint, once per world (5 s after it is ready)
@@ -7244,18 +7268,35 @@ void P1Tick(const TickIn& in, double now) {
     }
     const std::uint8_t parts = OurParts();
     // the gate
-    shotw::Beacon peer;
-    double age = 1e18;
-    const bool have_peer = shots::PeerBeacon(&peer, &age);
+    const unsigned slots = StarHost(g_role) ? link::Slots() : 1;
+    shotw::Beacon beat[link::kMaxGuests];
+    double ages[link::kMaxGuests] = {};
+    bool have[link::kMaxGuests] = {};
+    for (unsigned k = 0; k < slots; ++k) ages[k] = 1e18, have[k] = shots::PeerBeacon(&beat[k], &ages[k], k);
     // round 45 (G87): the per-GUID id table first: the guest's adopted print (the host's) is the key both gates compare
-    const int idt_peer = IdtTick(in, now, have_peer, peer);
+    const int idt_peer = IdtTick(in, now, have[0], beat[0]);
     shots::SetEnemyBeacon(parts, KeyCount(), KeyIds(), KeyGuids(), parts ? 1 : 0, g_ready ? g_world : 0);  // round 45 review: + our world counter
     const erules::Print ours{parts, KeyCount(), KeyIds(), KeyGuids()};
+    // one gate each; the enemies go out while any guest mirrors this world (two players: the partner's gate, as ever)
+    erules::FpGate gates[link::kMaxGuests];
+    for (unsigned k = 0; k < slots; ++k) {
+        const shotw::Beacon& b = beat[k];
+        gates[k] = in.net && g_ready && (g_role == 1 || g_role == 2)
+                       ? erules::FingerprintGate(ours, erules::Print{b.parts, b.enemy_count, b.ids_fp, b.guids_fp}, have[k], ages[k])
+                       : erules::FpGate::not_ours;
+        const bool now_on = gates[k] == erules::FpGate::on;
+        if (slots > 1 && now_on != g_guest_on[k])
+            Log("[enemy] guest %u %s", k + 1, now_on ? "mirrors our enemies" : (std::string("does not mirror our enemies: ") + erules::FpGateText(gates[k])).c_str());
+        g_guest_on[k] = now_on;
+    }
+    const unsigned who = erules::PickGate(gates, slots);
+    const shotw::Beacon& peer = beat[who];
+    const bool have_peer = have[who];
     const erules::Print theirs{peer.parts, peer.enemy_count, peer.ids_fp, peer.guids_fp};
-    erules::FpGate gate = in.net && g_ready && (g_role == 1 || g_role == 2) ? erules::FingerprintGate(ours, theirs, have_peer, age) : erules::FpGate::not_ours;
+    erules::FpGate gate = gates[who];
     // the guest: while the host takes the table (or its CAPS are not here yet), never on before her table is adopted (open world only)
     if (g_role == 2 && !g_in_section && in.net && g_ready) gate = erules::IdtabGuestGate(gate, idt_peer != 0, g_idt_adopted);
-    DownTick(now, have_peer, peer);  // round 23 C: ours told, the partner's read (before this tick's pass)
+    DownTick(now, have[0], beat[0]);  // round 23 C: ours told, the partner's read (before this tick's pass)
     // round 34 H: F3 (the watchdog) turns this game's sync off for the section, until the next section edge (SectionRestore)
     const bool on = gate == erules::FpGate::on && !g_section_off;
     if (gate == erules::FpGate::differ && !g_differ_logged) {
@@ -7640,6 +7681,8 @@ bool NotHoldingShooter(std::uint32_t actor_id, double (&place)[3], std::uintptr_
     }
     return true;
 }
+std::uint32_t LinkKey(int role) noexcept { return StarHost(role) ? 1u : link::Generation(); }
+bool GuestMirrors(unsigned slot) noexcept { return slot < link::kMaxGuests && g_mirroring.load() && g_guest_on[slot]; }
 GateView Gate() noexcept {
     GateView g;
     g.role = g_role.load();
@@ -7770,6 +7813,13 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             shotw::Beacon peer;
             double age = 0;
             const bool hp = shots::PeerBeacon(&peer, &age);
+            for (unsigned k = 1; k < link::Slots(); ++k) {
+                shotw::Beacon gb;
+                double ga = 0;
+                const bool gh = shots::PeerBeacon(&gb, &ga, k);
+                Log("[enemy] sync: guest %u: %s, parts 0x%02X%s", k + 1, g_guest_on[k] ? "mirrors our enemies" : "does not mirror our enemies", gh ? gb.parts : 0,
+                    gh ? "" : " (no beacon)");
+            }
             char es[512] = {};
             shots::EnemyShotStatus(es, sizeof(es));
             unsigned seen = 0, dropped = 0;

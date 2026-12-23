@@ -3003,6 +3003,56 @@ void TestMenuKeep() {
     CHECK(DownDefeat(static_cast<std::uint8_t>(Defeat::faint)) && !DownDefeat(0));
 }
 
+// More than two players: the host's enemies for several guests.
+void TestGuests() {
+    using G = FpGate;
+    const G none[3] = {G::no_peer, G::no_peer, G::no_peer}, second[3] = {G::no_peer, G::on, G::no_peer}, differ[3] = {G::differ, G::no_peer, G::on},
+            later[3] = {G::no_peer, G::differ, G::not_theirs}, all[3] = {G::on, G::on, G::on};
+    CHECK(PickGate(none, 3) == 0 && PickGate(second, 3) == 1 && PickGate(differ, 3) == 2 && PickGate(later, 3) == 1 && PickGate(all, 3) == 0);
+    CHECK(PickGate(differ, 1) == 0 && PickGate(none, 1) == 0);  // two players: the partner's gate, whatever it says
+    // an enemy counts by the guest nearest to it
+    GuestPlaces gp;
+    const double e[3] = {100, 0, 0}, a[3] = {0, 0, 0}, b[3] = {100, 30, 0}, c[3] = {500, 0, 0};
+    CHECK(gp.NearestM(e) == -1);
+    gp.Add(a);
+    CHECK(gp.n == 1 && gp.NearestM(e) == 100);
+    gp.Add(b), gp.Add(c);
+    CHECK(gp.NearestM(e) == 30 && gp.NearestM(a) == 0);
+    for (int i = 0; i < 20; ++i) gp.Add(e);
+    CHECK(gp.n == GuestPlaces::kCap);
+    // HITRES: one guest's answers a message, in order; a full window holds up nobody else
+    struct Ans {
+        int id;
+        unsigned slot;
+    };
+    std::vector<Ans> q = {{1, 1}, {2, 0}, {3, 1}, {4, 2}, {5, 1}};
+    unsigned slot = 9, idx[4] = {};
+    CHECK(NextAnswers(q, 0u, 4, &slot, idx) == 3 && slot == 1 && idx[0] == 0 && idx[1] == 2 && idx[2] == 4);
+    CHECK(NextAnswers(q, 0u, 2, &slot, idx) == 2 && slot == 1 && idx[1] == 2);
+    CHECK(NextAnswers(q, 2u, 4, &slot, idx) == 1 && slot == 0 && idx[0] == 1);
+    CHECK(NextAnswers(q, 3u, 4, &slot, idx) == 1 && slot == 2 && idx[0] == 3);
+    CHECK(NextAnswers(q, 7u, 4, &slot, idx) == 0 && NextAnswers(std::vector<Ans>{}, 0u, 4, &slot, idx) == 0);
+    // drained as the host does it, guest 2's window full throughout: hers stay, in order
+    unsigned blocked = 0;
+    std::vector<int> sent;
+    while (const unsigned n = NextAnswers(q, blocked, 4, &slot, idx)) {
+        if (slot == 1) {
+            blocked |= 1u << slot;
+            continue;
+        }
+        for (unsigned i = 0; i < n; ++i) sent.push_back(q[idx[i]].id);
+        for (unsigned i = n; i-- > 0;) q.erase(q.begin() + idx[i]);
+    }
+    CHECK(sent == (std::vector<int>{2, 4}) && q.size() == 3 && q[0].id == 1 && q[1].id == 3 && q[2].id == 5);
+    // each guest her own rate: one who fires fast costs the others nothing
+    RateLimit r[2];
+    for (int i = 0; i < 20; ++i) CHECK(r[0].Allow(7, 1000 + i, 20, 60));
+    CHECK(!r[0].Allow(7, 1030, 20, 60) && r[1].Allow(7, 1030, 20, 60));
+    // the host keeps his enemies with more than two players
+    CHECK(st::cfgval::EnemyOwnerAllowed(true, 2) && !st::cfgval::EnemyOwnerAllowed(true, 3) && !st::cfgval::EnemyOwnerAllowed(true, 8));
+    CHECK(st::cfgval::EnemyOwnerAllowed(false, 2) && st::cfgval::EnemyOwnerAllowed(false, 3));
+}
+
 int main() {
     TestMenuKeep();
     TestVitals();
@@ -3045,6 +3095,7 @@ int main() {
     TestFrames();
     TestHostSerial();
     TestRateLimit();
+    TestGuests();
     TestApplyGate();
     TestOutcomes();
     TestDeadRelease();

@@ -21,8 +21,10 @@
 #include "game_actions.hpp"
 #include "link.hpp"
 #include "log.hpp"
+#include "native_ui.hpp"
 #include "overlay/overlay_input.hpp"
 #include "partner_source.hpp"
+#include "ride_wire.hpp"
 #include "truck_v3.hpp"
 #include "vehicle_share.hpp"
 #include "vehicle_sync.hpp"
@@ -629,7 +631,12 @@ struct Veh {
     double v3_log_ms = 0, v3_refused_ms = -1e18;
     // round 29 T2 (vehicle_mule_seat): the truck-shove detector (guest): the previous tick's placement error, the last alarm
     double v3_prev_err = 0, v3_shove_ms = -1e18;
+    // more than two players, a further guest: the newest DRIVE frame's driver (DriveFrame::driver; 0 the partner, the host's Sam)
+    std::uint8_t driver = 0;
 };
+// The one who drives it is not the partner: a MULE of the host's game, or another guest. Nothing that puts the partner's body on the
+// seat, rides with him or takes his hits may look at such a vehicle.
+bool NotPartner(const Veh& v) noexcept { return v.npc_follow || v.driver != 0; }
 std::map<std::uint32_t, Veh> g_veh;
 Veh& V(const vwire::VKey& k) {
     Veh& v = g_veh[k.id];
@@ -851,6 +858,48 @@ bool HostClaimNear(const vwire::Own& m, double now) {
     return false;
 }
 
+// Host: a further guest's CLAIM (docs/coop-session.md "More than two players"): only the host and the first guest own vehicles, so it is
+// refused whoever has the vehicle now. Nothing of it changes here: the first guest goes on driving hers.
+void DenyFurther(const vwire::Own& m, unsigned slot, double now) {
+    static double log_ms[link::kMaxGuests] = {};
+    const bool log = now - log_ms[slot] >= 1000;  // (a push claims again every 2 s)
+    if (m.type != vwire::OwnType::claim || m.world != g_counter || !vshare::GuestInOurWorld(slot)) {
+        if (log)
+            Log("[vdrive] host: dropped a %s of guest %u for 0x%06X from world #%u (ours #%u)", vwire::OwnTypeName(static_cast<std::uint8_t>(m.type)), slot + 1, m.key.id,
+                m.world, g_counter);
+        log_ms[slot] = now;
+        return;
+    }
+    const Veh* v = FindV(m.key.id);
+    const vwire::OwnStep st = vwire::HostOnLaterClaim(v ? v->own : vwire::OwnState{});
+    ++g_claims;
+    ++g_denies;
+    vwire::Own d;
+    d.type = st.type;
+    d.key = m.key;
+    d.owner = vwire::kOwnerHost;  // to her everything is his
+    d.reason = st.reason;
+    d.epoch = st.next.epoch;
+    d.sender_ms = static_cast<std::uint32_t>(static_cast<std::uint64_t>(now));
+    d.world = g_counter;
+    std::uint8_t buf[vwire::kHeaderSize + vwire::kOwnBodySize];
+    const std::size_t n = vwire::EncodeOwn(d, buf, sizeof(buf));
+    const bool sent = n && vshare::SendEventTo(slot, buf, n);
+    if (sent) ++g_own_tx;
+    if (log || !sent)
+        Log("[vdrive] host: guest %u claims %s 0x%06X (%s): DENIED (only the host and the first guest drive; its owner stays %s, epoch %u)%s", slot + 1,
+            vwire::KindName(m.key.kind), m.key.id, m.reason == vwire::kClaimPush ? "push" : "get on",
+            v && v->own.owner == vwire::kOwnerGuest ? "the first guest" : "the host", st.next.epoch, sent ? "" : ": the answer could not be queued");
+    log_ms[slot] = now;
+}
+// A further guest put off the seat is told why, in the game's own info log (at most every 10 s).
+void SayCannotDrive(double now) {
+    static double last = -1e18;
+    if (now - last < 10000) return;
+    last = now;
+    nativeui::Post("Only the host and the first guest can drive the shared vehicles.");
+}
+
 // Host: the guest has our vehicle at `xf` while its actor is not spawned here (it drove it out of our streaming range):
 // remembered (and the snapshot carries it) until the actor is back, then it is placed there. Only within reach of the
 // partner body (a bad place never moves a host vehicle across the map).
@@ -882,6 +931,11 @@ void OnOwn(std::uint8_t type, const std::uint8_t* msg, std::size_t size, std::ui
         return;
     }
     ++g_own_rx;
+    if (g_role == 1)
+        if (const unsigned slot = link::RxSlot(); slot != 0 && slot < link::kMaxGuests) {
+            DenyFurther(m, slot, now);
+            return;
+        }
     // another world's message (the partner still in the old world after a reload, or already in a newer one): dropped
     if (g_role == 2) vshare::NotePeerWorld(m.world);
     if (m.world != g_counter || (g_role == 1 && !vshare::PeerInOurWorld())) {
@@ -1009,7 +1063,9 @@ void OnOwn(std::uint8_t type, const std::uint8_t* msg, std::size_t size, std::ui
                         Log("[vdrive] guest: the host's handback of %s 0x%06X crossed our Sam getting on again: claimed again", vwire::KindName(m.key.kind),
                             m.key.id);
                     } else if (on_it) {
+                        if (m.type == vwire::OwnType::deny && m.reason == vwire::kDenyBusy) SayCannotDrive(now);
                         ForceOff(v, m.type == vwire::OwnType::deny ? (m.reason == vwire::kDenyNotThere ? "the host does not see our Sam at it"
+                                                                      : m.reason == vwire::kDenyBusy   ? "only the host and the first guest drive"
                                                                                                    : "the host's Sam was first")
                                                                    : "the host took it");
                     }
@@ -2450,6 +2506,21 @@ void AfterGoneTick() {
     }
 }
 
+// Host, more than two players: where the further guests of this world stand (this tick), and is one within 300 m of the vehicle?
+double g_further_at[link::kMaxGuests][3];
+unsigned g_further_n = 0;
+void FurtherPlaces() noexcept {
+    g_further_n = 0;
+    for (unsigned k = 1; g_role == 1 && k < link::Slots(); ++k)
+        if (vshare::GuestInOurWorld(k) && link::GuestPlace(k, g_further_at[g_further_n])) ++g_further_n;
+}
+bool NearFurther(const vshare::Unit& u) noexcept {
+    const double p[3] = {u.xf.pos.x, u.xf.pos.y, u.xf.pos.z};
+    for (unsigned i = 0; u.has_xf && i < g_further_n; ++i)
+        if (vwire::Dist(p, g_further_at[i]) < 300) return true;
+    return false;
+}
+
 // Velocities of what we drive and own (for the frames and the rest detector), the guest's own place for the binding.
 void MeasureTick(const TickIn& in) {
     WorldTransform sam{};
@@ -2459,7 +2530,7 @@ void MeasureTick(const TickIn& in) {
         Veh* v = FindV(u.key.id);
         const bool driving = g_drive.on && g_drive.key.id == u.key.id;
         const bool close_by = (have_sam && u.has_xf && Dist3(u.xf, sam) < 300) || (in.have_partner && u.has_xf && Dist3(u.xf, in.partner) < 300);
-        if (!driving && !close_by && !(v && v->have_park)) continue;
+        if (!driving && !close_by && !(v && v->have_park) && !NearFurther(u)) continue;
         Veh& vv = v ? *v : V(u.key);
         if (!EntityLive(u.unit, u.entity, vv.key.kind)) continue;
         WorldTransform xf{};
@@ -3140,9 +3211,123 @@ void V3Tick() {
     }
 }
 
+// ---------------------------------------------------------------- more than two players: the host's frames for a further guest
+// docs/coop-session.md "More than two players"; the pure part vwire::ViewForLater / RelayFrame. She follows every vehicle as the host's:
+// what he drives and owns comes from his units, what the first guest drives and owns from her frames as they play here, so it reaches
+// the further guests also where the host's game has no vehicle spawned (he is far away).
+bool g_play_have = false;  // the partner body's play time of the newest tick
+double g_play_ms = 0;
+struct FurtherSent {
+    double drive_ms = -1e18, park_ms = -1e18;
+    bool drove = false;      // DRIVE frames went out since the last PARK: she is told where it stopped, however far away she is
+    bool park_have = false;
+    int spawned = -1;        // the newest DRIVE frame: was it spawned in our game (the log says so on a change)
+    WorldTransform park{};
+};
+struct FurtherView {
+    std::uint32_t gen = 0, world = 0;
+    std::map<std::uint32_t, FurtherSent> sent;  // by vehicle id
+    std::uint64_t drive = 0, park = 0;
+};
+FurtherView g_views[link::kMaxGuests];  // by link slot; [0] unused (TakeSend)
+
+// The first guest's DRIVE frames around `play`; false when none play (the same rules as FollowTick's).
+bool GuestPlays(const Veh& v, double play, double now, const Frm** a, const Frm** b) {
+    double f = 0;
+    if (!g_play_have || v.track.empty() || !Bracket(v.track, play, a, b, &f)) return false;
+    const double newest = v.track.back().key;
+    if (play - newest > 300 || (v.release_detach_ms > 0 && now >= v.release_detach_ms) || (v.have_park && v.park.key > newest && play >= v.park.key)) return false;
+    if ((*b)->key - (*a)->key > 500) *a = *b;
+    return true;
+}
+
+unsigned TakeSendToBody(unsigned slot, std::uint32_t sender_ms, double now, std::uint8_t (*out)[vwire::kMaxDriveFrameSize], std::size_t* sizes, unsigned max) {
+    FurtherView& view = g_views[slot];
+    if (const std::uint32_t gen = link::SlotGeneration(slot); gen != view.gen || view.world != g_counter) {
+        view = FurtherView{};
+        view.gen = gen, view.world = g_counter;
+    }
+    double her[3] = {};
+    const bool placed = link::GuestPlace(slot, her);
+    const double play = g_play_ms + (now - g_now);  // (the last tick's, carried on: this runs before this tick's)
+    unsigned n = 0;
+    const auto put = [&](vwire::DriveFrame& f) {
+        const std::size_t s = vwire::EncodeDrive(f, out[n], vwire::kMaxDriveFrameSize);
+        if (!s) return false;
+        sizes[n++] = s;
+        return true;
+    };
+    for (int pass = 0; pass < 2; ++pass) {  // the driven ones first
+        for (auto& kv : g_veh) {
+            if (n >= max) return n;
+            Veh& v = kv.second;
+            const vshare::Unit* u = UnitFor(kv.first);
+            const Frm* a = nullptr;
+            const Frm* b = nullptr;
+            vwire::LaterIn in;
+            in.owner = v.own.owner;
+            in.host_on = g_drive.on && g_drive.key.id == kv.first && EntityLive(g_drive.unit, g_drive.entity, v.key.kind);
+            in.npc_drives = v.npc_on;
+            in.guest_plays = v.own.owner == vwire::kOwnerGuest && GuestPlays(v, play, now, &a, &b);
+            in.guest_park = v.have_park && now - v.park_rx_ms < vwire::kLaterParkMs && (v.track.empty() || v.park.key > v.track.back().key);
+            in.unit_ready = u && u->entity && !v.block && v.meas_have && now - v.meas_ms <= 1000;
+            in.held = !in.host_on && !in.guest_plays && vshare::TruckHeld(kv.first, nullptr);
+            const vwire::LaterView what = vwire::ViewForLater(in);
+            const bool drives = what == vwire::LaterView::host_drives || what == vwire::LaterView::guest_drives;
+            if (what == vwire::LaterView::none || drives != (pass == 0)) continue;
+            FurtherSent& s = view.sent[kv.first];
+            vwire::DriveFrame f;
+            if (drives) {
+                WorldTransform xf{};
+                if (what == vwire::LaterView::host_drives && !ReadXf(g_drive.entity, xf)) continue;
+                const double at[3] = {what == vwire::LaterView::host_drives ? xf.pos.x : b->f.pos[0], what == vwire::LaterView::host_drives ? xf.pos.y : b->f.pos[1],
+                                      what == vwire::LaterView::host_drives ? xf.pos.z : b->f.pos[2]};
+                if (!vwire::LaterDriveDue(placed ? vwire::Dist(at, her) : -1, now - s.drive_ms)) continue;
+                if (what == vwire::LaterView::host_drives) {
+                    if (!FillFrame(v, g_drive.entity, xf, vwire::DriveType::drive, sender_ms, &f)) continue;
+                } else {
+                    vwire::RelayIn r;
+                    r.a = &a->f, r.b = &b->f, r.key_a = a->key, r.key_b = b->key, r.play_ms = play;
+                    r.epoch = v.own.epoch, r.seq = ++v.seq, r.sender_ms = sender_ms;
+                    if (!vwire::RelayFrame(r, &f)) continue;
+                    f.key = v.key;
+                }
+                if (!put(f)) continue;
+                const int spawned = u && u->entity ? 1 : 0;
+                if (!s.drove || s.spawned != spawned)
+                    Log("[vdrive] host: %s 0x%06X, which %s drives, goes to guest %u (epoch %u%s)", vwire::KindName(v.key.kind), v.key.id, f.driver ? "the first guest" : "our Sam",
+                        slot + 1, v.own.epoch, spawned ? "" : "; not spawned here");
+                s.spawned = spawned;
+                s.drove = true, s.park_have = false, s.drive_ms = now;
+                ++view.drive;
+                continue;
+            }
+            const bool ours = what == vwire::LaterView::host_parked;
+            const WorldTransform xf = ours ? v.meas_last : XfOfFrame(v.park.f);
+            const double at[3] = {xf.pos.x, xf.pos.y, xf.pos.z};
+            if (placed && !s.drove && vwire::Dist(at, her) > 300) continue;
+            const bool changed = !s.park_have || Dist3(xf, s.park) > 0.05 || vwire::AngleBetweenRows(Rows(xf), Rows(s.park)) > 2.0 ||
+                                 (ours && v.speed_mps > 0.05 && !v.rest.AtRest());
+            if (!vwire::LaterParkDue(changed, now - s.park_ms)) continue;
+            if (ours) {
+                if (!EntityLive(u->unit, u->entity, v.key.kind) || !FillFrame(v, u->entity, xf, vwire::DriveType::park, sender_ms, &f)) continue;
+            } else {
+                f = v.park.f;
+                f.key = v.key;
+                f.epoch = v.own.epoch, f.seq = ++v.seq, f.sender_ms = sender_ms;
+            }
+            if (!put(f)) continue;
+            s.drove = false, s.park_have = true, s.park = xf, s.park_ms = now;
+            ++view.park;
+        }
+    }
+    return n;
+}
+
 void TickBody(const TickIn& in, double now) {
     g_now = now;
     g_local = in.local;
+    g_play_have = in.have_play, g_play_ms = in.play_ms;
     const double since_last = now - g_last_tick;
     g_last_tick = now;
     if (since_last > 0 && since_last < 1000) g_tick_ms = g_tick_ms * 0.9 + (std::min)(100.0, since_last) * 0.1;  // SeatTarget's lead
@@ -3175,6 +3360,7 @@ void TickBody(const TickIn& in, double now) {
     for (auto& kv : g_veh)
         if (kv.second.block && !UnitFor(kv.first)) Detach(kv.second, "the vehicle is gone here");
     DetectLocalDrive(in);
+    FurtherPlaces();
     MeasureTick(in);
     V3Tick();  // round 28 T1
     AutoTick();
@@ -3396,6 +3582,19 @@ unsigned TakeSend(game::Entity* local, std::uint32_t sender_ms, double now, std:
     return n;
 }
 
+unsigned TakeSendTo(unsigned slot, std::uint32_t sender_ms, double now, std::uint8_t (*out)[vwire::kMaxDriveFrameSize], std::size_t* sizes, unsigned max) noexcept {
+    if (g_role != 1 || !Active() || !g_ready || !out || !sizes || !max || slot == 0 || slot >= link::Slots() || slot >= link::kMaxGuests || !link::SlotUp(slot) ||
+        !vshare::GuestInOurWorld(slot))
+        return 0;
+    __try {
+        return TakeSendToBody(slot, sender_ms, now, out, sizes, max);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        Log("[vdrive] FAULT reading the vehicles for guest %u's frames: remote driving stopped", slot + 1);
+        EmergencyStop();
+        return 0;
+    }
+}
+
 void OnFrame(const vwire::DriveFrame& f, double key, double now) noexcept {
     if (!Active() || !g_ready) return;
     // the partner in another world (still in the old one after a reload): its frames are not for our vehicles
@@ -3405,6 +3604,11 @@ void OnFrame(const vwire::DriveFrame& f, double key, double now) noexcept {
     }
     if (g_role == 1 && !FindV(f.key.id)) {
         ++g_rx_refused;  // the guest owns nothing it was not granted
+        return;
+    }
+    // a frame that names another driver is the host's to a further guest, never a guest's
+    if (g_role == 1 && f.driver) {
+        ++g_rx_refused;
         return;
     }
     // round 28 T1: a MULE-driven truck's frames: the host's only, and only while V3 is live here (vehicle_mule_v3 and the hello)
@@ -3478,6 +3682,11 @@ void OnFrame(const vwire::DriveFrame& f, double key, double now) noexcept {
         v.release_detach_ms = 0;  // it drives (again)
         // round 28 T1: the host's MULE drives it (the follower is not the partner's Sam: no seat, no ride)
         v.npc_follow = f.Has(vwire::kDrvNpc);
+        if (v.driver != f.driver) {
+            v.driver = f.driver;
+            if (f.driver) Log("[vdrive] guest: %s 0x%06X is driven by guest %u (the host sends her driving)", vwire::KindName(v.key.kind), f.key.id, f.driver);
+            else Log("[vdrive] guest: %s 0x%06X is driven by the host", vwire::KindName(v.key.kind), f.key.id);
+        }
         if (v.npc_follow) {
             ++v.npc_frames, ++g_v3.npc_rx;
             if (!v.npc_ever) {
@@ -3591,7 +3800,7 @@ bool SeatTarget(double play_ms, game::WorldTransform* target) noexcept {
     if (!Active() || !target) return false;
     for (auto& kv : g_veh) {
         Veh& v = kv.second;
-        if (!v.block || !v.ctl_entity || v.npc_follow) continue;  // (round 28 T1: a host MULE drives that one)
+        if (!v.block || !v.ctl_entity || NotPartner(v)) continue;  // (round 28 T1: a host MULE drives that one)
         float seat[3], seat_r[3][3];
         std::uint8_t kind = 0;
         if (!vsync::PartnerSeatAt(play_ms, seat, seat_r, &kind) || kind != v.key.kind) return false;
@@ -3654,16 +3863,36 @@ bool SeatTarget(double play_ms, game::WorldTransform* target) noexcept {
     return false;
 }
 
+bool SeatTargetOf(unsigned p, game::WorldTransform* target) noexcept {
+    if (!Active() || !target || p == 0) return false;
+    for (const auto& kv : g_veh) {
+        const Veh& v = kv.second;
+        if (!v.block || !v.ctl_entity || v.driver != p || v.npc_follow) continue;
+        float seat[3];
+        WorldTransform o{};
+        if (!rwire::DriverSeat(v.key.kind, seat) || !EntityLive(v.ctl_unit, v.ctl_entity, v.key.kind) || !ReadXf(v.ctl_entity, o)) return false;
+        const float(&r)[3][3] = o.rot.m;
+        double at[3];
+        for (int i = 0; i < 3; ++i) at[i] = static_cast<double>(seat[0]) * r[0][i] + static_cast<double>(seat[1]) * r[1][i] + static_cast<double>(seat[2]) * r[2][i];
+        if (v.meas_have && g_now - v.meas_ms < 100 && v.speed_mps > 0.5 && v.speed_mps < 80)  // one frame ahead, as SeatTarget
+            for (int i = 0; i < 3; ++i) at[i] += static_cast<double>(v.vel[i]) * (std::min)(0.05, g_tick_ms / 1000.0);
+        o.pos.x += at[0], o.pos.y += at[1], o.pos.z += at[2];
+        *target = o;
+        return true;
+    }
+    return false;
+}
+
 bool PartnerVehicleEntity(std::uintptr_t* entity) noexcept {
     if (!Active() || !entity) return false;
     std::uintptr_t e = 0;
     for (auto& kv : g_veh)
-        if (kv.second.block && !kv.second.npc_follow && EntityLive(kv.second.ctl_unit, kv.second.ctl_entity, kv.second.key.kind)) e = kv.second.ctl_entity;
+        if (kv.second.block && !NotPartner(kv.second) && EntityLive(kv.second.ctl_unit, kv.second.ctl_entity, kv.second.key.kind)) e = kv.second.ctl_entity;
     if (!e) {
         double newest = -1e18;
         for (auto& kv : g_veh) {
             const Veh& x = kv.second;
-            if (x.npc_ever || x.track_rx_ms < newest || x.track_rx_ms < -1e17) continue;  // (round 28 T1: not a host MULE's truck)  // the partner's DRIVE frames: it drove it (it may be ours again)
+            if (x.npc_ever || x.driver || x.track_rx_ms < newest || x.track_rx_ms < -1e17) continue;  // (round 28 T1: not a host MULE's truck)  // the partner's DRIVE frames: it drove it (it may be ours again)
             const vshare::Unit* u = UnitFor(kv.first);
             if (u && u->entity) newest = x.track_rx_ms, e = u->entity;
         }
@@ -3712,7 +3941,7 @@ bool PartnerDriving(DrivenView* out) noexcept {
     if (!Active()) return false;
     for (auto& kv : g_veh) {
         const Veh& v = kv.second;
-        if (!v.block || !v.ctl_entity || v.npc_follow || !EntityLive(v.ctl_unit, v.ctl_entity, v.key.kind)) continue;
+        if (!v.block || !v.ctl_entity || NotPartner(v) || !EntityLive(v.ctl_unit, v.ctl_entity, v.key.kind)) continue;
         if (out) FillView(v, v.ctl_entity, v.ctl_unit, out);
         return true;
     }
@@ -3771,11 +4000,29 @@ bool RecentTeleport(std::uintptr_t entity, double within_ms, game::WorldTransfor
 bool PartnerDrivenEntity(std::uintptr_t* entity) noexcept {
     if (!Active()) return false;
     for (auto& kv : g_veh)
-        if (kv.second.block && kv.second.ctl_entity && !kv.second.npc_follow && EntityLive(kv.second.ctl_unit, kv.second.ctl_entity, kv.second.key.kind)) {
+        if (kv.second.block && kv.second.ctl_entity && !NotPartner(kv.second) && EntityLive(kv.second.ctl_unit, kv.second.ctl_entity, kv.second.key.kind)) {
             if (entity) *entity = kv.second.ctl_entity;
             return true;
         }
     return false;
+}
+
+bool GuestVehicleEntity(std::uintptr_t* entity, bool followed_only) noexcept {
+    if (!Active() || !entity) return false;
+    double newest = -1e18;
+    std::uintptr_t e = 0;
+    for (auto& kv : g_veh) {
+        const Veh& x = kv.second;
+        if (!x.driver || x.track_rx_ms < newest || (followed_only && !x.block)) continue;
+        const std::uintptr_t at = x.block ? x.ctl_entity : UnitFor(kv.first) ? UnitFor(kv.first)->entity : 0;
+        if (at) newest = x.track_rx_ms, e = at;
+    }
+    *entity = e;
+    return e != 0;
+}
+
+bool WatchedVehicleEntity(std::uintptr_t* entity) noexcept {
+    return PartnerDrivenEntity(entity) || GuestVehicleEntity(entity, true) || PartnerVehicleEntity(entity) || GuestVehicleEntity(entity, false);
 }
 
 bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept {
@@ -3796,6 +4043,9 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
                           static_cast<unsigned long long>(g_denies), static_cast<unsigned long long>(g_force_offs), static_cast<long>(g_in_calls_total),
                           g_battery_ok ? "copied" : "not copied");
             Log("[vdrive] status: %s", msg);
+            for (unsigned k = 1; g_role == 1 && k < link::Slots(); ++k)
+                Log("[vdrive] host: to guest %u: %llu DRIVE, %llu PARK frames in this world, %zu vehicle(s)", k + 1, static_cast<unsigned long long>(g_views[k].drive),
+                    static_cast<unsigned long long>(g_views[k].park), g_views[k].sent.size());
             Log("[vdrive] MULE trucks left to each game (round 23 D): PARK frames skipped %llu, parked corrections %llu, push claims %llu, final placements %llu, far "
                 "placements %llu", static_cast<unsigned long long>(g_held_at[kHeldPark]), static_cast<unsigned long long>(g_held_at[kHeldParked]),
                 static_cast<unsigned long long>(g_held_at[kHeldPush]), static_cast<unsigned long long>(g_held_at[kHeldFinal]),
@@ -3879,7 +4129,7 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             // camera at the nearest of its kind)
             if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
             std::uintptr_t e = 0;
-            PartnerVehicleEntity(&e);
+            WatchedVehicleEntity(&e);
             WorldTransform vx{};
             if (!e || !ReadXf(e, vx)) return std::snprintf(msg, cap, "the partner drives no vehicle here"), false;
             const double side = v[1] > 0 ? v[1] : 9.0;
@@ -3976,6 +4226,21 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             // round 45 (M10 G84): the next long trip's arrival radius (an intermediate waypoint takes a wider one)
             g_trip_arrive_next = v[1] >= 5 && v[1] <= 300 ? v[1] : kTripArriveM;
             return std::snprintf(msg, cap, "the next long trip arrives within %.0f m", g_trip_arrive_next), true;
+        case 26: {
+            // hidden tests, more than two players: a CLAIM of the vehicle another player drives here (or drove last), as if our Sam had
+            // got on it: the host refuses a further guest's and nothing changes for the one who drives it
+            if (!automation::Enabled()) return std::snprintf(msg, cap, "hidden runs only"), false;
+            if (g_role != 2) return std::snprintf(msg, cap, "guest only"), false;
+            std::uintptr_t e = 0;
+            if (!GuestVehicleEntity(&e, false) && !PartnerVehicleEntity(&e)) return std::snprintf(msg, cap, "nobody drives a vehicle here"), false;
+            for (auto& kv : g_veh) {
+                const vshare::Unit* u = UnitFor(kv.first);
+                if (kv.second.ctl_entity != e && !(u && u->entity == e)) continue;
+                SendOwn(vwire::OwnType::claim, kv.second.key, vwire::kOwnerGuest, vwire::kClaimDrive, kv.second.own.epoch, nullptr, nullptr);
+                return std::snprintf(msg, cap, "a claim of %s 0x%06X sent", vwire::KindName(kv.second.key.kind), kv.first), true;
+            }
+            return std::snprintf(msg, cap, "no drive state of it"), false;
+        }
         case 25: {
             // round 45 (M10 G84): the next long trip goes through surveyed route v[1]'s via points first (0 none)
             const int r = static_cast<int>(v[1]);
@@ -4017,7 +4282,7 @@ bool Command(int op, const double (&v)[3], char* msg, std::size_t cap) noexcept 
             return std::snprintf(msg, cap, "max dv %.2f m/s per tick, max correction %.2f m/s", g_gains.max_dv_mps, g_gains.max_corr_mps), true;
     }
     return std::snprintf(msg, cap, "vehicle_drive: 0 status, 1 vehicles, 2 native 0/1, 3 ignore m, 4 corrections 0/1, 5 native fx 0/1, 6 kind [m] test push, 7 life test, 8 battery, "
-                                   "9 beside, 10 dv spike, 11 fwd lat step, 12 speed laps autopilot, 13 legacy 0/1, 14 place, 15 input lead ms, 16 kp ki, 17 kyaw tau, 18 dv corr, 21 slalom amp period"),
+                                   "9 beside, 10 dv spike, 11 fwd lat step, 12 speed laps autopilot, 13 legacy 0/1, 14 place, 15 input lead ms, 16 kp ki, 17 kyaw tau, 18 dv corr, 21 slalom amp period, 26 claim (a guest)"),
            false;
 }
 

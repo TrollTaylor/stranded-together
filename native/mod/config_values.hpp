@@ -89,6 +89,8 @@ inline EnemyKeys EnemyDefaults(bool host_save, bool sync_set, bool sync, bool hi
     k.owner = owner_set ? owner : kOwnerDefaultOn && k.hits;
     return k;
 }
+// Handing an enemy over is an agreement between two games: a host with more than two players keeps all of his, whatever the ini says.
+inline constexpr bool EnemyOwnerAllowed(bool host, int max_players) { return !host || max_players <= 2; }
 // The P1c keys (round 21), each on unless given 0: enemy_owner_outcomes, enemy_follow_guard, enemy_attack_registry, enemy_owner_hits.
 // SetOwnerKey: true when `key` is one of them (its value parsed into `k`); review rv-correctness N9.
 struct OwnerKeys {

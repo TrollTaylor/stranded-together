@@ -92,7 +92,7 @@ void TestCaps() {
     EncodeCaps(3, kCap2Hey, b, sizeof(b));
     HelloMsg hr;
     CHECK(!DecodeHello(b, kScnCapsSize, hr));
-    CHECK(ScnSizeOf(kScnCaps) == kScnCapsSize && ScnSizeOf(kScnLike) == kScnLikeSize && ScnSizeOf(kScnLook) == kScnLookSize && ScnSizeOf(kScnSets) == kScnSetsSize && ScnSizeOf(23) == 0);
+    CHECK(ScnSizeOf(kScnCaps) == kScnCapsSize && ScnSizeOf(kScnLike) == kScnLikeSize && ScnSizeOf(kScnLook) == kScnLookSize && ScnSizeOf(kScnSets) == kScnSetsSize && ScnSizeOf(kScnFun) == 32 && ScnSizeOf(63) == 0);
     static_assert(kCap2Known == (kCap2Hey | kCap2WorldCargo | kCap2Handover | kCap2Delivery | kCap2VehicleCargo | kCap2MuleTheft | kCap2Bots |
                                  kCap2Carriers | kCap2VehicleBattery | kCap2Garage | kCap2OnlineVehicles | kCap2WorldPods | kCap2Roads | kCap2EnemyIdtab |
                                  kCap2EnemyCorpse | kCap2EnemyCarry | kCap2EnemyMelee | kCap2EnemyAlert | kCap2TruckRam | kCap2Throw | kCap2BtSense |
@@ -298,7 +298,7 @@ void TestCutRelayWire() {
     a.verdict = kAnsWait;
     a.ask_no = 0;
     CHECK(EncodeCutAns(1, a, b, sizeof(b)) == 0);
-    CHECK(ScnSizeOf(kScnCutAsk) == 60 && ScnSizeOf(kScnCutAns) == 16 && ScnSizeOf(23) == 0);
+    CHECK(ScnSizeOf(kScnCutAsk) == 60 && ScnSizeOf(kScnCutAns) == 16 && ScnSizeOf(63) == 0);
     // the cap: the last free caps2 bit (bit 30 is another fix's), and the CAPS message still carries it
     static_assert(kCap2CutRelay == 0x80000000u && (kCap2Known & kCap2CutRelay) != 0, "the cut relay's caps2 bit");
     std::uint32_t c = 0;
@@ -497,7 +497,7 @@ void TestReserved() {
     // an unknown type
     std::uint8_t u[12] = {'S', 'C', 'N', '1', 1, 23, 0, 0, 0, 0, 0, 0};  // (22 is FHIT since friendly fire)
     ScnHeader h;
-    CHECK(!DecodeScnHeader(u, sizeof(u), h) && ScnSizeOf(23) == 0);
+    CHECK(!DecodeScnHeader(u, sizeof(u), h) && ScnSizeOf(63) == 0);
     u[5] = kScnCaps3;  // type 17 is CAPS3 since issue #2 r5 stage 3: a 12-byte one is not a CAPS3
     CHECK(!DecodeScnHeader(u, sizeof(u), h));
     u[5] = kScnCutAsk;  // type 15 is CUTASK since GitHub issue #2: a 12-byte one is not a CUTASK
@@ -1204,6 +1204,17 @@ void TestPauseMirror() {
     CHECK(!LocalOpenSends(host, true).act && std::strcmp(LocalOpenSends(host, true).why, "our echo of the partner's pause") == 0);
     host.partner_held = false;
     CHECK(!LocalOpenSends(host, false).act && std::strcmp(LocalOpenSends(host, false).why, "the partner is not in this cutscene") == 0);
+    {   // more than two players: the host's pause goes out for the others in a cutscene of his own, never as an echo, and closes again
+        MirrorIn x = host;
+        x.others = true;
+        CHECK(LocalOpenSends(x, false).act && !LocalOpenSends(x, true).act && LocalCloseSends(x, false, false).act && !LocalCloseSends(x, false, true).act &&
+              !LocalCloseSends(x, true, false).act);
+        x.partner_held = true;
+        CHECK(LocalOpenSends(x, false).act);
+        x.partner_held = false;
+        x.local_cut = false;
+        CHECK(!LocalOpenSends(x, false).act);
+    }
     host.partner_held = true;
     // the held guest's PAUSE names our cut number
     CHECK(RemotePauseOpens(host, PauseMsg{7, 0, kPauseHeld}).act);

@@ -2691,8 +2691,17 @@ void TestRelayedCodec() {
     lk::RelayedMsg rm{};
     CHECK(lk::DecodeRelayed(m, rm) && rm.origin == 2 && rm.size == sizeof(name) && std::memcmp(rm.frame, name, sizeof(name)) == 0);
     CHECK(r.Next(m) && m.type == static_cast<std::uint8_t>(lk::MsgType::frame) && !lk::DecodeRelayed(m, rm));
-    // A bad origin or an empty frame does not decode.
-    const std::uint8_t bad[] = {3, 'x'};
+    // Every player number of an eight-player game (0 the host, 1..7 a guest); a higher one or an empty frame does not decode.
+    static_assert(lk::kMaxGuests == 7 && lk::kMaxPlayers == 8);
+    for (std::uint8_t o = 0; o < 8; ++o) {
+        std::uint8_t one[32];
+        lk::BodyWriter wo(one, sizeof(one));
+        CHECK(wo.AddRelayed(o, name, sizeof(name)));
+        lk::MessageReader ro(one, wo.size());
+        CHECK(ro.Next(m) && lk::DecodeRelayed(m, rm) && rm.origin == o);
+    }
+    CHECK(!w.AddRelayed(8, name, 1));
+    const std::uint8_t bad[] = {8, 'x'};
     CHECK(!lk::DecodeRelayed(lk::Message{static_cast<std::uint8_t>(lk::MsgType::relayed), bad, 2}, rm));
     CHECK(!lk::DecodeRelayed(lk::Message{static_cast<std::uint8_t>(lk::MsgType::relayed), bad, 1}, rm));
     // The writer refuses what does not fit.
@@ -2728,6 +2737,228 @@ void TestPolicyPeerSet() {
     p.SetPeerSlot(1, a, now + 20);
     CHECK(p.peer_at(1) == a && p.last_peer() == 0 && p.peer() == b);
     CHECK(p.peer_at(5) == 0);
+    // Seven guests: every slot is a known peer and polled, and so is every id the host chose, all in one poll.
+    p.Reset(1);
+    std::uint64_t ids[SteamAcceptPolicy::kMaxPeers];
+    for (unsigned i = 0; i < SteamAcceptPolicy::kMaxPeers; ++i) {
+        ids[i] = 76561198000000100ull + i;
+        p.SetPeerSlot(i, ids[i], now);
+    }
+    for (unsigned i = 0; i < SteamAcceptPolicy::kMaxPeers; ++i) CHECK(p.peer_at(i) == ids[i] && p.IsPeer(ids[i]));
+    CHECK(p.non_peer() == 0);
+    p.SetPeerSlot(SteamAcceptPolicy::kMaxPeers, c, now);  // past the last slot: nothing
+    CHECK(!p.IsPeer(c));
+    for (unsigned i = 0; i < SteamAcceptPolicy::kKnownEntries; ++i)
+        p.AddKnown(76561198000000200ull + i, i < SteamAcceptPolicy::kMaxInvited ? stcoop::lab::KnownKind::invited : stcoop::lab::KnownKind::beacon, now);
+    std::uint64_t all[SteamAcceptPolicy::kMaxPolls];
+    CHECK(p.DuePolls(now + 1000, true, all, nullptr, SteamAcceptPolicy::kMaxPolls) == SteamAcceptPolicy::kMaxPeers + SteamAcceptPolicy::kKnownEntries);
+    // Another guest takes slot 3: the one before her is no peer any more, and her session closes after a minute of silence.
+    now += 2000;
+    p.SetPeerSlot(3, c, now);
+    CHECK(p.peer_at(3) == c && !p.IsPeer(ids[3]) && p.non_peer() == 1);
+    std::uint64_t gone = 0;
+    CHECK(!p.NextExpired(now + SteamAcceptPolicy::kFormerPeerIdleMs - 1, gone));
+    CHECK(p.NextExpired(now + SteamAcceptPolicy::kFormerPeerIdleMs, gone) && gone == ids[3] && p.non_peer() == 0);
+    CHECK(p.IsPeer(ids[4]) && p.IsPeer(c));
+}
+
+// ---- Eight players (the host + 7 guests), and which slot a guest gets.
+struct Many {
+    static constexpr unsigned kN = 9;
+    lk::SessionSet host;
+    lk::Session g[kN];
+    bool on[kN] = {};
+    std::uint64_t now = 1000;
+    lk::SessionConfig hc{}, gc{};
+    unsigned relayed[kN][8] = {};  // RELAYED frames guest i got, per origin
+    std::deque<Pkt> q;
+    static Endpoint At(unsigned i) { return Endpoint{0x0A000100u + i, static_cast<std::uint16_t>(5000 + i)}; }
+    struct Ctx {
+        Many* net;
+        unsigned i;
+    } ctx[kN];
+    static bool FromHost(void* c, const Endpoint& to, const std::uint8_t* d, std::size_t n) noexcept {
+        static_cast<Many*>(c)->q.push_back({std::vector<std::uint8_t>(d, d + n), kH, to});
+        return true;
+    }
+    static bool FromGuest(void* c, const Endpoint& to, const std::uint8_t* d, std::size_t n) noexcept {
+        const Ctx* x = static_cast<Ctx*>(c);
+        x->net->q.push_back({std::vector<std::uint8_t>(d, d + n), At(x->i), to});
+        return true;
+    }
+    Many(unsigned guests, bool pin) {
+        Configs(pin, hc, gc);
+        for (unsigned i = 0; i < kN; ++i) ctx[i] = {this, i};
+        host.Start(hc, lk::SessionIo{this, &FromHost, &Rand}, guests, now);
+    }
+    void Join(unsigned i) {
+        g[i].Start(gc, lk::SessionIo{&ctx[i], &FromGuest, &Rand}, now);
+        on[i] = true;
+    }
+    void Step(unsigned ms) {
+        lk::Event e{};
+        for (unsigned t = 0; t < ms; t += 10) {
+            now += 10;
+            host.OnTimer(now);
+            for (unsigned i = 0; i < kN; ++i)
+                if (on[i]) g[i].OnTimer(now);
+            while (!q.empty()) {
+                const Pkt p = q.front();
+                q.pop_front();
+                if (stcoop::lab::SameEndpoint(p.to, kH)) {
+                    host.OnDatagram(p.bytes.data(), p.bytes.size(), p.from, now);
+                    continue;
+                }
+                for (unsigned i = 0; i < kN; ++i) {
+                    if (!on[i] || !stcoop::lab::SameEndpoint(p.to, At(i))) continue;
+                    const lk::Delivery d = g[i].OnDatagram(p.bytes.data(), p.bytes.size(), p.from, now);
+                    unsigned n = 0;
+                    if (!d.data || !lk::ValidateBody(d.body, d.size, n)) continue;
+                    lk::MessageReader r(d.body, d.size);
+                    lk::Message m{};
+                    lk::RelayedMsg rm{};
+                    while (r.Next(m))
+                        if (lk::DecodeRelayed(m, rm)) ++relayed[i][rm.origin];
+                }
+            }
+            for (unsigned s = 0; s < host.guests(); ++s)
+                while (host.slot(s).PopEvent(e)) {
+                }
+            for (auto& x : g)
+                while (x.PopEvent(e)) {
+                }
+        }
+    }
+    bool Up(unsigned i) { return g[i].state() == lk::LinkState::connected; }
+    // The slot guest i is in, or 99.
+    unsigned SlotOf(unsigned i) {
+        for (unsigned s = 0; s < host.guests(); ++s)
+            if (host.slot(s).state() == lk::LinkState::connected && stcoop::lab::SameEndpoint(host.slot(s).peer(), At(i))) return s;
+        return 99;
+    }
+};
+
+void TestEight(bool pin) {
+    static Many net(7, pin);
+    if (pin) {  // a function-local static keeps the big arrays off the stack: started anew for the second run
+        net.~Many();
+        new (&net) Many(7, true);
+    }
+    CHECK(net.host.guests() == 7 && net.host.HasFreeSlot(net.now));
+    for (unsigned i = 0; i < 7; ++i) net.Join(i);
+    net.Step(3000);
+    unsigned seen = 0;
+    for (unsigned i = 0; i < 7; ++i) {
+        CHECK(net.Up(i));
+        const unsigned s = net.SlotOf(i);
+        CHECK(s < 7);
+        if (s < 7) seen |= 1u << s;
+    }
+    CHECK(seen == 0x7F && net.host.connected() == 7 && !net.host.HasFreeSlot(net.now));
+    // The eighth is refused.
+    net.Join(7);
+    net.Step(1500);
+    CHECK(net.g[7].state() == lk::LinkState::rejected && net.g[7].reject_reason() == (pin ? lk::RejectReason::pinned : lk::RejectReason::busy));
+    CHECK(net.host.connected() == 7);
+    // One frame of every guest to every other one: nobody gets her own.
+    const std::uint8_t frame[] = {'S', 'T', 'P', '1', 7};
+    for (unsigned from = 0; from < 7; ++from)
+        for (unsigned to = 0; to < 7; ++to) {
+            if (to == from) continue;
+            std::uint8_t body[64];
+            lk::BodyWriter w(body, sizeof(body));
+            CHECK(w.AddRelayed(static_cast<std::uint8_t>(from + 1), frame, sizeof(frame)));
+            CHECK(net.host.slot(to).SendData(body, w.size(), net.now));
+        }
+    net.Step(20);
+    for (unsigned i = 0; i < 7; ++i) {
+        const unsigned own = net.SlotOf(i) + 1;
+        for (unsigned o = 0; o < 8; ++o) CHECK(net.relayed[i][o] == (o == 0 || o == own ? 0u : 1u));
+    }
+    // One leaves: with the pin her place stays hers, without it somebody new can take it.
+    const unsigned left = net.SlotOf(4);
+    net.on[4] = false;
+    net.Step(lk::kHostLostMs + 200);
+    CHECK(net.host.connected() == 6 && net.host.HasFreeSlot(net.now) == !pin);
+    net.Step(7000);  // the refused eighth knocks again on her own
+    CHECK(pin ? net.g[7].state() == lk::LinkState::rejected : net.SlotOf(7) == left);
+}
+
+// Reserve: a place kept for one guest (moving a later guest into the first slot).
+void TestReserve() {
+    static Many net(3, false);
+    for (unsigned i = 0; i < 2; ++i) net.Join(i), net.Step(1000);
+    CHECK(net.SlotOf(0) == 0 && net.SlotOf(1) == 1);
+    // Guest 0 is gone; the host moves guest 1 to slot 0: her new HELLO goes there although slot 1 was hers and slot 2 is free.
+    net.on[0] = false;
+    net.host.slot(0).EndCurrent(net.now);
+    net.host.Reserve(0, Many::At(1), net.now + 10000);
+    CHECK(net.host.Reserved(0, net.now) && !net.host.Reserved(1, net.now));
+    net.host.slot(1).EndCurrent(net.now);
+    // A stranger at the same moment gets another free slot, never the kept one.
+    net.Join(2);
+    net.Step(2500);  // a slot commits at most once in 2 s
+    CHECK(net.SlotOf(2) == 1 || net.SlotOf(2) == 2);
+    net.Step(6000);  // she notices the cut (no keepalive for 2 s) and says HELLO again
+    CHECK(net.Up(1) && net.SlotOf(1) == 0);
+    CHECK(!net.host.Reserved(0, net.now));  // she is there: an ordinary slot again
+
+    // Kept for somebody who never comes: refused to others until it ends, then free.
+    static Many two(2, false);
+    two.Join(0);
+    two.Step(1000);
+    CHECK(two.SlotOf(0) == 0);
+    two.Join(1);
+    two.Step(1000);
+    two.on[0] = false;
+    two.host.slot(0).EndCurrent(two.now);
+    two.host.Reserve(0, Many::At(5), two.now + 6000);
+    CHECK(!two.host.HasFreeSlot(two.now));
+    two.Join(2);
+    two.Step(1500);
+    CHECK(two.g[2].state() == lk::LinkState::rejected && two.g[2].reject_reason() == lk::RejectReason::busy);  // slot 1 answers: slot 0 would take her
+    CHECK(two.host.slot(0).state() == lk::LinkState::listening && two.host.connected() == 1);
+    two.Step(10000);
+    CHECK(two.SlotOf(2) == 0 && two.host.connected() == 2);
+    // A half-done handshake of a stranger cannot take the place that is then kept for somebody else.
+    static Many half(2, false);
+    std::vector<Pkt> hello;
+    half.Join(0);
+    half.now += 10;
+    half.g[0].OnTimer(half.now);
+    CHECK(!half.q.empty());
+    const Pkt h = half.q.empty() ? Pkt{} : half.q.front();
+    half.q.clear();
+    half.host.OnDatagram(h.bytes.data(), h.bytes.size(), h.from, half.now);
+    CHECK(half.host.slot(0).PendingFrom(Many::At(0)));
+    half.host.Reserve(0, Many::At(3), half.now + 9000);
+    CHECK(!half.host.slot(0).PendingFrom(Many::At(0)));
+    half.Step(5000);  // her CONFIRM finds nothing; her next HELLO gets the other slot
+    CHECK(half.SlotOf(0) == 1);
+    half.host.Reserve(9, Many::At(3), half.now + 5000);  // no such slot: nothing changes
+    CHECK(half.host.Reserved(0, half.now));
+}
+
+// The first slot is the partner every first-guest-only feature works with: when its guest is long gone, the next new guest gets it.
+void TestFirstSlotAgain() {
+    static Many net(3, false);
+    net.Join(0);
+    net.Step(1000);
+    net.Join(1);
+    net.Step(1000);
+    CHECK(net.SlotOf(0) == 0 && net.SlotOf(1) == 1);
+    net.on[0] = false;
+    net.Step(20000);  // gone for 20 s: a blip or a restart, her slot is not given away while a never used one is there
+    net.Join(2);
+    net.Step(1000);
+    CHECK(net.SlotOf(2) == 2);
+    net.on[2] = false;
+    net.host.slot(2).EndCurrent(net.now);
+    net.Step(static_cast<unsigned>(lk::kFirstSlotLostMs));
+    CHECK(net.host.slot(0).LostForMs(net.now) >= lk::kFirstSlotLostMs && net.host.slot(1).LostForMs(net.now) == 0);
+    net.Join(3);
+    net.Step(1000);
+    CHECK(net.SlotOf(3) == 0 && net.SlotOf(1) == 1);
 }
 }  // namespace star
 
@@ -2736,6 +2967,10 @@ void TestStar() {
     star::RunStar(true);
     star::TestRelayedCodec();
     star::TestPolicyPeerSet();
+    star::TestEight(false);
+    star::TestEight(true);
+    star::TestReserve();
+    star::TestFirstSlotAgain();
 }
 
 int main() {    TestSaveTransferUnderImpairment();

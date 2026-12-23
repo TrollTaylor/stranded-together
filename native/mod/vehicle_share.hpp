@@ -104,6 +104,10 @@ bool RegisterHandler(std::uint8_t type, Handler handler) noexcept;
 // Queues one message (a full SVM1 message: vwire::WriteHeader + body) behind everything vehicle_share sends, in order.
 // Game thread. False when it does not validate (header, size) or the outbox is full (256 messages).
 bool SendEvent(const std::uint8_t* msg, std::size_t size) noexcept;
+// More than two players: SendEvent for one guest by her link slot (0: SendEvent, the first guest). False as well when she is not there.
+// Every other sender here talks to the first guest: a further one is sent the host's vehicles, their spawns and removals, the answers to
+// what she asks, the truck facts and nothing else.
+bool SendEventTo(unsigned slot, const std::uint8_t* msg, std::size_t size) noexcept;
 
 // The drive module's view, asked by the rules above (game thread). Defaults: nobody drives remotely, the host owns all.
 //   guest_owns(key): the guest's game owns the vehicle now (its Sam drives it): the host applies the guest's removal of it.
@@ -143,6 +147,8 @@ int Role() noexcept;
 // loaded save is the host's offer of that counter); guest: the host's newest snapshot or VOWN / REM named ours. Messages
 // that change a vehicle (CLAIM, RELEASE, REM, STD1 frames) are only taken while this holds.
 bool PeerInOurWorld() noexcept;
+// Host: the same of the guest in link slot `slot` (0: PeerInOurWorld).
+bool GuestInOurWorld(unsigned slot) noexcept;
 // Guest: a host message named world `w` (the host's current one).
 void NotePeerWorld(std::uint32_t w) noexcept;
 // The real sharing is in effect with the partner: on, and (guest) the host's game answered with a snapshot in this world

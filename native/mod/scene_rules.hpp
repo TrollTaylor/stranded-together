@@ -83,13 +83,18 @@ enum ScnType : std::uint8_t { kScnHello = 0, kScnCut = 1, kScnPause = 2, kScnRes
                       // GitHub issue #2 extra D3: MOVIE, the host's private-room flashback (movie_follow_rules.hpp)
                       kScnMovie = 21,
                       // Friendly fire: FHIT, the partner's strike on our Sam (ff_rules.hpp; only to a partner whose CAPS3 say kCap3FriendlyFireRule)
-                      kScnFhit = 22 };
+                      kScnFhit = 22,
+                      // Fun modes: FUN, the host's rule (fun_rules.hpp; the host to every guest). 24: the players' roster (player_roster.hpp)
+                      kScnFun = 23,
+                      // More than two players: the host tells each guest who is in the session (player_roster.hpp, decoded there). Another
+                      // message for every guest, so it is neither sent to all of them at once nor kept for a late one.
+                      kScnRoster = 24 };
 inline constexpr std::size_t kScnHelloSize = 12, kScnCutSize = 46, kScnPauseSize = 16, kScnResumeSize = 16, kScnSkipSize = 28,
                              kScnAreaSize = 30, kScnStoryTagSize = 20, kScnCutPlanSize = 60, kScnDownSize = 20,
                              kScnNodeSize = 28, kScnFastSize = 44, kScnCapsSize = 16, kScnLikeSize = 20, kScnLookSize = 54,
                              kScnSetsSize = 16, kScnCutAskSize = 60, kScnCutAnsSize = 16,
                              kScnCaps3Size = 16, kScnFactsSize = 60, kScnFactReqSize = 12, kScnResyncSize = 16,
-                             kScnMovieSize = 52, kScnFhitSize = 32;
+                             kScnMovieSize = 52, kScnFhitSize = 32, kScnFunSize = 32, kScnRosterSize = 24;
 // What a game takes part in: kCapCut (the presence, the banner and the hold); Stage C: kCapPause (it sends and answers
 // PAUSE / RESUME: cutscene_pause_sync=1 in a host_save=1 session), kCapSkip (SKIP: a host_save=1 session); Stage E: kCapArea
 // (section_follow=1: the host sends AREA, the guest shows its banner and, host_save=1, holds by it); round 33 S3: kCapCutPlan
@@ -404,6 +409,8 @@ inline std::size_t ScnSizeOf(std::uint8_t type) {
         case kScnResync: return kScnResyncSize;
         case kScnMovie: return kScnMovieSize;
         case kScnFhit: return kScnFhitSize;
+        case kScnFun: return kScnFunSize;
+        case kScnRoster: return kScnRosterSize;
     }
     return 0;
 }
@@ -1340,6 +1347,7 @@ struct MirrorIn {
     std::uint32_t partner_cut_no = 0;
     bool linked = false;             // both play the same cutscene
     bool partner_held = false;       // the partner's CUT has kFlagHeld (held behind our cutscene)
+    bool others = false;             // more than two players, the host: a further guest takes it (what she plays is not known here)
     bool held = false;               // this game is held behind the partner's cutscene (its input blocked)
     bool pause_open = false;         // this game's DemoPause is open
     bool menu_open = false;          // another menu or a system pause (gs PauseMenu | SystemPause)
@@ -1359,6 +1367,7 @@ inline Decision LocalOpenSends(const MirrorIn& in, bool echo) {
     if (!in.local_cut) return {false, "no cutscene here"};
     if (in.linked) return {true, "linked"};
     if (in.partner_held) return {true, "the partner waits behind our cutscene"};
+    if (in.others) return {true, "for the other guests: each decides whether it is hers"};
     return {false, "the partner is not in this cutscene"};
 }
 // Our DemoPause closed (the OnClose hook; skip_bytes: DemoPause +0x29 or 0x147BE630A was set before it: a skip, not a resume):
@@ -1370,6 +1379,7 @@ inline Decision LocalCloseSends(const MirrorIn& in, bool echo, bool skip_bytes) 
     if (!g.act) return g;
     if (in.linked) return {true, "linked"};
     if (in.partner_held) return {true, "the partner waits behind our cutscene"};
+    if (in.local_cut && in.others) return {true, "for the other guests: each decides whether it is hers"};
     if (in.local_cut) return {false, "the partner is not in this cutscene"};
     return {false, "no cutscene here"};
 }

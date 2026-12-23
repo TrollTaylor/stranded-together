@@ -185,6 +185,11 @@ public:
     bool HasSession(std::uint64_t sid) const noexcept;
     bool FreeFor(const Endpoint& from, std::uint64_t now_ms) const noexcept;
     bool live() const noexcept { return current_.valid; }
+    // Host: how long this slot's guest has been lost (0 while it is not lost).
+    std::uint64_t LostForMs(std::uint64_t now_ms) const noexcept;
+    // Host: the pending handshakes are forgotten (SessionSet::Reserve: a half-done handshake of somebody else may not take
+    // the place that is now kept for one guest).
+    void DropPending() noexcept;
     // Friendly visits (docs/coop-session.md "Friendly visits"; the host's per-visit key and pin, the visitor's end).
     // Host: new handshakes need this PSK from now on (a HELLO under the old one gets the unauthenticated bad_code REJECT);
     // pending handshakes (made under the old key) are dropped; a current session keeps its own session keys until it ends.
@@ -332,6 +337,9 @@ private:
 // every slot pins its own first guest: the pinned set is "the first `guests` accounts". A guest keeps one Session.
 // Pure and not thread safe, as Session.
 inline constexpr std::uint64_t kSlotHoldMs = 5000;  // a pending HELLO of another endpoint keeps a free slot this long
+// The first slot's guest is the partner the first-guest-only features work with (deliveries, BTs, bosses). When she has been
+// gone this long and is not pinned, the next new guest gets her slot instead of a never used later one.
+inline constexpr std::uint64_t kFirstSlotLostMs = 120000;
 class SessionSet {
 public:
     // Starts `guests` slots (clamped to 1..kMaxGuests) as hosts with the same config.
@@ -348,10 +356,21 @@ public:
     unsigned connected() const noexcept;
     // Every slot pinned (pin_first_peer): the session is full for good.
     bool AllPinned() const noexcept;
+    // Keeps `slot` for one guest until until_ms (moving a later guest to a better slot: the caller ends her old session and
+    // the slot's, she reconnects at once): a HELLO from that endpoint goes to `slot`, and nobody else gets it. Pending
+    // handshakes in the slot are dropped. One reservation at a time: a new one replaces the old. It ends by itself when she
+    // is connected there, or at until_ms.
+    void Reserve(unsigned slot, const Endpoint& endpoint, std::uint64_t until_ms) noexcept;
+    bool Reserved(unsigned slot, std::uint64_t now_ms) const noexcept;
+    // A slot somebody new could take now: not connected, not pinned, not kept for another guest (Join Game's rule).
+    bool HasFreeSlot(std::uint64_t now_ms) const noexcept;
 
 private:
     Session slots_[kMaxGuests]{};
     unsigned guests_ = 1;
+    unsigned reserved_slot_ = 0;
+    Endpoint reserved_for_{};
+    std::uint64_t reserved_until_ms_ = 0;  // 0: none
 };
 
 } // namespace stcoop::link

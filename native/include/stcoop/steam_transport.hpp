@@ -19,7 +19,7 @@
 //               synthetic endpoint.
 //
 // Threads: transmit_to runs on any thread under the owner's tx lock (single
-// producer) and only copies into the 64 x 1200-byte send ring; the
+// producer) and only copies into the 512 x 1200-byte send ring; the
 // transport's own thread is the only one that calls into steamclient (C9).
 // Every interface call goes through a C-style __try/__except thunk: a fault
 // latches the transport (no further Steam call) and reports reason=fault.
@@ -70,11 +70,16 @@ inline constexpr Endpoint kConnectionEndpoint{0x7F535400u, steam_net::kSteamPort
 inline Endpoint SteamEndpoint(std::uint64_t id) noexcept { return Endpoint{steam_net::AccountOf(id), steam_net::kSteamPortTag}; }
 inline std::uint64_t SteamIdOf(const Endpoint& e) noexcept { return steam_net::SteamIdFromAccount(e.address); }
 
-// ---- Send ring (C9): 64 slots x 1200 bytes, single producer (serialized by
-// the caller's tx lock), single consumer (the transport thread).
+// ---- Send ring (C9): 512 slots x 1200 bytes, single producer (serialized by
+// the caller's tx lock), single consumer (the transport thread). 512: a host of
+// eight players forwards each received presence frame to six guests, so one
+// receive pass (4 x 32 datagrams) can queue several hundred; receive() also
+// drains the ring between messages once it is kDrainDepth deep. (A two-player
+// link never gets near it.)
 class SteamSendRing {
 public:
-    static constexpr unsigned kSlots = 64;
+    static constexpr unsigned kSlots = 512;
+    static constexpr unsigned kDrainDepth = 128;
     // Copies the chunks; false (counted full) when the ring is full. Size 0 or
     // above kMaxMessage is refused by the caller before this.
     bool Push(const Endpoint& to, const WireChunk* chunks, unsigned count, std::size_t total) noexcept;
@@ -137,7 +142,9 @@ public:
     // More than two players (stage 0): the host's peer set. Slot 0 is SetPeer's peer (with its last peer); slots
     // 1..kMaxPeers-1 hold the other committed guests, accepted and polled as the peer is and never counted in the cap.
     // Empty in a two-player session (SetPeer only), so that path is unchanged. An id set in one slot leaves the others.
-    static constexpr unsigned kMaxPeers = 2;  // link::kMaxGuests
+    static constexpr unsigned kMaxPeers = 7;  // link::kMaxGuests
+    // Every id DuePolls can return at once: the peers, the last peer, the known ids.
+    static constexpr unsigned kMaxPolls = kMaxPeers + 1 + kKnownEntries;
     void SetPeerSlot(unsigned slot, std::uint64_t id, std::uint64_t now_ms) noexcept;
     std::uint64_t peer_at(unsigned slot) const noexcept;
     // Any slot's peer or the last peer.
@@ -386,7 +393,7 @@ private:
     std::uint64_t pending_peer_ = 0;  // under known_lock_
     std::uint64_t pending_extra_[SteamAcceptPolicy::kMaxPeers - 1]{};  // under known_lock_: set_peer_slot 1..
     // Ids whose last accept (callback or poll) returned true (mark_live).
-    static constexpr unsigned kLiveEntries = SteamAcceptPolicy::kKnownEntries + SteamAcceptPolicy::kMaxNonPeer + 2;
+    static constexpr unsigned kLiveEntries = SteamAcceptPolicy::kMaxPolls + SteamAcceptPolicy::kMaxNonPeer;
     std::uint64_t live_[kLiveEntries]{};
     unsigned live_next_ = 0;
     volatile long running_ = 0, ready_ = 0, faulted_ = 0, stop_ = 0, shutdown_ = 0, accepting_ = 1, parked_ = 0;

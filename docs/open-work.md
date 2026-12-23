@@ -803,12 +803,37 @@ body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2
 - A cutscene the second guest starts first does not pull the host (her SCN1 messages are acked and dropped at the host), so
   the "guest-first pull chain" is open; the host's cutscenes pull both guests.
 - New Game together, the down / revive save, likes, look, settings answers and the friendly-fire hit stay host + first guest.
-- No slot promotion: if guest 1 leaves, guest 2 stays the host's second slot (still presence only) until she reconnects.
+- v1.5.0, stage 2 (2026-12-22, hidden runs `20261222-183458-three-games-presence` PASS, `20261222-183038-three-games-guest1-leaves` PASS,
+  `20261222-181655-three-games-guest1-leaves` for East): a save session per guest, one world number, the roster, and the host's story, orders,
+  weather and clock for the second guest, also after the first one's game quit (she got Order 39, loaded his autosave, followed his area change).
+  Her copy of his bot was posed as a mirror (log only: it was 1.2 km away). Seen in no run: the subtitles, his Hey and pings on the second guest's game, a cutscene with her alone, her RESYNC,
+  the first guest coming back, and more than three games (unit tests only).
+- v1.5.0, structures, what the host pays and enemies (2026-12-22, hidden run `20261222-192655-three-games-share` PASS, 169 steps): guest 2's
+  watchtower stood once in all three worlds; her 32 crystals for it were debited once from the host's, a resend was "seen before", and a spend of
+  guest 1 with the same number was paid as its own; guest 1 dismantled the tower everywhere. In a MULE camp with guest 1 far away guest 2 had 10
+  copies of the host's MULEs, her 11 hits and guest 1's one were applied and answered each to the one who hit, and the faint reached both. Not seen
+  in a run: the refusal near the game's limit, two guests picking up the same ladder, a guest who comes back in another slot, a real shot of guest
+  2's (the hits were the test action's), the hits' owner as her own body (they had none in this build). Unit tests only.
+- v1.5.0, the sight of the shared vehicles (2026-12-22, hidden run `20261222-202821-three-games-vehicles` PASS, 164 steps; an earlier PASS is
+  `20261222-202229`): guest 2 saw the truck the host drove, the truck guest 1 drove, and that one again with the host 3 km away ("not spawned
+  here" on the host); the drivers' name tags stood over the cabs. Her truck was mostly 0.05 to 0.4 m from the owner's while driving, 0.74 m at
+  worst, and more only where the test itself moved a truck. Her claims were DENIED while guest 1 owned the truck (epoch unchanged, guest 1 not put
+  off), she was put off with the info-log line, and after guest 1's game quit she still followed the host's truck. The two-player drive
+  (`20261222-201655-two-games-veh-drive-guest` PASS) has no further-guest line in its log.
+  Not seen: guest 1 herself through the cab window in guest 2's pictures (the host could be made out in his; her body is placed at the seat and
+  her tag stands over it), a trike or the roadster, a third guest or more (unit tests only), a Steam run.
+- Of the vehicles only the sight is shared with a further guest. Driving, riding along, hits, the battery and the garages' lists stay guest 1's,
+  and a truck a MULE drives is left to each game. While she tries to push a shared vehicle her game asks again every 2 s and is refused again.
+- A further guest is not noticed by the MULEs (only the host and guest 1 are), her strand is a plain hit, and carried down MULEs and the MULEs'
+  health on the copies stay guest 1's.
+- No slot promotion: if guest 1 leaves, guest 2 stays the host's second slot. Since v1.5.0 she keeps the whole follow, the weather and the clock
+  (docs/coop-session.md "the story, weather and clock for every guest"); what is the first guest's only stays off until somebody takes his slot.
 - The third local game shares the pad split with the first guest (`local_input=guest`) and the right window slot.
 - Steam: the accept policy holds a peer set and the unit tests pass (`st_net_tests` star tests), but no Steam run with
   three accounts has been done. `max_players` stays 2 in the ini; the launcher offers 3 (default 2) and its "3 players"
   note now says three players over Steam (three PCs) has not been tested.
-- Enemies, BTs, vehicles, cargo and other interactions stay between the host and the first guest (said on the launcher card).
+- BTs, cargo, driving a shared vehicle and other interactions stay between the host and the first guest (the launcher's notes still name
+  enemies and the sight of the vehicles too).
 - Round 11 review fixes (2026-12-10; `three-games-presence` 20261210-035013 PASS on them). Not proven in a run:
   - The first guest's late join and down ask now go to her only (`HostEvent::to = 1`): no three-player run drops the first
     guest's link or lets her go down, so the routing is checked by reading only.

@@ -1,0 +1,24 @@
+# No Fun mode and no split screen in the files the launcher writes (docs/coop-session.md "Fun modes"): nothing of them runs. No
+# line of theirs in either log: no rule, no state frame, no hook, no rope.
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-fun-off -SeedSaves complete-100 -Id fun-off
+# covers: fun
+role host
+graphics low
+timeout 300
+launcherini local-test
+start control 200
+waitlog 90 \[vshare\] host: world ready
+@guest waitlog 90 \[vshare\] guest: world ready
+waitlog 60 \[sync\] partner body:
+@guest waitlog 60 \[sync\] partner body:
+wait 15000
+nolog \[(fun|tether|rope|split)
+@guest nolog \[(fun|tether|rope|split)
+nolog \[config\] (split|fun_)
+@guest nolog \[config\] (split|fun_)
+@both action fun 0
+waitlog 5 \[fun\] status \(host, p0\): rule #0 all off; epoch 0x00000000; active 0x00; sent 0; frames out 0 \(refused 0\) in 0 \(bad 0\)
+@guest waitlog 5 \[fun\] status \(guest, p1\): rule #0 all off; epoch 0x00000000; active 0x00; sent 0; frames out 0 \(refused 0\) in 0 \(bad 0\)
+@guest quit
+wait 3000
+quit
