@@ -7276,7 +7276,7 @@ teleport taken for a yank, `20261223-031924` the made-up edge in the river, `202
 * Pad: X grabs and lets go of a ladder and a climbing rope and gets on a zipline (A rides, B gets off); a delivery terminal wants X **held** (2.5 s).
   The first press after a load may only wake the pad.
 * Twice a run ended before its first step: the second game had not loaded the mod after the harness's 10 s (`NOT CONFIRMED -- no automation\saves-redirect.txt`)
-  while an Unreal project was open on the same PC. The harness put everything back, saves unchanged; the same scenario passed when run again.
+  (03:35, as two Unreal editors started on the same PC, and 05:00, cause not known). The harness put everything back, saves unchanged; the same scenario passed when run again.
 
 ## v1.5.0: one screen in a shared cutscene (split screen; devdash `split-cut`; the launcher's Local test files plus the split_ keys)
 
