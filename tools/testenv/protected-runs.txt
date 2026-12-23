@@ -861,3 +861,5 @@
 20261222-185931-two-games-split-cutscene  # PASS
 20261222-191242-two-games-split-cutscene-quit  # PASS
 20261222-192254-two-games-split  # PASS
+20261223-020344-players-load-8  # PASS: the same with the scenario as it is now; nobody taken for a story NPC
+20261223-021231-two-games-tether-menu  # PASS: v1.5.0, the partner went away while he hung with a menu open: let down, not put beside her

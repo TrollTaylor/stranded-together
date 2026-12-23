@@ -825,12 +825,14 @@ body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2
   (`20261222-201655-two-games-veh-drive-guest` PASS) has no further-guest line in its log.
   Not seen: guest 1 herself through the cab window in guest 2's pictures (the host could be made out in his; her body is placed at the seat and
   her tag stands over it), a trike or the roadster, a third guest or more (unit tests only), a Steam run.
-- v1.5.0, the load of eight players (2026-12-23, hidden run `20261223-005515-players-load-8-short`, today's `players-load-8`: PASS): two real
+- v1.5.0, the load of eight players (2026-12-23, hidden runs `20261223-005515-players-load-8-short`, today's `players-load-8`, and
+  `20261223-020344-players-load-8`: both PASS): two real
   games and six fakes (`st_fakepeer`), low graphics, no frame cap, everybody within 15 m. The host with 0 / 2 / 4 / 6 fakes: the mod's tick 1.4 /
   1.4 / 1.5 / 1.6 ms (p99 5.1 / 5.2 / 5.3 / 5.4), a frame 13.0 / 13.0 / 13.5 / 13.8 ms (p99 18.5 to 19.0), upload 26.5 / 191 / 503 / 959 KB/s, GPU
-  memory 4554 to 4875 MB. The guest's figures are the same, her upload stays 23 KB/s. The gate holds, so up to 8 are offered; 5 and more stay
-  "experimental: needs a fast upload". That run also showed the story NPC guard taking the sixth fake's Fragile for an NPC (the host stood there as a
-  porter on the guest's screen); fixed after it, and the gate fails on it now.
+  memory 4554 to 4875 MB. The second run differs by at most 0.3 ms of tick and 1 ms of
+  frame p99. The guest's figures are the same, her upload stays 23 KB/s. The gate holds, so up to 8 are offered; 5 and more stay
+  "experimental: needs a fast upload". The first run also showed the story NPC guard taking the sixth fake's Fragile for an NPC (the host stood there as a
+  porter on the guest's screen); fixed after it (the second run: no such line), and the gate fails on it now.
   Not proven: more than three real games, a real internet upload of that size (this was one PC), and that every body comes back after the save
   that all guests load when the host's world progress changes (about five minutes in; at most one in 120 s, 1.8 MB to each).
 - Of the vehicles only the sight is shared with a further guest. Driving, riding along, hits, the battery and the garages' lists stay guest 1's,
