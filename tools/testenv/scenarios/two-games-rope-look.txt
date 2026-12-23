@@ -53,6 +53,15 @@ wait 5000
 @guest pad none 2500 ly=25000 keep
 @both screenshot 05-river-tow
 @guest pad none 0
+wait 1500
+@guest pad none 900 rx=32767
+pad none 500 rx=32767
+wait 1200
+@both screenshot 05-river-b
+@guest pad none 400 rx=32767
+pad none 500 rx=32767
+wait 1200
+@both screenshot 05-river-c
 # ---- the snow
 goto -1213 -170
 @guest goto -1214.7 -166.4

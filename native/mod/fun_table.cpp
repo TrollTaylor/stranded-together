@@ -16,9 +16,9 @@ constexpr Option kPain[] = {{"fun_pain_share", "Shared damage", OptType::slider,
 // The game's own falls run at four times the earth's gravity: 20 % of that is a little less than the earth's, 40 % still feels heavy.
 constexpr Option kMoon[] = {{"fun_moon_gravity", "Gravity", OptType::slider, 10, 80, 20, 10, "%", nullptr}};
 
-// The rope is for two players until a chain of three has passed its own hidden run (then max_players goes up to 8 here).
+// The rope is for up to three players: a chain of three is what three-games-rope has shown.
 constexpr Mode kModes[] = {
-    {"tether", "fun_tether", "REALLY STRANDED TOGETHER", "A real rope ties you together. Pull, brace, fall and haul each other out.", kBitTether, 2, 2, true, 0, kTether,
+    {"tether", "fun_tether", "REALLY STRANDED TOGETHER", "A real rope ties you together. Pull, brace, fall and haul each other out.", kBitTether, 2, 3, true, 0, kTether,
      3},
     {"bonk", "fun_bonk", "BONK", "Punch your partner and they fly. No health lost, but cargo can fall.", kBitBonk, 2, 8, false, 0, nullptr, 0},
     {"speed", "fun_speed", "OVERCAFFEINATED / MOLASSES", "The whole world runs too fast or too slow.", kBitSpeed, 2, 8, false, 0, kSpeed, 1},

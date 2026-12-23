@@ -4,7 +4,7 @@
 # A. The host's game takes them for players: linked as guests 2 and 3, by name, in his world; the first one's body on both real
 #    screens. One minute of cost without them and one with them (players-load.py reads this run too).
 # B. Their actions: one hides and comes back, one leaves and joins again, one changes its character, one walks behind him.
-# C. The Fun rule: with big heads on (the rope is for two players), both send their state (STF1) to both real games.
+# C. The Fun rule: with big heads on (the rope is for up to three players), both send their state (STF1) to both real games.
 # covers: players3 testenv
 role host
 graphics low 240

@@ -45,7 +45,8 @@ void TestKeys() {
 
 void TestModesFor() {
     CHECK(ModesFor(kAllModes, 1) == kAllModes && ModesFor(kAllModes, 2) == kAllModes);  // a host still alone keeps his choice
-    CHECK(ModesFor(kAllModes, 3) == (kAllModes & ~Mask(kBitTether)));  // the rope is for two until a chain of three is proven
+    CHECK(ModesFor(kAllModes, 3) == kAllModes);  // the rope is for up to three: what a run has shown
+    CHECK(ModesFor(kAllModes, 4) == (kAllModes & ~Mask(kBitTether)));
     CHECK(ModesFor(kAllModes, 8) == (kAllModes & ~Mask(kBitTether)) && ModesFor(kAllModes, 9) == 0 && ModesFor(0, 2) == 0);
     CHECK(ModesFor(0xFFFFFFFFu, 2) == kAllModes);
 }

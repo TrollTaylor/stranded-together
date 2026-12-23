@@ -5,6 +5,7 @@
 # holds with both triggers, he opens the menu, the link is cut for 4 s, one of them is teleported, he gets on a trike.
 # The [tether] trace lines carry every update of the mover: speed, way, how taut, drag. Smooth: in a tow the drag line is flat and
 # nothing is clipped.
+# By day and without name tags: the pictures show the drawn rope, tight in a tow and loose after it, on both screens.
 # covers: fun
 role host
 graphics low
@@ -22,6 +23,9 @@ start control 200
 @guest waitlog 120 \[world\] guest: snapshot #1 complete
 waitlog 5 \[tether\] armed: the step of our Sam's mover is watched
 @guest waitlog 30 \[tether\] armed: the step of our Sam's mover is watched
+?action dev_weather 0
+action set_time_of_day 12
+@both action name_tags 3 0
 @both goto -1303 324 359.5
 wait 3500
 @guest waitlog 30 \[sync\] partner body: real
@@ -29,21 +33,26 @@ wait 3500
 wait 500
 @both action tether 0
 # ---- 1. she runs up the road and tows him, who stands
-@guest pad none 5000 lx=-28377 ly=16384
-@guest screenshot 01-guest-tows
+@guest pad none 3500 lx=-28377 ly=16384 keep
+@both screenshot 01-guest-tows
+@both action rope 0
+@guest pad none 1500 lx=-28377 ly=16384
+@both screenshot 01-guest-stops
 waitlog 2 \[tether\] link taut: taut \(p1, len 6\.00
 waitlog 12 \[tether\] 10 s: gap max [67]\.[0-9]+ .*drag max [1-2]\.[0-9]+
 wait 800
 # ---- 2. he runs past her and tows her
-pad none 7000 lx=-28377 ly=16384
-screenshot 02-host-tows
+pad none 6000 lx=-28377 ly=16384 keep
+@both screenshot 02-host-tows
+pad none 1000 lx=-28377 ly=16384
 wait 1000
+@both screenshot 02-host-stops
 # ---- 3. apart from one place: the rope snaps tight
 @both goto -1303 324 359.5
 wait 2500
 pad none 100 lx=-28377 ly=16384 keep
 @guest pad none 3500 lx=28377 ly=-16384
-screenshot 03-yank
+@both screenshot 03-yank
 pad none 0
 waitlog 5 \[tether\] yank: the rope snapped tight at [6-9]\.[0-9] m/s \(his part [0-9.]+\): he stumbles
 wait 4500
@@ -60,6 +69,7 @@ pad START 150
 waitlog 6 \[tether\] link suspended: our gate
 @guest waitlog 6 \[tether\] link suspended: his gate
 wait 2500
+@guest screenshot 05-his-menu
 pad A 150
 wait 1200
 pad B 150
@@ -83,6 +93,7 @@ wait 2500
 @guest goto -1303 325.5 359.5
 waitnew 10 \[tether\] link slack: together again
 wait 1500
+@both screenshot 07-together-again
 # ---- 8. a vehicle: the rope rests while he sits in it
 # (he faces up the road first: the trike is put 8 m before him)
 @both goto -1304.5 324 359.5
@@ -90,7 +101,7 @@ wait 2500
 pad none 700 lx=-28377 ly=16384
 wait 800
 action vehicle_summon 3 8
-wait 4000
+wait 8000
 action vehicle_sync 8 1.8 3
 wait 1500
 until 20 4000 \[fun\] gate: tether rests \(a vehicle\) => pad X 150

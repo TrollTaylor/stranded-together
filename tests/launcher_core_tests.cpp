@@ -2316,7 +2316,9 @@ void FunIniLines() {
     bad.fun.erase("fun_moon");
     CHECK(refused(bad, "needs fun_moon=1"));
     bad = h;
-    bad.max_players = 3;   // the rope is for two
+    bad.max_players = 3;   // the rope is for up to three
+    CHECK(!refused(bad, "number of players"));
+    bad.max_players = 4;
     CHECK(refused(bad, "number of players"));
     // The parser: a value outside the range is malformed, an unknown fun_ key belongs to a newer launcher and is skipped.
     CHECK(!ParseSessionIniText(off + "fun_moon=2\n", back, error) && !ParseSessionIniText(off + "fun_moon=1\nfun_moon_gravity=81\n", back, error));
@@ -2351,9 +2353,9 @@ void FunSettingsStore() {
     CHECK(json::Parse("{\"fun\":{\"moon\":{\"on\":true,\"gravity\":1e99},\"pain\":7,\"tether\":{\"on\":\"yes\",\"length\":12}}}", sb));
     CHECK(FunFromSettings(sb).values == (std::map<std::string, int>{{"fun_moon", 1}, {"fun_tether_length", 12}}));
     CHECK(json::Parse("{\"fun\":3}", sb) && FunFromSettings(sb) == FunSettings{});
-    // What this many players can have: the rope drops out with three (it stays picked)
-    CHECK(FunIni(n, 2).count("fun_tether") == 1 && FunIni(n, 3).empty());
-    CHECK(FunTitles(n, 3, true).empty() && FunTitles(n, 3, false).size() == 1 && FunTitles(n, 2, true).size() == 1);
+    // What this many players can have: the rope drops out with four (it stays picked)
+    CHECK(FunIni(n, 2).count("fun_tether") == 1 && FunIni(n, 3).count("fun_tether") == 1 && FunIni(n, 4).empty());
+    CHECK(FunTitles(n, 4, true).empty() && FunTitles(n, 4, false).size() == 1 && FunTitles(n, 2, true).size() == 1);
     std::vector<std::string> off_titles;
     CHECK(SwitchFun(n, "fun_moon", true, &off_titles).on("fun_moon") && off_titles.empty());
     CHECK(!SwitchFun(n, "fun_tether", false).on("fun_tether") && SwitchFun(n, "fun_tether_length", true) == n && SwitchFun(n, "nothing", true) == n);

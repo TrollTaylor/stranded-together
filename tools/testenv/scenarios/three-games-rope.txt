@@ -2,7 +2,8 @@
 #   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios three-games-rope -SeedSaves complete-100 -GuestSeed profile-only -WaitForGameSec 240
 # On the flat road south of Mountain Knot City. Pass:
 #   R1 each game ties its own ropes (the ends of the line one, the middle one two) and draws both;
-#   R2 the last one runs: the middle one is pulled, and through him the first one; everybody comes along;
+#   R2 the last one runs: the middle one is towed until his other rope is tight too, then the two of them hold the runner;
+#   R2b the last one and the middle one run together: the first one is towed;
 #   R3 the middle one holds with both triggers: the last one runs against him, and he does not move, nor does the first one;
 #   R4 the first one runs the other way: the pull goes along the line the other way round;
 #   R5 the last one leaves: his rope is gone on both screens, the other one stays tied and pulls.
@@ -14,8 +15,8 @@ launcherini local-test
 players 3
 ini my_character=sam
 ini fun_tether=1
+# (the second guest gets the guest's lines too)
 @guest ini fun_expected=1
-@guest2 ini fun_expected=1
 waitready 90
 @guest waitready 120
 @guest2 waitready 150
@@ -33,6 +34,13 @@ waitplayer 60
 @guest waitplayer 60
 @guest2 waitlog 240 \[coop\] guest: in the world after
 @guest2 waitplayer 60
+waitlog 120 \[sync\] partner body: real 'sam'
+@guest waitlog 120 \[sync\] partner body: real 'sam'
+@guest2 waitlog 120 \[sync\] partner body: real 'sam'
+waitlog 120 \[players\] second partner body: real 'sam' is live
+@guest waitlog 120 \[players\] second partner body: real 'sam' is live
+@guest2 waitlog 120 \[players\] second partner body: real 'sam' is live
+wait 6000
 ?action dev_weather 0
 action set_time_of_day 12
 action name_tags 3 0
@@ -81,6 +89,19 @@ waitlog 3 \[tether\] link taut: taut \(p1
 action rope 0
 @guest action rope 0
 wait 1500
+action log_positions
+@guest action log_positions
+@guest2 action log_positions
+# ---- R2b
+log R2b
+@guest pad none 200 lx=-28377 ly=16384 keep
+@guest2 pad none 3500 lx=-28377 ly=16384 keep
+screenshot R2b-host
+@guest screenshot R2b-guest
+@guest2 screenshot R2b-guest2
+@guest pad none 0
+@guest2 pad none 0
+waitnew 12 \[tether\] 10 s: gap max .*drag max (0\.[3-9]|[1-9])
 action log_positions
 @guest action log_positions
 @guest2 action log_positions

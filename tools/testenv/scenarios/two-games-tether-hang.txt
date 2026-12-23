@@ -41,7 +41,8 @@ pad none 300 lt=255 rt=255 keep
 @guest wait 700
 @guest pad none 0
 @guest waitlog 4 \[tether\] link hang: over an edge, the rope holds
-@both waitlog 60 \[rope\] live: p0-p1: joints 143
+waitlog 60 \[rope\] live: p0-p1: joints 143
+@guest waitlog 60 \[rope\] live: p0-p1: joints 143
 @both screenshot 01-she-hangs-a
 wait 2000
 @both screenshot 01-she-hangs

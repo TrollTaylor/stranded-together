@@ -232,13 +232,14 @@ void LauncherUi::FunTopCard(const fun::Mode& m, bool locked) {
     Text(m.title, on ? col::kAccent : col::kText, 23.0f, GetFonts().display, inner > switch_w ? Px(inner - switch_w - 12.0f) : 0.0f);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(4.0f));
     Text(m.line, col::kTextDim, kBody, nullptr, 0.0f);
-    if (m.max_players == 2) {
+    if (m.max_players < 8) {
+        const std::string most = m.max_players == 2 ? "For 2 players" : "For up to " + std::to_string(m.max_players) + " players";
         const int players = model_.debug_options().host_players;
         if (players > m.max_players)
-            Message(Icon::warning, col::kWarn, "For 2 players. You host for " + std::to_string(players) + ", so it stays off online. Split screen can use it.", kSmall,
+            Message(Icon::warning, col::kWarn, most + ". You host for " + std::to_string(players) + ", so it stays off online. Split screen can use it.", kSmall,
                     0.0f, on ? col::kText : col::kTextDim);
         else
-            Message(Icon::person, col::kTextFaint, "For 2 players: online or split screen.", kSmall);
+            Message(Icon::person, col::kTextFaint, most + ": online or split screen.", kSmall);
     }
     if (on) {
         Gap(2.0f);
@@ -269,7 +270,7 @@ void LauncherUi::FunTile(const fun::Mode& m, float width, float height, bool loc
     Text(m.title, on ? col::kAccent : col::kText, kBody, GetFonts().semibold, Px(title_w));
     ImGui::SetCursorPos(ImVec2(row.x, row.y + std::fmax(Px(30.0f), title_h) + Px(8.0f)));
     Text(m.line, col::kTextDim, kSmall, nullptr, 0.0f);
-    if (m.max_players == 2) Message(Icon::person, col::kTextFaint, "For 2 players.", kSmall);
+    if (m.max_players < 8) Message(Icon::person, col::kTextFaint, m.max_players == 2 ? "For 2 players." : "For up to " + std::to_string(m.max_players) + " players.", kSmall);
     if (on && m.option_count) FunOptions(m, inner, 1, locked);
     EndTile(m.key);
 }
