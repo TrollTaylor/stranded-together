@@ -14,6 +14,18 @@ void Install(const Config& cfg, const char* dev_tune) noexcept;
 void Tick(const fun::TickIn& in) noexcept;
 // fun::Tick: our side of the rope into the frame about to go out: its state bits (or'ed), mass, sides and wrap point.
 void FillFrame(fun::StfFrame& f) noexcept;
+// Any thread: our Sam hangs on the rope or is let down by it (no save of ours now: coop_session.cpp).
+bool OnRope() noexcept;
+// Game thread, after Tick: our two ropes for the one that draws them (rope_view.hpp). `side`: 0 toward the previous player in the
+// line, 1 toward the next. False: there is no rope at that side now (none tied, or it rests).
+struct RopeState {
+    unsigned p = 0;           // who is at the other end
+    float len = 0;            // its length now, m
+    float e = 0;              // how taut, 0 to 1
+    bool bent = false;        // it lies over an edge ...
+    double bend[3] = {};      // ... here
+};
+bool Rope(unsigned side, RopeState* out) noexcept;
 void EmergencyStop() noexcept;
 // The debug action tether (docs/debug-actions.md "Tether").
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;

@@ -229,21 +229,19 @@ void TestSolve() {
 void TestFeel() {
     g_name = "feel";
     const Tune t = Preset(1, 6.0f);
-    Side s[2] = {East(7.5f), {}};
-    Me me;
-    const Loads L = Weigh(t, me, s);
-    CHECK(Near(LeanPush(t, s, L, {1, 0}, 0), 6, 1e-4) && Near(LeanPush(t, s, L, {-1, 0}, 0.5f), -6, 1e-4) && LeanPush(t, s, L, {0, 1}, 0) == 0.0f);
-    CHECK(LeanPush(t, s, L, {1, 0}, 0.8f) == 0.0f && LeanPush(t, s, L, {1, 0}, kNan) == 0.0f && LeanPush(t, s, L, {kNan, 0}, 0) == 0.0f);
-    s[0].d = 6.1f;
-    CHECK(LeanPush(t, s, Weigh(t, me, s), {1, 0}, 0) == 0.0f);
-
+    {   // a friend who runs off first (4.7 m/s) or jumps off an edge (5.9) trips nobody; two who run apart do (measured)
+        YankWatch run, jump, apart;
+        CHECK(!run.Step(t, 0.0f, 0, 0, 10) && !run.Step(t, 0.3f, 4.7f, 4.7f, 110) && !jump.Step(t, 0.0f, 0, 0, 10) && !jump.Step(t, 0.3f, 5.9f, 5.5f, 110));
+        CHECK(!apart.Step(t, 0.0f, 0, 0, 10) && apart.Step(t, 0.3f, 7.6f, 3.5f, 110));
+    }
     YankWatch y;
-    CHECK(!y.Step(t, 0.5f, 9, 0));  // never seen slack
-    CHECK(!y.Step(t, 0.0f, 9, 10) && !y.Step(t, 0.1f, 9, 60) && y.Step(t, 0.3f, 5, 110) && !y.Step(t, 0.5f, 5, 120));
-    CHECK(!y.Step(t, 0.0f, 0, 1000) && !y.Step(t, 0.4f, 9, 1100));                                   // 4 s have not passed
-    CHECK(!y.Step(t, 0.0f, 0, 5000) && !y.Step(t, 0.4f, 3, 5100) && !y.Step(t, 0.5f, 9, 5120));      // slow; one look only
-    CHECK(!y.Step(t, 0.0f, 0, 6000) && !y.Step(t, 0.1f, 9, 6100) && !y.Step(t, 0.3f, 9, 6300));      // it took too long
-    CHECK(!y.Step(t, 0.0f, 0, 7000) && y.Step(t, 0.4f, 9, 7100));
+    CHECK(!y.Step(t, 0.5f, 9, 9, 0));  // never seen slack
+    CHECK(!y.Step(t, 0.0f, 9, 9, 10) && !y.Step(t, 0.1f, 9, 9, 60) && y.Step(t, 0.3f, 7, 7, 110) && !y.Step(t, 0.5f, 7, 7, 120));
+    CHECK(!y.Step(t, 0.0f, 0, 0, 1000) && !y.Step(t, 0.4f, 9, 9, 1100));                                   // 4 s have not passed
+    CHECK(!y.Step(t, 0.0f, 0, 0, 5000) && !y.Step(t, 0.4f, 3, 3, 5100) && !y.Step(t, 0.5f, 9, 9, 5120));      // slow; one look only
+    CHECK(!y.Step(t, 0.0f, 0, 0, 6000) && !y.Step(t, 0.1f, 9, 9, 6100) && !y.Step(t, 0.3f, 9, 9, 6300));      // it took too long
+    CHECK(!y.Step(t, 0.0f, 0, 0, 7000) && y.Step(t, 0.4f, 9, 9, 7100));
+    CHECK(!y.Step(t, 0.0f, 0, 0, 12000) && !y.Step(t, 0.4f, 9, 1, 12100));  // our own run into the end of the rope
 
     Steady b(150, 0);
     CHECK(!b.Step(true, 1000) && !b.Step(true, 1149) && b.Step(true, 1160) && !b.Step(false, 1161) && !b.Step(true, 1170));
@@ -326,6 +324,35 @@ void TestHangSteps() {
     r.rest = 9, v[2] = -0.163f;
     CHECK(HangPre(t, r, {0, 0, 9.6}, dt, v) && Near(v[2], 0, 1e-4));  // at the edge: held, no higher
     r.rest = 2;
+    {   // what the game does to him there (measured): 1.8 m/s along the ground, its way turning once in 12 s. He comes to rest below
+        // the edge all the same; without HangSwing he goes round a wide circle.
+        double far_off[2] = {};
+        for (const bool ours : {false, true}) {
+            HangRope q = r;
+            q.bent = true;
+            HangSwing swing;
+            double me[3] = {2.0, 0.0, 5.4};
+            for (int i = 0; i < 60 * 24; ++i) {
+                const float a = i * dt * 0.5236f;
+                float w[3] = {1.8f * std::cos(a), 1.8f * std::sin(a), -0.65f};
+                if (ours) swing.Step(q, me, dt, w);
+                HangPre(t, q, me, dt, w), HangClip(t, q, me, dt, w);
+                for (int k = 0; k < 3; ++k) me[k] += w[k] * dt;
+                if (i > 60 * 8) far_off[ours] = std::max(far_off[ours], std::hypot(me[0], me[1]));
+            }
+        }
+        CHECK(far_off[0] > 2.0 && far_off[1] < 0.2);
+        // loose: his fall is his own. Tight: no jerk, and with no edge he only slows down.
+        HangSwing swing;
+        float w[3] = {5, 1, -9};
+        swing.Step(r, {0, 0, 9}, dt, w);
+        CHECK(w[0] == 5.0f && w[1] == 1.0f && w[2] == -9.0f);
+        swing.Step(r, {0, 0, 5.2}, dt, w);
+        CHECK(w[0] < 5.0f && w[0] > 4.7f && w[2] == -9.0f);
+        float bad[3] = {kNan, 0, 0};
+        swing.Step(r, {0, 0, 5.2}, dt, bad);
+        CHECK(std::isnan(bad[0]));
+    }
     // the clip never adds, the first step never pushes away
     std::mt19937 rng(9);
     std::uniform_real_distribution<float> U(-1.0f, 1.0f);
@@ -440,9 +467,24 @@ void TestLink() {
         r.in.his_len = 8.0f;  // his end is longer: that counts
         r.Run(50);
         CHECK(r.out.len == 8.0f);
+        CHECK(r.out.own == 6.0f);  // but ours is what we tell him
         r.in.his_len = 0, r.t = Preset(1, 10.0f);  // the host made it longer
         r.Run(50);
         CHECK(r.out.len == 10.0f);
+    }
+    {  // two ends that hear each other late: tied over a long way, the rope still comes in to its length
+        Rig a, b;
+        a.in.d = b.in.d = 12.0f;
+        std::deque<float> to_a, to_b;
+        float longest = 0;
+        for (int i = 0; i < 400; ++i) {
+            if (i > 40) a.in.d = b.in.d = std::max(4.0f, a.in.d - 0.1f);
+            a.Run(50), b.Run(50);
+            to_a.push_back(b.out.own), to_b.push_back(a.out.own);
+            if (to_a.size() > 5) a.in.his_len = to_a.front(), b.in.his_len = to_b.front(), to_a.pop_front(), to_b.pop_front();
+            longest = std::max(longest, a.out.len);
+        }
+        CHECK(longest >= 11.9f && a.out.len == 6.0f && b.out.len == 6.0f);
     }
     {  // a jump on level ground is nothing; two who fall together have no rope
         Rig r;
@@ -649,7 +691,7 @@ struct Play {
                                              (me.gate ? 0 : st::fun::kStfMenu) | (me.lo[0].held ? st::fun::kStfHeldPrev : 0) | (me.lo[1].held ? st::fun::kStfHeldNext : 0));
         for (int i = 0; i < 2; ++i) {
             st::fun::StfSide& s = i ? f.next : f.prev;
-            s.exert = KgOut(me.L.exert[i]), s.resist = KgOut(me.L.resist[i]), s.len_cm = CmOut(me.lo[i].len), s.link = static_cast<std::uint8_t>(me.lo[i].state), s.e = FracOut(me.L.e[i]);
+            s.exert = KgOut(me.L.exert[i]), s.resist = KgOut(me.L.resist[i]), s.len_cm = CmOut(me.lo[i].own), s.link = static_cast<std::uint8_t>(me.lo[i].state), s.e = FracOut(me.L.e[i]);
         }
         std::uniform_real_distribution<double> U(0, 1);
         for (int j = 0; j < static_cast<int>(pl.size()); ++j) {

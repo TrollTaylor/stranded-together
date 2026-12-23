@@ -31,9 +31,13 @@
 #include "game_api.hpp"
 #include "link.hpp"
 #include "log.hpp"
+#include "move_fade.hpp"
 #include "nametags.hpp"
+#include "partner_gear.hpp"
 #include "partner_source.hpp"
+#include "player_roster.hpp"
 #include "ride_together.hpp"
+#include "save_guard.hpp"
 #include "tether_rules.hpp"
 
 namespace st::tether {
@@ -151,7 +155,8 @@ struct Sample {
     float real[3] = {};  // how he really moved in the update before
     float keep = 0;
     float d[2] = {};     // the way along each rope
-    float pull = 0;      // the drag, m/s
+    float pull[2] = {};  // the drag, m/s
+    float tight[2] = {}; // SolveState's
     std::uint32_t tid = 0;
     std::uint8_t mode = 0, ground = 0, root = 0, off = 0;
     bool acted = false, clipped = false;
@@ -169,6 +174,7 @@ std::atomic<bool> g_in{false};
 // The detour's own (one thread at a time, g_in)
 T::SolveState g_solve;
 T::MoonFall g_fall;
+T::HangSwing g_swing;
 std::uint32_t g_solve_epoch = 0;
 Snap g_now;  // the newest snapshot it read
 
@@ -208,8 +214,10 @@ char H_Step(std::uintptr_t m, float dt, void* out) {
         } else {
             g_fall.Reset();
         }
+        if (!s.hang) g_swing.Reset();
         v[0] += s.push[0], v[1] += s.push[1];
         if (s.hang) {
+            g_swing.Step(s.rope, hip, dt, v);
             T::HangPre(s.t, s.rope, hip, dt, v);
         } else {
             for (int i = 0; i < 2; ++i)
@@ -260,7 +268,7 @@ char H_Step(std::uintptr_t m, float dt, void* out) {
         std::memcpy(x.out, after, sizeof(after));
         std::memcpy(x.real, &At<float>(m + kMvReal), sizeof(x.real));
         for (int i = 0; i < 2; ++i) x.d[i] = s.side[i].on ? s.side[i].d : 0.0f;
-        x.pull = std::sqrt(g_solve.pull[0] * g_solve.pull[0] + g_solve.pull[1] * g_solve.pull[1]);
+        for (int i = 0; i < 2; ++i) x.pull[i] = g_solve.pull[i], x.tight[i] = g_solve.tight[i];
         x.tid = GetCurrentThreadId();
         x.mode = static_cast<std::uint8_t>(mode), x.ground = ground, x.root = At<std::uint8_t>(m + kMvRoot);
         x.off = static_cast<std::uint8_t>((At<std::uint8_t>(m + kMvOff1) ? 1 : 0) | (At<std::uint8_t>(m + kMvOff2) ? 2 : 0) | (At<std::uint8_t>(m + kMvOff3) ? 4 : 0));
@@ -281,7 +289,8 @@ bool TryReact(std::uintptr_t fn, std::uintptr_t action, int reason) noexcept {
     }
 }
 
-bool HookNow() noexcept {
+// `rope`: not only for the moon boots.
+bool HookNow(bool rope) noexcept {
     g_base = mem::Base();
     char why[120] = "";
     unsigned ok = 0;
@@ -309,6 +318,12 @@ bool HookNow() noexcept {
     if (!g_react_ok) Log("[tether] no stumble: %s at 0x%llX differs", kReactSite.name, static_cast<unsigned long long>(kReactSite.va));
     g_hang_ok = ride::InstallFallGuard();
     if (!g_hang_ok) Log("[tether] the rope holds nobody who falls: the health window's hook is not in");
+    if (rope) {
+        // No save may be made of a Sam who hangs over a cliff. The guard is in already when riding together is on; on a guest
+        // whose host holds the save the game's own saves are refused anyway.
+        if (!saveguard::Active() && !saveguard::GuestRefuseActive() && std::strcmp(saveguard::OffReason(), "not installed") == 0) saveguard::Install(Config{});
+        if (!saveguard::Active() && !saveguard::GuestRefuseActive()) Log("[tether] the rope holds nobody who falls: the save guard is off (%s)", saveguard::OffReason());
+    }
     g_hooked.store(true, std::memory_order_release);
     Log("[tether] armed: the step of our Sam's mover is watched (%u byte checks ok)", ok + 2 + (g_react_ok ? 1u : 0u));
     return true;
@@ -343,7 +358,6 @@ struct Body {  // what one reads of him, once a tick
     std::uint32_t buttons = 0;
     float stick[2] = {};  // the walk he asks for, in the world, 0 to 1
     float load = 0, lean = 0, lean_part = 0, off_s = 0, health = 0;
-    int mode = -1;
 };
 Body ReadBody(const Sam& s) noexcept {
     Body b;
@@ -402,19 +416,54 @@ struct Test {
 } g_test;
 
 // ---------------------------------------------------------------- the rope, one tick (game thread)
-T::LinkSide g_link;
-T::LinkOut g_out;
-T::Bend g_bend;
+// What we know of the player at one end: a real one (fun::GetPeer) or the debug action's.
+struct Him {
+    bool there = false, fresh = false, gate = false;
+    bool ground = false;      // he stands
+    bool supports = false;    // he stands, or is held from his other side
+    bool hangs = false;       // on us, the rope tight
+    bool on_rope = false;     // his end hangs or is let down
+    double feet[3] = {};
+    float mass = T::kSamMass, exert = 0, resist = 0, e = 0;
+    float len = 0;            // his own length of the rope while his end is tied
+};
+struct End {                  // 0: toward the previous player in the line, 1: toward the next
+    T::LinkSide link;
+    T::LinkOut out;
+    T::Bend bend;
+    T::YankWatch yank;
+    int p = -1;
+    bool have = false;        // the four below are a tick old
+    double was[3] = {};       // his feet
+    float vel[2] = {};        // his speed, over about 80 ms
+    float d = 0, d_rate = 0;  // the way to him, and how fast it grows
+    float e = 0;
+    bool bent = false;
+    double at[3] = {};        // the bend
+    double next_look = 0;
+    bool stood = false;
+    double ground[3] = {};    // the last ground he stood on while the rope was good: there we are put beside him
+};
+End g_end[2];
 T::Steady g_air{150.0, 60.0}, g_braced{150.0, 0.0};
+T::Loads g_loads;
+bool g_told = false;         // the frame may carry our side of the rope (FillFrame)
+std::uint16_t g_state = 0;   // its state bits
+std::uint16_t g_mass = 0;
 std::uint32_t g_epoch = 0;
-double g_last_ms = 0, g_next_bend = 0, g_guard_until = 0;
+double g_last_ms = 0, g_guard_until = 0, g_next_put = 0, g_placing_until = 0, g_dazed_until = 0, g_moon_since = 0;
 double g_last_at[3] = {}, g_ground_z = 0;
 float g_last_speed = 0;
 bool g_have_last = false, g_cut = false;
-unsigned g_hangs = 0;
+const void* g_sam_was = nullptr;
+std::atomic<bool> g_on_rope{false};
+double g_sample_ms = -1e18;  // the newest sample of the detour, and the ticks since
+unsigned g_no_sample = 0;
+unsigned g_hangs = 0, g_stumbles = 0;
 double g_hang_top = 0, g_hang_low = 0;
 float g_hang_hit = -1;  // the speed the rope caught him at; below 0: he does not hang
 char g_rest[64] = "";
+constexpr double kMoonGuardMs = 8000.0;  // a slow fall costs no health, but one without an end is still one
 
 // The ground's height under (x, y), from a little above `top` down to two metres below it.
 bool GroundAt(double x, double y, double top, double down, double* z) noexcept {
@@ -465,10 +514,13 @@ bool FindLedge(const double (&me)[3], double drop, double reach, Ledge& out) noe
 void Rest(const char* why) noexcept {
     if (g_mover.exchange(0, std::memory_order_acq_rel) == 0 && std::strcmp(why, g_rest) == 0) return;
     std::snprintf(g_rest, sizeof(g_rest), "%s", why);
-    g_link = T::LinkSide{};
-    g_out = T::LinkOut{};
-    g_bend.Reset();
-    g_have_last = false;
+    for (End& e : g_end) e = End{};
+    g_loads = T::Loads{};
+    g_told = g_have_last = g_cut = false;
+    g_hang_hit = -1;
+    g_placing_until = g_moon_since = 0;
+    g_on_rope.store(false, std::memory_order_relaxed);
+    saveguard::SetRopeState(false);
     ++g_epoch;
 }
 
@@ -479,15 +531,33 @@ struct Probe {
     double next_ms = 0, next_trace = 0;
     Sample last;
 } g_p;
+// The ten seconds' line: only while a rope pulls.
+struct Tenth {
+    double from = 0, gap_sum = 0;
+    float gap = 0, e = 0, drag = 0, jolt = 0;
+    unsigned n = 0, taut = 0;
+} g_10;
 
 void Drain(double now, const Body& b) noexcept {
     const std::uint32_t w = g_wr.load(std::memory_order_acquire);
     if (w - g_p.rd > kRing - 16) g_p.lost += w - g_p.rd - (kRing - 16), g_p.rd = w - (kRing - 16);
     ++g_p.frames;
+    ++g_no_sample;
     for (; g_p.rd != w; ++g_p.rd) {
         const Sample& x = g_ring[g_p.rd % kRing];
         ++g_p.n;
+        if (g_told) {
+            const int i = g_end[1].out.pull ? 1 : 0;
+            if (g_end[i].out.pull && x.d[i] > 0) {
+                ++g_10.n, g_10.gap_sum += x.d[i];
+                g_10.gap = std::max(g_10.gap, x.d[i]);
+                g_10.taut += x.d[i] > g_end[i].out.len;
+                g_10.drag = std::max(g_10.drag, std::hypot(x.pull[0], x.pull[1]));
+                if (x.ground && g_p.last.ground && x.d[i] > g_end[i].out.len) g_10.jolt = std::max(g_10.jolt, std::hypot(x.real[0] - g_p.last.real[0], x.real[1] - g_p.last.real[1]));
+            }
+        }
         g_p.last = x;
+        g_sample_ms = now, g_no_sample = 0;
         g_p.clipped += x.clipped, g_p.ground += x.ground != 0, g_p.roots += x.root != 0, g_p.offs += x.off != 0;
         ++g_p.modes[x.mode & 15];
         g_p.dt_lo = std::min(g_p.dt_lo, x.dt), g_p.dt_hi = std::max(g_p.dt_hi, x.dt);
@@ -496,9 +566,10 @@ void Drain(double now, const Body& b) noexcept {
         if (!known && g_p.tids < 4) g_p.tid[g_p.tids++] = x.tid;
         if (g_test.probe && g_test.trace_ms > 0 && x.ms >= g_p.next_trace) {
             g_p.next_trace = x.ms + g_test.trace_ms;
-            Log("[tether] trace %.0f mode %u%s%s%s dt %.4f at %.3f %.3f %.3f in %.2f %.2f %.2f pre %.2f %.2f %.2f out %.2f %.2f %.2f real %.2f %.2f %.2f keep %.2f d %.2f%s",
+            Log("[tether] trace %.0f mode %u%s%s%s dt %.4f at %.3f %.3f %.3f in %.2f %.2f %.2f pre %.2f %.2f %.2f out %.2f %.2f %.2f real %.2f %.2f %.2f keep %.2f d %.2f e %.2f drag %.2f %.2f stick %.2f %.2f%s",
                 x.ms, x.mode, x.ground ? " ground" : " air", x.root ? " root" : "", x.off ? " OFF" : "", x.dt, x.at[0], x.at[1], x.at[2], x.in[0], x.in[1], x.in[2], x.pre[0], x.pre[1],
-                x.pre[2], x.out[0], x.out[1], x.out[2], x.real[0], x.real[1], x.real[2], x.keep, x.d[1], x.clipped ? " clip" : "");
+                x.pre[2], x.out[0], x.out[1], x.out[2], x.real[0], x.real[1], x.real[2], x.keep, x.d[1] > 0 ? x.d[1] : x.d[0],
+                std::max(g_end[0].e, g_end[1].e), x.pull[0], x.pull[1], b.stick[0], b.stick[1], x.clipped ? " clip" : "");
         }
     }
     if (!g_test.probe) return;
@@ -526,51 +597,183 @@ void Drain(double now, const Body& b) noexcept {
     g_p.next_ms = now + 1000.0;
 }
 
-void RopeTick(const fun::TickIn& in, const Sam& sam, const Body& b, Snap& s) noexcept {
+// Our Sam walks, swims or falls: the game runs the step the rope works in, and nothing else moves him.
+bool OnFoot(double now) noexcept { return (now - g_sample_ms <= kStaleMs || g_no_sample <= 10) && ModeOk(g_p.last.mode) && !g_p.last.off; }
+
+Him Look(int side) noexcept {
+    Him h;
+    if (g_test.on) {
+        if (side != 1) return h;
+        h.there = h.fresh = h.gate = h.ground = h.supports = true;
+        h.hangs = h.on_rope = g_test.pose == Pose::hangs;
+        std::memcpy(h.feet, g_test.at, sizeof(h.feet));
+        h.resist = g_tune.cbrace * T::kSamMass;
+        h.exert = g_test.pose == Pose::pulls ? g_tune.cdrive * T::kSamMass : g_test.pose == Pose::hangs ? T::kSamMass : 0.0f;
+        h.e = 1.0f;
+        return h;
+    }
+    const int p = g_end[side].p;
+    fun::Peer o;
+    if (p < 0 || !fun::GetPeer(static_cast<unsigned>(p), &o)) return h;
+    const fun::StfSide& s = side ? o.f.prev : o.f.next;  // his side toward us
+    const T::Link l = s.link <= T::kLinkMax ? static_cast<T::Link>(s.link) : T::Link::off;
+    h.there = true;
+    h.fresh = o.fresh && o.placed;
+    h.gate = (o.f.state & (fun::kStfSuspended | fun::kStfMenu | fun::kStfVehicle | fun::kStfDown | fun::kStfAway | fun::kStfCutscene)) == 0;
+    h.ground = (o.f.state & fun::kStfGrounded) != 0;
+    h.supports = h.ground || (o.f.state & (side ? fun::kStfHeldNext : fun::kStfHeldPrev)) != 0;
+    h.on_rope = l == T::Link::hang || l == T::Link::lower;
+    h.hangs = h.on_rope && (o.f.state & fun::kStfHung) != 0;
+    std::memcpy(h.feet, o.pos, sizeof(h.feet));
+    h.mass = o.f.mass ? T::KgIn(o.f.mass) : T::kSamMass;
+    h.exert = T::KgIn(s.exert), h.resist = T::KgIn(s.resist), h.e = T::FracIn(s.e);
+    h.len = T::Tied(l) ? T::CmIn(s.len_cm) : 0.0f;
+    return h;
+}
+
+// Our Sam beside the partner: at the top of a haul, when the rope caught under an edge, and before a save. On his ground, away from the edge.
+void PutBeside(const End& e, const double (&me)[3], double now, const char* why) noexcept {
+    if (now < g_next_put) return;
+    g_next_put = now + 600.0;
+    const double* const base = e.stood ? e.ground : e.out.rope.hold;
+    double dir[2] = {base[0] - e.out.rope.hold[0], base[1] - e.out.rope.hold[1]}, n = std::hypot(dir[0], dir[1]);
+    if (n < 0.1) dir[0] = base[0] - me[0], dir[1] = base[1] - me[1], n = std::hypot(dir[0], dir[1]);
+    double to[3] = {base[0], base[1], base[2]}, z = 0;
+    for (const double way : {0.7, 0.0}) {
+        const double x = base[0] + (n > 0.1 ? way * dir[0] / n : 0.0), y = base[1] + (n > 0.1 ? way * dir[1] / n : 0.0);
+        if (!GroundAt(x, y, base[2], 3.0, &z) || std::fabs(z - base[2]) > 1.0) continue;
+        to[0] = x, to[1] = y, to[2] = z;
+        break;
+    }
+    char msg[96] = "";
+    movefade::Cover("the rope");
+    const bool ok = game::TeleportLocalPlayer(to[0], to[1], to[2], game::TeleportMode::place, msg, sizeof(msg));
+    Log("[tether] put beside the partner (%.1f, %.1f, %.1f), %s: %s", to[0], to[1], to[2], why, ok ? "ok" : msg);
+    if (!ok) return;  // he stays on the rope, and it is tried again
+    g_cut = true;
+    g_placing_until = now + 500.0;
+}
+
+void RopeTick(const fun::TickIn& in, const Sam& sam, const Body& b, bool rule, Snap& s) noexcept {
     const double now = in.now_ms;
     const float dt = g_have_last ? static_cast<float>(std::clamp((now - g_last_ms) / 1000.0, 0.0, 1.0)) : 0.0f;
-    const bool air = g_air.Step(b.ground == 0, now);
+    const bool swim = g_p.last.mode == 5, air = g_air.Get();
     const bool braced = g_braced.Step((b.buttons & kBrace) == kBrace, now);
-    if (b.ground) g_ground_z = in.pos[2];
-    if (g_test.walk_until > now)
+    if (g_test.on && g_test.walk_until > now)
         for (int i = 0; i < 2; ++i) g_test.at[i] += g_test.walk_v * g_test.dir[i] * dt;
+    int near_p[2] = {-1, -1};
+    if (!g_test.on) roster::Neighbours(fun::Me(), &near_p[0], &near_p[1]);
 
+    const bool gate = g_test.on || (fun::Active(fun::kBitTether) && OnFoot(now));
+    const bool can_hang = g_hang_ok && (saveguard::Active() || saveguard::GuestRefuseActive());
     const double me[3] = {in.pos[0], in.pos[1], in.pos[2] + kHipM};
-    const double him[3] = {g_test.at[0], g_test.at[1], g_test.at[2] + kHipM};
-    if (!air) {
-        g_bend.Reset();
-    } else if (now >= g_next_bend && g_bend.Wants(him)) {
-        g_next_bend = now + 200.0;
-        double at[3] = {};
-        const bool found = T::FindEdge(him, me, g_test.at[2], [&](double x, double y, double* z) noexcept { return GroundAt(x, y, g_test.at[2], 2.0, z); }, at);
-        g_bend.Look(found, at, him);
-    }
-    const double* const bend = g_bend.At(dt);
-    T::Side& side = s.side[1];
-    T::Aim(side, me, him, bend);
-
-    T::LinkIn li;
-    li.now_ms = now, li.dt = dt;
-    li.rule = li.neighbour = li.fresh = li.my_gate = li.his_gate = li.supports = true;
-    li.cut = g_cut;
+    const float my_step = g_have_last ? static_cast<float>(T::Dist(me, g_last_at)) : 0.0f;
+    const bool cut = g_cut;
     g_cut = false;
-    std::memcpy(li.me, me, sizeof(me));
-    li.d = side.d;
-    std::memcpy(li.rope.hold, bend ? bend : him, sizeof(li.rope.hold));
-    li.rope.rest = bend ? static_cast<float>(T::Dist(li.rope.hold, him)) : 0.0f;
-    li.my_step = g_have_last ? static_cast<float>(T::Dist(me, g_last_at)) : 0.0f;
-    li.my_speed = g_last_speed;
-    li.airborne = air;
-    li.drop = static_cast<float>(std::max(0.0, g_ground_z - in.pos[2]));
-    li.vz = g_p.last.in[2];
-    li.hang = static_cast<T::HangMode>(g_test.hang);
-    li.triggers = (b.buttons & kBrace) == kBrace;
-    li.his_hung = g_test.pose == Pose::hangs;
-    g_out = g_link.Step(s.t, li);
-    if (g_out.changed) Log("[tether] link %s: %s (len %.2f, way %.2f, %.2f m below his ground)", T::LinkName(g_out.state), g_out.why, g_out.len, li.d, li.drop);
+    int hung_on = -1;
+
+    for (int i = 0; i < 2; ++i) {
+        End& e = g_end[i];
+        if (e.p != near_p[i]) e = End{}, e.p = near_p[i];  // somebody else stands there now
+        const Him h = Look(i);
+        T::Side& side = s.side[i];
+        T::LinkIn li;
+        li.now_ms = now, li.dt = dt;
+        li.rule = g_test.on || rule, li.neighbour = h.there, li.fresh = h.fresh;
+        li.my_gate = gate, li.his_gate = h.gate;
+        std::memcpy(li.me, me, sizeof(me));
+        const double him[3] = {h.feet[0], h.feet[1], h.feet[2] + kHipM};
+        if (h.there) {
+            // The bend at an edge, while one of the two is in the air on the rope
+            const bool over = air || h.on_rope;
+            if (!over) e.bend.Reset(), e.next_look = 0;
+            const bool above = me[2] > him[2];
+            const double(&up)[3] = above ? me : him;
+            const double(&low)[3] = above ? him : me;
+            const double floor = above ? in.pos[2] : h.feet[2];
+            if (over && now >= e.next_look && e.bend.Wants(up)) {
+                e.next_look = now + 200.0;
+                double at[3] = {};
+                const bool found = T::FindEdge(up, low, floor, [&](double x, double y, double* z) noexcept { return GroundAt(x, y, floor, 2.0, z); }, at);
+                e.bend.Look(found, at, up);
+            }
+            const double* const bend = e.bend.At(dt);
+            e.bent = bend != nullptr;
+            if (bend) std::memcpy(e.at, bend, sizeof(e.at));
+            T::Aim(side, me, him, bend);
+            const float soft = dt > 0.0f ? std::min(1.0f, dt / 0.08f) : 0.0f;
+            if (e.have && dt > 0.0f) {
+                li.his_step = static_cast<float>(T::Dist(h.feet, e.was));
+                for (int k = 0; k < 2; ++k) e.vel[k] += (static_cast<float>((h.feet[k] - e.was[k]) / dt) - e.vel[k]) * soft;
+                e.d_rate += ((side.d - e.d) / dt - e.d_rate) * soft;
+            }
+            if (!h.fresh || li.his_step > 3.0f) e.vel[0] = e.vel[1] = e.d_rate = 0.0f;
+            e.have = h.fresh;
+            e.d = side.d;
+            std::memcpy(e.was, h.feet, sizeof(e.was));
+            std::memcpy(li.rope.hold, bend ? bend : him, sizeof(li.rope.hold));
+            li.rope.bent = bend != nullptr;
+            li.rope.rest = bend ? static_cast<float>(T::Dist(li.rope.hold, him)) : 0.0f;
+        } else {
+            e.have = e.bent = false;
+        }
+        li.d = side.d;
+        li.his_len = h.len;
+        li.cut = cut;
+        li.my_step = my_step, li.my_speed = g_last_speed;
+        li.his_hung = h.on_rope;
+        li.airborne = air;
+        li.drop = static_cast<float>(std::max(0.0, g_ground_z - in.pos[2]));
+        li.vz = g_p.last.in[2];
+        li.supports = h.supports;
+        li.hang = g_test.on ? static_cast<T::HangMode>(g_test.hang) : can_hang ? T::HangMode::full : T::HangMode::none;
+        li.triggers = (b.buttons & kBrace) == kBrace;
+        e.out = e.link.Step(s.t, li);
+        if (e.out.changed)
+            Log("[tether] link %s: %s (p%d, len %.2f, way %.2f, %.2f m below his ground)", T::LinkName(e.out.state), e.out.why, g_test.on ? -1 : e.p, e.out.len, li.d, li.drop);
+        if (h.ground && h.fresh && e.link.State() != T::Link::lower) e.stood = true, std::memcpy(e.ground, h.feet, sizeof(e.ground));
+        if (e.out.held) hung_on = i;
+
+        std::memcpy(s.him[i], him, sizeof(him));
+        s.bent[i] = e.bent;
+        std::memcpy(s.bend[i], e.at, sizeof(e.at));
+        side.on = e.out.pull;
+        side.len = e.out.len;
+        side.mass = h.mass, side.exert = h.exert, side.resist = h.resist, side.e = h.e, side.hung = h.hangs;
+        side.vel[0] = e.vel[0], side.vel[1] = e.vel[1];
+        if (e.out.hang) s.hang = true, s.rope = e.out.rope;
+    }
+
+    // What goes through us: the detour works it out again where Sam is then
+    s.me.mass = T::MassOf(gear::OwnCargoKg(), b.load);
+    s.me.braced = braced, s.me.swim = swim;
+    for (int i = 0; i < 2; ++i) {
+        s.me.stick[i] = now < g_dazed_until ? 0.0f : b.stick[i];
+        s.me.pull[i] = g_p.last.pull[i], s.me.tight[i] = g_p.last.tight[i];
+    }
+    g_loads = T::Weigh(s.t, s.me, s.side, hung_on);
+    for (int i = 0; i < 2; ++i) g_end[i].e = s.side[i].on ? g_loads.e[i] : 0.0f;
+
+    // The yank: his run ended our slack
+    const fun::Rule& r = fun::R();
+    for (int i = 0; i < 2; ++i) {
+        End& e = g_end[i];
+        if (!s.side[i].on) {
+            e.yank.Reset();
+            continue;
+        }
+        const float his = e.vel[0] * s.side[i].n[0] + e.vel[1] * s.side[i].n[1];  // n points to him
+        if (!e.yank.Step(s.t, g_loads.e[i], e.d_rate, his, now)) continue;
+        const char* why = braced ? "braced" : air || swim || g_p.last.mode != 1 ? "not on his feet" : !r.stumble || r.strength == 0 ? "no stumble in this rule" : "";
+        bool fell = false;
+        if (!why[0]) fell = React(sam, kStumble, &why);
+        if (fell) ++g_stumbles, g_dazed_until = now + 1500.0;  // whoever falls pulls nobody
+        Log("[tether] yank: the rope snapped tight at %.1f m/s (his part %.1f): %s", e.d_rate, his, fell ? "he stumbles" : why);
+    }
 
     // The hang, for the log: how deep, how hard the rope caught him
-    if (g_out.held) {
+    const bool on_rope = g_end[0].link.OnRope() || g_end[1].link.OnRope();
+    if (hung_on >= 0) {
         if (g_hang_hit < 0) {
             ++g_hangs;
             g_hang_hit = std::fabs(g_p.last.in[2]);
@@ -582,34 +785,29 @@ void RopeTick(const fun::TickIn& in, const Sam& sam, const Body& b, Snap& s) noe
         g_hang_hit = -1;
     }
     // The window for his health: while he is on the rope and until he has stood for a while
-    if (g_link.OnRope()) g_guard_until = now + 2500.0;
-    if (g_guard_until > now && !g_test.bare) ride::FallGuard(sam.ent, g_guard_until - now);
-    if (g_out.rescue) {
-        double z = 0;
-        char msg[96] = "";
-        const double x = g_test.at[0], y = g_test.at[1];
-        const bool ground = GroundAt(x, y, g_test.at[2], 3.0, &z);
-        const bool ok = game::TeleportLocalPlayer(x, y, ground ? z : g_test.at[2], game::TeleportMode::place, msg, sizeof(msg));
-        Log("[tether] put beside the partner (%.1f, %.1f, %.1f): %s", x, y, ground ? z : g_test.at[2], ok ? "ok" : msg);
-        g_cut = true;
+    if (on_rope && !g_test.bare) g_guard_until = std::max(g_guard_until, now + 2500.0);
+    g_on_rope.store(on_rope, std::memory_order_relaxed);
+    saveguard::SetRopeState(on_rope || now < g_placing_until);
+    for (End& e : g_end) {
+        if (!e.link.OnRope()) continue;
+        if (saveguard::RopeWantsOff()) PutBeside(e, me, now, "the game saves");
+        else if (e.out.rescue) PutBeside(e, me, now, e.out.state == T::Link::hang ? "up at the edge" : "the rope got him no further");
     }
 
-    s.me.mass = T::MassOf(-1.0f, b.load);
-    s.me.braced = braced;
-    for (int i = 0; i < 2; ++i) s.me.stick[i] = b.stick[i];
-    std::memcpy(s.him[1], him, sizeof(him));
-    s.bent[1] = bend != nullptr;
-    if (bend) std::memcpy(s.bend[1], bend, sizeof(s.bend[1]));
-    side.on = g_out.pull;
-    side.len = g_out.len;
-    side.mass = T::kSamMass;
-    side.hung = g_test.pose == Pose::hangs;
-    side.resist = s.t.cbrace * T::kSamMass;
-    side.exert = g_test.pose == Pose::pulls ? s.t.cdrive * T::kSamMass : g_test.pose == Pose::hangs ? T::kSamMass : 0.0f;
-    side.e = 1.0f;
-    s.hang = g_out.hang;
-    s.rope = g_out.rope;
-    g_last_speed = dt > 0.0f ? li.my_step / dt : g_last_speed;
+    // For the others (FillFrame)
+    g_told = !g_test.on;
+    g_mass = T::KgOut(s.me.mass);
+    g_state = static_cast<std::uint16_t>((air || swim ? 0 : fun::kStfGrounded) | (braced ? fun::kStfBraced : 0) | (hung_on >= 0 ? fun::kStfHung : 0) | (hung_on == 0 ? fun::kStfHeldPrev : 0) |
+                                         (hung_on == 1 ? fun::kStfHeldNext : 0) | (gate ? 0 : fun::kStfSuspended) | (swim ? fun::kStfSwim : 0));
+    for (const End& e : g_end) g_10.e = std::max(g_10.e, e.e);
+    if (now - g_10.from >= (automation::Enabled() || g_dev ? 10000.0 : 60000.0)) {
+        if (g_10.taut)
+            Log("[tether] %.0f s: gap max %.2f mean %.2f, taut %.0f %%, e max %.2f, drag max %.2f, jolt max %.2f, mass %.0f kg; so far stumbles %u, hangs %u", (now - g_10.from) / 1000.0, g_10.gap,
+                g_10.gap_sum / g_10.n, 100.0 * g_10.taut / g_10.n, g_10.e, g_10.drag, g_10.jolt, s.me.mass, g_stumbles, g_hangs);
+        g_10 = Tenth{};
+        g_10.from = now;
+    }
+    g_last_speed = dt > 0.0f ? my_step / dt : g_last_speed;
     std::memcpy(g_last_at, me, sizeof(me));
 }
 
@@ -637,7 +835,7 @@ void Install(const Config& cfg, const char* dev_tune) noexcept {
     // Hooks go in while the game starts: MinHook stops every thread for it. A guest whose launcher did not know the host's modes gets
     // hers at her title screen (Tick).
     g_wanted = (cfg.role == Role::host && (on("fun_tether") || on("fun_moon"))) || (cfg.role != Role::host && (cfg.fun_expected & kOurs) != 0);
-    if (g_wanted) HookNow();
+    if (g_wanted) HookNow(cfg.role == Role::host ? on("fun_tether") : (cfg.fun_expected & static_cast<int>(fun::Mask(fun::kBitTether))) != 0);
 }
 
 void Tick(const fun::TickIn& in) noexcept {
@@ -650,33 +848,53 @@ void Tick(const fun::TickIn& in) noexcept {
             if (!g_waiting) g_waiting = true, Log("[tether] waiting for the next load to arm: the host's rule came while this game was being played");
             return;
         }
-        if (!HookNow()) return;
+        if (!HookNow(r.On(fun::kBitTether))) return;
     }
     const double now = in.now_ms;
-    const bool moon = fun::Active(fun::kBitMoon);
+    const bool moon = fun::Active(fun::kBitMoon), rule = fun::R().On(fun::kBitTether);
+    const bool rope = rule || g_test.on || OnRope();  // who hangs is let down first, whatever became of the rule
     if (g_test.push_until <= now) g_test.push = 0;
     if (g_test.lean_until <= now) g_test.lean = 0;
-    if (!moon && !g_test.Any()) {
+    if (!moon && !rope && !g_test.Any()) {
         if (g_mover.load(std::memory_order_relaxed)) Rest("nothing asks for it");
         return;
     }
     const Sam sam = Resolve(in);
     if (!sam.ok) {
+        if (OnRope() && in.sam && in.sam == g_sam_was && !game::LoadOrSetup(nullptr, nullptr)) {
+            g_have_last = false;  // he sleeps in a menu while he hangs, and hangs on when it closes
+            return;
+        }
         const bool was = g_mover.load(std::memory_order_relaxed) != 0;
         Rest(sam.why);
         if (was) Log("[tether] at rest: %s", sam.why);
         return;
     }
+    if (g_sam_was != in.sam) {
+        if (g_sam_was) Rest("another Sam");
+        g_sam_was = in.sam;
+    }
     const Body b = ReadBody(sam);
     Drain(now, b);
-    SetTune();
+    if (!OnRope()) SetTune();
     Snap s;
     s.made_ms = now;
     s.t = g_tune;
     s.watch = true;
     s.moon = moon ? std::clamp(static_cast<float>(fun::R().moon_pct) / 100.0f, 0.05f, 1.0f) : 1.0f;
     s.push[0] = g_test.push * g_test.dir[0], s.push[1] = g_test.push * g_test.dir[1];
-    if (g_test.on) RopeTick(in, sam, b, s);
+    const bool air = g_air.Step(b.ground == 0 && g_p.last.mode != 5, now);
+    if (b.ground || g_p.last.mode == 5) g_ground_z = in.pos[2];
+    if (rope) RopeTick(in, sam, b, rule, s);
+    else g_told = false;
+    // A fall on the moon costs nothing: the game counts how deep it went, not how slow. (Not without end: in a bottomless place its own rules must win.)
+    if (moon && air && g_ground_z - in.pos[2] > 2.0) {
+        if (g_moon_since <= 0) g_moon_since = now;
+        if (now - g_moon_since < kMoonGuardMs) g_guard_until = std::max(g_guard_until, now + 700.0);
+    } else if (!air) {
+        g_moon_since = 0;
+    }
+    if (g_guard_until > now) ride::FallGuard(sam.ent, g_guard_until - now);
     s.epoch = g_epoch;
     float lean = 0;
     if (g_test.lean != 0 && mem::Rd(sam.param + kPcLeanAdd, lean))
@@ -685,15 +903,52 @@ void Tick(const fun::TickIn& in) noexcept {
     if (g_mover.exchange(sam.mover, std::memory_order_acq_rel) != sam.mover) Log("[tether] at work on our Sam's mover");
     g_rest[0] = 0;
     g_last_ms = now;
-    g_have_last = g_test.on;
+    g_have_last = rope;
 }
 
-// The other end hears of us only when there is a rope to him; until then the frame keeps its empty sides.
-void FillFrame(fun::StfFrame&) noexcept {}
+// The others hear of our side of the rope in every frame while the rule has it; a game in which the rope cannot work (no detour, no
+// Sam) says that it rests, and nobody is pulled by us.
+void FillFrame(fun::StfFrame& f) noexcept {
+    if (!g_told) {
+        f.state |= fun::kStfSuspended;
+        return;
+    }
+    f.state |= g_state;
+    f.mass = g_mass;
+    for (int i = 0; i < 2; ++i) {
+        const End& e = g_end[i];
+        fun::StfSide& s = i ? f.next : f.prev;
+        s.exert = T::KgOut(g_loads.exert[i]), s.resist = T::KgOut(g_loads.resist[i]);
+        s.len_cm = T::CmOut(e.out.own);
+        s.link = static_cast<std::uint8_t>(e.out.state);
+        s.e = T::FracOut(e.e);
+        if (e.bent && T::Tied(e.out.state) && !f.wrap_side) {
+            f.wrap_side = static_cast<std::uint8_t>(i + 1);
+            for (int k = 0; k < 3; ++k) f.wrap[k] = static_cast<std::int16_t>(std::clamp((e.at[k] - g_last_at[k]) * 100.0, -32000.0, 32000.0));
+        }
+    }
+}
+
+bool OnRope() noexcept { return g_on_rope.load(std::memory_order_relaxed); }
+
+bool Rope(unsigned side, RopeState* out) noexcept {
+    if (side > 1 || !out || !g_mover.load(std::memory_order_relaxed)) return false;
+    const End& e = g_end[side];
+    if (e.p < 0 || !T::Tied(e.out.state)) return false;
+    *out = RopeState{};
+    out->p = static_cast<unsigned>(e.p);
+    out->len = e.out.len;
+    out->e = e.out.hang ? 1.0f : e.e;
+    out->bent = e.bent || e.link.State() == T::Link::lower;
+    std::memcpy(out->bend, e.out.hang ? e.out.rope.hold : e.at, sizeof(out->bend));
+    return true;
+}
 
 void EmergencyStop() noexcept {
     g_stopped = true;
     g_mover.store(0, std::memory_order_release);
+    g_on_rope.store(false, std::memory_order_relaxed);
+    g_told = false;
 }
 
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
@@ -702,7 +957,13 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         Log("[tether] status: %s, %s; calls %u, changed %u, clipped %u, refused %u, passed on: old %u, mode %u, dt %u, busy %u; hangs %u, health writes dropped %u",
             g_hooked.load() ? "armed" : g_bad ? "off (byte checks)" : "not armed", g_mover.load() ? "at work" : "at rest", g_n.calls.load(), g_n.changed.load(), g_n.clipped.load(),
             g_n.refused.load(), g_n.passed_old.load(), g_n.passed_mode.load(), g_n.passed_dt.load(), g_n.passed_busy.load(), g_hangs, ride::FallGuardBlocked());
-        if (g_test.on) Log("[tether] status: link %s, len %.2f, way %.2f, drag %.2f m/s", T::LinkName(g_out.state), g_out.len, g_p.last.d[1], g_p.last.pull);
+        for (int i = 0; i < 2; ++i) {
+            const End& e = g_end[i];
+            if (e.p < 0 && !(g_test.on && i == 1)) continue;
+            if (e.bent) Log("[tether] status: p%d the rope lies over an edge at %.2f %.2f %.2f", e.p, e.at[0], e.at[1], e.at[2]);
+            Log("[tether] status: p%d link %s (%s), len %.2f, way %.2f, e %.2f, pulls %.0f holds %.0f kg; our drag %.2f m/s, mass %.1f kg, stumbles %u", e.p, T::LinkName(e.out.state), e.out.why,
+                e.out.len, e.d, e.e, g_loads.exert[i], g_loads.resist[i], std::hypot(g_p.last.pull[0], g_p.last.pull[1]), g_mass / 10.0, g_stumbles);
+        }
         std::snprintf(msg, cap, "tether: %s, %s", g_hooked.load() ? "armed" : "not armed", g_mover.load() ? "at work" : "at rest");
         return true;
     }

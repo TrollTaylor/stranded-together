@@ -36,6 +36,7 @@ struct Tune {
     float krec = 3.0f;       // back inside the wall: 1/s
     float vrec = 2.0f;       // and at most, m/s
     float slew = 12.0f;      // change of the pull, m/s^2
+    float wall = 15.0f;      // nobody runs into the wall: before it he is slowed this hard, m/s^2
     float ease = 1.5f;       // the pull of a rope that goes slack fades this fast, 1/s (he who pulls says at once when he stops)
     float reel = 1.0f;       // a rope longer than its length comes in this fast, m/s
     float hangfrac = 0.6f;   // where in the band a hanging player comes to rest
@@ -44,8 +45,8 @@ struct Tune {
     float abrake = 25.0f;    // a fall is braked this hard, m/s^2
     float vlower = 1.5f;     // being let down, m/s
     float lower_max = 40.0f; // let down this far without ground: the rescue
-    float lean = 6.0f;       // the balance push of a taut rope
-    float yank = 3.5f;       // the rope snapped tight at this speed: a yank, m/s
+    float yank = 6.0f;       // the rope snapped tight at this speed: a yank, m/s (a run is 4 to 4.7 and a jump off an edge up to 5.9: neither
+                             // may trip the one who has to hold; two who run apart make 7.5 to 8.8)
 };
 
 inline constexpr float kMinMass = 60.0f, kMaxMass = 400.0f, kSamMass = 80.0f;
@@ -74,9 +75,9 @@ inline bool ApplyDevTune(Tune& t, const char* text) noexcept {
         {"length", &Tune::length, 1.0f, 60.0f}, {"band", &Tune::band, 0.3f, 10.0f}, {"full", &Tune::full, 0.3f, 1.0f}, {"vslip", &Tune::vslip, 0.0f, 10.0f},
         {"vcap", &Tune::vcap, 0.0f, 8.0f}, {"cdrive", &Tune::cdrive, 0.0f, 5.0f}, {"chold", &Tune::chold, 0.0f, 5.0f}, {"cmove", &Tune::cmove, 0.0f, 5.0f},
         {"cbrace", &Tune::cbrace, 0.0f, 10.0f}, {"cslope", &Tune::cslope, 0.0f, 2.0f}, {"krec", &Tune::krec, 0.0f, 10.0f}, {"vrec", &Tune::vrec, 0.0f, 6.0f},
-        {"slew", &Tune::slew, 1.0f, 100.0f}, {"ease", &Tune::ease, 0.1f, 100.0f}, {"reel", &Tune::reel, 0.0f, 5.0f},
+        {"slew", &Tune::slew, 1.0f, 100.0f}, {"wall", &Tune::wall, 1.0f, 200.0f}, {"ease", &Tune::ease, 0.1f, 100.0f}, {"reel", &Tune::reel, 0.0f, 5.0f},
         {"hangfrac", &Tune::hangfrac, 0.1f, 1.0f}, {"khang", &Tune::khang, 0.0f, 20.0f}, {"vhang", &Tune::vhang, 0.0f, 6.0f}, {"abrake", &Tune::abrake, 5.0f, 200.0f}, {"vlower", &Tune::vlower, 0.2f, 5.0f},
-        {"lower_max", &Tune::lower_max, 5.0f, 200.0f}, {"lean", &Tune::lean, 0.0f, 20.0f}, {"yank", &Tune::yank, 0.5f, 20.0f},
+        {"lower_max", &Tune::lower_max, 5.0f, 200.0f}, {"yank", &Tune::yank, 0.5f, 20.0f},
     };
     if (!text) return false;
     Tune r = t;
@@ -245,6 +246,7 @@ inline float BeforeTheWall(const Tune& t, float e) noexcept {
 struct SolveState {
     float pull[2] = {};
     float tight[2] = {};  // how taut each side was: at once up, slowly down (Weigh)
+    float go[2] = {};     // his own way out against each rope, m/s
     float free = 3.0f;    // how fast his legs go when nothing holds them, m/s
 };
 
@@ -252,7 +254,7 @@ struct SolveState {
 // wind). False: not a bit of it is changed.
 inline bool Solve(const Tune& t, const Me& me, const Side (&s)[2], const Loads& L, float dt, SolveState& st, float (&v)[2]) noexcept {
     if (!s[0].on && !s[1].on) {
-        st.pull[0] = st.pull[1] = st.tight[0] = st.tight[1] = 0.0f;  // let go: at once
+        st.pull[0] = st.pull[1] = st.tight[0] = st.tight[1] = st.go[0] = st.go[1] = 0.0f;  // let go: at once
         return false;
     }
     if (!(dt > 0.0f) || dt > kMaxDt || !Finite(v, 2) || !Finite(me.stick, 2) || !std::isfinite(me.mass)) return false;
@@ -267,10 +269,14 @@ inline bool Solve(const Tune& t, const Me& me, const Side (&s)[2], const Loads& 
     float own[2] = {v[0], v[1]}, want[2] = {};
     for (int i = 0; i < 2; ++i) {
         const Side& a = s[i];
-        if (!a.on) continue;
+        if (!a.on) {
+            st.go[i] = 0.0f;
+            continue;
+        }
         const float tight = L.tight[i];
         // his own way out: down to the speed of the tow, or up to it
         const float out = std::max(0.0f, -(own[0] * a.n[0] + own[1] * a.n[1]));
+        float go = out;
         if (tight > 0.0f && (out > 0.0f || L.away[i] > 0.1f)) {
             const float hm = a.mass > 0.0f ? a.mass : m;
             const float tow = std::min(TowSpeed(t, a.h * L.exert[i] * WeightRule(m / hm), a.resist, hm), std::max(1.0f, st.free));
@@ -280,10 +286,15 @@ inline bool Solve(const Tune& t, const Me& me, const Side (&s)[2], const Loads& 
             to *= BeforeTheWall(t, L.e[i]);
             // Up: nearly at once all of it. Were it less on a looser rope, he would go slower when it loosens, and it would loosen
             // more: with a late partner the two then surge.
-            const float change = (to > out ? std::min(1.0f, 4.0f * tight) : tight) * (to - out);
-            own[0] -= a.n[0] * change;
-            own[1] -= a.n[1] * change;
+            go = out + (to > out ? std::min(1.0f, 4.0f * tight) : tight) * (to - out);
+            // But never with a jerk: not when he starts to pull or the other lets go (from a stand to the tow in one update), and not
+            // at the wall, where Clip would take all of it at once.
+            go = std::min(go, st.go[i] + t.slew * dt);
+            go = std::min(go, follows + std::sqrt(2.0f * t.wall * a.h * std::max(0.0f, a.len + t.band - a.d)));
+            own[0] -= a.n[0] * (go - out);
+            own[1] -= a.n[1] * (go - out);
         }
+        st.go[i] = go;
         float slip = TowSpeed(t, L.load[i], L.resist[i], m);
         if (me.swim) slip *= 0.5f;
         if (a.hung && a.edge >= 0.0f) slip = std::min(slip, 2.0f * std::max(0.0f, a.edge - 0.6f));  // his weight drags us to the edge, not over it
@@ -328,26 +339,18 @@ inline bool Clip(const Tune& t, const Side (&s)[2], float dt, float (&v)[2]) noe
 }
 
 // ---------------------------------------------------------------- what one feels
-// The sideways push for the balance code while the rope is taut. `right`: Sam's right side; `lean_now`: how far he is off balance
-// already (-1..1): near the limit the rope does not finish him off.
-inline float LeanPush(const Tune& t, const Side (&s)[2], const Loads& L, const float (&right)[2], float lean_now) noexcept {
-    if (!(std::fabs(lean_now) < 0.8f)) return 0.0f;
-    float side = 0.0f;
-    for (int i = 0; i < 2; ++i)
-        if (s[i].on && L.e[i] > 0.15f) side += L.e[i] * s[i].h * (s[i].n[0] * right[0] + s[i].n[1] * right[1]);
-    return std::isfinite(side) ? std::clamp(side, -1.0f, 1.0f) * t.lean : 0.0f;
-}
-// The rope snapped tight: from slack to a fifth of the band within a quarter of a second, the two flying apart. Once per 4 s.
+// The rope snapped tight: from slack to a fifth of the band within a quarter of a second, the two flying apart, and most of that
+// was `his` doing: whoever runs into the end of the rope himself saw it coming. Once per 4 s.
 class YankWatch {
 public:
-    bool Step(const Tune& t, float e, float apart_speed, double now_ms) noexcept {
+    bool Step(const Tune& t, float e, float apart_speed, float his_speed, double now_ms) noexcept {
         if (!(e > 0.0f)) {
             slack_ms_ = now_ms;
             have_ = true;
             return false;
         }
         if (!have_ || e < 0.2f) return false;
-        const bool snapped = now_ms - slack_ms_ <= 250.0 && apart_speed > t.yank && now_ms >= next_ms_;
+        const bool snapped = now_ms - slack_ms_ <= 250.0 && apart_speed > t.yank && his_speed > 0.5f * t.yank && now_ms >= next_ms_;
         have_ = false;  // one look per time the rope goes tight
         if (snapped) next_ms_ = now_ms + 4000.0;
         return snapped;
@@ -436,6 +439,35 @@ struct HangRope {
     double hold[3] = {};  // where the rope goes from him: the edge, or his partner
     float rest = 0.0f;    // and from there to the partner, m
     float len = 0.0f;     // the rope's length now
+    bool bent = false;    // `hold` is an edge
+};
+// The game walks whoever "falls" on the rope about: 1.8 m/s, its way turning slowly, and he went round a circle of three metres and
+// in under the road. While the rope is tight his way along the ground is ours instead: he comes to rest below the edge.
+class HangSwing {
+public:
+    void Step(const HangRope& r, const double (&me)[3], float dt, float (&v)[3]) noexcept {
+        const bool tight = Dist(r.hold, me) + r.rest > r.len;
+        if (!Finite(v, 3) || !Finite(me, 3) || !Finite(r.hold, 3) || !(dt > 0.0f) || dt > kMaxDt) return;
+        if (!tight && !on_) {
+            v_[0] = v[0], v_[1] = v[1];  // the fall is his own
+            return;
+        }
+        on_ = true;
+        float to[2] = {};
+        if (r.bent) {
+            const double x = r.hold[0] - me[0], y = r.hold[1] - me[1], way = std::sqrt(x * x + y * y);
+            const double go = std::min(1.5 * way, 1.2);
+            if (way > 0.05) to[0] = static_cast<float>(x / way * go), to[1] = static_cast<float>(y / way * go);
+        }
+        const float dx = to[0] - v_[0], dy = to[1] - v_[1], dd = std::sqrt(dx * dx + dy * dy), step = 10.0f * dt, part = dd > step ? step / dd : 1.0f;
+        v_[0] += dx * part, v_[1] += dy * part;
+        v[0] = v_[0], v[1] = v_[1];
+    }
+    void Reset() noexcept { *this = HangSwing{}; }
+
+private:
+    bool on_ = false;
+    float v_[2] = {};
 };
 // Before the game's step, all three axes of `v` (gravity is in it): a fall is braked in time, a hanging player stays, and he comes
 // up when the partner walks away. Only ever adds toward the hold. The upward speed is not kept by the game: call it every update.
@@ -539,7 +571,9 @@ struct LinkOut {
     Link state = Link::off;
     bool changed = false;
     const char* why = "";
-    float len = 0.0f;         // the length in effect, for the solver and the wire
+    float len = 0.0f;         // the length in effect, for the solver
+    float own = 0.0f;         // our own length, for the wire: were it the one in effect, each end would hold the other's old length
+                              // up, and a long rope would never come in
     bool pull = false;        // Solve and Clip run with this side
     bool hang = false;        // HangPre and HangClip run with `rope` instead
     bool held = false;        // the rope carries him: his weight goes out, a save waits
@@ -574,6 +608,7 @@ public:
         o.changed = state_ != was;
         o.why = why_;
         o.len = Tied(state_) ? std::max(len_, OnRope() ? 0.0f : in.his_len) : 0.0f;
+        o.own = Tied(state_) ? len_ : 0.0f;
         o.pull = state_ == Link::slack || state_ == Link::taut;
         o.hang = OnRope();
         o.held = OnRope() && held_;
@@ -640,7 +675,7 @@ private:
         if (!open || in.airborne || in.his_step > 3.0f) open_ms_ = in.now_ms;
         if (!open) return;
         if (state_ == Link::parted) {
-            if (in.d <= t.length + 10.0f && !in.airborne) Tie(t, in, "together again");
+            if (in.d <= t.length + 10.0f && in.now_ms - open_ms_ >= 500.0) Tie(t, in, "together again");
         } else if (in.d > static_cast<float>(kLinkMaxM)) {
             Go(Link::parted, in, "too far apart");
         } else if (in.now_ms - open_ms_ >= 500.0) {
