@@ -29,6 +29,7 @@
 #include "body_table.hpp"
 #include "game_api.hpp"
 #include "partner_holo.hpp"
+#include "players_rules.hpp"
 #include "pose_wire.hpp"
 
 namespace st::realbody {
@@ -62,27 +63,31 @@ Phase GetPhase() noexcept;
 Owner GetOwner() noexcept;
 const char* PhaseName() noexcept;
 game::Entity* LiveEntity() noexcept;
-// ---- More than two players, stage 1 (docs/coop-session.md "More than two players"): the second partner's body (slot "real2",
-// extra_partner.cpp: a host's second guest, a guest's other guest). The same spawn, validation, joint map and pose write as the
-// partner's; its frames go through a ring of its own (64) and SampleExtra publishes the one at the play time (blended, no
-// per-update interpolation). No gear props, outfit, suit colour, textures, collision capsule or enemy stimulus on it yet.
-BeginResult BeginExtra(const bodies::Body& body, const game::WorldTransform& at, double now_ms, char* why, std::size_t cap) noexcept;
-PollResult PollExtra(double now_ms, char* why, std::size_t cap) noexcept;
-bool MoveExtra(const game::WorldTransform& at) noexcept;
-bool RemoveExtra(const char* why) noexcept;
-Phase ExtraPhase() noexcept;
-const bodies::Body* ExtraBody() noexcept;
-bool ExtraRefused(std::uint8_t body_id) noexcept;
-game::Entity* ExtraEntity() noexcept;  // the live second partner body (nullptr: none)
-bool PushExtraFrame(const wire::JointFrame& f, double key_ms) noexcept;  // false: not playable (layout, joints) or not newer
-void ResetExtraFrames() noexcept;
-bool ExtraFrameSpan(double* oldest_ms, double* newest_ms) noexcept;  // the ring's key times (false: empty)
-bool SampleExtra(double play_ms) noexcept;
+// ---- More than two players (docs/coop-session.md "More than two players"): the bodies of the players past the first partner, one
+// per player number `p` (1..7, players_rules.hpp; the logs' slots are "real1".."real7"). The same spawn, validation, joint map
+// and pose write as the partner's; her frames go through a ring of their own (64) and SampleExtra publishes the one at the play
+// time (blended, no per-update interpolation). A Sam body wears the outfit that came with her frames. No gear props, colours of a
+// Fragile suit, textures or enemy stimulus. A `p` out of range: nothing happens (idle, refused, nullptr).
+BeginResult BeginExtra(unsigned p, const bodies::Body& body, const game::WorldTransform& at, double now_ms, char* why, std::size_t cap) noexcept;
+PollResult PollExtra(unsigned p, double now_ms, char* why, std::size_t cap) noexcept;
+bool MoveExtra(unsigned p, const game::WorldTransform& at) noexcept;
+bool RemoveExtra(unsigned p, const char* why) noexcept;
+Phase ExtraPhase(unsigned p) noexcept;
+const bodies::Body* ExtraBody(unsigned p) noexcept;
+bool ExtraRefused(unsigned p, std::uint8_t body_id) noexcept;
+game::Entity* ExtraEntity(unsigned p) noexcept;  // her live body (nullptr: none, or the game began to remove it)
+// Called before a further player's live body goes, whatever takes it down; `e` nullptr when the game has it already (nothing of it
+// may be touched then). One function: player_sync hands it on (extra_bodies.hpp OnBodyGoing).
+void SetExtraGoing(void (*fn)(unsigned p, game::Entity* e)) noexcept;
+bool PushExtraFrame(unsigned p, const wire::JointFrame& f, double key_ms) noexcept;  // false: not playable (layout, joints) or not newer
+void ResetExtraFrames(unsigned p) noexcept;
+bool ExtraFrameSpan(unsigned p, double* oldest_ms, double* newest_ms) noexcept;  // the ring's key times (false: empty)
+bool SampleExtra(unsigned p, double play_ms) noexcept;
 struct ExtraStats {
     std::uint32_t applies = 0, updates = 0, torn = 0, rejects = 0, aba = 0, wpm_fail = 0, faults = 0, forced = 0;
     bool latched = false;
 };
-void ExtraCounters(ExtraStats* out) noexcept;
+void ExtraCounters(unsigned p, ExtraStats* out) noexcept;
 const bodies::Body* CurrentBody() noexcept;
 // A body that failed to load or validate is not tried again this session.
 bool Refused(std::uint8_t body_id) noexcept;
@@ -90,13 +95,13 @@ void ResetRefused() noexcept;
 // Round 13 (the hologram report; body_chain_rules.hpp): body_recover=1 makes a partner-slot load failure transient
 // (body_load_tries); these forget those refusals (a new world, a new link session, player_sync's climb back): true if any.
 bool ForgetLoadRefusals() noexcept;
-bool ForgetExtraLoadRefusals() noexcept;
-// Round 17 (R1 F1b, body_recover=1): a new link session forgets EVERY refusal of both partner slots (Validate's too): true if any.
+bool ForgetExtraLoadRefusals() noexcept;  // ... of every further player's slot
+// Round 17 (R1 F1b, body_recover=1): a new link session forgets EVERY refusal of all the other players' slots (Validate's too): true if any.
 bool ForgetSessionRefusals() noexcept;
 // Round 17 (R1): the last failed Poll / PollExtra was a realize while this game's Sam was asleep (torn down, not refused: no
 // load-failure count, retried once Sam is up).
 bool LastFailLocal() noexcept;
-bool ExtraLastFailLocal() noexcept;
+bool ExtraLastFailLocal(unsigned p) noexcept;
 // Round 17 (test op body_chain 7): the first partner's realize is held while our Sam is awake, until he sleeps or `until_ms`.
 void TestHoldRealize(double until_ms) noexcept;
 // body_pause_defer / body_recover (session.ini, player_sync's Init); SetLocalStopped: this game's stop state, every tick (a
@@ -309,7 +314,10 @@ struct GearProp {
     float r[3][3] = {};         // rotation rows in the anchor's frame
 };
 inline constexpr unsigned kMaxGearProps = wire::kMaxGearItems + 1;  // the items, then the exo carrier (section 32)
+// The body the props hang on: its number is real_body's body slot. partner_gear.cpp owns the first two; a further player's
+// (GearSlotOf, p 1..7) are extra_gear.cpp's and go to PublishGear, PlaceGearNow, GearPublished and GearCounters only.
 enum class GearSlot : std::uint8_t { partner = 0, self = 1 };
+constexpr GearSlot GearSlotOf(unsigned p) { return static_cast<GearSlot>(players::BodySlotOf(p)); }
 // Game thread. n > 0 publishes the list (it replaces the previous one); n = 0 unpublishes it and
 // waits until no detour uses it (call before removing a published prop).
 void PublishGear(GearSlot slot, const GearProp* props, unsigned n) noexcept;
@@ -341,15 +349,18 @@ bool BeginByPathGuid(const char* path, const std::uint8_t (&guid)[16], const gam
 // checks out). The same prop again only replaces the joints. sp = nullptr / pose = nullptr clears the
 // target (waits until no detour uses it: call before the prop is removed). A pose write that faults
 // turns gear poses off for the session (false from then on). Game thread.
-inline constexpr unsigned kMaxPoseTargets = 11;
+inline constexpr unsigned kMaxPoseTargets = 13;
 // Targets 0..7 are the gear's (partner_gear.cpp); target 8 is the partner's vehicle copy (vehicle_sync.cpp,
 // docs/real-partner-body.md section 22); targets 9 and 10 (round 29 O2, section 12.10) the partner's Odradek arm and body
-// props (partner_gear.cpp OdraApplyPoses).
+// props (partner_gear.cpp OdraApplyPoses); targets 11 and 12 the backpacks of the two further players that are drawn with gear
+// (extra_gear.cpp).
 inline constexpr unsigned kGearPoseTargets = 8;
 inline constexpr unsigned kVehiclePoseTarget = 8;
 inline constexpr unsigned kOdraArmPoseTarget = 9;
 inline constexpr unsigned kOdraBodyPoseTarget = 10;
-static_assert(kOdraBodyPoseTarget < kMaxPoseTargets && kOdraArmPoseTarget > kVehiclePoseTarget, "pose targets");
+inline constexpr unsigned kExtraPoseTarget = 11;
+inline constexpr unsigned kExtraPoseTargets = 2;
+static_assert(kExtraPoseTarget > kOdraBodyPoseTarget && kExtraPoseTarget + kExtraPoseTargets == kMaxPoseTargets && kOdraArmPoseTarget > kVehiclePoseTarget, "pose targets");
 // `ip` (optional; the vehicle copy): `pose` is the pose at ip->key_a and ip->b the pose at ip->key_b (same skeleton and
 // joint count); the prop's own model update interpolates between them at that moment's play time (ip->play_ms now,
 // advanced by the QPC time since), as the partner body's does (smooth bit kSmoothDetourInterp; without it `pose` stands).

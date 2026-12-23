@@ -17,7 +17,7 @@ struct ImDrawList;
 
 namespace st::overlay::tags {
 
-inline constexpr unsigned kMaxTags = 3;  // the first partner, the second (more than two players, stage 1), a spare
+inline constexpr unsigned kMaxTags = 8;  // the first partner and up to six more players (nametags.cpp), a spare
 
 struct Tag {
     double anchor[3] = {};   // world point the label's bottom centre sits on (above the head)

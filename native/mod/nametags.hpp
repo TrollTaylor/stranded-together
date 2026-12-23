@@ -18,9 +18,10 @@ void Init(const Config& config) noexcept;  // after link::Start
 // Every tick, after the partner body was moved. partner = the live partner body entity (any
 // kind) or nullptr; partner_fresh = its position is current (remote samples arriving).
 void Tick(game::Entity* local, bool local_active, game::Entity* partner, bool partner_fresh, double now_ms) noexcept;
-// More than two players, stage 1: the second partner's live body (nullptr: none) and whether its poses are current; its tag (name
-// only, its newest STN1 name) is drawn beside the first partner's. player_sync sets it every tick before Tick.
-void SetExtra(game::Entity* body, bool fresh) noexcept;
+// More than two players: the live body of player `p` (1..7; nullptr: none), whether its poses are current, her newest STN1 name
+// (nullptr: none yet) and what the log calls her. Her tag (name only) is drawn beside the first partner's. player_sync sets every
+// further player it knows, every tick before Tick.
+void SetExtra(unsigned p, game::Entity* body, bool fresh, const char* name, const char* who) noexcept;
 // The game camera's forward direction, horizontal and normalised (what the pad's forward walks
 // towards). False when the camera view is unavailable. Collision tests (action collision 3).
 bool CameraForward(game::Entity* local, double (&fwd)[2]) noexcept;

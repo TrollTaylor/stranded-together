@@ -791,10 +791,12 @@ void TestGearLook() {
     CHECK(!wire::DecodeGearLook(pb, pn2, m) && !wire::DecodeGear(pb, pn2, gf));
     // round 6: the held stream's flag (byte 13) survives; a backpack pose carries 0, unknown bits are dropped
     CHECK(pb[13] == 0 && q.flags == 0);
+    CHECK(wire::IsBackpackPose(pb, pn2) && !wire::IsBackpackPose(pb, 15) && !wire::IsBackpackPose(nullptr, pn2));
     b = p;
     b.flags = wire::kGearPoseHeld | 0x80;
     const std::size_t pn3 = wire::EncodeGearPose(b, pb, sizeof(pb));
     CHECK(pn3 == pn2 && pb[13] == wire::kGearPoseHeld && wire::DecodeGearPose(pb, pn3, q) && q.flags == wire::kGearPoseHeld);
+    CHECK(!wire::IsBackpackPose(pb, pn3));
     pb[13] = 0xFF;  // round 29 O2: bits 1 and 2 are known now (the Odradek streams), the rest dropped
     CHECK(wire::DecodeGearPose(pb, pn3, q) && q.flags == wire::kGearPoseKnown && wire::kGearPoseKnown == 7);
     // round 29 O2: an Odradek part's stream (bit 1) and the FK bit (bit 2) round-trip; unknown bits are not written

@@ -17,6 +17,7 @@
 #include "overlay/overlay_font.hpp"
 #include "overlay/overlay_tags.hpp"
 #include "partner_source.hpp"
+#include "players_rules.hpp"
 #include "pose_wire.hpp"
 #include "presence_rules.hpp"
 #include "real_body.hpp"
@@ -270,14 +271,44 @@ void Init(const Config& config) noexcept {
             overlay::Installed() ? "" : "; but the overlay is not installed, nothing can be drawn");
 }
 
-// More than two players, stage 1: the second partner's body (player_sync's ExtraTick, before Tick) and whether it is current.
-game::Entity* g_extra_e = nullptr;
-bool g_extra_fresh = false;
-std::uint32_t g_logged_extra_hash = 0;
+// More than two players: the further players' bodies, by player number (player_sync's ExtraTick, before Tick).
+struct ExtraTag {
+    game::Entity* e = nullptr;
+    bool fresh = false;
+    char name[wire::kMaxNameBytes + 1] = {};
+    char who[24] = {};
+    std::uint32_t logged_hash = 0;
+};
+ExtraTag g_extra[players::kMaxPlayers];
+static_assert(overlay::tags::kMaxTags >= players::kMaxPlayers - 1, "a tag for every other player");
 
-void SetExtra(game::Entity* body, bool fresh) noexcept {
-    g_extra_e = body;
-    g_extra_fresh = fresh;
+void SetExtra(unsigned p, game::Entity* body, bool fresh, const char* name, const char* who) noexcept {
+    if (!p || p >= players::kMaxPlayers) return;
+    ExtraTag& x = g_extra[p];
+    x.e = body;
+    x.fresh = fresh;
+    std::snprintf(x.name, sizeof(x.name), "%s", name ? name : "");
+    std::snprintf(x.who, sizeof(x.who), "%s", who ? who : "");
+}
+
+// The further players' tags into the frame, from tag f.count on: name only, a shown body with current poses only.
+void AddExtraTags(overlay::tags::Frame& f) {
+    for (ExtraTag& x : g_extra) {
+        double pos[3];
+        bool head = false;
+        std::uint64_t flags = 0;
+        if (!x.e || !x.fresh || f.count >= overlay::tags::kMaxTags) continue;
+        if (!partner::ReadFlags(x.e, &flags) || !(flags & 0x2) || !AnchorOver(x.e, pos, &head)) continue;
+        overlay::tags::Tag& t = f.tags[f.count++];
+        std::memcpy(t.anchor, pos, sizeof(pos));
+        // she is a guest on every screen (the host is every guest's first partner): never "Host"
+        nametag::ComposeLabel(x.name, g_own, false, false, t.text, sizeof(t.text));
+        const std::uint32_t h = nametag::NameHash(t.text);
+        if (h == x.logged_hash) continue;
+        x.logged_hash = h;
+        Log("[tags] %s label: %zu B fnv %08X", x.who, std::strlen(t.text), h);
+        overlay::font::WantGlyphsFor(t.text);  // a Japanese, Korean, Arabic or Chinese name from the game's own fonts
+    }
 }
 
 void Tick(game::Entity* local, bool local_active, game::Entity* partner, bool partner_fresh, double now) noexcept {
@@ -328,42 +359,19 @@ void Tick(game::Entity* local, bool local_active, game::Entity* partner, bool pa
         nametag::ComposeLabel(g_own[0] ? g_own : "You", nullptr, false, false, label, sizeof(label));
         std::strncat(label, " (test)", sizeof(label) - std::strlen(label) - 1);
     } else {
-        // More than two players, stage 1: the second partner's tag (name only), drawn even when the first partner has none.
-        double xpos[3];
-        bool xhead = false;
-        std::uint64_t xf = 0;
-        const bool extra = g_net && g_extra_e && g_extra_fresh && partner::ReadFlags(g_extra_e, &xf) && (xf & 0x2) && AnchorOver(g_extra_e, xpos, &xhead);
         const char* first_why = nullptr;
         std::uint64_t pf = 0;
         if (!partner || !partner_fresh) first_why = "no partner shown";
         // A real body the game keeps hidden (entity flag 0x2 clear) gets no tag over nothing.
         else if (partner == realbody::LiveEntity() && (!partner::ReadFlags(partner, &pf) || !(pf & 0x2))) first_why = "the partner body is hidden";
         else if (!AnchorOver(partner, pos, &head)) first_why = "partner position unreadable";
-        if (first_why && !extra) return Hide(first_why);
-        if (extra) {
-            char xname[wire::kMaxNameBytes + 1] = {};
-            const link::ExtraInfo xi = link::GetExtraInfo(link::FirstExtra());
-            if (xi.have_name) std::snprintf(xname, sizeof(xname), "%s", xi.name);
-            char xlabel[96] = {};
-            // the second partner is a guest on every screen (the host's second guest, a guest's other guest): never "Host"
-            nametag::ComposeLabel(xname, g_own, false, false, xlabel, sizeof(xlabel));
-            const std::uint32_t h = nametag::NameHash(xlabel);
-            if (h != g_logged_extra_hash) {
-                g_logged_extra_hash = h;
-                Log("[tags] second partner label: %zu B fnv %08X", std::strlen(xlabel), h);
-            }
-            if (first_why) {  // only the second partner's tag this tick
-                f.show = true;
-                f.count = 1;
-                std::memcpy(f.tags[0].anchor, xpos, sizeof(xpos));
-                std::snprintf(f.tags[0].text, sizeof(f.tags[0].text), "%s", xlabel);
-                SetHidden("");
-                overlay::tags::Publish(f);
-                return;
-            }
-            std::memcpy(f.tags[1].anchor, xpos, sizeof(xpos));
-            std::snprintf(f.tags[1].text, sizeof(f.tags[1].text), "%s", xlabel);
-            f.count = 2;
+        if (first_why) {  // only the further players' tags this tick, if there are any
+            if (g_net) AddExtraTags(f);
+            if (!f.count) return Hide(first_why);
+            f.show = true;
+            SetHidden("");
+            overlay::tags::Publish(f);
+            return;
         }
         if (g_net) {
             char peer[wire::kMaxNameBytes + 1] = {};
@@ -387,7 +395,8 @@ void Tick(game::Entity* local, bool local_active, game::Entity* partner, bool pa
         Log("[tags] anchor: %s", head ? "over the head joint" : "over the root (no readable head)");
     }
     f.show = true;
-    if (f.count < 1) f.count = 1;  // stage 1: 2 when the second partner's tag was set above
+    f.count = 1;
+    if (g_net && !g_self_test) AddExtraTags(f);  // more than two players: the others' after the first partner's
     std::memcpy(f.tags[0].anchor, pos, sizeof(pos));
     std::snprintf(f.tags[0].text, sizeof(f.tags[0].text), "%s", label);
     if (std::strcmp(label, g_last_label) != 0) {

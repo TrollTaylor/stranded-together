@@ -715,6 +715,12 @@ target_include_directories(st_players_rules_tests PRIVATE native/mod)
 target_compile_options(st_players_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_players_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
 add_test(NAME st_players_rules_tests COMMAND st_players_rules_tests)
+# ---- The further players' gear (native/mod/extra_gear_rules.hpp): who is drawn with how much, which items, the frame-cost budget.
+add_executable(st_extra_gear_rules_tests tests/extra_gear_rules_tests.cpp)
+target_include_directories(st_extra_gear_rules_tests PRIVATE native/mod)
+target_compile_options(st_extra_gear_rules_tests PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_extra_gear_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+add_test(NAME st_extra_gear_rules_tests COMMAND st_extra_gear_rules_tests)
 # ---- The session's players and their order (native/mod/player_roster.hpp). tests/player_roster_tests.cpp.
 add_executable(st_player_roster_tests tests/player_roster_tests.cpp)
 target_include_directories(st_player_roster_tests PRIVATE native/mod)

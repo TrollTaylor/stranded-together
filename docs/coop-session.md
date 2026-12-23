@@ -7307,7 +7307,7 @@ ordered messages of every channel, both ways, with a transcript recorded from v1
   kept ones go to her again and `link::ResyncEpoch(slot)` moves: only she gets the whole state again. `SendWorldTo`, `SendVehicleTo`,
   `SendCombatTo` and `SendCombatFrameTo` reach one guest.
 * **Presence.** One queue per player (`PopExtraPose(p)`, `PopExtraJoints(p)`, `PopExtraRaw(p)` for the gear frames, `GetExtraInfo(p)`).
-  While only one further body is drawn, `FirstExtra()` names the player.
+  `FirstExtra()` says whether there is one at all (0 in every two-player game).
 * **Thinned relay** (`relay_thin`, default 1; five or more players): guests more than 60 m apart get every 4th of each other's joint
   frames, past 250 m every 16th, and no gear frames past 100 m. Poses always go. The body then plays 1.5 joint periods late instead of
   `interp_delay_ms`, reached at a quarter of real time, so it does not stop and jump.
@@ -7425,6 +7425,72 @@ Every guest sees the shared vehicles move with whoever drives them. Only the hos
 * **Proof.** `st_vehicle_wire_tests` (`TestFurtherGuests`), `st_players_rules_tests`, `st_link_star_tests three`. Scenario `three-games-vehicles`; the runs:
   docs/open-work.md.
 
+### More than two players: everybody's body (v1.5.0)
+
+Every screen shows every other player. The first partner is drawn by the code of a two-player game, unchanged. Each further player
+(numbers 1 to 7; the host is every guest's first partner, so 0 is never one) has her own `Partner` in `player_sync.cpp` `ExtraTick`,
+her own real body (`real_body.cpp`, slots 2 to 8, logged as `real1` to `real7`), her own watch slot in the destroy guard and her own
+name tag. All of it goes by the player's number, so nobody's body changes hands when somebody joins or leaves.
+
+* **One body loads at a time** (`players_rules.hpp` `SpawnGate`): a load costs a long frame, so the next one starts a second after the
+  last one came up or failed, the nearest player's first. None starts while this game loads, is paused or removes its echoes.
+* **When a body shows** is `ShowDecide`, as before: our Sam is up and not in a cutscene, her poses are newer than 5 s, live, and come with
+  joint frames.
+* **Outfits.** A body that is Sam wears the outfit in that player's joint frames (`partner_outfit.cpp`, as the first partner's does). A
+  Fragile's suit colours and own textures are still drawn on the first partner only.
+* **Late frames.** With five or more players a far guest's joint frames are thinned (above); her body then plays later, by
+  `players::ExtraDelayMs`, reached slowly (`SlewDelay`).
+* **For other modules:** `extra_bodies.hpp`. `Body(p)` and `Place(p)`; `PlaceOfSlot(slot)` on the host, for a message whose `link::RxSlot()`
+  is known; `OnBodyGoing(fn)`, called before a further player's live body goes, to give back what was hung on it.
+* **Logs.** The first further player a game hears of is still called "second partner" in the lines below, whatever her number; the
+  others are "player N": `[players] player 4 body: real 'sam' is live for '<name>'`, `[players] player 4 10s: ...`, `[tags] player 4 label: ...`.
+* **The destroy guard on a guest.** `rmhook` was installed by the host's enemy target or the boss puppet only. Now the first further body
+  that comes up installs it too, on every game with three or more players.
+* **Proof.** `st_players_rules_tests` (the slot and watch numbers, `SpawnGate` with seven players who all want a body at once). Hidden runs with
+  three games: `20261222-162243-three-games-presence` PASS (both guests' bodies on every screen, walking, `torn +0 rejects +0`, `faults 0`,
+  taken down and back over the story follow's load) and `20261222-174526-three-games-outfit` PASS (three Sams; guest 2 takes suit colour 9 and
+  his body on the other two screens follows, the first partner's does not). Not proven: more than two bodies of others in one game.
+
+### More than two players: what they carry, and walking into them (v1.5.0)
+
+* **Collision.** Every further player's body has a capsule of its own, with the first partner's rules (`partner_collision.cpp`
+  `TickExtra`; docs/real-partner-body.md section 11): within 4 m, on foot, not while she jumps or lags. The capsules of
+  two other players do not meet each other: the game's layer matrix has 10 against 10 off (read in the run below).
+  Logs: `[coll] player 2: ...`; `collision 0` logs all of them, `collision 2` traces all of them, `collision 4` and `5` change them all.
+* **Backpack and cargo** (`extra_gear.cpp`, the rules in `extra_gear_rules.hpp`; `extra_gear=0` turns it off on that player's own
+  screen, `partner_gear=0` does too). Her gear frames, resource names, looks and the backpack's pose come with her presence, so nothing new is sent
+  (`link::PopExtraRaw`; of STK1 only the backpack's stream). The props are
+  made and checked as the first partner's are (`gear::StillOf`, `StillBegin`, `StillAdopt`) and placed by the same detour, on her
+  body's list (`realbody::GearSlotOf(p)`). They stand still on her, but look as hers do:
+  * the **looks** (STV1, `gear::StillApplyLook`: the first partner's section 13.4 of docs/real-partner-body.md) give the colours, and which
+    parts show. The big dark bag on the backpack is such a part: without the looks there is only the bare frame. One prop a frame,
+    looked at again every 2 s;
+  * the **backpack's pose** (STK1): how far its frame stands out for the load. Two pose targets of the detour (11 and 12), one for each of
+    the two players with gear.
+  * **Who.** Only the nearest two further players whose bodies stand here. Within 30 m everything, within 60 m the backpack alone,
+    beyond nothing. What is drawn is kept 5 m longer, a player keeps her place until another is 5 m nearer, and every change waits
+    until it held for a second.
+  * **What.** The backpack with its bag, cover and pouches, the cargo, and the things of the game's own that hang on her: at most 24
+    props a player; when there are more, the loose things go first and the backpack last. Not drawn: weapons, what is held in the
+    hands, the Odradek, the BB pod, the look of the boots, the exoskeleton, the hood.
+  * **What it may cost.** The module times itself. Over 500 us a frame (the mean of two seconds) it takes one step down: the second
+    player's cargo goes, then the first one's, then the second one's backpack. A step comes back after half a minute under 250 us;
+    if that was wrong, the next wait is twice as long. The time is the module's own on the game thread, not what the game needs to
+    draw the props.
+  * **Loading.** One prop is started per frame, at most four load at once, and none while a body loads or this game loads, stops or
+    clears its echoes. All of them go before her body does (`extras::OnBodyGoing`).
+  * **Logs.** `[xgear] player 2: everything drawn (4 m away, budget level 3)`, every 10 s `[xgear] player 2 10s: ...` and `[xgear] 10s:
+    ... us a frame`, and one line for each refused or failed prop.
+* **Proof.** `st_extra_gear_rules_tests` (distance rule, places, plan, budget), `st_link_star_tests` (whose STK1 comes through). Hidden run with
+  three games `20261222-194503-three-games-gear` PASS (three Sams on the 100% save, 88 steps): on all three screens both other players
+  are seen from behind with their bags, pouches and hip cargo, the further one like the first partner beside him (`G1`, `G1b`, `G1c`,
+  `G2`, `G3`); 20 of 25 items drawn (18 of 23 of guest 1's), 0 failed, 0 refused, 0 partly; 54 to 156 us a frame (the mean of 2 s; longest single frame 1.7 ms). The host walked into
+  guest 2 and stopped at 0.81 m. Guest 2 went off: the backpack alone, then nothing, then everything again.
+  Two games after the change: `20261222-190506-two-games-collision` (67 steps) and `20261222-193338-two-games-gear-look` (93 steps) PASS,
+  all props live, no `[xgear]` line (the folders of these two runs were deleted by mistake after they were read).
+  Not proven: two further players with gear at once (that needs four games), the budget's steps in a game (its test only),
+  a Fragile body carrying gear, gear while driving, Steam.
+
 ### More than two players (stage 1: presence, 2026-12-10)
 
 The user's choices hold (at most three, presence first, the host as the hub, late join, two players may play the same
@@ -7453,14 +7519,14 @@ with a host's `max_players=3`; at the default 2 no line of it runs (the two-play
   guest 2; a guest's other guest, whose frames the host relays) has its own presence queues in the link
   (`link::PopExtraPose` / `PopExtraJoints`, newer-seq filters, an epoch per source), its own `Partner` in `player_sync.cpp`
   (`ExtraTick`: its pose ring, hidden state, character debounce) and its own real body (`real_body.cpp` slot `real2`)
-  with its name tag (name only; the overlay draws up to 3 tags). It shows while our Sam is up, not in our cutscene, and
+  with its name tag (name only). It shows while our Sam is up, not in our cutscene, and
   its poses are fresh (5 s), live and come with joint frames (`players_rules.hpp` `ShowDecide`). Logs: `[players]
   second partner '<name>': shown`, `[players] second partner body: real '<body>' is live for '<name>'`, every 10 s
   `[players] second partner 10s: '<name>' body '<body>' live at (x, y, z), N m from its newest pose, N m from our Sam |
   poses +N joints +N | applies +N updates +N forced +N | torn +0 rejects +0 aba +0 wpm +0 faults 0`, `[tags] second
   partner label`; the host's second `[link] star 10s` line carries `g2 save sent=N received=N` and `scene to further guests=N`.
-* **What stage 1 does not do** (said on the Host tab's "3 players" note): the second partner's voice, sounds, gear
-  props, look, outfit, suit colour, textures and collision capsule are not drawn, and no NPC-double guard runs for it;
+* **What stage 1 does not do** (said on the Host tab's "3 players" note; outfit, backpack, cargo and collision came with v1.5.0,
+  above): the second partner's voice, sounds, gear props, look, outfit, suit colour, textures and collision capsule are not drawn, and no NPC-double guard runs for it;
   enemies, BTs, vehicles, deliveries, handing over, world cargo, orders, subtitles, pings, Hey, likes and the ledger stay
   between the host and the first guest (the second guest's enemies, BTs and vehicles run in her own game, and her
   deliveries count only in her throwaway copy of the host's world). No slot promotion when the first guest leaves.

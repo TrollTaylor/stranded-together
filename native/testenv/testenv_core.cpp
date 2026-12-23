@@ -452,7 +452,7 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
     static const char* const kAllowed[] = {"partner_body", "partner_character", "my_character", "self_character", "partner_holo",
                                            "partner_marker", "partner_voice", "partner_activate", "pose_hook", "echo_delay_s",
                                            "echo_offset_m", "send_hz", "interp_delay_ms", "name", "name_tags", "partner_collision",
-                                           "partner_collision_layer", "partner_collision_height", "partner_gear", "name_tag_font",
+                                           "partner_collision_layer", "partner_collision_height", "partner_gear", "extra_gear", "name_tag_font",
                                            "smooth_pose", "frame_cap", "audio_probe", "self_voice", "voice_sync", "voice_subtitles",
                                            "sound_sync", "sound_steps", "partner_volume", "self_headgear", "self_feet_hide",
                                            "boots_sync", "vehicle_sync", "vehicle_overlap_hide", "vehicle_look",

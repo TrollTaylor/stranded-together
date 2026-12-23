@@ -1,7 +1,7 @@
 // More than two players, stage 1 (docs/coop-session.md "More than two players"): the pure part. Which of the host's scene
 // messages (SCN1, channel 6) go to every guest and which stay with the first guest; which of them a late second guest gets
-// again when her link session starts; and when the second partner's body (extra_partner.cpp) may be shown. No game memory,
-// no Windows: unit-tested in tests/players_rules_tests.cpp.
+// again when her link session starts; and the bodies of the players past the first partner: their numbers and slots, when one may
+// be shown and which one loads next. No game memory, no Windows: unit-tested in tests/players_rules_tests.cpp.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -82,14 +82,51 @@ inline bool MaskSetsForLaterGuest(std::uint8_t* d, std::size_t n) {
     return true;
 }
 
-// ---------------------------------------------------------------- the second partner's body (extra_partner.cpp)
-// Each screen of a three-player session shows the other two players: the first partner as before (player_sync), the second one
-// (a host's second guest; a guest's other guest, whose frames the host relays) by extra_partner.cpp. Its body may be shown when:
+// ---------------------------------------------------------------- the bodies past the first partner
+// Every screen shows every other player: the first partner as in a two-player game, the others (a host's guests 2..7; a guest's
+// other guests, whose frames the host relays) by player_sync's ExtraTick. All of it goes by player number (0 the host, 1..7 a guest),
+// so nobody's body, tag or watch slot changes hands when somebody joins or leaves. The host is every guest's first partner and the
+// first guest the host's: a further body is always one of 1..7.
+inline constexpr unsigned kMaxPlayers = 8;  // link_protocol.hpp's (checked in player_sync.cpp)
+// real_body's slots: the partner's, the self view's, then one per player number.
+inline constexpr unsigned kPartnerSlot = 0, kSelfSlot = 1, kBodySlots = 2 + kMaxPlayers - 1;
+constexpr unsigned BodySlotOf(unsigned p) { return p >= 1 && p < kMaxPlayers ? p + 1 : 0; }  // 0: not a further player
+constexpr unsigned PlayerOfBodySlot(unsigned slot) { return slot > kSelfSlot && slot < kBodySlots ? slot - 1 : 0; }  // 0: the partner's or our own
+
+// One body loads at a time and the next starts a second after that one is done, the nearest player's first: a load costs a long
+// frame, and seven at once after a world load would be one long freeze. Asked every tick.
+inline constexpr double kSpawnGapMs = 1000;
+struct SpawnWant {
+    bool want = false;  // her body may load now
+    double dist_m = 0;  // from our Sam
+};
+class SpawnGate {
+public:
+    // Whose body starts to load now (0: nobody's). `loading`: one of the further bodies is loading.
+    unsigned Next(const SpawnWant (&w)[kMaxPlayers], bool loading, double now_ms) {
+        if (loading) {
+            loading_ = true;
+            return 0;
+        }
+        if (loading_) loading_ = false, next_ms_ = now_ms + kSpawnGapMs;
+        if (now_ms < next_ms_) return 0;
+        unsigned best = 0;
+        for (unsigned p = 1; p < kMaxPlayers; ++p)
+            if (w[p].want && (!best || w[p].dist_m < w[best].dist_m)) best = p;
+        return best;
+    }
+
+private:
+    bool loading_ = false;
+    double next_ms_ = 0;
+};
+
+// Such a body may be shown when:
 struct ShowIn {
-    bool feature = true;        // partner_body=real and the real body available (a hologram game shows no second partner)
+    bool feature = true;        // partner_body=real and the real body available (a hologram game shows the first partner only)
     bool local_active = false;  // our own Sam is up (not loading, not in a cutscene, not in knot space)
     bool local_cut = false;     // our own cutscene: no partner body (cutscenes always show Sam, the game's own)
-    bool have_pose = false;     // a pose of the second partner arrived this link session
+    bool have_pose = false;     // a pose of hers arrived this link session
     double pose_age_ms = 1e9;   // how old the newest one is
     bool pose_hidden = false;   // the newest pose says hidden (her cutscene, a load, the private room)
     bool joints_known = false;  // a playable joint frame (STJ1) arrived: the body's character is known
@@ -115,10 +152,10 @@ inline const char* ShowText(Show s) {
         case Show::off: return "off";
         case Show::asleep: return "our Sam is not up (load, cutscene or knot space)";
         case Show::cutscene: return "our cutscene";
-        case Show::no_pose: return "no pose from the second partner yet";
-        case Show::stale: return "no pose from the second partner for 5 s";
-        case Show::hidden: return "the second partner is hidden (a cutscene, a load or the private room)";
-        case Show::no_joints: return "no joint frame from the second partner yet";
+        case Show::no_pose: return "no pose yet";
+        case Show::stale: return "no pose for 5 s";
+        case Show::hidden: return "hidden (a cutscene, a load or the private room)";
+        case Show::no_joints: return "no joint frame yet";
         case Show::settling: return "our Sam just appeared";
     }
     return "?";

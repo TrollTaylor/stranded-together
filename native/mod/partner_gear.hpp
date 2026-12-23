@@ -96,6 +96,35 @@ bool CargoProp(std::uint8_t model, const char** key, const char** path, const ch
 bool BeginPropByKey(const char* key, const game::WorldTransform& at, std::uint32_t tag, holo::Spawn* out, char* why, std::size_t cap) noexcept;
 bool AdoptLooseProp(game::Entity* e, const char* label, char* why, std::size_t cap) noexcept;
 
+// More than two players (extra_gear.cpp; game thread): what the further players carry, drawn from the same tables, with the same
+// checks and by the same loads as the first partner's.
+// Whether a partner's resource may ever be loaded here (SetPartnerRes asks it for the first partner's).
+bool ResAllowed(const char* path, const std::uint8_t (&guid)[16], const char** why);
+inline constexpr int kStillKeys = 192;  // StillDraw::key is below this
+struct StillDraw {
+    int key = -1;                       // what it shows: the same key, the same kind of prop
+    const char* label = "none";
+    const char* path = nullptr;         // nullptr: an entity whose resource her table (`res`) does not name yet
+    const std::uint8_t* guid = nullptr;
+};
+int StillEntityKey(unsigned res) noexcept;  // the key of the entities of a resource id
+// What item `it` is drawn as: the backpack, cargo and the game's own things on her. False: nothing (her weapon, the Odradek, the BB
+// pod, the boots; no prop for it; refused here). `res`: her 64 resources, an empty path for one not known. `out` points into it.
+bool StillOf(const wire::GearItem& it, const wire::GearRes* res, const bool (&refused)[kStillKeys], StillDraw* out) noexcept;
+// Starts it at `at`: the caller polls it, unless it came at once (Spawn::direct), owns it and ends it with holo::SpawnTeardown.
+bool StillBegin(const StillDraw& d, const game::WorldTransform& at, std::uint32_t tag, holo::Spawn* out, char* why, std::size_t cap) noexcept;
+// A realized one: checked as the first partner's of that key, then invisible, awake, its collision off. False: never again this session.
+bool StillAdopt(int key, game::Entity* e, const char* label, char* why, std::size_t cap) noexcept;
+// 1.5 s after it came: true for a baggage model that has no mesh (never drawn).
+bool StillUndrawn(int key, game::Entity* e) noexcept;
+// The bag, cover and pouches her frame shows, on player p's backpack prop (when it is made of the same parts as our own backpack).
+void StillPackParts(unsigned p, game::Entity* local, game::Entity* prop, const wire::GearFrame& f, double now_ms) noexcept;
+// Her look of an item on its prop, as ApplyLooks does for the first partner's (docs/real-partner-body.md section 13.4): its colours,
+// and which of its parts show (the big bag on the backpack is such a part of its cover).
+enum class StillLook : std::uint8_t { shown, applied, partly, failed, off };
+// `check`: only when the prop does not show it already (an own component of it changed something back). `why` gets what is missing.
+StillLook StillApplyLook(game::Entity* e, const wire::GearLook& want, bool check, char* why, std::size_t cap) noexcept;
+
 // Debug (docs/debug-actions.md "Gear"): 0 log (our gear in full, the props), 1 <0/1> partner props
 // off/on, 2 <0/1> self-view props off/on, 3 <n> hidden tests only: n synthetic delivery cases on our
 // backpack, 4 <0/1> debug: our own gear on the debug body (real_spawn) on/off, 5 <n> / 6 hidden tests:

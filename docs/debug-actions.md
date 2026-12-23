@@ -1727,6 +1727,9 @@ Scenarios: `name-tags`, `two-games-name-tags`, `two-games-all`.
 * `action collision 6 <m> [dz]`: the pin of `collision 3`, but the partner body turned the way Sam faces: its
   back to him and to the camera (hidden tests: close shots of the partner's back cargo). `collision 3 0` unpins.
 
+With more than two players ops 0, 2, 4 and 5 act on every other player's capsule (`[coll] player 2: ...`); the pins (3, 6) move the
+first partner only.
+
 The capsule is in the world only while the partner is within 4 m of Sam (the state then reads `off: the
 partner is not near Sam`) and not riding something (`off: the partner is in a vehicle`).
 

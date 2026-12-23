@@ -11,9 +11,11 @@ developer material.
   with a join code `DST1-XXXXX-XXXXX-XXXXX-XXXXX-CC@<host SteamID64>`.
 - In progress, not on by default: three players (Play > Host, "Players": 3). Two guests join with the same code; the
   host links to both and passes their presence between them. Both guests get the host's save and follow his story,
-  sections and cutscenes, and every screen shows the other two players' bodies with their names. All share structures and
-  the host's enemies, he pays for what they spend, and everybody sees the shared vehicles move with their drivers. Driving a
-  shared vehicle, riding along, BTs, cargo, deliveries and handing over stay between the host and the first guest, and the second guest's voice, sounds and gear are not shown yet. See [coop-session.md](coop-session.md) "More than two players".
+  sections and cutscenes, and every screen shows the other players' bodies with their names, outfits, backpacks and cargo,
+  and you cannot walk through any of them. All share structures and the host's enemies, he pays for what they spend, and
+  everybody sees the shared vehicles move with their drivers. Driving a shared vehicle, riding along, BTs, order cargo, deliveries
+  and handing over stay between the host and the first guest, and the later guests' voice, sounds, weapons and Odradek are not shown
+  yet. See [coop-session.md](coop-session.md) "More than two players".
 - New, not yet tested between two PCs: friendly visits. Play > Host "Allow friendly visitors" (off by default) takes one
   random Stranded Together visitor into your world with no prompt for the visit length (20 minutes by default) while no
   friend is linked; Play > Join "Visit someone" finds such a host at the episode you choose or earlier (you must choose

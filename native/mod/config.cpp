@@ -104,6 +104,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.relay_thin = ParseBool(v);
             continue;
         }
+        if (k == "extra_gear") {  // more than two players: extra_gear.cpp
+            c.extra_gear = ParseBool(v);
+            continue;
+        }
         // round 44 (M10 G77 / G79): world sync's pods, partner printer, refund and pick-up keys (world_share.cpp)
         if (k == "world_pods" || k == "world_partner_printer" || k == "world_refund" || k == "world_pickup_one") {
             const bool b = ParseBool(v);
@@ -1750,6 +1754,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] look_sync=%d", c.look_sync ? 1 : 0);    // round 48 (M14 G120 / G128)
     Log("[config] settings_match=%d difficulty_follow=%d", c.settings_match ? 1 : 0, c.difficulty_follow ? 1 : 0);  // round 48 (M14 G126)
     Log("[config] pin_guest=%d log_redact=%d steam_invite=%d", c.pin_guest ? 1 : 0, c.log_redact ? 1 : 0, c.steam_invite ? 1 : 0);  // round 48 (M14 G24 / G25)
+    if (!c.extra_gear) Log("[config] extra_gear=0");
     if (c.max_players > 2) Log("[config] max_players=%d relay_thin=%d", c.max_players, c.relay_thin ? 1 : 0);
     else Log("[config] max_players=%d", c.max_players);  // more than two players, stage 0
     Log("[config] visits=%d visit=%d visit_len_s=%d visit_cooldown_s=%d visit_ep_max=%d visit_lobby=%d visit_test_broker=%d visit_blocked=%s",

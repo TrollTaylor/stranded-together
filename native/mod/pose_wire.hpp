@@ -579,6 +579,11 @@ struct GearPose {
 // beyond +-3.2 m.
 std::size_t EncodeGearPose(const GearPose& p, std::uint8_t* out, std::size_t cap) noexcept;
 bool DecodeGearPose(const std::uint8_t* data, std::size_t size, GearPose& out) noexcept;
+// An STK1 frame of the backpack's own stream, by its header alone (the only one the further players' gear uses).
+inline bool IsBackpackPose(const std::uint8_t* data, std::size_t size) noexcept {
+    return data && size >= kGearPoseHeaderSize && size <= kMaxGearPoseFrameSize && data[0] == 'S' && data[1] == 'T' && data[2] == 'K' && data[3] == '1' &&
+           data[13] == 0;
+}
 // The largest difference between two poses of the same joint count: translation (m), rotation (deg).
 // False when the counts or skeletons differ.
 bool GearPoseDiff(const GearPose& a, const GearPose& b, float* max_m, float* max_deg) noexcept;

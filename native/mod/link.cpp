@@ -1179,7 +1179,7 @@ std::uint32_t ExtraEpoch(unsigned p, std::uint32_t src_gen) noexcept {
 // (players_rules.hpp TakeSeq): she starts over too, and her relayed name is dropped until her new STN1.
 void ExtraTake(unsigned p, const std::uint8_t* d, std::size_t n, std::uint64_t now, std::uint32_t src_gen) noexcept {
     if (!p || p >= lk::kMaxPlayers || !d || n < 4 || d[0] != 'S' || d[1] != 'T') return;
-    const bool pose = d[2] == 'P', joints = d[2] == 'J', raw = d[2] == 'C' || d[2] == 'R' || d[2] == 'V';
+    const bool pose = d[2] == 'P', joints = d[2] == 'J', raw = d[2] == 'C' || d[2] == 'R' || d[2] == 'V' || wire::IsBackpackPose(d, n);
     if ((!pose && !joints && !raw) || (raw && n > star::kFrameMax)) return;
     static thread_local wire::JointFrame f;  // transport thread; decoded before the lock (the game thread pops under it)
     if (joints && !wire::DecodeJoints(d, n, f)) return;

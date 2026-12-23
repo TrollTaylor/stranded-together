@@ -1460,6 +1460,9 @@ Code:
   moved.
 - `native/mod/game_actions.cpp`: the gates on the local player (`LocalCollisionBlock`).
 
+With more than two players every further body has its own capsule (v1.5.0, `TickExtra`; docs/coop-session.md "what they carry, and
+walking into them").
+
 ### 11.1 How it works [V: decompiles and byte checks; runs below]
 
 DS uses Havok Physics (hknp). A character's collision is a `CapsuleComponent`. Its mover is one of two
@@ -1730,6 +1733,9 @@ Code:
 - `native/mod/pose_wire.{hpp,cpp}`: STC1 v2, STR1, `GearAssignProps`, `GearRetryDelayMs` (ctest
   `st_net_tests`, `TestGearFrames`, `TestGearV2`). `native/mod/link.cpp`: their datagrams and queues.
   `native/mod/player_sync.cpp`: send, receive, echo.
+
+This is the first partner's gear. The still backpack and cargo of further players is `native/mod/extra_gear.cpp` (v1.5.0,
+docs/coop-session.md "what they carry, and walking into them").
 
 ### 12.1 What the game draws on Sam [V: census run `20261117-130343-census`, `gear 9 0`]
 
@@ -2014,7 +2020,7 @@ profile-only seed may have no Odradek; the props carry no lights; RoomRegainTick
 Goal: "her Odradek animates on the other screen: it opens, flaps, points and folds". O1's props hold their neutral pose; O2
 drives their joints from the sender's own Odradek. `native/mod/partner_gear.cpp` (OdraPoseRead, OdraFkCheck, TakeSendPose,
 OdraPoseRx, OdraApplyPoses, PublishNow), pure part `native/mod/odra_pose_rules.hpp` (tests `tests/odra_pose_tests.cpp`);
-two new pose targets in `real_body` (`kOdraArmPoseTarget` 9, `kOdraBodyPoseTarget` 10; `kMaxPoseTargets` 11; the gear keeps
+two new pose targets in `real_body` (`kOdraArmPoseTarget` 9, `kOdraBodyPoseTarget` 10; `kMaxPoseTargets` 11, 13 since v1.5.0 for two further players; the gear keeps
 0..7, the vehicle copy 8); scenario `two-games-odradek-pose`; the actions `gear 40 5|6|7`. Not run in a game yet.
 
 **Wire (no new version).**
@@ -9530,6 +9536,24 @@ removes it while the game removes its echoes or the collectors DB is freed or re
 driver is `player_sync.cpp` `ExtraTick` (a `Partner` of its own: pose ring, hidden state, body id debounce;
 `players_rules.hpp` `ShowDecide`) and its tag is `nametags::SetExtra` (the overlay's `kMaxTags` is 3). docs/coop-session.md
 "More than two players (stage 1: presence)".
+
+**v1.5.0: a slot for each of seven.** `g_slots` has nine entries: the partner, the self view, then one per player number
+(`players_rules.hpp` `BodySlotOf(p)` = p + 1, so `real2` is what it was). Every `...Extra` function takes the player's number.
+What changed with it:
+
+- The published frames are `g_apply_x[p]`, the rings `g_xring[p]`. The detour looks at `g_extra_live`, one bit per published body, first: 0
+  in a two-player game, so its cost there is one load. A bit is set after the model's address is stored (`Validate`) and cleared
+  before it is taken back (`Unpublish`); the check inside `g_inflight` is unchanged.
+- `ResetSlot`, the trap: the suit colour, texture and hood arrays have two entries (partner, self view) and were kept from a third slot
+  by `&b != &g_slots[2]`. With more slots that test would have let slot 3 index past them. It asks `ExtraOfSlot(b)` now.
+- The destroy guard has ten watch slots: `kWatchExtra` + p - 1 for player p (`rmhook::WatchOfPlayer`).
+- A Sam body wears the outfit of that player's joint frames (`BodySlot::dress`, `DressExtras`, the same rate limit and checks as
+  `DressPartner`). `ResetSlot` forgets what was done to it, a new link session of hers forgets the outfit.
+- `HeadWorld`, `JointWorld` and `JointFrameWorld` know every slot's joint map (a name tag stands over a Fragile's head, not over Sam's
+  joint number of it).
+
+Still not on a further body: gear props, suit colours of a Fragile, own textures, the hood, the collision capsule, the enemy stimulus, the
+face, and poses made in the model's own update (she moves at the tick rate).
 
 ## 52. A friendly visitor's body (2026-12-10; docs/coop-session.md "Friendly visits")
 
