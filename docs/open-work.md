@@ -295,6 +295,20 @@ v1.0.7: GitHub #33, #34, #35, the cargo pick-up fix, the #27 follow-ups, three p
 and the round 11 review fixes; final regressions of 2026-12-10 in docs/hidden-testing.md "Round 11 final regressions".)
 The research notes and run ids behind them are in the session notes; the run directories are under `build-testenv/runs/`.
 
+## The guest crash after a far jump from an enemy camp (seen twice, cause open)
+
+* The guest's game died about 1 s after a 440 m teleport away from a MULE camp with mirrored enemies: ds.exe+0x38F8EDB, read of
+  0xFFFFFFFFFFC00060 (run `20261223-072700-two-games-enemy-hit`, v1.5.0's code; its rerun passed). The same stack in
+  `20261206-100320-two-games-enemy-own-lethal` (0.51.0, 464 m). No other run of about 58 of this kind had it. Left open on purpose
+  for a later release.
+* Read in the code, not proven: the game's allocator is asked to free the pointer -1, from the clearing of a D3D12 command context's
+  hash map (entries of 0x48 bytes, the pointer at +0x18) around Present. Who writes the -1 is not known, nor whether the mod does.
+* A stress scenario (the jump there and back, over and over) went through 8 cycles on v1.5.0's code without the crash (its run then
+  ended on its own check that no mirror is left). It, the dump and the scripts are in the main checkout's
+  `build-testenv/crash-38F8EDB` and `build-testenv/runs` (not in git). Not compared with v1.0.19 yet.
+* v1.5.0 was released without repeating `three-games-rope` on its last code (not enough free memory); last pass:
+  `20261222-231912-three-games-rope`, before the last rope fixes.
+
 ## Later (the user's decision, 2026-12-14): shared cargo on a vehicle's bed or a floating carrier
 
 - Not in v1.0.11: cargo either player puts on a vehicle's bed or a floating carrier is synced as in v1.0.10 (nothing new).
