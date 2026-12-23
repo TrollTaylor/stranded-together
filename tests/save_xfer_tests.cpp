@@ -2197,6 +2197,15 @@ void TestGuestWorld() {
     CHECK(b.Find(7)->world_counter == 5);
     for (std::uint32_t i = 100; i < 108; ++i) s.load_counter = i, b.Put(s);
     CHECK(!b.Find(7) && !b.Find(8) && b.Find(100) && b.Find(107));
+    // Two players: a story save #2 in world 1; the host's game starts over (a new link session) and his late join is #2 again, without
+    // a STORY: that is world 2. A save of the session before that still loads keeps its own.
+    r::StoryBook two;
+    s.load_counter = 2, s.world_counter = 1;
+    two.Put(s, 1);
+    CHECK(r::GuestWorldCounter(Reason::late_join, 2, two.Find(2, 2)) == 2 && r::GuestWorldCounter(Reason::late_join, 2, two.Find(2, 1)) == 1);
+    s.world_counter = 3;  // more than two: the new session's own STORY
+    two.Put(s, 2);
+    CHECK(r::GuestWorldCounter(Reason::late_join, 2, two.Find(2, 2)) == 3 && r::GuestWorldCounter(Reason::late_join, 2, two.Find(2, 1)) == 1);
     // a late join's STORY (nothing but the world) passes the wire
     Story w;
     w.load_counter = 9, w.world_counter = 4;
