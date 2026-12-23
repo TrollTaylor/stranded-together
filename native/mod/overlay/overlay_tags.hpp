@@ -58,7 +58,18 @@ struct BtFrame {
 };
 void PublishBt(const BtFrame& f) noexcept;
 
-// Render thread: a fresh frame (names or BT marks) wants drawing (the overlay keeps its renderer for it).
+// The rope of REALLY STRANDED TOGETHER as a plain line (rope_view.cpp): only while the rope's model cannot be used. It has no depth:
+// what stands before the rope does not hide it.
+inline constexpr unsigned kMaxRopeLines = 7, kRopeLinePoints = 24;
+struct RopeFrame {
+    bool show = false;
+    std::uintptr_t view = 0;
+    unsigned count = 0;
+    double p[kMaxRopeLines][kRopeLinePoints][3] = {};
+};
+void PublishRope(const RopeFrame& f) noexcept;
+
+// Render thread: a fresh frame (names, BT marks or a rope line) wants drawing (the overlay keeps its renderer for it).
 bool Wanted() noexcept;
 // Render thread, between ImGui::NewFrame and Render. w, h: back buffer; ui_scale: the overlay's.
 void Draw(ImDrawList* dl, float w, float h, float ui_scale) noexcept;
@@ -75,6 +86,7 @@ struct Stats {
     bool last_fitted = false;         // letter-/pillarboxed viewport
     // round 30 BT marks
     unsigned long bt_published = 0, bt_drawn_frames = 0;
+    unsigned long rope_drawn_frames = 0;  // presented frames with the rope's line in them
     unsigned bt_last_drawn = 0, bt_last_gazer = 0, bt_last_tar = 0, bt_last_catcher = 0;  // the last frame that drew a mark
 };
 Stats GetStats() noexcept;

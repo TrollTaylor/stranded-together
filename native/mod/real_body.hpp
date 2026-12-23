@@ -423,6 +423,26 @@ const bodies::Body* SlotLiveBody(GearSlot slot) noexcept;
 // *from_look: the row is a bound look's (edited / ready-made textures; on the partner body the guest's look over the link).
 bool HoodRow(GearSlot slot, std::uint8_t* row, bool* from_look = nullptr) noexcept;
 void ClearGearPose(unsigned k) noexcept;
+// The drawn ropes (rope_view.cpp; docs/coop-session.md "Fun modes"): the game's ship rope model, all 143 joints of its pose replaced in
+// its own model updates. They have targets of their own: a rope has more joints than a gear pose may have, and its bones are scaled.
+inline constexpr unsigned kMaxRopes = 7, kRopeJoints = 143;
+struct RopeLocal {
+    float q[4], t[3], s;  // rotation, place, scale in the joint before
+};
+// Fills rope k's pose for an entity placed at `p` with the axes `r`. False: not now (the pose before stays). Called on whatever
+// thread updates the model: atomics and fault-free reads only, no lock, no log, no allocation.
+using RopeFill = bool (*)(unsigned k, const double (&p)[3], const float (&r)[3][3], RopeLocal (&out)[kRopeJoints]) noexcept;
+// Game thread. The prop is checked first (its SkinnedModel, a skeleton of 143 joints). False (why says): not taken.
+bool SetRope(unsigned k, const holo::Spawn* sp, RopeFill fill, char* why, std::size_t cap) noexcept;
+void ClearRope(unsigned k) noexcept;  // waits until no detour uses it: call before the prop is removed
+// Game thread, while Sam is up, once a tick after the new curves are out: a model update for every rope the game does not update by
+// itself (it leaves a prop without an animation alone).
+void DriveRopes() noexcept;
+std::uint32_t RopeApplies(unsigned k) noexcept;  // pose writes since it became the target
+void RopeCounters(unsigned k, char* out, std::size_t cap) noexcept;
+// Game thread: the body's own joint for a joint of Sam's skeleton, and how many joints it has (0: unreadable). JointWorldN takes
+// both, on any thread.
+unsigned BodyJoint(game::Entity* e, unsigned sam_joint, unsigned* count) noexcept;
 void GearPoseCounters(char* out, std::size_t cap) noexcept;
 // Round 29 O2: the pose writes target k made in its prop's model updates (since the session started; 0 for a bad k).
 std::uint32_t GearPoseApplies(unsigned k) noexcept;

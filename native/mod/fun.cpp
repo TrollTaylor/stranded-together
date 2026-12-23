@@ -105,6 +105,7 @@ struct PeerState {
     EventIn events;
 };
 PeerState g_peer[kMaxPlayers];
+std::uint16_t g_own_state = 0;  // our own state bits this frame
 EventOut g_out;
 std::uint16_t g_seq = 0;
 double g_next_stf = 0;
@@ -260,7 +261,7 @@ void Gate(const GateIn& g) noexcept {
     Log("[fun] gate: %s", at ? t : "nothing on");
 }
 
-void SendState(const GateIn& g, double now) noexcept {
+void SendState(double now) noexcept {
     if (!g_in.net || g_rule.modes == 0 || g_rule.epoch == 0) return;
     const bool tether = g_rule.On(kBitTether);
     if (now < g_next_stf) {
@@ -273,7 +274,7 @@ void SendState(const GateIn& g, double now) noexcept {
     StfFrame f;
     f.seq = ++g_seq;
     f.epoch = g_rule.epoch;
-    f.state = StateBits(g);
+    f.state = g_own_state;
     if (tether) tether::FillFrame(f);
     g_out.Fill(f, now);
     std::uint8_t b[kStfMax];
@@ -315,10 +316,12 @@ void Tick(const TickIn& in) noexcept {
     if (g_stopped) return;
     g_in = in;
     GateIn gate;
+    g_own_state = 0;
     if (g_used) {
         if (g_side != Side::guest) HostRule(in.now_ms);
         if (g_rule.modes || g_rest.modes) {
             gate = ReadGate(in.now_ms);
+            g_own_state = StateBits(gate);
             Gate(gate);
         }
         Receive(in.now_ms);
@@ -327,7 +330,7 @@ void Tick(const TickIn& in) noexcept {
     tether::Tick(in);
     ropeview::Tick(in);
     modes::Tick(in);
-    if (g_used) SendState(gate, in.now_ms);
+    if (g_used) SendState(in.now_ms);
 }
 
 void EmergencyStop() noexcept {
@@ -375,6 +378,7 @@ void OnNewLink() noexcept {
 bool Active(unsigned bit) noexcept { return (g_active.load(std::memory_order_relaxed) & Mask(bit)) != 0; }
 const Rule& R() noexcept { return g_rule; }
 unsigned Me() noexcept { return roster::Get().me; }
+std::uint16_t OwnState() noexcept { return g_own_state; }
 
 bool GetPeer(unsigned p, Peer* out) noexcept {
     if (p >= kMaxPlayers || p == Me() || !out) return false;

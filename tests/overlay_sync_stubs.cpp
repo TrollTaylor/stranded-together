@@ -478,6 +478,9 @@ bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return 
 namespace st::tether {  // the rope: the tether action
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "tether (stub)"), true; }
 }  // namespace st::tether
+namespace st::ropeview {  // the drawn rope: the rope action
+bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "rope (stub)"), true; }
+}  // namespace st::ropeview
 namespace st::bpuppet {
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss puppet (stub)"), true; }
 }  // namespace st::bpuppet

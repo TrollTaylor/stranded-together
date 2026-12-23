@@ -34,6 +34,7 @@
 #include "friendly_fire.hpp"
 #include "fun.hpp"
 #include "tether.hpp"
+#include "rope_view.hpp"
 #include "cut_follow.hpp"
 #include "move_fade.hpp"
 #include "save_guard.hpp"
@@ -320,6 +321,7 @@ bool DoEnemyTarget(const Request& r, char* msg, std::size_t cap) { return ecomba
 bool DoFriendlyFire(const Request& r, char* msg, std::size_t cap) { return ff::Command(r.v, msg, cap); }
 bool DoFun(const Request& r, char* msg, std::size_t cap) { return fun::Command(r.v, msg, cap); }
 bool DoTether(const Request& r, char* msg, std::size_t cap) { return tether::Command(r.v, msg, cap); }
+bool DoRope(const Request& r, char* msg, std::size_t cap) { return ropeview::Command(r.v, msg, cap); }
 bool DoMoveFade(const Request& r, char* msg, std::size_t cap) { return movefade::DevCommand(r.v, msg, cap); }
 bool DoCutReq(const Request& r, char* msg, std::size_t cap) { return cutfollow::CutReqCommand(r.v, msg, cap); }  // round 18 (B1)
 bool DoVisitSelftest(const Request& r, char* msg, std::size_t cap) { return visit::Command(static_cast<int>(r.v[0]), msg, cap); }  // friendly visits
@@ -1000,6 +1002,13 @@ constexpr Row kRows[] = {
       "1 <m east> <m up> he stands there; 2 <m> the rope's length; 3 <m/s> <s> a push; 4 <value> <s> a lean; 5 [reaction] a stumble; 6 <0|1> "
       "[ms] the probe lines, a trace every so many ms; 7 <0|1|2> he stands, pulls, hangs; 8 the test is over; 9 <0 no|1 let down|2 hold> [1 "
       "without the health window] a fall on the rope; 10 <m/s> <s> he walks; 11 <m> [m around] our Sam before the highest edge.", false}, &DoTether},
+    {{Action::rope, Tab::tools, "Rope",
+      "The drawn rope of REALLY STRANDED TOGETHER (rope_view.hpp): 0 the status (the ropes, their pose writes, the end gap, the cost). Hidden "
+      "runs or dev tools: 1 <m> a rope that long to the partner's body without the rule (0: off again); 2 <n> <value> how it looks (0 half the "
+      "turn's width, 1 half its depth, 2 its height over the hips, 3 the knot in front of it, 4 the thickness, 5 the "
+      "loose tail); 3 <0|1> as if the model could not be used (the plain line); 4 <0|1> the ends moved on to where the bodies will be.",
+      false},
+     &DoRope},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 static_assert(kRowCount == static_cast<std::size_t>(Action::count), "every Action needs exactly one registry row");

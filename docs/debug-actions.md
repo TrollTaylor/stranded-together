@@ -2700,6 +2700,16 @@ outside a hidden run; the jolt is the biggest change of his speed from one updat
 Scenarios: `two-games-tether` (75 ms late; `-20`, `-150`), `two-games-tether-hang`, `fun-moon-solo`, `fun-probe-solo`, `fun-pace-solo`,
 `two-games-fun-strike`.
 
+### Rope (`rope`; the drawn rope of REALLY STRANDED TOGETHER, docs/coop-session.md "Fun modes")
+
+Tools tab. `0` the status (any session): one line for each rope (`[rope] status: p0-p1: the model; 6.00 m of 6.00 m, 29 bones, reset
+n time(s); end gap max 0.002 m; n pose writes, ...`, or `not drawn: <why>`), for a drawn one also how high each of its 40 points
+lies over the ground in cm (`used/now`: the height the rope uses / a new ray), and the answer `rope: 1 rope(s), 1 shown as the
+model`. Hidden runs or dev_tools=1 only: `1 <m>` a test rope that long to the partner's body without the rule (`1 0`: off again);
+`2 <n> <value>` how it looks, for this game run (0 half the width of the turn round the waist, 1 half its depth, 2 its height over
+the hips, 3 the knot in front of it, 4 the thickness, 5 the loose tail; metres, 4 a factor); `3 <0|1>` as if the model could not be
+used: the plain line; `4 <0|1>` the ends moved on to where the bodies will be when the frame is drawn (default 1).
+
 ### Move fade (`move_fade`; GitHub issue #27, docs/coop-session.md "Fewer teleports (issue #27)")
 
 Tools tab. `0` the status line (any session): `move fade: move_fade=N, byte checks ok|FAILED, the fade object up|not up, its state

@@ -1,0 +1,61 @@
+# The drawn rope under the host's own rule in two games (docs/coop-session.md "Fun modes"; rope_view.hpp):
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-rope-view -SeedSaves complete-100 -Id fun-rope
+# fun_tether=1 with a 7 m rope in the host's file: both games draw it between the same two players; the guest walks with it and
+# away until it hides (too far apart) and comes back; the rule off: both take it down. The guest plays Fragile with the self view:
+# her end is on the body she sees.
+# covers: fun
+role host
+graphics low
+timeout 420
+launcherini local-test
+ini fun_tether=1
+ini fun_tether_length=7
+@guest ini my_character=fragile_suit
+start control 200
+@both goto road-holo
+action set_time_of_day 12
+?action dev_weather 0
+wait 3000
+@guest pad none 900 ly=32767
+wait 2000
+waitlog 60 \[rope\] live: p0-p1: joints 143, no collision
+@guest waitlog 60 \[rope\] live: p0-p1: joints 143, no collision
+@both screenshot 01-near
+pad none 650 rx=32767
+@guest pad none 650 rx=32767
+wait 1500
+@both screenshot 02-side
+# ---- she walks about
+@guest pad none 700 ly=25000 keep
+@both screenshot 03-walking-a
+@guest pad none 700 lx=25000 ly=0 keep
+@both screenshot 03-walking-b
+@guest pad none 0
+wait 12000
+@both screenshot 04-after
+waitlog 15 \[rope\] 10s: p0-p1: end gap max 
+@guest waitlog 15 \[rope\] 10s: p0-p1: end gap max 
+# ---- too far, and back
+@guest action collision 0
+@guest goto mknot-road
+waitlog 30 \[rope\] p0-p1: not drawn: too far apart
+@guest waitlog 30 \[rope\] p0-p1: not drawn: 
+@guest goto road-holo
+wait 5000
+@both screenshot 05-back
+@both action rope 0
+waitlog 10 \[rope\] status: p0-p1: the model
+@guest waitlog 10 \[rope\] status: p0-p1: the model
+# ---- the rule off
+action fun 1 0 0
+waitlog 10 \[rope\] p0-p1: removed \(the rope is off\)
+@guest waitlog 10 \[rope\] p0-p1: removed \(the rope is off\)
+nolog \[rope\] the rope's model is not used
+@guest nolog \[rope\] the rope's model is not used
+nolog \[rope\] .*FAULTED
+@guest nolog \[rope\] .*FAULTED
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

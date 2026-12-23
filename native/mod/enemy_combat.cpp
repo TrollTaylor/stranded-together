@@ -5460,6 +5460,18 @@ int WorldRay(const double (&from)[3], const double (&to)[3], double trim_m, doub
     }
     return r == -2000 ? -2 : r < 0 ? -4 : r;
 }
+int RawRay(const double (&from)[3], const double (&to)[3], double (&hit)[3], std::uint32_t layer, bool* fault) noexcept {
+    hit[0] = hit[1] = hit[2] = 0;
+    ProbeChecks();
+    if (!(g_pgroups & kPRay)) return -3;
+    const double ray[6] = {from[0], from[1], from[2], to[0], to[1], to[2]};
+    const int r = SehRay(ray, hit, layer & 0x7Fu);
+    if (r == -1000) {
+        if (fault) *fault = true;
+        return -1;
+    }
+    return r == -2000 ? -2 : r < 0 ? -4 : r;
+}
 
 
 // ---------------------------------------------------------------- round 35 S1: the shared Cliff (boss_share.cpp; game thread)

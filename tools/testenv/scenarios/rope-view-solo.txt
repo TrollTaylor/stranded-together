@@ -1,0 +1,99 @@
+# The drawn rope (docs/coop-session.md "Fun modes"; rope_view.hpp), one hidden game with the echo partner's body as the other end:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios rope-view-solo -SeedSaves complete-100 -Id fun-rope
+# By day on the highway: a 6 m rope to a partner 3 m away (slack), 8 m (longer than the rope: straight) and a 20 m rope to one 15 m
+# away, each from behind and from the side; Sam walks until it is straight; off the road, on rough ground; the plain line instead of
+# the model and the model again; taken down. The screenshots are for looking at; the log lines say that the ends sit on the belts
+# and what it costs.
+# covers: fun
+role echo
+timeout 420
+ini partner_body=real
+ini partner_character=sam
+ini echo_delay_s=3.0
+ini name=RopeEcho
+start control 200
+until 120 500 ly=32760 -> ok: .*player moved ([1-9]|[1-9][0-9]+)\.[0-9]+ m => pad none 1000 ly=32760
+waitlog 40 \[sync\] partner body: real
+goto road-holo
+?action dev_weather 0
+action set_time_of_day 12
+wait 3000
+pad none 500 ly=32767
+wait 1500
+# ---- 3 m, slack
+action collision 3 3
+wait 1000
+action rope 1 6
+waitlog 60 \[rope\] live: p0-p1: joints 143, no collision
+waitlog 15 \[rope\] p0-p1: drawn, 6\.0 m long
+wait 3000
+screenshot 01-3m-slack-behind
+pad none 650 rx=32767
+wait 800
+screenshot 02-3m-slack-side
+# ---- Sam walks away from it: the rope gets straight
+pad none 500 lx=20000 keep
+screenshot 03-walking-a
+screenshot 03-walking-b
+screenshot 03-walking-c
+pad none 0
+wait 1500
+screenshot 03-walked
+action rope 0
+pad none 650 rx=-32767
+wait 800
+# ---- 8 m with a 6 m rope: straight
+action collision 3 8
+wait 2500
+screenshot 04-8m-taut-behind
+pad none 650 rx=32767
+wait 800
+screenshot 05-8m-taut-side
+pad none 650 rx=-32767
+wait 800
+# ---- 15 m, slack
+action rope 1 20
+action collision 3 15
+wait 3000
+screenshot 06-15m-slack-behind
+pad none 500 rx=32767
+wait 800
+screenshot 07-15m-slack-side
+# ---- 15 m, straight
+action rope 1 14
+wait 2500
+screenshot 08-15m-taut-side
+pad none 500 rx=-32767
+wait 800
+# ---- the plain line, and the model again
+action collision 3 5
+action rope 1 6
+action rope 3 1
+waitlog 10 \[rope\] drawn as a plain line
+pad none 500 rx=32767
+wait 800
+screenshot 10-line
+action rope 3 0
+waitnew 30 \[rope\] live: p0-p1
+wait 1500
+screenshot 11-model-again
+waitlog 15 \[rope\] 10s: p0-p1: end gap max 
+# ---- rough ground
+goto mknot-road
+wait 2000
+action collision 3 4
+wait 3000
+screenshot 12-rough-behind
+pad none 500 rx=32767
+wait 800
+screenshot 13-rough-side
+action rope 0
+# ---- taken down
+action rope 1 0
+waitlog 10 \[rope\] p0-p1: removed \(the rope is off\)
+wait 1000
+screenshot 14-gone
+nolog \[rope\] the rope's model is not used
+nolog \[rope\] .*FAULTED
+nolog \[gate\] OTGC WRITE
+quit

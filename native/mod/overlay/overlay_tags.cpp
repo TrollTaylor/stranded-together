@@ -21,6 +21,8 @@ Frame g_frame;
 ULONGLONG g_frame_tick = 0;
 BtFrame g_bt;  // round 30 BT marks (under g_lock too)
 ULONGLONG g_bt_tick = 0;
+RopeFrame g_rope;  // the rope's line (under g_lock too)
+ULONGLONG g_rope_tick = 0;
 std::atomic<ViewReader> g_reader{nullptr};
 
 SRWLOCK g_stats_lock = SRWLOCK_INIT;
@@ -58,11 +60,19 @@ void PublishBt(const BtFrame& f) noexcept {
     ReleaseSRWLockExclusive(&g_stats_lock);
 }
 
+void PublishRope(const RopeFrame& f) noexcept {
+    AcquireSRWLockExclusive(&g_lock);
+    g_rope = f;
+    g_rope_tick = GetTickCount64();
+    ReleaseSRWLockExclusive(&g_lock);
+}
+
 bool Wanted() noexcept {
     if (!g_reader.load()) return false;
     AcquireSRWLockShared(&g_lock);
     const bool want = (g_frame.show && g_frame.count > 0 && g_frame.view && Fresh(g_frame_tick)) ||
-                      (g_bt.show && g_bt.count > 0 && g_bt.view && Fresh(g_bt_tick));
+                      (g_bt.show && g_bt.count > 0 && g_bt.view && Fresh(g_bt_tick)) ||
+                      (g_rope.show && g_rope.count > 0 && g_rope.view && Fresh(g_rope_tick));
     ReleaseSRWLockShared(&g_lock);
     return want;
 }
@@ -145,6 +155,39 @@ void DrawBt(ImDrawList* dl, float w, float h, float scale, ViewReader reader) {
         ++g_stats.bt_drawn_frames;
         g_stats.bt_last_drawn = drawn, g_stats.bt_last_gazer = gz, g_stats.bt_last_tar = tar, g_stats.bt_last_catcher = cat;
     }
+    ReleaseSRWLockExclusive(&g_stats_lock);
+}
+
+// The rope's line: as thick on the screen as a rope of 3 cm, darker at its edge.
+void DrawRope(ImDrawList* dl, float w, float h, float scale, ViewReader reader) {
+    static RopeFrame f;  // render thread only
+    ULONGLONG tick = 0;
+    AcquireSRWLockShared(&g_lock);
+    f = g_rope;
+    tick = g_rope_tick;
+    ReleaseSRWLockShared(&g_lock);
+    if (!f.show || !f.count || !f.view || !Fresh(tick)) return;
+    nametag::View v;
+    if (!reader(f.view, &v)) return;
+    bool any = false;
+    for (unsigned r = 0; r < f.count && r < kMaxRopeLines; ++r) {
+        nametag::Projected prev{};
+        for (unsigned i = 0; i < kRopeLinePoints; ++i) {
+            const nametag::Projected q = nametag::Project(v, f.p[r][i], w, h, 120.0f);
+            if (i > 0 && prev.visible && q.visible) {
+                const float dist = q.dist > 0.5f ? q.dist : 0.5f;
+                float px = 0.03f * h / dist;
+                px = px < 1.5f * scale ? 1.5f * scale : px > 14.0f * scale ? 14.0f * scale : px;
+                dl->AddLine(ImVec2(prev.x, prev.y), ImVec2(q.x, q.y), IM_COL32(28, 24, 20, 220), px + 2.0f * scale);
+                dl->AddLine(ImVec2(prev.x, prev.y), ImVec2(q.x, q.y), IM_COL32(104, 92, 78, 255), px);
+                any = true;
+            }
+            prev = q;
+        }
+    }
+    if (!any) return;
+    AcquireSRWLockExclusive(&g_stats_lock);
+    ++g_stats.rope_drawn_frames;
     ReleaseSRWLockExclusive(&g_stats_lock);
 }
 
@@ -250,6 +293,7 @@ void DrawNames(ImDrawList* dl, float w, float h, float ui_scale, ViewReader read
 void Draw(ImDrawList* dl, float w, float h, float ui_scale) noexcept {
     const ViewReader reader = g_reader.load();
     if (!dl || !reader || !(w > 0) || !(h > 0)) return;
+    DrawRope(dl, w, h, ui_scale > 0 ? ui_scale : 1.0f, reader);  // under the names
     DrawNames(dl, w, h, ui_scale, reader);
     DrawBt(dl, w, h, ui_scale > 0 ? ui_scale : 1.0f, reader);
 }

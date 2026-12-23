@@ -64,6 +64,7 @@ struct Peer {
 };
 bool GetPeer(unsigned p, Peer* out) noexcept;  // false: us, or no frame from them yet this session
 unsigned Me() noexcept;                        // our own p
+std::uint16_t OwnState() noexcept;             // our own Sam's STF1 state bits as the gate read them this frame (0 with no mode on)
 
 // Game thread: an event for the others (`target`: p, or kEveryone), in every frame for 2 s; each of them takes it once. False: no
 // rule, a bad event, or 8 are still on their way.

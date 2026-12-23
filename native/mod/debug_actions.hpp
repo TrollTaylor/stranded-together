@@ -361,6 +361,8 @@ enum class Action : std::uint8_t {
     fun,
     // REALLY STRANDED TOGETHER (tether.hpp; docs/debug-actions.md "Tether"): v[0] = op: 0 the status; the others: hidden runs or dev tools
     tether,
+    // The drawn rope (rope_view.hpp; docs/debug-actions.md "Rope"): v[0] = op: 0 the status; the others: hidden runs or dev tools
+    rope,
     count
 
 };

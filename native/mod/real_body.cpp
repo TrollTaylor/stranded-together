@@ -3141,10 +3141,93 @@ bool EnemyDetour(std::uintptr_t s) {
     return false;
 }
 
+// ---------------------------------------------------------------- the drawn ropes (rope_view.cpp owns them; real_body.hpp RopeLocal)
+struct RopeTarget {
+    std::atomic<std::uintptr_t> sm{0};  // published last (release); 0 = off
+    std::atomic<std::uintptr_t> e{0}, e_vt{0}, skel{0};  // written by the game thread while sm is 0 (ClearRope waits)
+    std::atomic<RopeFill> fill{nullptr};
+    std::atomic<bool> busy{false};
+    std::atomic<std::uint32_t> game_updates{0}, applies{0}, rejects{0}, held{0}, wpm{0};
+    holo::Spawn spawn;
+    ULONGLONG last_game_ms = 0;
+    std::uint32_t forced = 0;
+};
+RopeTarget g_rope[kMaxRopes];
+std::atomic<std::uint32_t> g_rope_live{0};    // targets published (the detour's one test while there is no rope)
+std::atomic<bool> g_rope_faulted{false};      // a pose step faulted: no rope is posed again this session
+bool g_rope_forced_off = false;
+void RecountRopes() {
+    std::uint32_t live = 0;
+    for (const RopeTarget& x : g_rope) live += x.sm.load(std::memory_order_relaxed) != 0;
+    g_rope_live.store(g_rope_faulted.load(std::memory_order_relaxed) ? 0u : live, std::memory_order_seq_cst);
+}
+// As ApplyGearPose, for a whole skeleton at once.
+void ApplyRopePose(unsigned k, std::uintptr_t sm) {
+    RopeTarget& t = g_rope[k];
+    const std::uintptr_t te = t.e.load(std::memory_order_acquire), tvt = t.e_vt.load(std::memory_order_relaxed), tskel = t.skel.load(std::memory_order_relaxed);
+    const RopeFill fill = t.fill.load(std::memory_order_relaxed);
+    std::uintptr_t id[2] = {};
+    std::uintptr_t owner = 0, evt = 0, pose = 0;
+    std::uint8_t hdr[kPoseSize];
+    Xf w;
+    if (!te || !fill || !mem::Read(sm, id, sizeof(id)) || id[0] != g_sm_vt || !Rd(sm + kSmEntity, owner) || owner != te || !Rd(owner, evt) || evt != tvt ||
+        !ReadPoseHdr(sm, hdr, &pose) || Field<std::uintptr_t>(hdr, kHdrSkel) != tskel || Field<std::int32_t>(hdr, kHdrState) != kPoseStateModel || !ReadWorld(owner, &w)) {
+        t.rejects.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const std::uintptr_t lb = Field<std::uintptr_t>(hdr, kHdrLocal), le = Field<std::uintptr_t>(hdr, kHdrLocalEnd);
+    if (!lb || le - lb != kRopeJoints * sizeof(Joint)) {
+        t.rejects.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    static thread_local RopeLocal rp[kRopeJoints];
+    static thread_local Joint cur[kRopeJoints];
+    if (!fill(k, w.p, w.r, rp)) {
+        t.held.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    for (unsigned j = 0; j < kRopeJoints; ++j) {
+        std::memcpy(cur[j].q, rp[j].q, sizeof(cur[j].q));
+        for (int c = 0; c < 3; ++c) cur[j].t[c] = rp[j].t[c], cur[j].s[c] = rp[j].s;
+        cur[j].t[3] = cur[j].s[3] = 0.0f;
+    }
+    SIZE_T wrote = 0;
+    if (!WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(lb), cur, sizeof(cur), &wrote) || wrote != sizeof(cur)) {
+        t.wpm.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    std::int32_t bounds_on = 0;
+    Rd(sm + kSmBoundsOn, bounds_on);
+    if (!CallPoseFns(sm, pose, bounds_on != 0)) {
+        g_rope_faulted.store(true, std::memory_order_seq_cst);  // never again this session (SetRope refuses)
+        g_rope_live.store(0, std::memory_order_seq_cst);
+        return;
+    }
+    t.applies.fetch_add(1, std::memory_order_relaxed);
+}
+// The detour's rope part (after g_orig): true when `s` is a rope's model (handled).
+bool RopeDetour(std::uintptr_t s) {
+    if (!s || !g_rope_live.load(std::memory_order_relaxed)) return false;
+    for (unsigned k = 0; k < kMaxRopes; ++k) {
+        RopeTarget& t = g_rope[k];
+        if (t.sm.load(std::memory_order_relaxed) != s) continue;
+        g_inflight.fetch_add(1, std::memory_order_seq_cst);
+        if (g_rope_live.load(std::memory_order_seq_cst) && t.sm.load(std::memory_order_seq_cst) == s && !t.busy.exchange(true, std::memory_order_acquire)) {
+            if (!t_forcing) t.game_updates.fetch_add(1, std::memory_order_relaxed);
+            ApplyRopePose(k, s);
+            t.busy.store(false, std::memory_order_release);
+        }
+        g_inflight.fetch_sub(1, std::memory_order_seq_cst);
+        return true;
+    }
+    return false;
+}
+
 void Detour(void* sm, float dt) {
     g_orig(sm, dt);
     const auto s = reinterpret_cast<std::uintptr_t>(sm);
     if (EnemyDetour(s)) return;
+    if (RopeDetour(s)) return;
     if (s && s == g_bt.sm.load(std::memory_order_relaxed)) {
         g_inflight.fetch_add(1, std::memory_order_seq_cst);
         if (g_bt.sm.load(std::memory_order_seq_cst) == s) {
@@ -7376,6 +7459,80 @@ void ClearGearPose(unsigned k) noexcept {
     t.spawn = holo::Spawn{};
 }
 
+bool SetRope(unsigned k, const holo::Spawn* sp, RopeFill fill, char* why, std::size_t cap) noexcept {
+    if (k >= kMaxRopes) return Set(why, cap, "no such rope"), false;
+    if (!g_hook) return Set(why, cap, "pose hook not installed"), false;
+    if (g_rope_faulted.load()) return Set(why, cap, "a rope's pose step faulted earlier"), false;
+    if (!sp || !sp->e || !fill || !holo::SpawnAlive(*sp)) return Set(why, cap, "the rope is gone"), false;
+    ClearRope(k);
+    const auto e = reinterpret_cast<std::uintptr_t>(sp->e);
+    const std::uintptr_t sm = ModelOf(e);
+    if (!sm) return Set(why, cap, "it has no SkinnedModel"), false;
+    const SkelInfo si = PoseSkeleton(sm);
+    if (!si.skel || si.count != static_cast<std::int32_t>(kRopeJoints)) return Set(why, cap, "its skeleton has %d joints, not %u", si.count, kRopeJoints), false;
+    std::uintptr_t vt = 0;
+    if (!Rd(e, vt) || !vt) return Set(why, cap, "unreadable entity"), false;
+    RopeTarget& t = g_rope[k];
+    t.e.store(e), t.e_vt.store(vt), t.skel.store(si.skel), t.fill.store(fill);
+    t.spawn = *sp;
+    t.game_updates.store(0), t.applies.store(0), t.rejects.store(0), t.held.store(0), t.wpm.store(0);
+    t.last_game_ms = 0, t.forced = 0;
+    t.sm.store(sm, std::memory_order_seq_cst);
+    RecountRopes();
+    return true;
+}
+void ClearRope(unsigned k) noexcept {
+    if (k >= kMaxRopes || !g_rope[k].sm.load(std::memory_order_acquire)) return;
+    RopeTarget& t = g_rope[k];
+    t.sm.store(0, std::memory_order_seq_cst);
+    RecountRopes();
+    const ULONGLONG until = GetTickCount64() + 50;
+    while (g_inflight.load(std::memory_order_seq_cst) != 0 && GetTickCount64() < until) SwitchToThread();
+    t.e.store(0);
+    t.spawn = holo::Spawn{};
+}
+void DriveRopes() noexcept {
+    if (!g_fn_forced || g_rope_forced_off || !g_rope_live.load(std::memory_order_acquire)) return;
+    for (RopeTarget& t : g_rope) {
+        const std::uintptr_t sm = t.sm.load(std::memory_order_acquire);
+        if (!sm) continue;
+        if (t.game_updates.exchange(0, std::memory_order_relaxed) != 0) t.last_game_ms = GetTickCount64();
+        if (t.last_game_ms && GetTickCount64() - t.last_game_ms < 100) continue;
+        const std::uintptr_t te = t.e.load();
+        if (!holo::SpawnAlive(t.spawn) || reinterpret_cast<std::uintptr_t>(t.spawn.e) != te) continue;
+        std::uintptr_t id[2] = {};
+        if (!mem::Read(sm, id, sizeof(id)) || id[0] != g_sm_vt || Q(sm + kSmEntity) != te || Q(te) != t.e_vt.load()) continue;
+        t_forcing = true;
+        const bool ok = CallForced(sm);
+        t_forcing = false;
+        if (!ok) {
+            g_rope_forced_off = true;
+            Log("[rope] forced model update of a rope FAULTED; not called again this run");
+            return;
+        }
+        ++t.forced;
+    }
+}
+std::uint32_t RopeApplies(unsigned k) noexcept { return k < kMaxRopes ? g_rope[k].applies.load(std::memory_order_relaxed) : 0u; }
+void RopeCounters(unsigned k, char* out, std::size_t cap) noexcept {
+    if (k >= kMaxRopes) return Set(out, cap, "-");
+    const RopeTarget& t = g_rope[k];
+    Set(out, cap, "%u pose writes, %u held, %u refused, %u write failures, %u forced updates%s", t.applies.load(), t.held.load(), t.rejects.load(), t.wpm.load(), t.forced,
+        g_rope_faulted.load() ? ", FAULTED: off" : "");
+}
+unsigned BodyJoint(game::Entity* e, unsigned sam_joint, unsigned* count) noexcept {
+    if (count) *count = 0;
+    if (!e || sam_joint >= kJ) return 0;
+    if (count) {
+        const std::uintptr_t sm = ModelOf(reinterpret_cast<std::uintptr_t>(e));
+        const SkelInfo si = sm ? PoseSkeleton(sm) : SkelInfo{};
+        *count = si.skel && si.count > 0 ? static_cast<unsigned>(si.count) : 0u;
+    }
+    for (const BodySlot& b : g_slots)
+        if (b.phase == Phase::live && b.spawn.e == e) return b.inv[sam_joint];
+    return sam_joint;
+}
+
 bool VehiclePoseMeter(VehicleMeter* out) noexcept {
     if (!out) return false;
     out->writes = g_vm_writes.exchange(0), out->repeats = g_vm_repeats.exchange(0);
@@ -7884,6 +8041,7 @@ void EmergencyStop() noexcept {
     g_menu_e.store(0, std::memory_order_seq_cst);
     for (std::atomic<std::uint32_t>& n : g_gear_n) n.store(0, std::memory_order_seq_cst);
     g_pt_live.store(0, std::memory_order_seq_cst);
+    g_rope_live.store(0, std::memory_order_seq_cst);
     g_bt.sm.store(0, std::memory_order_seq_cst);
     g_xt[0].sm.store(0, std::memory_order_seq_cst);
     g_xt[1].sm.store(0, std::memory_order_seq_cst);
