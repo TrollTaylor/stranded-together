@@ -971,6 +971,16 @@ void OnLaterMessage(unsigned k, const std::uint8_t* b, std::size_t n, std::uint3
 // Each tick after the drain: who still listens, who began to, who missed something. True: a further guest is linked.
 bool LaterTick() {
     bool up = false;
+    if (link::Slots() > 1) {
+        // The first guest's line was away for a moment and the others were told things meanwhile. (A new session of hers starts with her
+        // HELLO: Drain.)
+        const std::uint32_t resync = link::ResyncEpoch(0);
+        if (resync != g_lp[0].resync && g_ln.peer_hello && g_ln.gen == link::Generation()) {
+            Log("[scene] guest 1 missed some messages: your cutscene, area and story steps go out again");
+            SendStateAgain();
+        }
+        g_lp[0].resync = resync;
+    }
     for (unsigned k = 1; k < link::Slots(); ++k) {
         LaterPeer& p = g_lp[k];
         if (!link::SlotUp(k)) {

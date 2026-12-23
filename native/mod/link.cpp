@@ -68,6 +68,10 @@ struct StarPeer {
     std::uint64_t sent = 0, lost = 0, overflows = 0;  // messages queued for her, lost in an overflow, overflows (all sessions)
 };
 StarPeer g_star_peers[lk::kMaxGuests];  // [0] unused: slot 0's state is the globals below
+// The first guest missed a message to every guest: the others took it while her line was lost. When the same link session comes back
+// her resync epoch moves (StarIdle), as a further guest's does. Under g_tx; both stay 0 with two players.
+bool g_star0_missed = false;
+std::uint32_t g_star0_resync = 0;
 // Her messages the game's modules may see (players_rules.hpp AcceptFromLater), for the Pop* calls. Under g_star_in_lock: taken inside
 // g_tx or alone, nothing inside it. Allocated by StartLink for a host of more than two players, never freed.
 SRWLOCK g_star_in_lock = SRWLOCK_INIT;
@@ -1298,7 +1302,12 @@ bool StarBroadcastLocked(unsigned channel, const std::uint8_t* bytes, std::size_
     bool any = false;
     for (unsigned k = 1; k < g_set.guests(); ++k) {
         StarPeer& p = g_star_peers[k];
-        if (!p.out || !g_set.slot(k).CanSendData()) continue;
+        if (!p.out) continue;
+        if (!g_set.slot(k).CanSendData()) {
+            // The same session may come back without a new handshake: then she has missed this one (StarFlushLocked).
+            if (g_set.slot(k).state() == lk::LinkState::lost) p.overflow = true, ++p.lost;
+            continue;
+        }
         if (!p.overflow && StarQueueLocked(k, channel, d, size)) {
             any = true;
             if (players::SceneType(d, size) >= 0) InterlockedIncrement64(&g_star_scene_sent);
@@ -1602,6 +1611,11 @@ void StarIdle(std::uint64_t now) noexcept {
     lk::Event events[lk::kMaxGuests][kMaxEvents];
     unsigned counts[lk::kMaxGuests] = {};
     AcquireSRWLockExclusive(&g_tx);
+    if (g_star0_missed && g_session.CanSendData()) {
+        g_star0_missed = false;
+        ++g_star0_resync;
+        LogLater("[link] guest 1 is back in the same session: the host's state goes to her again (resync #%u)", g_star0_resync);
+    }
     unsigned saving = 0;  // further guests a save goes to now: one alone may use twice the packets of a tick
     for (unsigned k = 1; k < g_set.guests(); ++k) saving += g_star_peers[k].rel_tx[lk::kSaveChannel].queued() ? 1u : 0u;
     for (unsigned k = 1; k < g_set.guests(); ++k) {
@@ -1786,6 +1800,7 @@ void OnDatagram(void*, const std::uint8_t* data, std::size_t size, const lab::En
         }
     }
     if (new_session) {
+        g_star0_missed = false;
         g_name_sends = 0;  // the new partner gets our name with the next sends
         for (auto& t : g_rel_tx) t.Reset();
         for (auto& r : g_rel_rx) r.Reset();
@@ -3416,6 +3431,7 @@ bool SendCombat(const void* bytes, std::size_t size) noexcept {
         const auto* d = static_cast<const std::uint8_t*>(bytes);
         const bool first_up = g_session.CanSendData();
         if ((queued || !first_up) && players::Broadcast(lk::kCombatChannel, d, size, g_star_open)) later = StarBroadcastLocked(lk::kCombatChannel, d, size) && !first_up;
+        if (later) g_star0_missed = true;
     }
     ReleaseSRWLockExclusive(&g_tx);
     if (queued) {
@@ -4213,12 +4229,11 @@ bool GuestPlace(unsigned slot, double (&p)[3]) noexcept {
 }
 
 std::uint32_t ResyncEpoch(unsigned slot) noexcept {
-    if (slot == 0) return Generation();
-    if (!g_star || slot >= lk::kMaxGuests) return 0;
+    if (!g_star || slot >= lk::kMaxGuests) return slot == 0 ? Generation() : 0;
     AcquireSRWLockShared(&g_tx);
-    const std::uint32_t e = g_star_peers[slot].resync;
+    const std::uint32_t e = slot ? g_star_peers[slot].resync : g_star0_resync;
     ReleaseSRWLockShared(&g_tx);
-    return e;
+    return slot ? e : Generation() + e;
 }
 
 bool SendWorldTo(unsigned slot, const void* bytes, std::size_t size) noexcept {
