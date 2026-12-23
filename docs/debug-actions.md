@@ -2684,7 +2684,12 @@ partner takes the place of a real one:
 | `10 <m/s> <s>` | he walks (negative: away from the edge) |
 | `11 <m> [m around]` | our Sam before the highest edge of at least that many metres (rays on a 2 m grid) |
 
-Scenarios: `fun-probe-solo`, `fun-pace-solo`, `two-games-fun-strike`.
+The status also has a line per rope: who is at the other end, its state and why, its length, the way, how taut, the pull and the
+hold in kg, our drag. While a rope pulls, `[tether] 10 s: gap max .. mean .., taut .. %, e max .., drag max .., jolt max ..` (every 60 s
+outside a hidden run; the jolt is the biggest change of his speed from one update to the next).
+
+Scenarios: `two-games-tether` (75 ms late; `-20`, `-150`), `two-games-tether-hang`, `fun-moon-solo`, `fun-probe-solo`, `fun-pace-solo`,
+`two-games-fun-strike`.
 
 ### Move fade (`move_fade`; GitHub issue #27, docs/coop-session.md "Fewer teleports (issue #27)")
 

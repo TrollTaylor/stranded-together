@@ -7031,18 +7031,32 @@ Measured with `fun-probe-solo`, `fun-pace-solo` and `two-games-fun-strike` (the 
 * The two trigger bits of param+0x5BC are L2 0x100 and R2 0x80: braced is both.
 * Falls run at 39.2 m/s2, four times the earth's. In mode 2 the fall keeps its own speed and hands it to the mover new each
   update, so MOON BOOTS keeps a second, slower fall speed (`tether_rules.hpp MoonFall`) and gives the mover that one. The way up of a
-  jump is an animation and stays as it is. A slow fall still hurts: from the same edge 40 % cost about
-  as much as the game's own (250 of 1000), 20 % about 120, with a rock touched on the way.
+  jump is an animation and stays as it is. The game takes health for how deep he fell, not for how fast he lands (from a 12.5 m edge
+  about 240 of 1000 with or without the boots), so the health window of the rope is open in a fall of more than 2 m under the moon's
+  gravity too, for at most 8 s: a fall without an end still ends (`fun-moon-solo`: 1000 with the boots, 762 without).
 * Hanging holds: the fall is braked by the rope before the game's step, so the game never sees him land; held for 24 s his health
   does not change. A let-down does end in a landing the game counts as a fall from the edge, so `ride_together`'s fall guard drops the
   decreases of his health while he hangs and 2.5 s after (`[ride] fall guard: our Sam's health kept at ...`).
+* The game walks whoever "falls" on the rope about at 1.8 m/s, in a circle of 3 m and in under the road. While the rope is tight his
+  way along the ground is the mod's (`HangSwing`): he comes to rest below the edge.
 * The bend of the rope at the edge is looked for once and again only when the one on top has walked half a metre. Looking all the
   time let it follow the swing, and he wandered along the edge.
 * The pace of our Sam: an entry of the game's own time scale list for the player alone (`fun_modes.cpp Pace`), held 5 s and renewed.
   140 % and 60 % gave 1.40 and 0.61 times the way on the same 7 s of stick.
 * Reactions (`0x1428DB9D0`, action 0x14), asked for on the walk: 0x1D and 0x1E are the game's trip, with its "Grip for Balance" for
   L2 and R2, and a fall that costs about 30 of 1000 health; 0xB stops him on his haunches for 5.5 s with the stick held and costs
-  nothing; 0x16, 0x17, 0x18, 0x1C and 0x32 show nothing. The lean of param+0x41D8 is not visible at 10 or 30 (0.09 of the limit).
+  nothing; 0x16, 0x17, 0x18, 0x1C and 0x32 show nothing. The lean of param+0x41D8 is not visible at 10 or 30 (0.09 of the limit), so
+  the rope does not lean anybody.
+* The rope between two players (`two-games-tether` and its twins at 20 and 150 ms, `two-games-tether-hang`): tied half a second after
+  both may (`[tether] link slack: tied`), 6 m, taut from there on, the wall at 7.5 m. A runner tows a standing friend of the same
+  weight at 1.4 to 1.65 m/s; both triggers hold him where he is. A yank, the rope snapping tight at 6 m/s or more with half of it the
+  other one's doing, trips him: two who run apart make 7 to 9, a run 4 to 4.7 and a jump off an edge up to 5.9, and those trip nobody.
+* Over an edge: `link hang`, he hangs below the edge; the one on top is dragged toward it unless he braces, and hauls him up by
+  walking away, about 1 m/s. At the edge he is put beside him (`put beside the partner`). Both triggers held for a second let him
+  down (`link lower`, 1.5 m/s); so does whatever ends the hold (the other one's menu, a lost link, the other one falling as well): from the last good
+  place, never dropped. In a menu of his own he hangs on. A save waits for him (`save_guard`, `FollowSaveBlock`); the game itself refuses one in the air (reason 0x400).
+* The rope rests on both sides, `link suspended: our gate | his gate`, whenever one of the two is in a state above, on a ladder or
+  a zipline; without news for half a second `no news from him`; farther than 60 m `parted`, tied again within 16 m. A long one comes in 1 m/s.
 * BONK is a strike of the game's own (`friendly_fire 1 343`, the vehicle's tackle): it knocks a standing Sam down over about 4 m, with
   the partner's body as its owner or with none, and costs 170 health at once and about 50 more from the fall. 351, the blast wave,
   only makes him stagger and costs nothing.
