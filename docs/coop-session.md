@@ -7192,8 +7192,22 @@ A picture only, each game's own: nothing collides with it, nothing of it is sent
 * **Without the model** (three failed loads, a refused prop, collision that comes back, a pose step that faulted) it is a plain line in
   the overlay for the rest of the game run: `[rope] the rope's model is not used any more in this game run: <why>; a plain line instead`.
 * Evidence every 10 s: `[rope] 10s: p0-p1: end gap max .. m (...), .. us per tick (max ..), pose .. us x n; ..`. Unit tests
-  `st_rope_rules_tests`; hidden runs `rope-view-solo` and `two-games-rope-view`; debug action `rope`. Three or more players: the code
-  draws one rope for each pair of neighbours, but no run has shown it (the mode's row allows two).
+  `st_rope_rules_tests`; debug action `rope`; hidden runs `rope-view-solo`, `two-games-rope-view`, `rope-look-solo` (the colour on road,
+  grass and snow) and `two-games-rope-look` (pictures for a post).
+* **What the runs showed** (by day, pictures on every screen; 75 ms in the two pull runs). `20261222-234248-two-games-tether`: straight
+  and tight in both tows and in the yank, loose on the road when they are together again, no rope while he drives.
+  `20261222-223020-two-games-tether-hang`: waist, edge, waist on both screens while she hangs, is hauled up and stands below. The knots
+  sat on average under 5 cm from the waists, 0.2 to 0.4 m off for single frames of a fall. Nobody has watched it move: that nothing
+  flickers when an edge comes or goes rests on the pictures and the unit tests.
+* **Three players** (`20261222-231912-three-games-rope`, the mode's row allows three): the last one tows the middle one until the rope
+  behind him is tight too and the two hold the runner; two together tow the third; the pull works from the other end as well; the
+  last one leaves, his rope is gone on both screens and the other one stays tied. Every screen draws both ropes, the one between the two
+  others from their state frames, with the same length everywhere; the middle one wears both, one over the other. About 0.27 ms a
+  tick for two ropes. Not run: someone of three over an edge, three real PCs, and four or more, so the row stops at three.
+* **After a gap in the news** (more than half a second, a stall of one game) a tight rope is tied again as long as the way is then. It
+  comes in again as they walk toward each other, never by dragging somebody who stands (6 m was 6.9 and 9.0 m for the rest of the
+  three-player run).
+* **In deep snow** a loose rope sinks out of sight between the two: it lies on the ground under the snow.
 
 ### Friendly fire (the host's launcher toggle)
 

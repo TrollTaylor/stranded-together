@@ -843,3 +843,8 @@
 20261222-175541-two-games-delivery-lost  # PASS: r23, final build
 20261222-175739-two-games-delivery-likes  # PASS: r23, final build
 20261222-180451-two-games-delivery-group  # PASS: r23, final build
+20261222-213342-rope-look-solo  # PASS: v1.5.0, the orange rope on road, grass and snow
+20261222-223020-two-games-tether-hang  # PASS: v1.5.0, the drawn rope over an edge on both screens
+20261222-231912-three-games-rope  # PASS: v1.5.0, three players on one rope (the row's max of 3)
+20261222-232622-two-games-rope-look  # 80 steps ok, FAIL by the game's own otgc_set_mission_progress (dropped): the post pictures
+20261222-234248-two-games-tether  # PASS: v1.5.0, the pull with the drawn rope

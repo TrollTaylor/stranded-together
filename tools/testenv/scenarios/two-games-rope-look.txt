@@ -1,6 +1,8 @@
-# How the rope between the players looks by day (docs/coop-session.md "The drawn rope"; rope_view.hpp): pictures to look at, nothing else.
+# The rope between two players by day, for pictures (release post; docs/coop-session.md "The drawn rope"), full size and nice graphics:
 #   pwsh -NoProfile -Command "& .\tools\testenv\Run-Batch.ps1 -Scenarios two-games-rope-look -SeedSaves complete-100 -GuestSeed profile-only -StartTestRunArgs @('-SettingsCfg','tools\testenv\settings-readme-shot.cfg','-GameSettings','tools\testenv\game-settings-readme-shot.cfg')"
-# On the road, on rough ground, by the river and in the snow: slack, and tight while she pulls; some other colours (rope 5 <colour>).
+# By the river south-west of Lake Knot City, in the snow near Heartman's Lab and on the road south of Mountain Knot City: she stands
+# before him, pulls, and both from the front (the camera round, as in two-games-readme-shot). No name tags. Pass: every step and the
+# rope in its colour; the pictures are the product.
 # covers: fun
 role host
 graphics low
@@ -12,70 +14,69 @@ ini fun_tether_length=6
 start control 200
 @guest waitlog 120 \[world\] guest: snapshot #1 complete
 ?action dev_weather 0
-action set_time_of_day 11
+action set_time_of_day 10
 @both action name_tags 3 0
-@both goto road-holo
 @guest waitlog 60 \[sync\] partner body: real
-# ---- the road
-goto -1303 324 359.5
-@guest goto -1304.7 327.6
-wait 3500
+# ---- the river
+goto 1350 1050
+@guest goto 1353.6 1052.6
+wait 5000
 pad none 200 lx=9000
 @guest pad none 200 lx=9000
 waitlog 60 \[rope\] live: p0-p1: joints 143, no collision
 @guest waitlog 60 \[rope\] live: p0-p1: joints 143, no collision
-wait 2500
-@both screenshot 01-road
-@both action rope 0
-@both action rope 5 14725200
-wait 700
-screenshot 01-road-straw
-@both action rope 5 12603418
-wait 700
-screenshot 01-road-red
-@both action rope 5 14184476
-@guest pad none 3000 lx=-28377 ly=16384 keep
-@both screenshot 02-road-tow-a
-@both action rope 0
-@both screenshot 02-road-tow-b
-@guest pad none 0
-wait 1500
-# ---- rough ground
-goto mknot-road
-@guest goto -1218.9 295.1
-wait 3500
-@both screenshot 03-rough
-# ---- the river south-west of Lake Knot City
+waitlog 5 \[rope\] p0-p1: colour [0-9A-F]+ on: 2 binding
+@guest goto 1353.6 1052.6
 goto 1350 1050
-@guest goto 1348.3 1053.6
-wait 5000
-@both screenshot 04-river
-@guest pad none 2500 ly=25000 keep
-@both screenshot 05-river-tow
-@guest pad none 0
+wait 3000
+screenshot 01-river
+@guest pad none 250 ly=-16000
 wait 1500
-@guest pad none 900 rx=32767
-pad none 500 rx=32767
+@both screenshot 02-river-facing
+@guest pad none 2500 lx=9000 ly=26000 keep
+@both screenshot 03-river-pull
+@guest pad none 0
+# both from the front
+goto 1350 1050
+@guest goto 1347.5 1051.7
+wait 3000
+pad none 1450 rx=32767
+@guest pad none 1450 rx=32767
+wait 2500
+@both screenshot 04-river-front
+pad none 1 ly=-14000 keep
+@guest pad none 1 ly=-14000 keep
 wait 1200
-@both screenshot 05-river-b
-@guest pad none 400 rx=32767
-pad none 500 rx=32767
-wait 1200
-@both screenshot 05-river-c
+@both screenshot 05-river-walk
+pad none 0
+@guest pad none 0
 # ---- the snow
 goto -1213 -170
-@guest goto -1214.7 -166.4
+@guest goto -1209.4 -167.4
 wait 6000
 @both screenshot 06-snow
-@both action rope 5 14725200
-wait 700
-@both screenshot 06-snow-straw
-@both action rope 5 14184476
-@guest pad none 2500 ly=25000 keep
-@both screenshot 07-snow-tow
+@guest pad none 2500 ly=-26000 keep
+@both screenshot 07-snow-pull
 @guest pad none 0
-@both action log_positions
-@both action rope 0
+wait 1500
+@both screenshot 08-snow
+# ---- the road
+goto -1303 324 359.5
+@guest goto -1304.7 327.6
+wait 4000
+@both screenshot 09-road
+pad none 300 rx=32767
+@guest pad none 300 rx=32767
+wait 1500
+@both screenshot 10-road
+pad none 300 rx=32767
+@guest pad none 300 rx=32767
+wait 1500
+@both screenshot 11-road
+pad none 300 rx=32767
+@guest pad none 300 rx=32767
+wait 1500
+@both screenshot 12-road
 nolog \[rope\] .*NOT on
 nolog \[rope\] .*FAULTED
 @guest nolog \[rope\] .*NOT on

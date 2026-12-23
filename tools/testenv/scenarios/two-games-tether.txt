@@ -95,14 +95,14 @@ waitnew 10 \[tether\] link slack: together again
 wait 1500
 @both screenshot 07-together-again
 # ---- 8. a vehicle: the rope rests while he sits in it
-# (he faces up the road first: the trike is put 8 m before him)
+# (he faces up the road first: the trike is put 8 m before him; it can be a plain or a Kusanagi one: the nearest vehicle is taken)
 @both goto -1304.5 324 359.5
 wait 2500
 pad none 700 lx=-28377 ly=16384
 wait 800
 action vehicle_summon 3 8
-wait 8000
-action vehicle_sync 8 1.8 3
+wait 4000
+action vehicle_sync 8 1.8 0
 wait 1500
 until 20 4000 \[fun\] gate: tether rests \(a vehicle\) => pad X 150
 @guest waitnew 6 \[tether\] link suspended: his gate
