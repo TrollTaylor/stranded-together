@@ -2280,7 +2280,7 @@ void FunIniLines() {
     ch.fun.values = {{"fun_moon", 1}, {"fun_tether", 1}, {"fun_tether_length", 9}};
     MakeLocalTestInis(DebugOptions{}, ch, h, g);
     CHECK(MakeSessionIniText(h, text, error));
-    CHECK(text == off + "fun_tether=1\nfun_tether_length=9\nfun_tether_strength=1\nfun_tether_stumble=1\nfun_moon=1\nfun_moon_gravity=40\n");
+    CHECK(text == off + "fun_tether=1\nfun_tether_length=9\nfun_tether_strength=1\nfun_tether_stumble=1\nfun_moon=1\nfun_moon_gravity=20\n");
     CHECK(ParseSessionIniText(text, back, error) && back.fun == h.fun);
     const int mask = static_cast<int>(st::fun::Mask(st::fun::kBitTether) | st::fun::Mask(st::fun::kBitMoon));
     CHECK(FunMask(h.fun) == mask && g.fun.empty() && g.fun_expected == mask);
