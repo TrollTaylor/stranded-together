@@ -138,6 +138,7 @@ bool g_notice_done = false;
 
 // published by the ride (game thread), read by the detours
 std::atomic<bool> g_carried{false}, g_placing{false};
+std::atomic<bool> g_hung{false};           // published by the rope (tether.cpp, SetRopeState)
 std::atomic<std::uintptr_t> g_vehicle{0};
 std::atomic<std::uint8_t> g_kind{0};
 std::atomic<ULONGLONG> g_carried_tick{0};  // GetTickCount64 when our Sam was last seen carried
@@ -546,7 +547,7 @@ bool KickDecide(std::uintptr_t s) noexcept {
         Log("[save] the save system's capture kick runs on thread %lu (the mod's tick: %lu, the processor: %lu)", tid, g_tick_tid.load(), g_proc_tid.load());
     }
     const bool stopped = g_stopped.load();
-    const bool carried = !stopped && g_carried.load(), placing = !stopped && g_placing.load();
+    const bool carried = !stopped && g_carried.load(), placing = !stopped && g_placing.load(), hung = !stopped && g_hung.load();
     const std::uintptr_t job = mem::Q(s + kSJob);
     if (!job) {
         if (g_cap_holding) {
@@ -560,7 +561,7 @@ bool KickDecide(std::uintptr_t s) noexcept {
         g_want_off.store(false);
         // settled frames count on: the ride's state, also between saves
         const int in_box = carried || placing ? 0 : SamInVehicle();
-        if (carried || placing || in_box == 1) g_settled = 0;
+        if (carried || placing || hung || in_box == 1) g_settled = 0;
         else if (g_settled < 1000000) ++g_settled;
         return true;
     }
@@ -585,10 +586,10 @@ bool KickDecide(std::uintptr_t s) noexcept {
         char tag[32];
         ForcedTag(g_cap_forced.load(), tag);
         Log("[save] #%u%s capture prepared by the save system (%s save, index %d, kind %u); our Sam %s", g_cap_req.load(), tag, TypeName(type), index, kind,
-            carried ? "CARRIED" : placing ? "being placed" : "not carried");
+            carried ? "CARRIED" : placing ? "being placed" : hung ? "HANGS on the rope" : "not carried");
     }
     const int in_box = carried || placing ? 0 : SamInVehicle();
-    if (carried || placing || in_box == 1) g_settled = 0;
+    if (carried || placing || hung || in_box == 1) g_settled = 0;
     else if (g_settled < 1000000) ++g_settled;
     rwire::SaveHoldIn in;
     in.pending = true;
@@ -596,6 +597,7 @@ bool KickDecide(std::uintptr_t s) noexcept {
     in.done = g_cap_done;
     in.carried = carried;
     in.placing = placing;
+    in.hung = hung;
     in.in_vehicle = in_box == 1;
     in.settled_frames = g_settled;
     in.held_ms = g_cap_holding ? static_cast<double>(now - g_cap_t0) : -1.0;
@@ -608,9 +610,13 @@ bool KickDecide(std::uintptr_t s) noexcept {
             g_cap_hold_now.store(true);
             g_cap_frames = 0;
             ++g_n_held;
-            Log("[save] #%u HELD: our Sam is %s: the ride ends and he is put beside the vehicle first (the save stays queued, its capture prepared and not "
-                "run)",
-                g_cap_req.load(), carried ? "carried" : placing ? "being placed" : in.in_vehicle ? "still in the vehicle's box" : "just off the ride");
+            if (hung && !carried && !placing)
+                Log("[save] #%u HELD: our Sam hangs on the rope: he is put beside his partner first (the save stays queued, its capture prepared and not run)",
+                    g_cap_req.load());
+            else
+                Log("[save] #%u HELD: our Sam is %s: the ride ends and he is put beside the vehicle first (the save stays queued, its capture prepared and not "
+                    "run)",
+                    g_cap_req.load(), carried ? "carried" : placing ? "being placed" : in.in_vehicle ? "still in the vehicle's box" : "just off the ride");
         }
         ++g_cap_frames;
         if (carried) g_want_off.store(true);
@@ -621,10 +627,10 @@ bool KickDecide(std::uintptr_t s) noexcept {
         DescribeSam(where, sizeof(where), g_vehicle.load());
         if (step == rwire::SaveStep::run_capped) {
             ++g_n_capped;
-            if (in.in_vehicle) ++g_n_unplaced;
+            if (in.in_vehicle || hung) ++g_n_unplaced;
             g_cap_mode.store(kModeCapped);
             Log("[save] #%u CAP: held %u frames (%.0f ms) and our Sam is still %s: the save runs unchanged now; Sam %s", g_cap_req.load(), g_cap_frames,
-                static_cast<double>(now - g_cap_t0), carried ? "carried" : placing ? "being placed" : in.in_vehicle ? "in the vehicle's box (NOT placed)" : "settling",
+                static_cast<double>(now - g_cap_t0), carried ? "carried" : placing ? "being placed" : hung ? "on the rope (NOT placed)" : in.in_vehicle ? "in the vehicle's box (NOT placed)" : "settling",
                 where);
         } else {
             ++g_n_released;
@@ -1043,9 +1049,13 @@ void SetRideState(bool carried, bool placing, std::uintptr_t vehicle_entity, std
     }
 }
 
+void SetRopeState(bool hung) noexcept { g_hung.store(hung && !g_stopped.load()); }
+bool RopeWantsOff() noexcept { return !g_stopped.load() && g_hung.load() && HoldCovers(); }
+
 void EmergencyStop() noexcept {
     if (g_stopped.exchange(true)) return;
     g_carried.store(false);
+    g_hung.store(false);
     g_placing.store(false);
     g_want_off.store(false);
     g_test_until.store(0);

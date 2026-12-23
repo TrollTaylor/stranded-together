@@ -1969,7 +1969,8 @@ void TestFollowSaveRules() {
         CHECK(e.started == 1 && e.start_id == 60);
     }
     // The safe point.
-    CHECK(r::FollowSaveBlock(0, true, false, false, false) == nullptr);
+    CHECK(r::FollowSaveBlock(0, true, false, false, false) == nullptr && r::FollowSaveBlock(0, true, false, false, false, false) == nullptr);
+    CHECK(std::strcmp(r::FollowSaveBlock(0, true, false, false, false, true), "hanging on the rope") == 0);  // v1.5.0, the Fun modes
     CHECK(std::strcmp(r::FollowSaveBlock(0, false, false, false, false), "no game state") == 0);
     CHECK(std::strcmp(r::FollowSaveBlock(0x48, true, false, false, false), "Cutscene") == 0);
     CHECK(std::strcmp(r::FollowSaveBlock(1ull << 18, true, false, false, false), "Movie") == 0);

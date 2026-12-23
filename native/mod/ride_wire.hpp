@@ -374,8 +374,9 @@ struct SaveHoldIn {
     bool done = false;              // this capture was released or capped already: never held again
     bool carried = false;           // our Sam is carried (ride_together)
     bool placing = false;           // his exit placement still waits for the game's PlaceOn (its rate limit, a ground probe)
+    bool hung = false;              // our Sam hangs on the Fun modes' rope, or is on his way to the ground from it (tether.cpp)
     bool in_vehicle = false;        // just after a ride: his entity still reads inside the ridden vehicle's box (not placed)
-    unsigned settled_frames = 0;    // kick frames in a row with none of the three (saturating)
+    unsigned settled_frames = 0;    // kick frames in a row with none of the four (saturating)
     double held_ms = -1;            // since this capture was first held (< 0: not held)
 };
 SaveStep SaveGate(const SaveHoldIn& in) noexcept;
