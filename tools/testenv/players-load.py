@@ -6,7 +6,8 @@
 Reads the two games' logs ('[auto] LOAD PHASE <n> fakes' starts a phase; '[perf] 60 s spread', '[link] stats 10s', the
 players' '10s' lines) and resources.csv with progress.jsonl (memory). The gate (docs/hidden-testing.md "Fake guests"): in every
 phase the mod's tick has a median at most 2.0 ms above phase 0's and a p99 under 8 ms, the host's GPU memory is at most 1.5 GB
-above phase 0's, every fake's body is live with no torn, rejected or failed write, and nobody is lost. Frame times are printed
+above phase 0's, every fake's body is live with no torn, rejected or failed write, no player's body is taken for a story NPC, and
+nobody is lost. Frame times are printed
 for reading: they are the whole game's, and two games share this PC's GPU. Exit code: 0 the gate holds, 1 it does not, 2 no data.
 """
 import csv
@@ -20,6 +21,8 @@ PHASE = re.compile(r"\[auto\] LOAD PHASE (\d+) fakes")
 SPREAD = re.compile(r"\[perf\] 60 s spread \(hidden runs\): mod tick p50 ([\d.]+) p95 ([\d.]+) p99 ([\d.]+) ms; frame p50 ([\d.]+) p95 ([\d.]+) p99 ([\d.]+) ms")
 STATS = re.compile(r"\[link\] stats 10s: .* tx ([\d.]+) KB/s \(frames ([\d.]+)")
 BODY = re.compile(r"\[players\] .* 10s: '([^']*)' body '([^']*)' (live|none) at .*\| torn \+(\d+) rejects \+(\d+) aba \+(\d+) wpm \+(\d+) faults (\d+)")
+LIVE = re.compile(r"\[real\d+\] '[^']*' is live: entity ([0-9A-F]+)")
+GUARD = re.compile(r"\[double\] guard on .*\(entity ([0-9A-F]+)\)")
 LOST = re.compile(r"\[link\] (guest \d+ lost|lost )")
 
 
@@ -46,6 +49,13 @@ def phases_of(log):
         elif LOST.search(line):
             p["lost_now"] += 1  # counts when another minute ends after it: what the scenario does after the phase is no loss
     return out
+
+
+def taken_for_npcs(log):
+    """The further players' bodies that the story NPC guard took for an NPC (the first partner then shows as a porter)."""
+    text = log.read_text(encoding="utf-8", errors="replace")
+    ours = set(LIVE.findall(text))
+    return [e for e in GUARD.findall(text) if e in ours]
 
 
 def gpu_of(run):
@@ -118,6 +128,8 @@ def main():
             zero = memory.get(0, {}).get(game)
             if game == "host" and zero and gpu - zero[0] > 1536:
                 problems.append(f"{where}: {gpu - zero[0]:.0f} MB more GPU memory than with no fakes (1536)")
+        for e in taken_for_npcs(log):
+            problems.append(f"{game}: the story NPC guard took a player's body ({e}) for an NPC")
         if phases and not base:
             problems.append(f"{game}: no minute without fakes to compare with")
     fakes = {n: m["fakes"][1] for n, m in memory.items() if "fakes" in m}

@@ -13,6 +13,7 @@
 #include "dev_tools.hpp"
 #include "log.hpp"
 #include "partner_source.hpp"
+#include "players_rules.hpp"
 #include "presence_rules.hpp"
 #include "real_body.hpp"
 
@@ -59,6 +60,32 @@ bool Ours(std::uintptr_t e) {
     if (IsOurs(e)) return true;
     const std::uintptr_t parent = Q(e + kEntParent);
     return parent && IsOurs(parent);
+}
+// The further players' bodies (more than two players), and for ten seconds the one each had before: the game's list can hold a body a
+// little longer than we do.
+struct PlayerBodies {
+    std::uintptr_t now = 0, before = 0;
+    std::uint64_t until = 0;
+} g_bodies[players::kMaxPlayers];
+void NoteBodies() {
+    const std::uint64_t t = GetTickCount64();
+    for (unsigned p = 1; p < players::kMaxPlayers; ++p) {
+        PlayerBodies& b = g_bodies[p];
+        const std::uintptr_t e = reinterpret_cast<std::uintptr_t>(realbody::ExtraEntity(p));
+        if (e != b.now) {
+            if (b.now) b.before = b.now, b.until = t + 10000;
+            b.now = e;
+        }
+        if (t >= b.until) b.before = 0;
+    }
+}
+// ... or a part of one (its hood, its gear)
+bool PlayerBody(std::uintptr_t e) {
+    const std::uintptr_t parent = Q(e + kEntParent);
+    for (const PlayerBodies& b : g_bodies)
+        for (const std::uintptr_t o : {b.now, b.before})
+            if (o && (o == e || o == parent)) return true;
+    return false;
 }
 // Entity flags +0x88, bit 0x2: shown (nametags.cpp: a real body the game keeps hidden has it clear). A terminal keeps a
 // stack of character holograms (Mama, Heartman, Die-Hardman, Deadman, Lockne, Fragile, a porter) at one spot and shows one
@@ -125,6 +152,9 @@ double Scan(std::uintptr_t partner, const double (&ppos)[3], bool dump, char* lo
     v.resize(static_cast<std::size_t>(n));
     if (!mem::Read(data, v.data(), v.size() * sizeof(std::uintptr_t))) return ++g_faults, -1;
     const std::uintptr_t self = reinterpret_cast<std::uintptr_t>(realbody::SelfEntity());
+    // More than two players: another one may have picked the same character. His body is a player, never a story NPC. Nor is what the
+    // game keeps of it for a moment after it was taken down (NoteBodies).
+    NoteBodies();
     double best = -1;
     g_best_ent = 0;
     unsigned n_near = 0, dumped = 0;
@@ -140,7 +170,7 @@ double Scan(std::uintptr_t partner, const double (&ppos)[3], bool dump, char* lo
         char loc[128];
         if (!res || !Str(Q(res + kResLocation), loc, sizeof(loc))) continue;
         bool match = presence::LocationMatches(loc, g_code);
-        const char* skip = !match ? nullptr : Ours(e) ? "the mod's own hologram" : !Shown(e) ? "hidden" : nullptr;
+        const char* skip = !match ? nullptr : PlayerBody(e) ? "another player's body" : Ours(e) ? "the mod's own hologram" : !Shown(e) ? "hidden" : nullptr;
         if (skip) match = false;
         if (dump && dumped < 40) {
             ++dumped;
@@ -183,6 +213,7 @@ void NoteOurs(game::Entity* e) noexcept {
 void Forget() noexcept {
     for (std::uintptr_t& o : g_ours) o = 0;
     g_ours_n = 0;
+    for (PlayerBodies& b : g_bodies) b = PlayerBodies{};
     if (g_guard.on) Log("[double] guard off: a new world (#%u)", g_guard.entries);
     presence::Reset(g_guard);
     g_last_nearest = -1;
