@@ -7248,6 +7248,8 @@ name tag. All of it goes by the player's number, so nobody's body changes hands 
   are seen from behind with their bags, pouches and hip cargo, the further one like the first partner beside him (`G1`, `G1b`, `G1c`,
   `G2`, `G3`); 20 of 25 items drawn (18 of 23 of guest 1's), 0 failed, 0 refused, 0 partly; 49 to 135 us a frame. The host walked into
   guest 2 and stopped at 0.81 m. Guest 2 went off: the backpack alone, then nothing, then everything again.
+  Two games after the change: `20261222-190506-two-games-collision` (67 steps) and `20261222-193338-two-games-gear-look` (93 steps) PASS,
+  all props live, no `[xgear]` line.
   Not proven: two further players with gear at once (that needs four games), the budget's steps in a game (its test only),
   a Fragile body carrying gear, gear while driving, Steam.
 
