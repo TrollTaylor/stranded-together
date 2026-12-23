@@ -70,7 +70,9 @@ constexpr std::uintptr_t kPcCtrl = 0x2B0, kPcHealth = 0x2E0, kPcButtons = 0x5BC,
 // is an animation that goes on while something holds him, so his speed does not tell what the player wants; this does.
 constexpr std::uintptr_t kCtrlActions = 0x5370, kCtrlStick = 0x2F00;
 constexpr unsigned kBrace = 0x180;           // kPcButtons: L2 and R2 as the balance code reads them
-constexpr int kReactAction = 0x14, kStumble = 0x16;
+// The stumble of a yank: the game's own trip, which L2 and R2 together can still save. 0x16 does nothing a player could see; 0xB is a
+// stagger on the spot for 5.5 s that costs no health (docs/coop-session.md "The rope and the mover").
+constexpr int kReactAction = 0x14, kStumble = 0x1D;
 
 // On foot and in the air. In mode 3 the game keeps the horizontal speed from one update to the next (kMvKeep).
 bool ModeOk(int m) noexcept { return m == 1 || m == 2 || m == 3 || m == 5; }

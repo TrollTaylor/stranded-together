@@ -432,8 +432,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         return ok;
     }
     if (op == 3) return modes::TestPace(v[1], v[2], msg, cap);
-    if (op == 4) return modes::TestHeads(v[1], static_cast<int>(v[2]), msg, cap);
-    return std::snprintf(msg, cap, "fun: 0 status, 1 <bit> <0|1> a mode off or on, 2 <kind> <target> a test event, 3 <percent> <s> our pace, 4 <percent> <who> heads"), false;
+    return std::snprintf(msg, cap, "fun: 0 status, 1 <bit> <0|1> a mode off or on, 2 <kind> <target> a test event, 3 <percent> <s> our pace"), false;
 }
 
 }  // namespace st::fun

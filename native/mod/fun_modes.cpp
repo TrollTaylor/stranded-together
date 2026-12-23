@@ -1,5 +1,8 @@
-// The Fun modes that have no file of their own (fun.hpp): BIG HEADS, BONK, OVERCAFFEINATED / MOLASSES and SHARED PAIN.
-// Here now: their two levers on the game, tried with the debug action (fun 3, fun 4). The levers cost nothing until one is used.
+// The Fun modes that have no file of their own (fun.hpp): BONK, OVERCAFFEINATED / MOLASSES and SHARED PAIN.
+// Here now: the lever of the pace, tried with the debug action (fun 3). It costs nothing until it is used.
+//
+// There is no BIG HEADS: the scale of the head joint (Sam's joint 31) is not one: the face and the hair follow the facial rig's
+// own pose, so nobody's head grows, and on our own Sam it tears his suit's mesh for the rest of the game (docs/coop-session.md).
 #include "fun.hpp"
 
 #ifndef NOMINMAX
@@ -13,7 +16,6 @@
 #include "link.hpp"
 #include "log.hpp"
 #include "partner_source.hpp"
-#include "real_body.hpp"
 
 namespace st::fun::modes {
 namespace mem = partner::mem;
@@ -133,8 +135,6 @@ void OnEvent(unsigned, const StfEvent&, const TickIn&) noexcept {}
 
 void Stop() noexcept {
     PaceOff();
-    realbody::SetOwnHeadScale(1.0f);
-    for (unsigned slot : {0u, 2u}) realbody::SetHeadScale(slot, 1.0f);
 }
 
 bool TestPace(double percent, double seconds, char* msg, std::size_t cap) noexcept {
@@ -146,16 +146,6 @@ bool TestPace(double percent, double seconds, char* msg, std::size_t cap) noexce
     const bool ok = Pace(static_cast<float>(percent / 100.0), now + std::min(seconds, 600.0) * 1000.0, now);
     Log("[fun] pace %.0f%% for %.0f s: %s (entry %d)", percent, seconds, ok ? "ok" : "refused", g_handle);
     return std::snprintf(msg, cap, "fun: pace %.0f%% %s", percent, ok ? "on" : "refused"), ok;
-}
-
-bool TestHeads(double percent, int who, char* msg, std::size_t cap) noexcept {
-    const float s = static_cast<float>(percent / 100.0);
-    if (who == 0 || who == 1) realbody::SetOwnHeadScale(s);
-    if (who == 0 || who == 2) realbody::SetHeadScale(0, s), realbody::SetHeadScale(2, s);
-    std::uint32_t bodies = 0, own = 0;
-    realbody::HeadCounters(&bodies, &own);
-    Log("[fun] heads %.0f%% (%s); poses written so far: bodies %u, our own %u", percent, who == 1 ? "ours" : who == 2 ? "the partners'" : "all", bodies, own);
-    return std::snprintf(msg, cap, "fun: heads %.0f%%", percent), true;
 }
 
 }  // namespace st::fun::modes

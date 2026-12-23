@@ -71,10 +71,10 @@ bool PostEvent(EvKind kind, std::uint8_t target, const std::int16_t (&a)[4], std
 
 // The debug action fun (docs/debug-actions.md "Fun"): 0 the status line. Hidden runs or dev tools: 1 <bit> <0|1> the mode on or off
 // now (the host's rule changes for both; in a solo game a rule of its own, with the gate's partner taken as there); 2 <kind> <target>
-// a test event; 3 <percent> <s> our own pace; 4 <percent> <who> the size of the heads.
+// a test event; 3 <percent> <s> our own pace.
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
-// ---------------------------------------------------------------- fun_modes.cpp: BIG HEADS, BONK, OVERCAFFEINATED, SHARED PAIN
+// ---------------------------------------------------------------- fun_modes.cpp: BONK, OVERCAFFEINATED, SHARED PAIN
 namespace modes {
 void Install(const Config& cfg) noexcept;
 // Every frame, also with no mode on (a mode whose Active() went false ends its effect here). Must cost nothing then.
@@ -82,9 +82,8 @@ void Tick(const TickIn& in) noexcept;
 // A partner's event for us, once, while its mode is active.
 void OnEvent(unsigned from, const StfEvent& e, const TickIn& in) noexcept;
 void Stop() noexcept;  // the emergency stop: put back what is changed
-// The debug action fun 3 and 4: our own player's pace for a while, and the size of the heads (who: 0 all, 1 ours, 2 the partners').
+// The debug action fun 3: our own player's pace for a while.
 bool TestPace(double percent, double seconds, char* msg, std::size_t cap) noexcept;
-bool TestHeads(double percent, int who, char* msg, std::size_t cap) noexcept;
 }  // namespace modes
 
 }  // namespace st::fun

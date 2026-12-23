@@ -77,13 +77,13 @@ goto mknot-road
 wait 3000
 pad none 1500 ly=20000 keep
 action tether 5
-wait 500
+wait 800
 screenshot stumble-a
-wait 900
+wait 1300
 screenshot stumble-b
 pad none 0
 wait 4000
-# ---- the moon: off the same edge at 40 percent, then at the game's own
+# ---- the moon: off the same edge at the default share, then at the game's own
 goto mknot-road
 wait 3000
 action fun 1 5 1
@@ -109,6 +109,16 @@ pad A 150 lx=-27030 ly=-18550 keep
 wait 700
 pad none 0
 wait 4000
+# ---- the river: which movement mode is swimming? (the "modes" of the probe lines)
+action tether 6 1 100
+goto 1364 1070
+wait 2000
+pad none 9000 ly=32767
+screenshot river-a
+pad none 6000 ly=32767
+screenshot river-b
+pad none 6000 ly=32767
+screenshot river-c
 action tether 0
 waitlog 2 \[tether\] status: armed, at work; .*refused 0, passed on: old 0, mode 0, dt 0, busy 0
 nolog \[tether\] off:

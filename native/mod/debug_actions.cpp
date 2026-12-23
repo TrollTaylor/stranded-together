@@ -990,9 +990,9 @@ constexpr Row kRows[] = {
      &DoCutReq},
     {{Action::fun, Tab::tools, "Fun",
       "The Fun modes (fun.hpp): 0 the status (the rule in effect, the modes acting now, the frames and events, each other player's newest state). "
-      "Hidden runs or dev tools: 1 <bit> <0|1> a mode off or on now (0 the rope, 1 big heads, 2 bonk, 3 speed, 4 shared pain, 5 moon boots; the "
+      "Hidden runs or dev tools: 1 <bit> <0|1> a mode off or on now (0 the rope, 2 bonk, 3 speed, 4 shared pain, 5 moon boots; the "
       "host's rule changes for both games; in a solo game a rule of its own, as if a partner were there); 2 <kind 1 bonk | 2 pain> <player, -1 "
-      "all> a test event to the others; 3 <percent> <seconds> the pace of our Sam; 4 <percent> <who: 0 all, 1 ours, 2 the partners'> heads.",
+      "all> a test event to the others; 3 <percent> <seconds> the pace of our Sam.",
       false},
      &DoFun},
     {{Action::tether, Tab::tools, "Tether", 

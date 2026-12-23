@@ -55,7 +55,7 @@ Rule Sample() {
     r.modes = Mask(kBitTether) | Mask(kBitMoon);
     r.epoch = 0x89ABCDEFu;
     r.seed = 0x01020304u;
-    r.rope_m = 9, r.strength = 2, r.stumble = false, r.head_pct = 300, r.pace_pct = 60, r.pain_pct = 100, r.moon_pct = 80;
+    r.rope_m = 9, r.strength = 2, r.stumble = false, r.pace_pct = 60, r.pain_pct = 100, r.moon_pct = 80;
     return r;
 }
 void TestRuleCodec() {
@@ -65,7 +65,7 @@ void TestRuleCodec() {
     CHECK(EncodeRule(7, a, b, 31) == 0 && EncodeRule(7, a, nullptr, 40) == 0);
     CHECK(EncodeRule(0x1234, a, b, sizeof(b)) == 32);
     CHECK(!std::memcmp(b, "SCN1", 4) && b[4] == 1 && b[5] == 23 && b[6] == 0x34 && b[7] == 0x12);
-    CHECK(b[8] == (Mask(kBitTether) | Mask(kBitMoon)) && b[12] == 0xEF && b[15] == 0x89 && b[20] == 9 && b[21] == 2 && b[22] == 0 && b[23] == 150 && b[24] == 60 &&
+    CHECK(b[8] == (Mask(kBitTether) | Mask(kBitMoon)) && b[12] == 0xEF && b[15] == 0x89 && b[20] == 9 && b[21] == 2 && b[22] == 0 && b[23] == 0 && b[24] == 60 &&
           b[25] == 100 && b[26] == 0 && b[27] == 80 && b[28] == 0 && b[31] == 0);
     Rule r;
     CHECK(DecodeRule(b, 32, r) && SameSettings(r, a) && r.epoch == a.epoch && r.seed == a.seed);
@@ -80,7 +80,7 @@ void TestRuleCodec() {
     };
     CHECK(!DecodeRule(b, 31, r) && !DecodeRule(b, 33, r) && !DecodeRule(nullptr, 32, r));
     CHECK(refuse(5, 22) && refuse(5, 24) && refuse(4, 2) && refuse(0, 'X'));
-    CHECK(refuse(8, 0x40) && refuse(9, 1) && refuse(11, 0x80) && refuse(22, 2) && refuse(26, 1) && refuse(28, 1) && refuse(29, 1) && refuse(30, 1) && refuse(31, 1));
+    CHECK(refuse(8, 0x40) && refuse(8, 0x02) && refuse(9, 1) && refuse(11, 0x80) && refuse(22, 2) && refuse(23, 1) && refuse(26, 1) && refuse(28, 1) && refuse(29, 1) && refuse(30, 1) && refuse(31, 1));
     Rule bad = a;
     bad.modes = 0x40;
     CHECK(EncodeRule(1, bad, b, sizeof(b)) == 0);
@@ -88,8 +88,8 @@ void TestRuleCodec() {
     CHECK(EncodeRule(1, bad, b, sizeof(b)) == 0);
     // values outside the table's ranges are brought into them
     CHECK(EncodeRule(1, a, b, sizeof(b)) == 32);
-    b[20] = 200, b[21] = 9, b[23] = 0, b[24] = 0, b[25] = 255, b[27] = 1;
-    CHECK(DecodeRule(b, 32, r) && r.rope_m == 15 && r.strength == 2 && r.head_pct == 130 && r.pace_pct == 60 && r.pain_pct == 100 && r.moon_pct == 20);
+    b[20] = 200, b[21] = 9, b[24] = 0, b[25] = 255, b[27] = 1;
+    CHECK(DecodeRule(b, 32, r) && r.rope_m == 15 && r.strength == 2 && r.pace_pct == 60 && r.pain_pct == 100 && r.moon_pct == 10);
     // all off is a rule too (the host turned the last mode off)
     Rule off;
     off.epoch = 5;
@@ -243,7 +243,7 @@ void TestGate() {
     GateIn v = open;
     v.vehicle = true;
     CHECK(GateBlock(kBitTether, v) && GateBlock(kBitBonk, v) && GateBlock(kBitMoon, v));
-    CHECK(!GateBlock(kBitBigHead, v) && !GateBlock(kBitSpeed, v) && !GateBlock(kBitPain, v));
+    CHECK(!GateBlock(kBitSpeed, v) && !GateBlock(kBitPain, v));
 }
 
 bool Near(double a, double b) { return std::fabs(a - b) < 1e-9; }

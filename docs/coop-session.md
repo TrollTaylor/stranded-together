@@ -6991,8 +6991,8 @@ the 5 s "select to join" fallback, and an ABORT during her fade.
 
 ### Fun modes (the host's `fun_*` keys)
 
-Six optional modes, all off by default, chosen by the host alone. The table is `native/mod/fun_table.cpp` (the mod and the
-launcher share it): `fun_tether` (bit 0), `fun_bighead` (1), `fun_bonk` (2), `fun_speed` (3), `fun_pain` (4), `fun_moon` (5), and each
+Five optional modes, all off by default, chosen by the host alone. The table is `native/mod/fun_table.cpp` (the mod and the
+launcher share it): `fun_tether` (bit 0), `fun_bonk` (2; bit 1 is not used), `fun_speed` (3), `fun_pain` (4), `fun_moon` (5), and each
 mode's options `fun_<id>_<option>` (whole numbers, brought into the table's range). Without a key on the host there is no message,
 no hook and no log line.
 
@@ -7017,12 +7017,12 @@ no hook and no log line.
 
 #### The rope and the mover
 
-Measured with `fun-probe-solo` (the numbers of each run: docs/debug-actions.md "Tether" says how to read the lines).
+Measured with `fun-probe-solo`, `fun-pace-solo` and `two-games-fun-strike` (the numbers of each run: docs/debug-actions.md "Tether" says how to read the lines).
 
 * `tether.cpp` hooks one function, `0x142689A10`, the step in which the game holds a walking or falling player's speed (mover+0x410)
   against ledges and walls. It runs once a frame on one of the game's job threads, never the game tick's and not always the same
   one, never twice at once; dt is 1/120 s and up. The tick hands it a snapshot and reads samples back; nothing in it locks or logs.
-* His movement mode (vtable +0x158): 1 on foot (slopes, ledges, held by the rope), 2 a jump's way down and the free fall after a
+* His movement mode (vtable +0x158): 1 on foot (slopes, ledges, wading a river, held by the rope), 2 a jump's way down and the free fall after a
   jump, 3 a jump's start and the fall after a step off an edge. mover+0x110 is 1 on the ground; on rough ground it drops to 0 for a few
   updates, so it is debounced (150 ms).
 * The walk is an animation. Held by the rope or by a wall his legs go on, and mover+0x410 keeps 1.7 to 3 m/s, so his speed does not
@@ -7031,14 +7031,25 @@ Measured with `fun-probe-solo` (the numbers of each run: docs/debug-actions.md "
 * The two trigger bits of param+0x5BC are L2 0x100 and R2 0x80: braced is both.
 * Falls run at 39.2 m/s2, four times the earth's. In mode 2 the fall keeps its own speed and hands it to the mover new each
   update, so MOON BOOTS keeps a second, slower fall speed (`tether_rules.hpp MoonFall`) and gives the mover that one. The way up of a
-  jump is an animation and stays as it is.
+  jump is an animation and stays as it is. A slow fall costs as much health as the game's own from the same height (about 250 of 1000
+  from 12.5 m).
 * Hanging holds: the fall is braked by the rope before the game's step, so the game never sees him land; held for 24 s his health
   does not change. A let-down does end in a landing the game counts as a fall from the edge, so `ride_together`'s fall guard drops the
   decreases of his health while he hangs and 2.5 s after (`[ride] fall guard: our Sam's health kept at ...`).
 * The bend of the rope at the edge is looked for once and again only when the one on top has walked half a metre. Looking all the
   time let it follow the swing, and he wandered along the edge.
-* The levers of the other modes: the head's scale in the pose of our Sam and of the partners' bodies (`real_body::SetHeadScale`,
-  `SetOwnHeadScale`), the game's own time scale entries for the player (`fun_modes.cpp Pace`).
+* The pace of our Sam: an entry of the game's own time scale list for the player alone (`fun_modes.cpp Pace`), held 5 s and renewed.
+  140 % and 60 % gave 1.40 and 0.61 times the way on the same 7 s of stick.
+* Reactions (`0x1428DB9D0`, action 0x14), asked for on the walk: 0x1D and 0x1E are the game's trip, with its "Grip for Balance" for
+  L2 and R2, and a fall that costs about 30 of 1000 health; 0xB stops him on his haunches for 5.5 s with the stick held and costs
+  nothing; 0x16, 0x17, 0x18, 0x1C and 0x32 show nothing. The lean of param+0x41D8 is not visible at 10 or 30 (0.09 of the limit).
+* BONK is a strike of the game's own (`friendly_fire 1 343`, the vehicle's tackle): it knocks a standing Sam down over about 4 m, with
+  the partner's body as its owner or with none, and costs 170 health at once and about 50 more from the fall. 351, the blast wave,
+  only makes him stagger and costs nothing.
+* BIG HEADS has no lever. The scale of the head joint (31) in the pose, which is enough to hide a foot, does nothing to a head: at
+  300 % neither our Sam's nor the partner's body's grows, most likely since the facial rig poses the face and the hair on its own
+  (update 0x1422D0C70; not followed further). On our own Sam it also tears the mesh of his
+  suit, and that stays after the scale is gone. Never write it.
 
 ### Friendly fire (the host's launcher toggle)
 

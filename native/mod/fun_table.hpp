@@ -11,10 +11,11 @@
 
 namespace st::fun {
 
-// The modes' bits in the host's rule (fun_rules.hpp Rule::modes). They go over the link: never renumber one.
+// The modes' bits in the host's rule (fun_rules.hpp Rule::modes). They go over the link: never renumber one. Bit 1 was planned for
+// big heads, which the game does not let us have (docs/coop-session.md "The rope and the mover"): it has no row and is never set.
 enum Bit : unsigned { kBitTether = 0, kBitBigHead = 1, kBitBonk = 2, kBitSpeed = 3, kBitPain = 4, kBitMoon = 5, kBitCount = 6 };
 inline constexpr std::uint32_t Mask(unsigned bit) noexcept { return bit < 32 ? 1u << bit : 0u; }
-inline constexpr std::uint32_t kAllModes = (1u << kBitCount) - 1u;
+inline constexpr std::uint32_t kAllModes = ((1u << kBitCount) - 1u) & ~Mask(kBitBigHead);
 
 enum class OptType : std::uint8_t { toggle, slider, choice };
 struct Option {

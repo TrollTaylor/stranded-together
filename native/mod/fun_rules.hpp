@@ -24,14 +24,13 @@ struct Rule {
     std::uint8_t rope_m = 6;
     std::uint8_t strength = 1;     // 0 soft, 1 normal, 2 strict
     bool stumble = true;
-    std::uint16_t head_pct = 200;
     std::uint8_t pace_pct = 130;
     std::uint8_t pain_pct = 50;
-    std::uint8_t moon_pct = 40;
+    std::uint8_t moon_pct = 20;
     bool On(unsigned bit) const noexcept { return (modes & Mask(bit)) != 0; }
 };
 inline bool SameSettings(const Rule& a, const Rule& b) noexcept {
-    return a.modes == b.modes && a.rope_m == b.rope_m && a.strength == b.strength && a.stumble == b.stumble && a.head_pct == b.head_pct && a.pace_pct == b.pace_pct &&
+    return a.modes == b.modes && a.rope_m == b.rope_m && a.strength == b.strength && a.stumble == b.stumble && a.pace_pct == b.pace_pct &&
            a.pain_pct == b.pain_pct && a.moon_pct == b.moon_pct;
 }
 // One fun_ key of session.ini into the rule (a mode's own key: 0 off, anything else on; an option: into its range). False: no
@@ -48,7 +47,6 @@ inline bool SetKey(Rule& r, std::string_view key, int v) noexcept {
     if (key == "fun_tether_length") r.rope_m = static_cast<std::uint8_t>(c);
     else if (key == "fun_tether_strength") r.strength = static_cast<std::uint8_t>(c);
     else if (key == "fun_tether_stumble") r.stumble = c != 0;
-    else if (key == "fun_bighead_size") r.head_pct = static_cast<std::uint16_t>(c);
     else if (key == "fun_speed_pace") r.pace_pct = static_cast<std::uint8_t>(c);
     else if (key == "fun_pain_share") r.pain_pct = static_cast<std::uint8_t>(c);
     else if (key == "fun_moon_gravity") r.moon_pct = static_cast<std::uint8_t>(c);
@@ -59,7 +57,6 @@ inline int GetKey(const Rule& r, std::string_view key) noexcept {
     if (key == "fun_tether_length") return r.rope_m;
     if (key == "fun_tether_strength") return r.strength;
     if (key == "fun_tether_stumble") return r.stumble ? 1 : 0;
-    if (key == "fun_bighead_size") return r.head_pct;
     if (key == "fun_speed_pace") return r.pace_pct;
     if (key == "fun_pain_share") return r.pain_pct;
     if (key == "fun_moon_gravity") return r.moon_pct;
@@ -85,7 +82,7 @@ inline std::uint32_t ModesFor(std::uint32_t modes, unsigned players) noexcept {
 }
 
 // FUN (SCN1 type 23, 32 bytes): the 8-byte header, u32 modes, u32 epoch, u32 seed, u8 rope length m, u8 strength, u8 flags (1
-// stumble), u8 head size in 2 % steps, u8 pace %, u8 pain share %, u8 0, u8 moon gravity %, u32 0. An unknown mode bit, a flag
+// stumble), u8 0, u8 pace %, u8 pain share %, u8 0, u8 moon gravity %, u32 0. An unknown mode bit, a flag
 // this build does not know, a reserved byte that is not 0 or an epoch of 0: refused. The options go into their ranges.
 inline constexpr std::uint8_t kScnFun = scenerules::kScnFun;
 inline constexpr std::size_t kScnFunSize = scenerules::kScnFunSize;
@@ -101,7 +98,7 @@ inline std::size_t EncodeRule(std::uint16_t seq, const Rule& r, std::uint8_t* ou
     D::P8(out, at, r.rope_m);
     D::P8(out, at, r.strength);
     D::P8(out, at, r.stumble ? kFunFlagStumble : std::uint8_t{0});
-    D::P8(out, at, static_cast<std::uint8_t>(r.head_pct / 2));
+    D::P8(out, at, 0);
     D::P8(out, at, r.pace_pct);
     D::P8(out, at, r.pain_pct);
     D::P8(out, at, 0);
@@ -118,13 +115,12 @@ inline bool DecodeRule(const std::uint8_t* d, std::size_t size, Rule& out) noexc
     r.modes = D::G32(d, at);
     r.epoch = D::G32(d, at);
     r.seed = D::G32(d, at);
-    const int rope = D::G8(d, at), strength = D::G8(d, at), flags = D::G8(d, at), head = D::G8(d, at) * 2;
-    const int pace = D::G8(d, at), pain = D::G8(d, at), zero = D::G8(d, at), moon = D::G8(d, at);
-    if ((r.modes & ~kAllModes) || r.epoch == 0 || (flags & ~kFunFlagStumble) || zero || D::G32(d, at) != 0) return false;
+    const int rope = D::G8(d, at), strength = D::G8(d, at), flags = D::G8(d, at), zero1 = D::G8(d, at);
+    const int pace = D::G8(d, at), pain = D::G8(d, at), zero2 = D::G8(d, at), moon = D::G8(d, at);
+    if ((r.modes & ~kAllModes) || r.epoch == 0 || (flags & ~kFunFlagStumble) || zero1 || zero2 || D::G32(d, at) != 0) return false;
     SetKey(r, "fun_tether_length", rope);
     SetKey(r, "fun_tether_strength", strength);
     SetKey(r, "fun_tether_stumble", flags & kFunFlagStumble);
-    SetKey(r, "fun_bighead_size", head);
     SetKey(r, "fun_speed_pace", pace);
     SetKey(r, "fun_pain_share", pain);
     SetKey(r, "fun_moon_gravity", moon);

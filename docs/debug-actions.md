@@ -2658,11 +2658,10 @@ relayed attack`, `[ff] probe: a hit on the partner body ...` at OnHit), `3 <atta
 
 Tools tab. `0` the status (any session): `[fun] status (host|guest|solo, pN): rule #n <modes with their options>; epoch 0x..;
 active 0x..; sent 0|1; frames out n (refused n) in n (bad n); events out n in n (rested n)`, then one line per other player with
-a state. Hidden runs or dev_tools=1 only: `1 <bit> <0|1>` a mode off or on now (0 the rope, 1 big heads, 2 bonk, 3 speed, 4 shared
+a state. Hidden runs or dev_tools=1 only: `1 <bit> <0|1>` a mode off or on now (0 the rope, 2 bonk, 3 speed, 4 shared
 pain, 5 moon boots): on the host his rule changes for both games, on a guest it is refused, in a solo game it makes a rule as if a
 partner were there. `2 <kind 1 bonk | 2 pain> <player, -1 all>` a test event to the others (`[fun] event #n kind k from pN: ...`
 in their logs). `3 <percent> <seconds>` the pace of our own Sam (`[fun] pace 140% for 11 s: ok (entry n)`; 100 or 0 s ends it).
-`4 <percent> <who 0 all | 1 ours | 2 the partners'>` the size of heads (`[fun] heads 200% (all); poses written so far: ...`); 100 ends it.
 
 ### Tether (`tether`; the rope of REALLY STRANDED TOGETHER, docs/coop-session.md "Fun modes")
 
@@ -2677,7 +2676,7 @@ partner takes the place of a real one:
 | `2 <m>` | the rope's length |
 | `3 <m/s> <s>` | a push toward the direction `11` found (east without it) |
 | `4 <value> <s>` | a lean in the balance code (-30 to 30; it only counts while he walks) |
-| `5 [reaction]` | a stumble (the game's reaction by its number) |
+| `5 [reaction]` | a stumble (the game's reaction by its number: 29, his trip, when left out; 11 a stagger on the spot) |
 | `6 <0\|1> [ms]` | a `[tether] probe:` pair of lines a second; with ms also `[tether] trace` lines |
 | `7 <0\|1\|2>` | he stands, pulls, hangs |
 | `8` | the test is over |
@@ -2685,7 +2684,7 @@ partner takes the place of a real one:
 | `10 <m/s> <s>` | he walks (negative: away from the edge) |
 | `11 <m> [m around]` | our Sam before the highest edge of at least that many metres (rays on a 2 m grid) |
 
-Scenarios: `fun-probe-solo`, `fun-strike-solo`.
+Scenarios: `fun-probe-solo`, `fun-pace-solo`, `two-games-fun-strike`.
 
 ### Move fade (`move_fade`; GitHub issue #27, docs/coop-session.md "Fewer teleports (issue #27)")
 
