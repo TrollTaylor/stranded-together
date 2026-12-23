@@ -13,6 +13,7 @@
 #include "partner_source.hpp"
 #include "partner_tackle.hpp"
 #include "player_sync.hpp"
+#include "players_rules.hpp"
 
 namespace st::collision {
 namespace {
@@ -91,7 +92,6 @@ int g_layer = 10, g_type = 0;
 int g_checked = 0;          // 0 not yet, 1 ok, -1 a check failed
 char g_why_off[160] = {};
 std::uintptr_t g_base = 0;
-unsigned g_attach_failures = 0;
 
 struct Body {
     std::uintptr_t e = 0;
@@ -106,18 +106,25 @@ struct Body {
     double speed = 0;
     double hold_until_ms = 0;  // after a jump
 };
-Body g_b;
-const char* g_state = "none";  // logged on change
+// One other player. [0] is the first partner (all there is in a two-player game); [1] to [7] the further players, by player number.
+// What outlives a body is beside it.
+struct Other {
+    Body b;
+    const char* tag = "";          // in every log line of this player's ("": the first partner)
+    const char* state = "none";    // logged on change
+    unsigned attach_failures = 0;
+    // statistics
+    double next_stats_ms = 0;
+    double min_d = 1e9;
+    unsigned ticks_on = 0, ticks = 0, enables = 0, disables = 0;
+    double sam_prev[2] = {};
+    bool sam_prev_ok = false;
+};
+Other g_o[players::kMaxPlayers] = {{}, {{}, "player 1: "}, {{}, "player 2: "}, {{}, "player 3: "}, {{}, "player 4: "}, {{}, "player 5: "}, {{}, "player 6: "},
+                                   {{}, "player 7: "}};
 bool g_logged_self = false;
-
-// statistics
 double g_trace_until_ms = 0;
 double g_trace_request_ms = 0;  // set by the debug action, started by the next tick
-double g_next_stats_ms = 0;
-double g_min_d = 1e9;
-unsigned g_ticks_on = 0, g_ticks = 0, g_enables = 0, g_disables = 0;
-double g_sam_prev[2] = {};
-bool g_sam_prev_ok = false;
 
 bool Check(const char* name, std::uintptr_t rva, const char* sig) {
     if (mem::CodeMatches(g_base + rva, sig)) return true;
@@ -310,9 +317,9 @@ int g_layer_picked = 0;  // 0 not yet
 int PickLayer() {
     if (g_layer_picked) return g_layer_picked;
     g_layer_picked = g_layer;
-    Log("[coll] capsule layer %d; matrix: (%d,8)=%d (%d,9)=%d (%d,14)=%d (%d,16)=%d (%d,34)=%d (%d,17)=%d (%d,31)=%d", g_layer, g_layer,
+    Log("[coll] capsule layer %d; matrix: (%d,8)=%d (%d,9)=%d (%d,14)=%d (%d,16)=%d (%d,34)=%d (%d,17)=%d (%d,31)=%d (%d,%d)=%d", g_layer, g_layer,
         MatrixBit(g_layer, 8), g_layer, MatrixBit(g_layer, 9), g_layer, MatrixBit(g_layer, 14), g_layer, MatrixBit(g_layer, 16), g_layer,
-        MatrixBit(g_layer, 34), g_layer, MatrixBit(g_layer, 17), g_layer, MatrixBit(g_layer, 31));
+        MatrixBit(g_layer, 34), g_layer, MatrixBit(g_layer, 17), g_layer, MatrixBit(g_layer, 31), g_layer, g_layer, MatrixBit(g_layer, g_layer));
     return g_layer_picked;
 }
 
@@ -393,25 +400,25 @@ std::uintptr_t TallResource(std::uintptr_t sam_res, float height) {
         static_cast<double>(standing));
     return reinterpret_cast<std::uintptr_t>(dst);
 }
-void SetState(const char* s, double d) {
-    if (std::strcmp(s, g_state) == 0) return;
-    g_state = s;
-    if (d < 1e8) Log("[coll] %s (partner %.2f m away)", s, d);
-    else Log("[coll] %s", s);
+void SetState(Other& o, const char* s, double d) {
+    if (std::strcmp(s, o.state) == 0) return;
+    o.state = s;
+    if (d < 1e8) Log("[coll] %s%s (partner %.2f m away)", o.tag, s, d);
+    else Log("[coll] %s%s", o.tag, s);
 }
 
 // The body is gone or another one: the capsule went with the old body (BodyGoing took it out of the
 // world first while the entity was still live, so a body the teardown could not remove leaves no
 // invisible wall). Nothing is called here: the old entity may already be freed.
-void Forget(const char* why) {
-    if (g_b.e && (g_b.comp || g_b.failed))
-        Log("[coll] body %p gone (%s): its capsule went with it%s", reinterpret_cast<void*>(g_b.e), why,
-            g_b.comp && !g_b.disabled ? " (it was still in the world)" : "");
-    g_b = Body{};
+void Forget(Other& o, const char* why) {
+    if (o.b.e && (o.b.comp || o.b.failed))
+        Log("[coll] %sbody %p gone (%s): its capsule went with it%s", o.tag, reinterpret_cast<void*>(o.b.e), why,
+            o.b.comp && !o.b.disabled ? " (it was still in the world)" : "");
+    o.b = Body{};
 }
 
 // The game's own sequence (Humanoid::Init), for the partner body.
-bool Attach(std::uintptr_t e, std::uintptr_t sam, const game::WorldTransform& wt) {
+bool Attach(Other& o, std::uintptr_t e, std::uintptr_t sam, const game::WorldTransform& wt) {
     const std::uintptr_t sam_cap = SamCapsule(sam);
     const std::uintptr_t mover_res = sam_cap ? Q(sam_cap + kCapMoverRes) : 0;
     const std::uintptr_t rtti = mover_res ? mem::RttiOf(mover_res) : 0;
@@ -466,10 +473,10 @@ bool Attach(std::uintptr_t e, std::uintptr_t sam, const game::WorldTransform& wt
     cfg.max_slope = kMaxSlope;
     if (!CallConfigure(comp, &cfg)) {
         Log("[coll] attach: Configure faulted");
-        if (Q(comp + kCapMover)) g_b.comp = comp;  // a mover exists: the caller takes it out of the world
+        if (Q(comp + kCapMover)) o.b.comp = comp;  // a mover exists: the caller takes it out of the world
         return false;
     }
-    g_b.comp = comp;  // from here on it is ours (it dies with the body)
+    o.b.comp = comp;  // from here on it is ours (it dies with the body)
     const std::uintptr_t mover = Q(comp + kCapMover);
     std::uint8_t in = 0;
     Rd(comp + kCapInWorld, in);
@@ -487,24 +494,24 @@ bool Attach(std::uintptr_t e, std::uintptr_t sam, const game::WorldTransform& wt
     Rd(cfg.mover_res + kMoverResStanding, height);
     std::int32_t live_layer = -1;
     Rd(comp + kCapLayer, live_layer);
-    Log("[coll] capsule attached to the partner body %p: component %p, %s mover %p on layer %d, group %d, radius %.2f m, height %.2f m, in world %u",
-        reinterpret_cast<void*>(e), reinterpret_cast<void*>(comp), g_type == 1 ? "proxy" : "rigid-body", reinterpret_cast<void*>(mover),
+    Log("[coll] %scapsule attached to the partner body %p: component %p, %s mover %p on layer %d, group %d, radius %.2f m, height %.2f m, in world %u",
+        o.tag, reinterpret_cast<void*>(e), reinterpret_cast<void*>(comp), g_type == 1 ? "proxy" : "rigid-body", reinterpret_cast<void*>(mover),
         live_layer, kGroup, radius, static_cast<double>(height), in);
     return in == 1;
 }
 
-bool SetInWorld(bool on, const game::WorldTransform& wt) {
-    if (on == !g_b.disabled) return true;
+bool SetInWorld(Other& o, bool on, const game::WorldTransform& wt) {
+    if (on == !o.b.disabled) return true;
     if (!on) {
-        CallPlace(g_b.comp, &wt);  // the write-back on removal then changes nothing
-        if (!CallComp(kDisable, g_b.comp)) return false;
-        g_b.disabled = true;
-        ++g_disables;
+        CallPlace(o.b.comp, &wt);  // the write-back on removal then changes nothing
+        if (!CallComp(kDisable, o.b.comp)) return false;
+        o.b.disabled = true;
+        ++o.disables;
     } else {
-        if (!CallComp(kEnable, g_b.comp)) return false;
-        g_b.disabled = false;
-        ++g_enables;
-        CallPlace(g_b.comp, &wt);
+        if (!CallComp(kEnable, o.b.comp)) return false;
+        o.b.disabled = false;
+        ++o.enables;
+        CallPlace(o.b.comp, &wt);
     }
     return true;
 }
@@ -530,32 +537,32 @@ const double (&BodyPoint(const game::WorldTransform& w))[3] {
     p[0] = w.pos.x, p[1] = w.pos.y, p[2] = w.pos.z;
     return p;
 }
-}  // namespace
 
-void Tick(game::Entity* local, bool local_active, game::Entity* body_e, bool partner_in_vehicle, double remote_age_ms, double now) noexcept {
+void TickOther(Other& o, game::Entity* local, bool local_active, game::Entity* body_e, bool partner_in_vehicle, double remote_age_ms, double now) {
+    Body& b = o.b;
     const std::uintptr_t body = reinterpret_cast<std::uintptr_t>(body_e);
     const std::uintptr_t sam = reinterpret_cast<std::uintptr_t>(local);
     // The body changed (removed, respawned, another character): the old capsule went with it.
-    if (g_b.e && body != g_b.e) Forget(body ? "another body" : "no body");
+    if (b.e && body != b.e) Forget(o, body ? "another body" : "no body");
     game::Guid guid;
     if (body && !partner::ReadGuid(body_e, &guid)) {
         // Not forgotten: a later good read of the same body must not attach a second capsule.
-        if (g_b.comp && !g_b.disabled && g_b.e == body && g_checked > 0 && CompValid(g_b.e, g_b.comp) && CallComp(kDisable, g_b.comp)) {
-            g_b.disabled = true;
-            ++g_disables;
+        if (b.comp && !b.disabled && b.e == body && g_checked > 0 && CompValid(b.e, b.comp) && CallComp(kDisable, b.comp)) {
+            b.disabled = true;
+            ++o.disables;
         }
-        return SetState("off: the partner body is unreadable", 1e9);
+        return SetState(o, "off: the partner body is unreadable", 1e9);
     }
-    if (body && g_b.e == body && guid != g_b.guid) Forget("a new entity at the same address");
-    if (!body) return SetState(g_on ? "off: no real partner body" : "off", 1e9);
-    if (!g_b.e) {
-        g_b.e = body;
-        g_b.guid = guid;
+    if (body && b.e == body && guid != b.guid) Forget(o, "a new entity at the same address");
+    if (!body) return SetState(o, g_on ? "off: no real partner body" : "off", 1e9);
+    if (!b.e) {
+        b.e = body;
+        b.guid = guid;
     }
-    if (g_b.comp && !CompValid(g_b.e, g_b.comp)) {
-        Log("[coll] the capsule %p is no longer one of the body's components: forgotten", reinterpret_cast<void*>(g_b.comp));
-        g_b.comp = 0;
-        g_b.failed = true;
+    if (b.comp && !CompValid(b.e, b.comp)) {
+        Log("[coll] %sthe capsule %p is no longer one of the body's components: forgotten", o.tag, reinterpret_cast<void*>(b.comp));
+        b.comp = 0;
+        b.failed = true;
     }
 
     // Positions (fault-free).
@@ -568,24 +575,24 @@ void Tick(game::Entity* local, bool local_active, game::Entity* body_e, bool par
         d = std::sqrt(dx * dx + dy * dy);
         dz = bw.pos.z - sw.pos.z;
     }
-    if (d < kNearM && std::fabs(dz) < 3.0) g_b.close_by = true;
-    else if (d > kFarM || std::fabs(dz) >= 3.0) g_b.close_by = false;
+    if (d < kNearM && std::fabs(dz) < 3.0) b.close_by = true;
+    else if (d > kFarM || std::fabs(dz) >= 3.0) b.close_by = false;
     if (bw_ok) {
-        if (g_b.have_prev && now > g_b.prev_ms) {
-            const double mx = bw.pos.x - g_b.prev[0], my = bw.pos.y - g_b.prev[1], mz = bw.pos.z - g_b.prev[2];
+        if (b.have_prev && now > b.prev_ms) {
+            const double mx = bw.pos.x - b.prev[0], my = bw.pos.y - b.prev[1], mz = bw.pos.z - b.prev[2];
             const double step = std::sqrt(mx * mx + my * my + mz * mz);
-            if (step > kJumpM) g_b.hold_until_ms = now + 500;
-            const double inst = step * 1000.0 / (now - g_b.prev_ms);
-            g_b.speed = g_b.speed * 0.8 + inst * 0.2;
+            if (step > kJumpM) b.hold_until_ms = now + 500;
+            const double inst = step * 1000.0 / (now - b.prev_ms);
+            b.speed = b.speed * 0.8 + inst * 0.2;
         }
-        g_b.prev[0] = bw.pos.x, g_b.prev[1] = bw.pos.y, g_b.prev[2] = bw.pos.z;
-        g_b.prev_ms = now;
-        g_b.have_prev = true;
+        b.prev[0] = bw.pos.x, b.prev[1] = bw.pos.y, b.prev[2] = bw.pos.z;
+        b.prev_ms = now;
+        b.have_prev = true;
     }
 
     // Gates.
     const char* why = nullptr;
-    static double next_seq_ms = 0;
+    static double next_seq_ms = 0;  // (about our own Sam: one answer for every other player)
     static const char* seq_block = nullptr;
     std::uint64_t bf = 0;
     if (!g_on) why = "off";
@@ -595,8 +602,8 @@ void Tick(game::Entity* local, bool local_active, game::Entity* body_e, bool par
     else if (!Rd(body + kEntFlags, bf) || !(bf & kFlagVisible) || (bf & kFlagAsleep)) why = "off: the partner body is hidden or asleep";
     else if (remote_age_ms > kStaleMs) why = "off: no fresh partner position";
     else if (partner_in_vehicle) why = "off: the partner is in a vehicle";
-    else if (g_b.speed > kFastMps) why = "off: the partner moves fast (vehicle?)";
-    else if (now < g_b.hold_until_ms) why = "off: the partner jumped (snap or teleport)";
+    else if (b.speed > kFastMps) why = "off: the partner moves fast (vehicle?)";
+    else if (now < b.hold_until_ms) why = "off: the partner jumped (snap or teleport)";
     // M4.4 (partner_tackle.hpp): a vehicle moving over 1 m/s within 5 m of the body (an NPC truck, a rolling vehicle, the
     // partner's just after they got off) meets no invisible pillar
     else if (const char* vb = vhit::CapsuleVehicleBlock(BodyPoint(bw), false)) why = vb;
@@ -609,8 +616,8 @@ void Tick(game::Entity* local, bool local_active, game::Entity* body_e, bool par
         if (seq || b2) seq_block = b2;  // the sequence answer holds for 250 ms
         if (seq_block) why = seq_block;
     }
-    if (!why && g_b.failed) why = "off: the capsule failed on this body";
-    if (!why && !g_b.close_by) why = "off: the partner is not near Sam (over 4 m)";
+    if (!why && b.failed) why = "off: the capsule failed on this body";
+    if (!why && !b.close_by) why = "off: the partner is not near Sam (over 4 m)";
     const bool overlap = d < kOverlapM && std::fabs(dz) < kOverlapDzM;
     const bool separated = d > kSeparatedM || std::fabs(dz) > 2.0;
     bool want = why == nullptr;
@@ -620,95 +627,107 @@ void Tick(game::Entity* local, bool local_active, game::Entity* body_e, bool par
     }
 
     // Attach once (only when it can go straight into the world, apart from Sam and every vehicle).
-    if (want && !g_b.comp && !g_b.failed) {
+    if (want && !b.comp && !b.failed) {
         if (const char* vb = vhit::CapsuleVehicleBlock(BodyPoint(bw), true)) {
             want = false;
             why = vb;
         } else if (!separated) {
             want = false;
             why = "waiting: Sam too close to attach";
-        } else if (g_attach_failures >= 3) {
+        } else if (o.attach_failures >= 3) {
             want = false;
             why = "off: attaching failed 3 times this session";
-        } else if (!Attach(body, sam, bw)) {
-            g_b.failed = true;
-            ++g_attach_failures;
+        } else if (!Attach(o, body, sam, bw)) {
+            b.failed = true;
+            ++o.attach_failures;
             why = "off: attaching the capsule failed";
             want = false;
-            if (g_b.comp && !g_b.disabled) {  // configured but not usable: out of the world
-                CallComp(kDisable, g_b.comp);
-                g_b.disabled = true;
+            if (b.comp && !b.disabled) {  // configured but not usable: out of the world
+                CallComp(kDisable, b.comp);
+                b.disabled = true;
             }
         }
     }
-    if (g_b.comp) {
+    if (b.comp) {
         if (!want) {
-            if (!g_b.disabled && !SetInWorld(false, bw)) Log("[coll] Capsule::Disable faulted");
-        } else if (g_b.disabled) {
+            if (!b.disabled && !SetInWorld(o, false, bw)) Log("[coll] %sCapsule::Disable faulted", o.tag);
+        } else if (b.disabled) {
             const char* vb = vhit::CapsuleVehicleBlock(BodyPoint(bw), true);  // M4.4: never back into a vehicle
             if (vb) {
                 why = vb;
                 want = false;
             } else if (separated) {
-                if (!SetInWorld(true, bw)) {
-                    Log("[coll] Capsule::Enable faulted: collision off for this body");
-                    g_b.failed = true;
+                if (!SetInWorld(o, true, bw)) {
+                    Log("[coll] %sCapsule::Enable faulted: collision off for this body", o.tag);
+                    b.failed = true;
                 }
             } else {
                 why = "waiting: Sam too close";
                 want = false;
             }
         }
-        if (want && !g_b.disabled) {
-            if (!CallPlace(g_b.comp, &bw)) {
-                Log("[coll] Capsule SetTransform faulted: collision off for this body");
-                CallComp(kDisable, g_b.comp);
-                g_b.disabled = true;
-                g_b.failed = true;
+        if (want && !b.disabled) {
+            if (!CallPlace(b.comp, &bw)) {
+                Log("[coll] %sCapsule SetTransform faulted: collision off for this body", o.tag);
+                CallComp(kDisable, b.comp);
+                b.disabled = true;
+                b.failed = true;
                 want = false;
                 why = "off: SetTransform faulted";
             }
         }
     }
-    const bool on = g_b.comp && !g_b.disabled && want;
-    SetState(on ? "on: the partner blocks Sam" : (why ? why : "off"), d);
+    const bool on = b.comp && !b.disabled && want;
+    SetState(o, on ? "on: the partner blocks Sam" : (why ? why : "off"), d);
 
     // Measurements.
-    ++g_ticks;
-    if (on) ++g_ticks_on;
-    if (d < g_min_d) g_min_d = d;
+    ++o.ticks;
+    if (on) ++o.ticks_on;
+    if (d < o.min_d) o.min_d = d;
     double sam_step = 0;
     if (sw_ok) {
-        if (g_sam_prev_ok) sam_step = std::hypot(sw.pos.x - g_sam_prev[0], sw.pos.y - g_sam_prev[1]);
-        g_sam_prev[0] = sw.pos.x, g_sam_prev[1] = sw.pos.y;
-        g_sam_prev_ok = true;
+        if (o.sam_prev_ok) sam_step = std::hypot(sw.pos.x - o.sam_prev[0], sw.pos.y - o.sam_prev[1]);
+        o.sam_prev[0] = sw.pos.x, o.sam_prev[1] = sw.pos.y;
+        o.sam_prev_ok = true;
     }
     if (g_trace_request_ms != 0) {
         g_trace_until_ms = g_trace_request_ms > 0 ? now + g_trace_request_ms : 0;
         g_trace_request_ms = 0;
     }
     if (now < g_trace_until_ms)
-        Log("[coll] trace d=%.3f dz=%.2f sam=(%.3f, %.3f, z %.3f) step=%.4f body=(%.3f, %.3f, z %.3f) speed=%.2f %s", d, dz, sw.pos.x,
-            sw.pos.y, sw.pos.z, sam_step, bw.pos.x, bw.pos.y, bw.pos.z, g_b.speed, on ? "on" : "off");
-    if (now >= g_next_stats_ms) {
-        if (g_next_stats_ms > 0 && g_min_d < 5.0)
-            Log("[coll] 1 s: min distance %.3f m, capsule on %u of %u ticks, enables %u, disables %u, partner speed %.2f m/s", g_min_d,
-                g_ticks_on, g_ticks, g_enables, g_disables, g_b.speed);
-        g_next_stats_ms = now + 1000;
-        g_min_d = 1e9;
-        g_ticks = g_ticks_on = 0;
+        Log("[coll] %strace d=%.3f dz=%.2f sam=(%.3f, %.3f, z %.3f) step=%.4f body=(%.3f, %.3f, z %.3f) speed=%.2f %s", o.tag, d, dz, sw.pos.x,
+            sw.pos.y, sw.pos.z, sam_step, bw.pos.x, bw.pos.y, bw.pos.z, b.speed, on ? "on" : "off");
+    if (now >= o.next_stats_ms) {
+        if (o.next_stats_ms > 0 && o.min_d < 5.0)
+            Log("[coll] %s1 s: min distance %.3f m, capsule on %u of %u ticks, enables %u, disables %u, partner speed %.2f m/s", o.tag, o.min_d,
+                o.ticks_on, o.ticks, o.enables, o.disables, b.speed);
+        o.next_stats_ms = now + 1000;
+        o.min_d = 1e9;
+        o.ticks = o.ticks_on = 0;
     }
+}
+}  // namespace
+
+void Tick(game::Entity* local, bool local_active, game::Entity* body, bool partner_in_vehicle, double remote_age_ms, double now) noexcept {
+    TickOther(g_o[0], local, local_active, body, partner_in_vehicle, remote_age_ms, now);
+}
+
+void TickExtra(unsigned p, game::Entity* local, bool local_active, game::Entity* body, bool in_vehicle, double age_ms, double now) noexcept {
+    if (p >= 1 && p < players::kMaxPlayers) TickOther(g_o[p], local, local_active, body, in_vehicle, age_ms, now);
 }
 
 void BodyGoing(game::Entity* body) noexcept {
     const std::uintptr_t e = reinterpret_cast<std::uintptr_t>(body);
-    if (!e || e != g_b.e || !g_b.comp || g_b.disabled || g_checked <= 0) return;
-    game::Guid guid;
-    if (!partner::ReadGuid(body, &guid) || guid != g_b.guid || !CompValid(e, g_b.comp)) return;
-    if (CallComp(kDisable, g_b.comp)) {
-        g_b.disabled = true;
-        ++g_disables;
-        Log("[coll] the partner body is being removed: its capsule is out of the world first");
+    if (!e || g_checked <= 0) return;
+    for (Other& o : g_o) {
+        if (e != o.b.e || !o.b.comp || o.b.disabled) continue;
+        game::Guid guid;
+        if (!partner::ReadGuid(body, &guid) || guid != o.b.guid || !CompValid(e, o.b.comp)) continue;
+        if (CallComp(kDisable, o.b.comp)) {
+            o.b.disabled = true;
+            ++o.disables;
+            Log("[coll] %sthe partner body is being removed: its capsule is out of the world first", o.tag);
+        }
     }
 }
 
@@ -723,11 +742,12 @@ int SamCapsuleState(game::Entity* sam) noexcept {
 }
 
 void EmergencyStop() noexcept {
-    if (g_b.comp && !g_b.disabled && g_checked > 0 && CompValid(g_b.e, g_b.comp)) {
-        CallComp(kDisable, g_b.comp);
-        g_b.disabled = true;
-        Log("[coll] emergency stop: the partner's capsule is out of the world");
-    }
+    for (Other& o : g_o)
+        if (o.b.comp && !o.b.disabled && g_checked > 0 && CompValid(o.b.e, o.b.comp)) {
+            CallComp(kDisable, o.b.comp);
+            o.b.disabled = true;
+            Log("[coll] %semergency stop: the partner's capsule is out of the world", o.tag);
+        }
     g_on = false;
 }
 
@@ -747,13 +767,16 @@ bool CollisionCommand(int op, const double (&v)[3], char* msg, std::size_t cap) 
             TryGetLocalPlayer(&local);
             // collision::Resolve, not game::Resolve (which the using-directive would not hide).
             if (collision::Resolve() && local) LogSelfChecks(reinterpret_cast<std::uintptr_t>(local));
-            std::int32_t dis = 0;
-            std::uint8_t in = 0;
-            if (g_b.comp) Rd(g_b.comp + kCapDisable, dis), Rd(g_b.comp + kCapInWorld, in);
-            Log("[coll] state: %s; body %p capsule %p (in world %u, disable counter %d, ours %s), layer %d type %d", g_state,
-                reinterpret_cast<void*>(g_b.e), reinterpret_cast<void*>(g_b.comp), in, dis, g_b.disabled ? "disabled" : "enabled", g_layer,
-                g_type);
-            std::snprintf(text, sizeof(text), "collision: %s", g_state);
+            for (const Other& o : g_o) {
+                if (&o != &g_o[0] && !o.b.e) continue;
+                std::int32_t dis = 0;
+                std::uint8_t in = 0;
+                if (o.b.comp) Rd(o.b.comp + kCapDisable, dis), Rd(o.b.comp + kCapInWorld, in);
+                Log("[coll] %sstate: %s; body %p capsule %p (in world %u, disable counter %d, ours %s), layer %d type %d", o.tag, o.state,
+                    reinterpret_cast<void*>(o.b.e), reinterpret_cast<void*>(o.b.comp), in, dis, o.b.disabled ? "disabled" : "enabled", g_layer,
+                    g_type);
+            }
+            std::snprintf(text, sizeof(text), "collision: %s", g_o[0].state);
             break;
         }
         case 1:
@@ -779,11 +802,12 @@ bool CollisionCommand(int op, const double (&v)[3], char* msg, std::size_t cap) 
             }
             g_layer = layer, g_type = type;
             g_layer_picked = layer;
-            if (g_b.comp && g_checked > 0 && CompValid(g_b.e, g_b.comp)) {
+            for (const Other& o : g_o) {
+                if (!o.b.comp || g_checked <= 0 || !CompValid(o.b.e, o.b.comp)) continue;
                 Cfg cfg{};
-                cfg.mover_res = Q(g_b.comp + kCapMoverRes);
+                cfg.mover_res = Q(o.b.comp + kCapMoverRes);
                 cfg.type = type, cfg.layer = layer, cfg.group = kGroup, cfg.mask = 0x1F, cfg.max_slope = kMaxSlope;
-                const bool ok = CallConfigure(g_b.comp, &cfg);
+                const bool ok = CallConfigure(o.b.comp, &cfg);
                 Log("[coll] reconfigured: layer %d type %d (%s)", layer, type, ok ? "ok" : "faulted");
             }
             std::snprintf(text, sizeof(text), "collision layer %d type %d", layer, type);
@@ -802,11 +826,12 @@ bool CollisionCommand(int op, const double (&v)[3], char* msg, std::size_t cap) 
             const std::uintptr_t sam_cap = local ? SamCapsule(reinterpret_cast<std::uintptr_t>(local)) : 0;
             const std::uintptr_t sam_res = sam_cap ? Q(sam_cap + kCapMoverRes) : 0;
             const std::uintptr_t res = TallResource(sam_res, h);
-            if (g_b.comp && res && g_checked > 0 && CompValid(g_b.e, g_b.comp)) {
+            for (const Other& o : g_o) {
+                if (!o.b.comp || !res || g_checked <= 0 || !CompValid(o.b.e, o.b.comp)) continue;
                 Cfg cfg{};
                 cfg.mover_res = res;
                 cfg.type = g_type, cfg.layer = PickLayer(), cfg.group = kGroup, cfg.mask = 0x1F, cfg.max_slope = kMaxSlope;
-                const bool ok = CallConfigure(g_b.comp, &cfg);
+                const bool ok = CallConfigure(o.b.comp, &cfg);
                 float sh = 0;
                 Rd(res + kMoverResStanding, sh);
                 Log("[coll] reconfigured: standing height %.2f m (%s)", static_cast<double>(sh), ok ? "ok" : "faulted");

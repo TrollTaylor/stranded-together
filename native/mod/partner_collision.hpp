@@ -39,10 +39,13 @@ void Init(const Config& config) noexcept;
 // remote_age_ms = time since the newest remote sample arrived.
 void Tick(game::Entity* local, bool local_active, game::Entity* body, bool partner_in_vehicle, double remote_age_ms,
           double now_ms) noexcept;
-// The real partner body is about to be torn down (still live): its capsule leaves the world first,
+// More than two players: the same for further player `p` (1..7), whose body blocks Sam as the first partner's does. The capsules of
+// two other players do not meet (the game's layer matrix: 10 against 10 is off). Every tick while there is such a player, body or not.
+void TickExtra(unsigned p, game::Entity* local, bool local_active, game::Entity* body, bool in_vehicle, double age_ms, double now_ms) noexcept;
+// A real partner body (any player's) is about to be torn down (still live): its capsule leaves the world first,
 // so a body the teardown cannot remove leaves no invisible wall behind. Game thread.
 void BodyGoing(game::Entity* body) noexcept;
-// The per-frame sync faulted and will not run again: take the capsule out of the world.
+// The per-frame sync faulted and will not run again: take the capsules out of the world.
 void EmergencyStop() noexcept;
 // Round 13 (the self throw guard, self_throw_rules.hpp): Sam's own capsule found by its exact vtable (fault-free reads): 1 in
 // the world, 0 not in the world (a ladder, a zipline, a scripted sequence), -1 unknown (no capsule that checks out). Any thread.
