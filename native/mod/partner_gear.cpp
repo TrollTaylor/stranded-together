@@ -91,6 +91,8 @@ constexpr std::uintptr_t kEntFlags = 0x88, kEntWorld = 0xC8;
 constexpr std::uint8_t kJHips = 1, kJSpine4 = 4, kJSpine5 = 5, kJRArm = 7, kJRHand = 9, kJLShoulder = 35, kJLArm = 36, kJLHand = 38;
 
 constexpr double kReadEveryMs = 100;
+float g_own_cargo_kg = -1.0f;      // OwnCargoKg: the last read's sum, and when
+ULONGLONG g_own_cargo_ms = 0;
 
 // ---------------------------------------------------------------- props (cutscene entities, by path + GUID)
 struct PropDef {
@@ -1778,6 +1780,7 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
     const bool personal_bit = partner_exact && PersonalBitChecked();
     const bool cond_read = g_cargo_cond && CargoCondChecked();  // round 40 (M6 G55)
     unsigned cond_n = 0, cond_worn = 0;
+    double cargo_kg = 0;  // every piece in every slot below, shown or not (OwnCargoKg)
     unsigned all_n = 0, all_at[8] = {};  // pieces sent as their own model with partner_exact, per slot type
     std::uint32_t all_sig = 0;           // their models and slot types (logged when it changes)
     char all_names[480] = {};
@@ -1833,6 +1836,8 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
                 const bool li_ok = li && std::strcmp(TypeOf(li), "DSGameBaggageListItem") == 0;
                 std::uint8_t lf[5] = {};
                 if (li_ok) mem::Read(li + kListAttribute, lf, sizeof(lf));
+                float kg = 0;
+                if (li_ok && Rd(li + kListWeight, kg) && kg > 0.0f && kg < 1000.0f) cargo_kg += kg;
                 const std::uint8_t from_li = li_ok ? ModelFromListItem(li) : wire::kGearNone;
                 // section 39: deliveries as their cutscene case model (Drawn), the hip crates (weapon case, folding ladder) as the
                 // baggage config's own model (cargorules::kExact | m); equipment, tools elsewhere: not sent
@@ -1908,6 +1913,8 @@ bool ReadItems(game::Entity* local, bool verbose, char* why, std::size_t cap) {
             }
         }
     }
+    g_own_cargo_kg = static_cast<float>(cargo_kg);
+    g_own_cargo_ms = GetTickCount64();
     {
         // round 40 (M6 G55): how many pieces' condition we read and how many are worn (logged when it changes)
         static unsigned s_cond_n = ~0u, s_cond_worn = ~0u, s_cond_logs = 0;
@@ -6993,6 +7000,8 @@ void SetPartnerGear(const wire::GearFrame* f) noexcept {
     g_partner = *f;
     g_have_partner = true;
 }
+
+float OwnCargoKg() noexcept { return g_own_cargo_ms && GetTickCount64() - g_own_cargo_ms < 5000 ? g_own_cargo_kg : -1.0f; }
 
 std::uintptr_t PartnerPodProp() noexcept {
     const PropSet& s = g_sets[0];
