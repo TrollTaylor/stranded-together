@@ -243,6 +243,22 @@ void TestFeel() {
     CHECK(!y.Step(t, 0.0f, 0, 0, 7000) && y.Step(t, 0.4f, 9, 9, 7100));
     CHECK(!y.Step(t, 0.0f, 0, 0, 12000) && !y.Step(t, 0.4f, 9, 1, 12100));  // our own run into the end of the rope
 
+    {   // it counts a tenth of a second later, unless the rope rests by then: he was put there (his teleport), and nobody is tripped
+        YankWatch ran, put;
+        CHECK(!ran.Step(t, 0.0f, 0, 0, 10) && !ran.Due(10) && ran.Step(t, 0.4f, 9, 9, 100) && !ran.Due(100) && !ran.Step(t, 0.6f, 9, 9, 199) && !ran.Due(199) && ran.Due(201) && !ran.Due(250));
+        CHECK(!put.Step(t, 0.0f, 0, 0, 10) && put.Step(t, 0.4f, 9, 9, 100));
+        put.Reset();
+        CHECK(!put.Due(300) && !put.Step(t, 0.0f, 0, 0, 900) && put.Step(t, 0.4f, 9, 9, 1000) && put.Due(1100));  // and the real one after it counts
+    }
+    for (const float hz : {30.0f, 60.0f, 144.0f, 240.0f}) {  // his teleport over 5 m is one at any speed of our game; a run and a long fall are none
+        const float dt = 1.0f / hz;
+        Leap tele, runs, falls;
+        float most = 0, r = 0, f = 0;
+        for (float s = 0; s < 0.0333f; s += dt) most = std::max(most, tele.Step(5.0f * std::min(1.0f, dt / 0.0333f), dt));
+        for (float s = 0; s < 1.0f; s += dt) r = std::max(r, runs.Step(9.0f * dt, dt)), f = std::max(f, falls.Step(40.0f * dt, dt));
+        CHECK(most > 3.0f && r < 0.7f && f < 3.0f);
+    }
+
     Steady b(150, 0);
     CHECK(!b.Step(true, 1000) && !b.Step(true, 1149) && b.Step(true, 1160) && !b.Step(false, 1161) && !b.Step(true, 1170));
     Steady air(150, 60);
@@ -552,6 +568,57 @@ void TestLink() {
         CHECK(r.Run(50) == Link::slack);
         r.in.fresh = false;
         CHECK(r.Run(50) == Link::lower && r.out.hang && !r.out.held && r.out.len == 6.0f);
+    }
+    {  // A ladder, a climbing rope, a ride down a zipline: far below, for a minute, and nobody is held, let down or put anywhere
+        Rig r;
+        r.Run(700);
+        r.in.airborne = true, r.in.vz = -2, r.in.taken = true, r.in.my_gate = false;
+        for (int i = 0; i < 600; ++i) {
+            r.in.drop += 0.1f, r.in.me[2] -= 0.1, r.in.d += 0.1f;
+            CHECK(r.Run(50) == Link::suspended && !r.out.hang && !r.out.rescue && !r.out.pull);
+        }
+        r.in.taken = r.in.airborne = false, r.in.my_gate = true, r.in.drop = 0, r.in.d = 12.0f, r.in.vz = 0;
+        CHECK(r.Run(400) == Link::suspended && Tied(r.Run(200)) && r.out.len > 11.2f);
+    }
+    {  // in the air, but not falling (a ladder the mod does not know): no hang; and when his gate closes there, no let-down either
+        Rig r;
+        r.Run(700);
+        r.in.airborne = true, r.in.vz = -1, r.in.falling = false, r.in.drop = 3.0f, r.in.d = 5.0f;
+        CHECK(r.Run(500) == Link::slack && !r.out.hang);
+        r.in.his_gate = false;
+        CHECK(r.Run(50) == Link::suspended && !r.out.hang);
+    }
+    {  // A scene begins while he hangs: the rope rests. It leaves him where he hung: he is let down, not dropped.
+        Rig r;
+        r.Hang();
+        const HangRope at = r.out.rope;
+        r.in.taken = true, r.in.my_gate = false;
+        CHECK(r.Run(50) == Link::suspended && !r.out.hang && !r.out.rescue && r.Run(60000) == Link::suspended);
+        r.in.taken = false;
+        CHECK(r.Run(50) == Link::lower && r.out.hang && r.out.rope.hold[2] == at.hold[2]);
+        // It was short and the cliff is high: he falls out of it fifteen metres further down. Let down from there, no jerk back up.
+        Rig f;
+        f.Hang();
+        f.in.taken = true;
+        f.Run(800);
+        f.in.taken = false, f.in.me[2] -= 15.0, f.in.vz = -30;
+        CHECK(f.Run(50) == Link::lower && f.out.hang && f.out.len >= static_cast<float>(Dist(f.out.rope.hold, f.in.me)) + f.out.rope.rest - 0.1f);
+        // It leaves him on the ground: tied anew, and a later fall is a fall like any other.
+        Rig q;
+        q.Hang();
+        q.in.taken = true;
+        q.Run(3000);
+        q.in.taken = false, q.in.airborne = false, q.in.vz = 0;
+        CHECK(q.Run(450) == Link::suspended && q.Run(150) != Link::lower && Tied(q.out.state));
+        q.in.airborne = true, q.in.drop = 0.1f;
+        CHECK(!q.side.OnRope() && q.Run(50) != Link::lower);
+        // Or it takes him somewhere else.
+        Rig p;
+        p.Hang();
+        p.in.taken = true;
+        p.Run(3000);
+        p.in.taken = false, p.in.me[0] += 40.0;
+        CHECK(p.Run(500) == Link::suspended && !p.out.hang);
     }
     {  // He hangs and opens his map for a minute: his game stands still, and so do the hang's clocks
         Rig r;
