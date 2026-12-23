@@ -7123,9 +7123,47 @@ Measured with `fun-probe-solo`, `fun-pace-solo` and `two-games-fun-strike` (the 
 * Over an edge: `link hang`, he hangs below the edge; the one on top is dragged toward it unless he braces, and hauls him up by
   walking away, about 1 m/s. At the edge he is put beside him (`put beside the partner`). Both triggers held for a second let him
   down (`link lower`, 1.5 m/s); so does whatever ends the hold (the other one's menu, a lost link, the other one falling as well): from the last good
-  place, never dropped. In a menu of his own he hangs on, and its time does not count (`the rope waits for it`; photo mode opens in the air, the map does not: `two-games-tether-menu`). If the other one is far away when it closes (a load, a fast travel), he is let down from where that one stood before (`too far at once`: run `20261223-021231-two-games-tether-menu`, 166 m). A save waits for him (`save_guard`, `FollowSaveBlock`); the game itself refuses one in the air (reason 0x400).
-* The rope rests on both sides, `link suspended: our gate | his gate`, whenever one of the two is in a state above, on a ladder or
-  a zipline; without news for half a second `no news from him`; farther than 60 m `parted`, tied again within 16 m. A long one comes in 1 m/s.
+  place, never dropped. In a menu of his own he hangs on, and its time does not count (`the rope waits for it`; photo mode opens in the air, the map does not: `two-games-tether-menu`). If the other one is far away when it closes (a load, a fast travel), he is let down
+  from where that one stood before (`too far at once`: run `20261223-021231-two-games-tether-menu`, 166 m). A save waits for him (`save_guard`, `FollowSaveBlock`); the game itself refuses one in the air (reason 0x400).
+* The rope rests on both sides, `link suspended: our gate | his gate`, whenever one of the two is in a state above or the game moves
+  him itself (below); without news for half a second `no news from him`; farther than 60 m `parted`, tied again within 16 m. A long one comes in 1 m/s.
+* **What the game itself moves a player by** (`Taken`, `[tether] the game moves our Sam: a scene | a load or a room | a ride | a climbing rope |
+  a ladder | a zipline | not on foot`, then `no longer`): there his rope neither pulls nor holds, never lets him down and never puts him
+  beside anybody, and it ties itself again half a second after. A friend who hangs on him by then is let down to the ground, not
+  dropped. What says it: the state frame's bits, and three actions of the controller's list (+0x5370; an action's +0x8: it runs,
+  +0xA: its number; `tether 12` lists the ones that run).
+
+  | he | mover's mode | ground | action |
+  | --- | --- | --- | --- |
+  | has a climbing rope in his hands, standing or climbing | 1 | mostly none | 0x13 |
+  | is on a ladder | 6 | none | 0x1A |
+  | is on a zipline, getting on to getting off | 6, with a parent | none | 0x0C |
+  | scrambles over rocks | 1 | none for seconds | 0x24 |
+  | drifts down a river, about 2.5 m/s | 1 (never 5) | none | 0x14 |
+  | is knocked down / dead / in a scene | 1 | yes | 0x11 / 0x09 / 0x02 |
+  | falls | 2 or 3 | none | |
+
+* A climbing rope is the one that went wrong before: its climb runs in the walk's own mode without ground, so after a metre down the
+  rope took him for a faller, hung him, let him down and in the end put him beside the partner. Now the action says it, and besides only the
+  modes 2 and 3 are a fall (`LinkIn::falling`): whatever else lifts him off the ground, a state nobody has met yet too, keeps the
+  rope as it is or lets it rest. Scrambling and drifting leave it tied: the one on the bank does hold a friend the river has.
+* The bend at an edge is looked for only while one of the two falls or hangs. For a drifter it was looked for too, and his rope went by
+  way of the bank he had left: 77 m where the two were 13 m apart, and parted.
+* What is no yank: his teleport, spread over some updates by the interpolation (`Leap`: his way within 50 ms; more than 3 m is one), the way that grows
+  all at once when the bend is found, and a friend who falls over an edge (`he fell, he did not run`). Each of the three tripped somebody in a
+  run, and one of them walked off the road's edge. A yank counts a tenth of a second late, and not at all if the rope rests by then.
+* A story scene that begins while he hangs: the rope rests at once. The game lets his body fall behind the scene, 21 m in under 2 s in
+  one run, without harm (health 1000), and he stands at the foot of the cliff when it is over. Should a scene leave him in the air where he hung,
+  the rope takes him again and lets him down (unit test only: no scene did).
+* A terminal and the private room: the rope rests on both sides. After the terminal it is tied again (her own game holds the guest still while
+  his is open); while she is in the room he walks about freely.
+* Whoever is down hangs on if he hung, and is not put beside anybody (`kStfDown`): his rescue is the game's or the co-op's own. A death
+  rests the rope; it is tied again when the guest is back from the Seam, about 30 s later.
+* Whoever has no ground under him is not tied anew before he stands again (put into a river by a teleport he drifts without a rope).
+* Runs, all 75 ms late: `two-games-tether-states`, `-down`, `-scenes`, `-room` (docs/hidden-testing.md "v1.5.0: the rope and what the game
+  moves a player by"). Not run: a death while hanging (the test's kill is refused while the health window is open), the way out of the private
+  room, a guest tied to somebody who rides along on his vehicle, the host hanging when a scene begins with these fixes in one scenario
+  (by hand: `20261223-032234`), three players in any of these states.
 * The game's strike 343 (`friendly_fire 1 343`, the vehicle's tackle) knocks a standing Sam down over about 4 m, with the partner's
   body as its owner or with none, and costs 170 health at once and about 50 more from the fall. 351, the blast wave, only makes him
   stagger and costs nothing.
@@ -7198,8 +7236,14 @@ A picture only, each game's own: nothing collides with it, nothing of it is sent
 * **What the runs showed** (by day, pictures on every screen; 75 ms in the two pull runs). `20261222-234248-two-games-tether`: straight
   and tight in both tows and in the yank, loose on the road when they are together again, no rope while he drives.
   `20261222-223020-two-games-tether-hang`: waist, edge, waist on both screens while she hangs, is hauled up and stands below. The knots
-  sat on average under 5 cm from the waists, 0.2 to 0.4 m off for single frames of a fall. Nobody has watched it move: that nothing
-  flickers when an edge comes or goes rests on the pictures and the unit tests.
+  sat on average under 5 cm from the waists, 0.2 to 0.4 m off for single frames of a fall.
+* **As it moves** (`two-games-tether-burst`, a picture every 0.3 to 0.5 s on both screens, looked at in order; not a film): in a tow and
+  in a yank it is one line from waist to waist in every picture, also on somebody who falls down; over the edge it lies on the road's
+  rim and she comes up along it. Two things were seen. While she falls, a piece of it is inside the road's rim in one picture, and a wave
+  runs along the upper part for up to a second: left as it is. And when she was put beside him, his screen had the rope run out to the
+  edge and back for 0.7 s (run `20261223-042556`), because the drawn edge was glided back from at 6 m/s: a rope more than twice as long as the
+  straight way now lets go of it at once (`StepEdge`) and lies in a loop between the two (`20261223-043037`). A flicker shorter than
+  the time between two pictures would not have been seen.
 * **Three players** (`20261222-231912-three-games-rope`, the mode's row allows three): the last one tows the middle one until the rope
   behind him is tight too and the two hold the runner; two together tow the third; the pull works from the other end as well; the
   last one leaves, his rope is gone on both screens and the other one stays tied. Every screen draws both ropes, the one between the two

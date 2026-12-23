@@ -1,0 +1,109 @@
+# The rope and a shared story cutscene (v1.5.0; docs/coop-session.md "The rope and the mover"), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-tether-scenes -SeedSaves story-pack -GuestSeed profile-only -WaitForGameSec 240
+# 75 ms late, story point 13. A. both stand on a cliff near row 19 cs02_s01900's place, she jumps off and hangs on him; the host's mission
+# plays row 19 (20 s, chained into row 48): the rope rests on both sides, the game lets her fall behind the scene (to the cliff's foot, no health
+# lost), and she stands below and is tied again after it. B. both stand tied at row 40 cs50_s01010's place; it plays and the host
+# skips it: tied again after it. No black picture is left over (the pictures 03 and 06).
+# C. he opens the terminal they stand at (the guest's game holds her still meanwhile): the rope rests, and is tied again when he leaves it.
+# covers: fun cutscene cut-follow
+role host
+graphics low
+timeout 420
+launcherini local-test
+ini fun_tether=1
+@guest ini fun_expected=1
+ini cut_mirror=2
+ini test_net_latency_ms=75
+ini test_net_jitter_ms=20
+ini test_net_loss_permille=20
+@guest ini test_net_latency_ms=75
+@guest ini test_net_jitter_ms=20
+@guest ini test_net_loss_permille=20
+start story 13 control 200
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+@guest waitlog 30 \[scene\] cut mirror: the host's facts came
+@both action name_tags 3 0
+@both action scene 1 1
+@both action tether 6 1 500
+# ---- A. she hangs
+action story_cut 5 59
+waitnew 60 \[dev\] goto #[0-9]+: settled at
+wait 4000
+action tether 11 4 160
+wait 2500
+@guest action teleport_to_partner
+wait 3000
+@guest waitplayer 60
+wait 9000
+@guest pad none 700 lx=-31456 ly=8847 keep
+@guest pad A 150 lx=-31456 ly=8847 keep
+@guest wait 700
+@guest pad none 0
+@guest waitlog 4 \[tether\] link hang: over an edge, the rope holds
+wait 1500
+@both screenshot 01-she-hangs
+action story_cut 1 19 1
+waitlog 5 \[tether\] link suspended: the game moves him
+@guest waitlog 8 \[tether\] the game moves our Sam: a scene
+@guest waitlog 2 \[tether\] hang #1: .*health 1000\.0
+wait 3000
+@both screenshot 02-the-scene
+wait 25000
+@both action tether 0
+waitnew 3 \[tether\] status: p1 link (slack|taut)
+@both screenshot 03-after-it
+nolog \[tether\] yank: .*: he stumbles
+@guest action tether 6 1 500
+@guest waitnew 3 \[tether\] probe: at .*health 1000\.0
+# ---- B. on the ground
+action story_cut 5 40
+waitnew 60 \[dev\] goto #[0-9]+: settled at
+wait 3000
+@guest action teleport_to_partner
+wait 6000
+@guest waitplayer 60
+@both screenshot 04-tied
+action story_fact 1 38 1
+wait 5000
+action story_cut 1 40
+wait 5000
+@both screenshot 05-the-scene
+action scene 2
+wait 800
+action scene 4
+@guest waitlog 30 \[scene\] host skipped: skipped here too
+wait 5000
+@both screenshot 06-after-it
+@both action tether 0
+waitnew 3 \[tether\] status: p1 link (slack|taut)
+@guest action tether 0
+@guest waitnew 3 \[tether\] status: p0 link (slack|taut)
+@both action scene 1 0
+# ---- C. his terminal: both stand before one now
+# (the prompt wants the button held; the first press may only wake the pad)
+pad none 300 rx=2000
+wait 500
+untilnew 24 6000 \[tether\] link suspended: => pad X 2500
+wait 4000
+@both screenshot 07-his-terminal
+@guest pad none 300 ly=-9000
+@guest pad none 1500 ly=-32767
+@guest action tether 0
+@guest waitnew 3 \[tether\] status: p0 link suspended
+untilnew 30 2500 \[tether\] link (slack|taut): => pad B 150
+wait 2500
+@both screenshot 08-left-it
+@both action tether 0
+waitnew 3 \[tether\] status: p1 link (slack|taut)
+@guest action tether 0
+@guest waitnew 3 \[tether\] status: p0 link (slack|taut)
+nolog \[tether\] off:
+@guest nolog \[tether\] off:
+nolog \bfaults?[=: ]+[1-9]
+@guest nolog \bfaults?[=: ]+[1-9]
+nolog \[tether\] put beside the partner
+@guest nolog \[tether\] put beside the partner
+@guest quit
+wait 3000
+quit

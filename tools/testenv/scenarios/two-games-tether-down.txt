@@ -1,0 +1,122 @@
+# The rope and the river, a knockdown, a death (v1.5.0; docs/coop-session.md "The rope and the mover"), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-tether-down -SeedSaves complete-100 -GuestSeed profile-only -WaitForGameSec 240
+# 75 ms late. B. he is swept off his feet in the river at 1424 1236, she stands on the bank: the rope holds him against the
+# current while she walks down into the shallows (she is not swept in herself). Then a teleport puts both into the river: they drift
+# together, no edge is made up for them (before: the rope went by way of the bank, 77 m, and parted), and on the road they are tied again.
+# A. (first) she is knocked down (attack 343) while tied, and while she hangs: he goes on holding her, health 1000. C. she dies on the
+# rope: it rests, she comes back by the guest's rejoin and is tied again.
+# covers: fun
+role host
+graphics low
+timeout 420
+launcherini local-test
+ini fun_tether=1
+@guest ini fun_expected=1
+ini test_net_latency_ms=75
+ini test_net_jitter_ms=20
+ini test_net_loss_permille=20
+@guest ini test_net_latency_ms=75
+@guest ini test_net_jitter_ms=20
+@guest ini test_net_loss_permille=20
+start control 200
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+?action dev_weather 0
+action set_time_of_day 12
+@both action name_tags 3 0
+@both goto -1303 322.2 359.5
+wait 3000
+@guest waitlog 30 \[sync\] partner body: real
+@both action tether 6 1 500
+pad none 300 lx=9000
+@guest pad none 300 lx=9000
+# ---- A. knocked down on the road, then on the rope
+goto -1303 324 359.5
+@guest goto -1301 322 359.5
+wait 2500
+@guest action friendly_fire 1 343
+wait 700
+@both screenshot 01-knocked-down
+wait 6000
+@both action tether 0
+@guest waitlog 3 \[tether\] status: p0 link (slack|taut)
+goto -1308.8 321.6 359.5
+@guest goto -1308.8 323.0 359.5
+wait 2500
+pad none 300 lt=255 rt=255 keep
+@guest pad none 600 lx=-27030 ly=-18550 keep
+@guest pad A 150 lx=-27030 ly=-18550 keep
+@guest wait 700
+@guest pad none 0
+@guest waitlog 4 \[tether\] link hang: over an edge, the rope holds
+wait 1500
+@guest action friendly_fire 1 343
+wait 1500
+@both screenshot 02-knocked-while-hanging
+@guest action tether 0
+@guest waitlog 3 \[tether\] status: p0 link hang
+@guest pad none 1600 lt=255 rt=255
+@guest waitlog 5 \[tether\] link lower: he asked to be let down
+@guest waitlog 15 \[tether\] link suspended: let down to the ground
+@guest waitlog 2 \[tether\] hang #1: .*health 1000\.0
+pad none 0
+@guest nolog \[tether\] yank: .*: he stumbles
+nolog \[tether\] yank: .*: he stumbles
+# ---- B. the river
+@both goto 1436 1236
+wait 2500
+@guest pad none 300 lt=255 rt=255 keep
+action teleport 1424 1236 171.0
+wait 6000
+@both screenshot 03-river-she-holds
+@both action tether 0
+waitnew 3 \[tether\] status: p1 link (slack|taut) .*way [0-9]\.|\[tether\] status: p1 link (slack|taut) .*way 1[0-4]\.
+@guest pad none 0
+@guest pad none 5000 ly=-30000
+@both action tether 12
+@both screenshot 04-river-she-walks
+@both action tether 0
+@both action log_positions
+wait 7000
+@both screenshot 05-river-she-stands
+@both action log_positions
+@both action tether 0
+waitnew 4 \[tether\] status: p1 link (slack|taut|suspended) .*way ([0-9]|1[0-4])\.
+nolog the rope lies over an edge at 14
+@guest nolog the rope lies over an edge at 14
+# put into the water by a teleport: whoever has no ground is not tied before he stands again
+@both action dev_goto 1436 1236 0
+wait 5000
+@guest action teleport 1424 1238 171.0
+action teleport 1424 1235 171.0
+wait 5000
+@both screenshot 05-river-both
+@both action tether 0
+@both goto -1303 324 359.5
+wait 3000
+@both action tether 0
+@guest waitnew 3 \[tether\] status: p0 link (slack|taut)
+# ---- C. she dies
+goto -1303 324 359.5
+@guest goto -1301 322 359.5
+wait 3500
+@guest action dev_kill
+wait 2000
+@both action tether 0
+waitnew 3 \[tether\] status: p1 link suspended \(his gate\)
+@both screenshot 06-she-is-dead
+@guest waitlog 60 \[coop\] guest: story follow: loading the host's save
+@guest waitplayer 60
+wait 8000
+wait 4000
+@both screenshot 07-back
+@both action tether 0
+@guest waitnew 3 \[tether\] status: p0 link (slack|taut)
+nolog \[tether\] off:
+@guest nolog \[tether\] off:
+nolog \bfaults?[=: ]+[1-9]
+@guest nolog \bfaults?[=: ]+[1-9]
+nolog \[tether\] put beside the partner
+@guest nolog \[tether\] put beside the partner
+@guest quit
+wait 3000
+quit

@@ -2692,12 +2692,14 @@ partner takes the place of a real one:
 | `9 <0\|1\|2> [1]` | a fall on the rope: not held, let down, held; `1`: without the health window |
 | `10 <m/s> <s>` | he walks (negative: away from the edge) |
 | `11 <m> [m around]` | our Sam before the highest edge of at least that many metres (rays on a 2 m grid) |
+| `12` | the actions of his controller that run, the mover's mode, ground or none, and what the game moves him by; reads only |
 
 The status also has a line per rope: who is at the other end, its state and why, its length, the way, how taut, the pull and the
 hold in kg, our drag. While a rope pulls, `[tether] 10 s: gap max .. mean .., taut .. %, e max .., drag max .., jolt max ..` (every 60 s
 outside a hidden run; the jolt is the biggest change of his speed from one update to the next).
 
-Scenarios: `two-games-tether` (75 ms late; `-20`, `-150`), `two-games-tether-hang`, `two-games-tether-menu`, `fun-moon-solo`, `fun-probe-solo`, `fun-pace-solo`,
+Scenarios: `two-games-tether` (75 ms late; `-20`, `-150`), `two-games-tether-hang`, `two-games-tether-menu`, `two-games-tether-states`, `two-games-tether-down`,
+`two-games-tether-scenes`, `two-games-tether-room`, `two-games-tether-burst`, `fun-moon-solo`, `fun-probe-solo`, `fun-pace-solo`,
 `two-games-fun-strike`.
 
 ### Rope (`rope`; the drawn rope of REALLY STRANDED TOGETHER, docs/coop-session.md "Fun modes")

@@ -1,0 +1,146 @@
+# The rope and whatever the game moves a player by (v1.5.0; docs/coop-session.md "The rope and the mover"), hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-tether-states -SeedSaves complete-100 -GuestSeed profile-only -WaitForGameSec 240
+# 75 ms late. South of Mountain Knot City, on one rope: A. he climbs a ladder up and down while she walks away; B. she falls over the
+# edge above it, he holds her, then takes a climbing rope into his hands: she is let down, not dropped, and he climbs down his rope
+# and is no "faller" to the mod (before: hung, "let down" and put somewhere by it); C. he rides a zipline, she follows; D. he drives
+# off on a trike, she stands. Every time the rope rests ("the game moves him" | "his gate") and ties itself again; nobody is tripped by the
+# other one's teleport, nobody is put beside anybody, health 1000.
+# covers: fun
+role host
+graphics low
+timeout 420
+launcherini local-test
+ini fun_tether=1
+@guest ini fun_expected=1
+ini test_net_latency_ms=75
+ini test_net_jitter_ms=20
+ini test_net_loss_permille=20
+@guest ini test_net_latency_ms=75
+@guest ini test_net_jitter_ms=20
+@guest ini test_net_loss_permille=20
+start control 200
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+?action dev_weather 0
+action set_time_of_day 12
+@both action name_tags 3 0
+@both goto -1303 322.2 359.5
+wait 3000
+@guest waitlog 30 \[sync\] partner body: real
+@both action tether 6 1 500
+pad none 300 lx=9000
+@guest pad none 300 lx=9000
+# ---- A. a ladder
+goto -1155.5 331.5
+@guest goto -1157.5 330.5
+wait 2500
+action dev_ladder 0 0 1
+wait 2500
+action world_sync 12 0 0.8
+waitworld 45 goto
+wait 1000
+pad X 200
+waitlog 5 \[tether\] the game moves our Sam: a ladder
+waitlog 2 \[tether\] link suspended: the game moves him
+wait 1200
+@guest action tether 0
+@guest waitnew 3 \[tether\] status: p0 link suspended \(his gate\)
+pad none 5000 ly=30000 keep
+@guest pad none 2500 ly=-32767
+wait 500
+action tether 12
+waitlog 3 \[tether\] his actions: .* 0x1A; mode 6, no ground; a ladder
+@both screenshot 01-ladder
+pad none 14000 ly=-30000
+wait 2500
+@both action tether 0
+waitnew 3 \[tether\] status: p1 link (slack|taut)
+@both screenshot 02-ladder-down
+# ---- B. she hangs on him; he takes a climbing rope
+goto -1153.4 340.0
+@guest goto -1153.4 338.0
+wait 3000
+@guest pad none 2500 ly=-30000
+@guest waitlog 3 \[tether\] link hang: over an edge, the rope holds
+wait 1000
+@both screenshot 03-she-hangs
+pad X 200
+@guest waitlog 5 \[tether\] link lower: his gate
+waitlog 5 \[tether\] the game moves our Sam: a climbing rope
+@guest waitlog 20 \[tether\] link suspended: let down to the ground
+@guest waitlog 2 \[tether\] hang #1: .*health 1000\.0
+pad none 9000 ly=-30000 keep
+@both screenshot 04-he-climbs-down
+pad none 0
+wait 26000
+action tether 12
+waitnew 3 \[tether\] his actions: .* 0x13; mode 1, .*; a climbing rope
+@both screenshot 05-he-stays-on-it
+action tether 0
+waitnew 3 \[tether\] status: p1 link suspended \(the game moves him\)
+pad X 200
+wait 3500
+@both action tether 0
+waitnew 3 \[tether\] status: p1 link (slack|taut)
+# ---- C. a zipline
+@both goto -1350 420
+wait 2500
+action dev_build 22 0 10
+wait 2500
+goto -1217.3 290.4
+@guest goto -1215.3 290.4
+wait 2500
+action dev_build 22 0 10
+wait 5000
+action world_sync 12 0 1.5
+waitworld 45 goto
+wait 1500
+pad X 200
+wait 700
+pad X 200
+waitlog 5 \[tether\] the game moves our Sam: a zipline
+wait 3000
+@both screenshot 06-zipline
+pad A 200
+wait 1500
+@both screenshot 07-zipline-ride
+wait 13000
+pad B 200
+wait 4000
+@guest action teleport_to_partner
+wait 3500
+@both action tether 0
+waitnew 3 \[tether\] status: p1 link (slack|taut)
+@both screenshot 08-both-there
+# ---- D. he drives off, she stands
+goto -1304.5 324 359.5
+@guest goto -1302 322 359.5
+wait 2500
+action vehicle_summon 3 8
+wait 4000
+action vehicle_sync 8 1.8 0
+wait 2500
+@guest nolog \[tether\] yank: .*: he stumbles
+pad X 150
+waitlog 6 \[fun\] gate: tether rests \(a vehicle\)
+wait 3000
+pad none 3000 rt=255 keep
+@both screenshot 09-he-drives
+pad none 0
+pad none 2000 lt=255
+wait 1000
+pad X 150
+wait 4000
+@guest action teleport_to_partner
+wait 4000
+@both screenshot 10-together
+@both action tether 0
+@guest waitnew 3 \[tether\] status: p0 link (slack|taut)
+nolog \[tether\] off:
+@guest nolog \[tether\] off:
+nolog \bfaults?[=: ]+[1-9]
+@guest nolog \bfaults?[=: ]+[1-9]
+nolog \[tether\] put beside the partner
+@guest nolog \[tether\] put beside the partner
+@guest quit
+wait 3000
+quit

@@ -7256,6 +7256,30 @@ the ledger full, the table-place PICK binding (the final leg D's PICK came while
 256 with more than 256 pieces near her, the CARRY memo's saving in a late-game save. All passing runs: saves unchanged, 0
 game-server writes; they are in tools/testenv/protected-runs.txt.
 
+## v1.5.0: the rope and what the game moves a player by (devdash `v15-k-rope`; the launcher's Local test files plus `fun_tether`)
+
+Hidden scenarios for docs/coop-session.md "The rope and the mover", 75 ms late with 20 ms of jitter and 2 % lost. Each ends with `nolog` of a rescue
+teleport (`put beside the partner`), of `[tether] off:` and of any fault counter above 0. Two-game runs with `-GuestSeed profile-only`.
+
+| run | scenario | result |
+|---|---|---|
+| `20261223-035102-two-games-tether-states` | two-games-tether-states (complete-100) | PASS (133 steps, 297 s). He on a ladder up and down, she walks away; she hangs on him, he takes a climbing rope: she is let down, health 1000; he stays on it for 35 s and is no faller; a zipline by him, she follows; he drives off, she stands. Each time tied again by itself. |
+| `20261223-050258-two-games-tether-down` | two-games-tether-down (complete-100) | PASS (108 steps, 236 s). Knocked down tied and hanging; he in the river, held against the current; both put into it; she dies, comes back, tied again. |
+| `20261223-044815-two-games-tether-scenes` | two-games-tether-scenes (story-pack) | PASS (85 steps, 173 s). Row 19 while she hangs, row 40 on the ground, his delivery terminal opened (X held) and left. |
+| `20261223-045744-two-games-tether-room` | two-games-tether-room (complete-100) | PASS (42 steps, 160 s). She goes into the private room tied; he is free. Not the way out. |
+| `20261223-043037-two-games-tether-burst` | two-games-tether-burst (complete-100) | PASS (119 steps, 156 s). Bursts T a tow, Y a yank, H and I over the edge, U hauled up: 16, 14, 18 and 20 pictures on each screen. |
+| `20261223-045126-two-games-tether-hang` | two-games-tether-hang | PASS (86 steps), unchanged. |
+| `20261223-045421-two-games-tether-150` | two-games-tether-150 | PASS (87 steps), unchanged: a teleport is told from a yank at 150 ms too. |
+
+By hand (`Start-TestSession`): `20261223-023853` both on one zipline at the same time, `20261223-032234` he hangs when row 19 begins (21 m down
+behind the scene, health 1000, tied again), `20261223-015557` the old build's false hang on a climbing rope, `20261223-025010` the partner's
+teleport taken for a yank, `20261223-031924` the made-up edge in the river, `20261223-042556` the rope drawn out to the edge and back.
+
+* Pad: X grabs and lets go of a ladder and a climbing rope and gets on a zipline (A rides, B gets off); a delivery terminal wants X **held** (2.5 s).
+  The first press after a load may only wake the pad.
+* Twice a run ended before its first step: the second game had not loaded the mod after the harness's 10 s (`NOT CONFIRMED -- no automation\saves-redirect.txt`)
+  (03:35, as two Unreal editors started on the same PC, and 05:00, cause not known). The harness put everything back, saves unchanged; the same scenario passed when run again.
+
 ## v1.5.0: one screen in a shared cutscene (split screen; devdash `split-cut`; the launcher's Local test files plus the split_ keys)
 
 Hidden scenarios for docs/sandbox-and-local-test.md "One screen in cutscenes". A hidden run has no launcher, so player 1's game makes the

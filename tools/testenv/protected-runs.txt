@@ -866,3 +866,16 @@
 20261223-022702-three-games-guest1-leaves  # PASS: the host's faint reaches guest 2 after guest 1 left
 20261223-023128-three-games-share  # PASS: the hits' serials per guest
 20261223-023459-three-games-vehicles  # PASS
+20261223-035102-two-games-tether-states  # PASS: v1.5.0, the rope with ladder, climbing rope, zipline, vehicle
+20261223-050258-two-games-tether-down  # PASS: v1.5.0, the rope with a knockdown, the river, a death
+20261223-044815-two-games-tether-scenes  # PASS: v1.5.0, the rope with story scenes and a terminal
+20261223-045744-two-games-tether-room  # PASS: v1.5.0, the rope and the private room
+20261223-043037-two-games-tether-burst  # PASS: v1.5.0, bursts of the drawn rope as it moves
+20261223-045126-two-games-tether-hang  # PASS: v1.5.0, the hang after the state fixes
+20261223-045421-two-games-tether-150  # PASS: v1.5.0, the pull at 150 ms after the state fixes
+20261223-042556-two-games-tether-burst  # EVIDENCE: the rope drawn out to the old edge and back
+20261223-023853-krope  # EVIDENCE: both on one zipline, tied
+20261223-032234-krope  # EVIDENCE: a scene begins while he hangs
+20261223-015557-krope  # EVIDENCE: the old false hang on a climbing rope
+20261223-025010-krope  # EVIDENCE: a teleport taken for a yank
+20261223-031924-krope  # EVIDENCE: a made-up edge in the river

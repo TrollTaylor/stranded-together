@@ -339,11 +339,29 @@ inline bool Clip(const Tune& t, const Side (&s)[2], float dt, float (&v)[2]) noe
     return cut;
 }
 
+// How far he came within about a twentieth of a second, m. His teleport is no step: his picture here crosses the whole way in the time
+// between two of his positions, which is several ticks of a fast game, each of them short. Someone who falls 25 m makes 2.2 m of this.
+class Leap {
+public:
+    float Step(float step, float dt) noexcept { return m_ = m_ * std::exp(-dt / 0.05f) + step; }
+    void Reset() noexcept { m_ = 0.0f; }
+
+private:
+    float m_ = 0.0f;
+};
+
 // ---------------------------------------------------------------- what one feels
 // The rope snapped tight: from slack to a fifth of the band within a quarter of a second, the two flying apart, and most of that
-// was `his` doing: whoever runs into the end of the rope himself saw it coming. Once per 4 s.
+// was `his` doing: whoever runs into the end of the rope himself saw it coming. Once per 4 s. It counts a tenth of a second later
+// (Due), when it is sure that he ran and was not put there: the caller resets it as soon as the rope rests.
 class YankWatch {
 public:
+    static constexpr double kSureMs = 100.0;
+    bool Due(double now_ms) noexcept {
+        if (due_ms_ < 0.0 || now_ms < due_ms_) return false;
+        due_ms_ = -1.0;
+        return true;
+    }
     bool Step(const Tune& t, float e, float apart_speed, float his_speed, double now_ms) noexcept {
         if (!(e > 0.0f)) {
             slack_ms_ = now_ms;
@@ -353,14 +371,17 @@ public:
         if (!have_ || e < 0.2f) return false;
         const bool snapped = now_ms - slack_ms_ <= 250.0 && apart_speed > t.yank && his_speed > 0.5f * t.yank && now_ms >= next_ms_;
         have_ = false;  // one look per time the rope goes tight
-        if (snapped) next_ms_ = now_ms + 4000.0;
+        if (snapped) next_ms_ = now_ms + 4000.0, due_ms_ = now_ms + kSureMs;
         return snapped;
     }
-    void Reset() noexcept { have_ = false; }
+    void Reset() noexcept {
+        if (due_ms_ >= 0.0) next_ms_ = 0.0;  // that was none
+        have_ = false, due_ms_ = -1.0;
+    }
 
 private:
     bool have_ = false;
-    double slack_ms_ = 0.0, next_ms_ = 0.0;
+    double slack_ms_ = 0.0, next_ms_ = 0.0, due_ms_ = -1.0;
 };
 // A yes or no that must last before it counts. Braced: 150 ms on, at once off. In the air: 150 ms (a slope flickers), back on the
 // ground after 60 ms.
@@ -553,15 +574,17 @@ struct LinkIn {
     bool neighbour = false;  // there is somebody at this side
     bool fresh = false;      // his state is young and under our rule
     bool my_gate = false, his_gate = false;
+    bool taken = false;      // the game itself moves him: a ladder, a climbing rope, a ride, a scene, a room. The rope keeps its hands off.
     bool cut = false;        // a load, our own teleport, a fault: the one way to lose the rope in the air
     double me[3] = {};
     float d = 0.0f;          // the way to him along the rope, m
     HangRope rope;           // .hold and .rest, as they are now
     float his_len = 0.0f;    // the length his end has, while his end is tied; else 0
-    float my_step = 0.0f, his_step = 0.0f;  // the way each moved since the last Step, m
+    float my_step = 0.0f, his_step = 0.0f;  // the way each moved since the last Step (his: Leap), m
     float my_speed = 0.0f;   // before that step, m/s
     bool his_hung = false;   // he hangs on us
     bool airborne = false;   // steady (Steady)
+    bool falling = true;     // in the air: he falls (or jumps). Else something of the game's holds him there, and that is no fall.
     float drop = 0.0f;       // below his last ground, m
     float vz = 0.0f;
     bool supports = false;   // the neighbour stands, or is held from his other side
@@ -606,9 +629,26 @@ public:
         if (in.cut || moved || bad) {
             if (Tied(state_)) Go(Link::suspended, in, in.cut ? "a load or a teleport" : moved ? "we were moved" : "a bad place");
             open_ms_ = in.now_ms;  // the half second starts over
+            again_ = false;
+        } else if (in.taken) {
+            // Neither held nor let down nor put anywhere while the game has him, however long that takes and wherever it brings him.
+            if (OnRope()) {
+                again_ = true;
+                std::memcpy(again_at_, in.me, sizeof(again_at_));
+            }
+            if (Tied(state_)) Go(Link::suspended, in, "the game moves him");
+            else Standing(t, in, dt, eff);
+            open_ms_ = in.now_ms;
+        } else if (again_ && in.airborne && in.falling && std::hypot(in.me[0] - again_at_[0], in.me[1] - again_at_[1]) < 3.0 && in.me[2] < again_at_[2] + 3.0) {
+            // A scene began while he hung, and it left him in the air there: let down, not dropped. (The game lets him fall behind the
+            // scene, without harm, and mostly he stands below by then: 21 m in under 2 s. So the rope is as long as he is deep.)
+            again_ = false;
+            len_ = std::max(len_, static_cast<float>(Dist(rope_.hold, in.me)) + rope_.rest);
+            Fall(Link::lower, in, "he is in the air again where he hung");
         } else if (OnRope()) {
             Hanging(t, in, dt);
         } else {
+            if (in.now_ms - open_ms_ >= 400.0) again_ = false;
             Standing(t, in, dt, eff);
         }
         LinkOut o;
@@ -643,12 +683,12 @@ private:
     // off, wait, suspended, parted, slack, taut
     void Standing(const Tune& t, const LinkIn& in, float dt, float eff) noexcept {
         const bool there = in.rule && in.neighbour;
-        const bool open = there && in.fresh && in.my_gate && in.his_gate;
+        const bool open = there && in.fresh && in.my_gate && in.his_gate && !in.taken;
         if (Tied(state_)) {
             const char* why = !in.rule ? "the rope is off" : !in.neighbour ? "he left" : !in.fresh ? "no news from him" : !in.my_gate ? "our gate" : !in.his_gate ? "his gate"
                               : in.his_step > 3.0f ? "he was moved" : in.d > 2.0f * (eff + t.band) ? "too far at once" : nullptr;
             if (why) {
-                if (in.airborne && Supported(in) && in.hang != HangMode::none) {
+                if (in.airborne && in.falling && Supported(in) && in.hang != HangMode::none) {
                     // Whoever falls does not lose the rope to a hiccup at the other end: from the last good place he is let down.
                     len_ = eff_;
                     Fall(Link::lower, in, why);
@@ -660,7 +700,7 @@ private:
             const bool holds = Supported(in);
             if (in.supports || !holds) rope_ = in.rope;  // else: where he last stood
             eff_ = eff;
-            if (in.airborne && in.vz < -0.5f && (in.drop > 1.0f || (in.d > eff && in.drop > 0.4f))) {
+            if (in.airborne && in.falling && in.vz < -0.5f && (in.drop > 1.0f || (in.d > eff && in.drop > 0.4f))) {
                 len_ = eff;
                 // Two who fall together do not hold each other. (Within half a second they do not know it yet: then each is let
                 // down from where the other last stood.) Either way the rope is tied anew on the ground.
@@ -754,6 +794,9 @@ private:
     bool held_ = false, released_ = false, rescue_ = false;
     double asked_ms_ = -1.0, up_ms_ = 0.0, up_z_ = 0.0, still_ms_ = 0.0, still_z_ = 0.0, rise_ms_ = -1.0, lower_ms_ = 0.0;
     float lowered_ = 0.0f;
+    // the game took him off the rope in the air, and where
+    bool again_ = false;
+    double again_at_[3] = {};
 };
 
 }  // namespace st::tetherrules
