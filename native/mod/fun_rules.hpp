@@ -5,6 +5,7 @@
 // The host decides: his session.ini's fun_ keys become a Rule, and FUN (reliable, channel 6) takes it to every guest. The epoch
 // moves with every change, and STF1 carries it, so a frame or an event made under another rule never counts.
 #pragma once
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -352,6 +353,51 @@ inline const char* GateBlock(unsigned bit, const GateIn& in) noexcept {
     if (in.boss) return "a boss battle";
     if (in.vehicle && (bit == kBitTether || bit == kBitBonk || bit == kBitMoon)) return "a vehicle";
     return nullptr;
+}
+
+// ---------------------------------------------------------------- bonk
+// The puncher's game sees his own punch or kick land on a partner's body and says so (EvKind::bonk); the struck player's game knocks
+// its own Sam down with the game's own vehicle tackle, and keeps his health meanwhile. He lies and gets up for about 5 s, so he is
+// safe from the next one until he has stood for a moment.
+inline constexpr std::uint16_t kBonkAttack = 0x157;
+inline constexpr double kBonkReachM = 4.0, kBonkRestMs = 8000.0, kBonkAgainMs = 1000.0, kBonkGuardMs = 2500.0;
+// The puncher: one per player and second (a combo is three punches).
+class BonkLimit {
+public:
+    bool Allow(unsigned p, double now) noexcept {
+        if (p >= kMaxPlayers || now - last_[p] < kBonkAgainMs) return false;
+        last_[p] = now;
+        return true;
+    }
+    void Clear() noexcept { *this = BonkLimit{}; }
+
+private:
+    double last_[kMaxPlayers] = {-1e18, -1e18, -1e18, -1e18, -1e18, -1e18, -1e18, -1e18};
+};
+struct BonkIn {
+    double since_ms = 1e18;  // our last one
+    double dist_m = -1;      // the puncher's body to our Sam; below 0: no such body here
+    bool on_rope = false;    // he hangs or is let down
+    bool carried = false;    // he rides as a passenger
+};
+// nullptr: he is knocked down; otherwise why not. (The mode's own gate was asked before.)
+inline const char* BonkBlock(const BonkIn& in) noexcept {
+    if (in.carried) return "our Sam rides as the passenger";
+    if (in.on_rope) return "our Sam hangs on the rope";
+    if (in.since_ms < kBonkRestMs) return "he was knocked down a moment ago";
+    if (!(in.dist_m >= 0)) return "the puncher is not here";
+    if (in.dist_m > kBonkReachM) return "too far away by now";
+    return nullptr;
+}
+// A direction along the ground for the event (x 100); false: the two stand in one place.
+inline bool BonkWay(double dx, double dy, std::int16_t (&a)[4]) noexcept {
+    const double n2 = dx * dx + dy * dy;
+    if (!(n2 > 1e-4) || !(n2 < 1e6)) return false;
+    const double n = std::sqrt(n2);
+    a[0] = static_cast<std::int16_t>(dx / n * 100.0);
+    a[1] = static_cast<std::int16_t>(dy / n * 100.0);
+    a[2] = a[3] = 0;
+    return true;
 }
 
 // ---------------------------------------------------------------- shared pain

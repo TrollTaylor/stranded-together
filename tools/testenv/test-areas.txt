@@ -137,7 +137,7 @@ area native-ui             : round 40: the mod's notices in the game's own info 
 area subtitles             : round 39 G48: the host's subtitle lines in the guest's own native subtitles (sub_relay: the observer on partner_voice's subtitle hook, the removal hook, SUB1, the fake text resources, the guest's decision; round 18 (B3b): sub_lang, the language in SETS (later guests' SETS without it); gates two-games-sub-relay, sub-relay-probe, two-games-sub-relay-language; round 19 (B3): sub_stall_show, the lines over her stalled cutscene state, two-games-sub-relay-stall)
 area new-game-together     : GitHub issue #3: the guest co-starts the host's New Game (STX1 NGT, the guest's own "start a new game?" dialog, the in-world prompts' birthday hold, the first-save join; gates two-games-newgame-together)
 area friendly-fire         : the host's friendly-fire rule (friendly_fire: the launcher's host-only friendly_fire=1, CAPS3 kCap3FriendlyFireRule / kCap3FriendlyFireOn, the guest follows the host; the partner's replayed bullets kept on our Sam by the rule; FHIT SCN1 type 22 from enemy_combat's OnHit catch on the partner body, ff_melee and its query lane on ephit's sphere / capsule detours; gates two-games-ff-shots, two-games-ff-off, two-games-ff-melee; two-games-ff-probe is select: probe)
-area fun                   : the Fun modes (fun_table, fun, fun_modes, tether, rope_view: the host's rule FUN SCN1 type 23, the state frames STF1, the gate, the modes; gates two-games-fun-rule, two-games-fun-off)
+area fun                   : the Fun modes (fun_table, fun, fun_modes, tether, rope_view: the host's rule FUN SCN1 type 23, the state frames STF1, the gate, the modes; gates two-games-fun-rule, two-games-fun-off, two-games-fun-modes)
 # (no-run until split screen's own scenario exists: take the word away with the first '# covers: split')
 area split no-run          : split screen on one PC (split_window, split_pads, split_audio, the launcher's Split screen): the split_ keys
 
@@ -268,7 +268,7 @@ native/mod/move_fade*                  cut-follow story-follow
 # GitHub issue #2 extra D3: flashback movies together (cut_movie_follow; gates flashback-lab, two-games-flashback-follow)
 native/mod/movie_follow*               movie private-room cut-follow
 # Friendly fire: the host's rule over CAPS3, the bullets' switch, the FHIT relay (gates two-games-ff-shots, two-games-ff-off, two-games-ff-melee)
-# v1.5.0: the Fun modes (gates two-games-fun-rule, two-games-fun-off), split screen, the players past the first partner
+# v1.5.0: the Fun modes (gates two-games-fun-rule, two-games-fun-off, two-games-fun-modes), split screen, the players past the first partner
 native/mod/fun*                        fun
 native/mod/tether*                     fun
 native/mod/rope_*                      fun
@@ -1024,6 +1024,9 @@ native/mod/config.*         ~split                                              
 native/mod/dllmain.cpp      ~fun::|tether::|ropeview::                                       fun
 native/mod/dllmain.cpp      ~split                                                           split
 native/mod/player_sync.*    ~fun::|tether::                                                  fun
+native/mod/friendly_fire.*  ~fun::|StrikeSam|PunchTarget                                     fun
+native/mod/ride_together.*  ~FallGuard|g_fall_|g_fb                                          fun
+native/mod/save_guard.*     ~hung|Rope                                                       fun
 native/mod/player_sync.*    ~extras::|extragear::|roster::                                   players3
 native/mod/scene_sync.*     ~fun::|kScnFun|SendFunRule|PeerTakesFun                          fun
 native/mod/scene_rules.hpp  ~kScnFun                                                         fun

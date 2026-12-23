@@ -432,7 +432,15 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         return ok;
     }
     if (op == 3) return modes::TestPace(v[1], v[2], msg, cap);
-    return std::snprintf(msg, cap, "fun: 0 status, 1 <bit> <0|1> a mode off or on, 2 <kind> <target> a test event, 3 <percent> <s> our pace"), false;
+    if (op == 4) {
+        const Mode* const m = v[1] >= 0 && v[1] < kBitCount ? FindByBit(static_cast<unsigned>(v[1])) : nullptr;
+        if (!m || !m->option_count) return std::snprintf(msg, cap, "fun 4: no mode with an option has bit %.0f", v[1]), false;
+        if (g_side == Side::guest) return std::snprintf(msg, cap, "fun 4: the host decides"), false;
+        SetKey(g_want, m->options[0].key, static_cast<int>(v[2]));
+        std::snprintf(msg, cap, "fun: %s = %d", m->options[0].key, GetKey(g_want, m->options[0].key));
+        return true;
+    }
+    return std::snprintf(msg, cap, "fun: 0 status, 1 <bit> <0|1> a mode off or on, 2 <kind> <target> a test event, 3 <percent> <s> our pace, 4 <bit> <value> the mode's option"), false;
 }
 
 }  // namespace st::fun

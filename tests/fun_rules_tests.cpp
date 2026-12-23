@@ -272,6 +272,36 @@ void TestPain() {
     CHECK(Near(PainTake(1.0, 2000, 50), 0.1) && Near(PainTake(1.0, 2000, 100), 0.2) && Near(PainTake(1.0, 2000, 25), 0.05));
     CHECK(Near(PainTake(0.15, 10000, 100), 0.05) && PainTake(0.10, 10000, 100) == 0 && PainTake(0.05, 10000, 100) == 0 && PainTake(-1.0, 5000, 100) == 0);
 }
+void TestBonk() {
+    // the puncher: a combo of three punches is one bonk; two players each get their own
+    BonkLimit l;
+    CHECK(l.Allow(1, 0) && !l.Allow(1, 400) && !l.Allow(1, 999) && l.Allow(2, 400) && l.Allow(1, 1000));
+    CHECK(!l.Allow(kMaxPlayers, 5000));
+    l.Clear();
+    CHECK(l.Allow(1, 1001));
+    // the struck one
+    BonkIn ok;
+    ok.dist_m = 1.5;
+    CHECK(!BonkBlock(ok));
+    BonkIn b = ok;
+    b.since_ms = kBonkRestMs - 1;
+    CHECK(BonkBlock(b));  // he is not kept on the ground
+    b.since_ms = kBonkRestMs;
+    CHECK(!BonkBlock(b));
+    b = ok, b.on_rope = true;
+    CHECK(BonkBlock(b));
+    b = ok, b.carried = true;
+    CHECK(BonkBlock(b));
+    for (double d : {-1.0, 4.1, 1e18, static_cast<double>(std::nanf(""))}) {
+        b = ok, b.dist_m = d;
+        CHECK(BonkBlock(b));
+    }
+    static_assert(kBonkGuardMs < kBonkRestMs, "his health is kept for the throw, not until the next one");
+    // the way, as the event carries it
+    std::int16_t a[4] = {9, 9, 9, 9};
+    CHECK(BonkWay(3.0, -4.0, a) && a[0] == 60 && a[1] == -80 && a[2] == 0 && a[3] == 0);
+    CHECK(!BonkWay(0, 0, a) && !BonkWay(std::nan(""), 1, a) && !BonkWay(1e9, 0, a));
+}
 }  // namespace
 
 int main() {
@@ -284,6 +314,7 @@ int main() {
     TestEventIn();
     TestGate();
     TestPain();
+    TestBonk();
     std::printf("fun_rules_tests: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

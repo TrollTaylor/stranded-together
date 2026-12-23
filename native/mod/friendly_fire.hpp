@@ -18,6 +18,9 @@
 //    full damage, deaths possible. Not when our Sam is over 4 m from the strike (dodged), down, in a vehicle, carried as the
 //    passenger, in a cutscene or a load.
 // Vehicles keep their own per-player key (partner_vehicle_damage).
+//
+// The Fun mode BONK (fun_modes.cpp) uses the same query lane, with this rule on or off: while it is active, our punches and kicks on
+// the nearest player's body go to fun::modes::OnOwnPunch, and no FHIT is sent for them.
 #pragma once
 
 #include <cstddef>
@@ -51,8 +54,12 @@ struct Caught {
     std::uint8_t flags = 0;  // ffrules::kFhitLethal
     float amount = -1.0f;
     float pos[3] = {};
+    std::uint8_t to = 0xFF;  // whose body: a player's number (BONK), 0xFF the first partner's
 };
 void NoteCaught(const Caught& c) noexcept;
+// BONK (fun_modes.cpp; game thread): one strike on our own Sam with this attack, owned by `owner` (null: nobody), coming along `way`
+// (a unit direction on the ground; 0, 0: at his chest). No gate of its own. False: `why`.
+bool StrikeSam(std::uint16_t attack, game::Entity* owner, const double (&way)[2], const char** why) noexcept;
 // The debug action friendly_fire (docs/debug-actions.md "Friendly fire"; game thread): 0 the status line; hidden runs or dev tools:
 // 1 <attack> [owner 1 the partner body | 2 none | 3 our Sam] the apply test on our own Sam (as a received FHIT, no gates but the
 // ride's; the health watch after); 2 <0 | 1> the capture probe (every hit on the partner body logged at OnHit for 60 s, the rule

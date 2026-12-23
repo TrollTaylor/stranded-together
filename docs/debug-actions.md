@@ -2661,7 +2661,9 @@ active 0x..; sent 0|1; frames out n (refused n) in n (bad n); events out n in n 
 a state. Hidden runs or dev_tools=1 only: `1 <bit> <0|1>` a mode off or on now (0 the rope, 2 bonk, 3 speed, 4 shared
 pain, 5 moon boots): on the host his rule changes for both games, on a guest it is refused, in a solo game it makes a rule as if a
 partner were there. `2 <kind 1 bonk | 2 pain> <player, -1 all>` a test event to the others (`[fun] event #n kind k from pN: ...`
-in their logs). `3 <percent> <seconds>` the pace of our own Sam (`[fun] pace 140% for 11 s: ok (entry n)`; 100 or 0 s ends it).
+in their logs). `3 <percent> <seconds>` the pace of our own Sam (`[fun] pace 140% for 11 s: ok (entry n)`; 100 or 0 s ends it;
+refused while the speed mode acts). `4 <bit> <value>` the first option of a mode (3: the world's speed in %, 4: the share in %, 5: the
+gravity in %), on the host or alone; both games follow. Scenarios: `two-games-fun-modes`, `two-games-fun-rule`, `two-games-fun-off`.
 
 ### Tether (`tether`; the rope of REALLY STRANDED TOGETHER, docs/coop-session.md "Fun modes")
 

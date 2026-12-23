@@ -12,6 +12,7 @@
 #include "enemy_phit.hpp"
 #include "enemy_sync.hpp"
 #include "ff_rules.hpp"
+#include "fun.hpp"
 #include "game_actions.hpp"
 #include "visit.hpp"
 #include "visit_rules.hpp"
@@ -110,6 +111,7 @@ bool Repeat(std::uint32_t serial) noexcept { return g_recent.Repeat(serial); }
 // the query lane (ephit's sphere / capsule detours: our Sam's melee queries against a capsule at the partner body's root)
 bool g_lane = false;          // FfInstall put the detours in
 bool g_lane_armed = false;
+std::uint8_t g_lane_p = 0xFF;  // whose body it tests: 0xFF the first partner's, else a player's number (BONK)
 unsigned g_q_hits = 0, g_q_miss = 0, g_q_old = 0, g_q_other = 0, g_q_logged = 0;
 // the capture target (the partner body) and the probe
 std::uintptr_t g_target = 0;
@@ -170,16 +172,16 @@ void FinishPending(bool forced) noexcept {
 
 // One strike on our own Sam: the attack context of `owner` (1 the partner body, 2 none, 3 our Sam), the game's query at his chest.
 // 1 struck (the health watch runs), 0 refused, -1 a fault.
-int Strike(std::uint16_t attack, int owner_mode, const char** why, ecombat::PhitApplyOut* out) noexcept {
+// `owner` is that entity; `way`: the sphere stands that much before his chest (metres east, north), so that the strike has a side.
+int StrikeAs(std::uint16_t attack, std::uintptr_t owner, const double (&way)[2], const char** why, ecombat::PhitApplyOut* out) noexcept {
     double f[3] = {};
     if (!g_sam_ok || !Feet(g_sam, f)) return *why = "no Sam", 0;
     ecombat::PhitApplyArgs a;
-    a.owner = owner_mode == 1 ? g_body : owner_mode == 3 ? g_sam : 0;
-    if (owner_mode == 1 && !g_body) return *why = "no partner body (the attack's owner)", 0;
-    a.filter = g_body ? g_body : g_sam;  // the query skips the filter entity's own bodies (never our Sam: SamQueryCb keeps only him)
+    a.owner = owner;
+    a.filter = owner && owner != g_sam ? owner : g_body ? g_body : g_sam;  // the query skips the filter entity's own bodies (never our Sam: SamQueryCb keeps only him)
     a.sam = g_sam;
     a.attack = attack;
-    a.centre[0] = f[0], a.centre[1] = f[1], a.centre[2] = f[2] + 1.0;
+    a.centre[0] = f[0] + way[0], a.centre[1] = f[1] + way[1], a.centre[2] = f[2] + 1.0;
     a.radius = 0.5f;
     a.amount = -1.0f;  // the game's own (the attack entry's)
     const int r = ecombat::PhitApply(a, *out);
@@ -189,6 +191,10 @@ int Strike(std::uint16_t attack, int owner_mode, const char** why, ecombat::Phit
         *why = kStep[out->step >= 0 && out->step <= 8 ? out->step : 4];
     }
     return r;
+}
+int Strike(std::uint16_t attack, int owner_mode, const char** why, ecombat::PhitApplyOut* out) noexcept {
+    if (owner_mode == 1 && !g_body) return *why = "no partner body (the attack's owner)", 0;
+    return StrikeAs(attack, owner_mode == 1 ? g_body : owner_mode == 3 ? g_sam : 0, {0, 0}, why, out);
 }
 
 void Apply(const R::FhitMsg& m, bool test, int owner_mode) noexcept {
@@ -275,7 +281,9 @@ void Install(const Config& cfg) noexcept {
     g_dev = cfg.dev_tools;
     g_dev_override.store(R::ShotsDevOverride(cfg.shots_friendly_fire, cfg.dev_tools, automation::Enabled()), std::memory_order_relaxed);
     // the query lane's detours: with the relay key, or for the probe (a hidden run or dev tools, with a friendly_fire key here)
-    const bool lane_want = g_side != R::Side::none && (cfg.ff_melee || ((automation::Enabled() || cfg.dev_tools) && cfg.friendly_fire_set && cfg.friendly_fire));
+    const auto bonk = cfg.fun.find("fun_bonk");
+    const bool fun_bonk = g_side == R::Side::host ? bonk != cfg.fun.end() && bonk->second != 0 : (cfg.fun_expected & static_cast<int>(fun::Mask(fun::kBitBonk))) != 0;
+    const bool lane_want = g_side != R::Side::none && (cfg.ff_melee || fun_bonk || ((automation::Enabled() || cfg.dev_tools) && cfg.friendly_fire_set && cfg.friendly_fire));
     if (lane_want) {
         const char* why = nullptr;
         g_lane = ephit::FfInstall(&why);
@@ -365,9 +373,20 @@ void Tick(const ecombat::TickIn& in, double now) noexcept {
                 target ? (probe ? " (the probe: every hit on it logged)" : "") : "");
         g_target = target, g_target_probe = probe;
     }
-    // the query lane: armed with our Sam and the partner body's root (its feet) while the capture is wanted
-    double root[3] = {};
-    const bool lane = g_lane && want && g_body && g_sam_ok && Feet(g_body, root);
+    // the query lane: armed with our Sam and the partner body's root (its feet) while the capture is wanted. For BONK it tests the
+    // nearest player's body
+    double root[3] = {}, me[3] = {};
+    const bool sam_at = g_sam_ok && Feet(g_sam, me);
+    const bool bonk = fun::Active(fun::kBitBonk) && sam_at;
+    const std::uint8_t tested = g_lane_p;  // what is drained below was asked with the last tick's body
+    std::uintptr_t lane_body = g_body;
+    g_lane_p = 0xFF;
+    if (bonk) {
+        unsigned p = 0;
+        lane_body = fun::modes::PunchTarget(g_body, me, &p);
+        g_lane_p = static_cast<std::uint8_t>(p);
+    }
+    const bool lane = g_lane && (want || bonk) && lane_body && g_sam_ok && Feet(lane_body, root);
     ephit::SetFfTarget(lane, lane ? g_sam : 0, root);
     if (lane != g_lane_armed) {
         Log("[ff] query lane %s", lane ? "armed: our Sam's melee queries are tested against the partner body's capsule" : "disarmed");
@@ -386,7 +405,7 @@ void Tick(const ecombat::TickIn& in, double now) noexcept {
             ++g_q_logged;
             Log("[ff] %s: our Sam's attack 0x%X (%s; %s r %.2f) at the partner body: gap %.2f m%s", probe ? "probe (query)" : "query", q.attack,
                 other ? "not relayed" : R::KindName(k), q.capsule ? "capsule" : "sphere", static_cast<double>(q.radius), q.gap,
-                other ? ": not a relayed attack" : old ? ", too old (dropped)" : hit ? ": a hit (FHIT)" : ": a miss");
+                other ? ": not a relayed attack" : old ? ", too old (dropped)" : hit ? (bonk ? ": a hit" : ": a hit (FHIT)") : ": a miss");
         }
         if (!hit) continue;
         Caught c;
@@ -395,12 +414,17 @@ void Tick(const ecombat::TickIn& in, double now) noexcept {
         c.flags = 0;
         c.amount = 0;
         for (int j = 0; j < 3; ++j) c.pos[j] = static_cast<float>(q.contact[j]);
+        c.to = tested;
         NoteCaught(c);
     }
     // our strikes caught at OnHit: FHIT to the partner (the relay), counted only otherwise (the probe)
     Caught c;
     for (int i = 0; i < 16 && Pop(c); ++i) {
-        if (!On() || !g_melee) {
+        if (bonk && (c.kind == static_cast<std::uint8_t>(R::FhitKind::melee) || c.kind == static_cast<std::uint8_t>(R::FhitKind::tackle))) {
+            fun::modes::OnOwnPunch(c.to != 0xFF ? c.to : fun::Me() == 0 ? 1u : 0u, me);
+            continue;
+        }
+        if (!On() || !g_melee || (c.to != 0xFF && c.to != (fun::Me() == 0 ? 1u : 0u))) {  // FHIT reaches the first partner only
             ++g_n.relay_off;
             continue;
         }
@@ -414,6 +438,15 @@ void Tick(const ecombat::TickIn& in, double now) noexcept {
     for (unsigned i = 0; i < g_rxn; ++i) Apply(g_rxq[i], false, 1);
     g_rxn = 0;
     FinishPending(false);
+}
+
+bool StrikeSam(std::uint16_t attack, game::Entity* owner, const double (&way)[2], const char** why) noexcept {
+    // The sphere reaches half a metre: 0.4 m on the puncher's side of him it still holds his chest.
+    const double at[2] = {-0.4 * way[0], -0.4 * way[1]};
+    ecombat::PhitApplyOut o;
+    const int r = StrikeAs(attack, reinterpret_cast<std::uintptr_t>(owner), at, why, &o);
+    if (r < 0) ++g_n.faults, *why = "the strike faulted";
+    return r > 0;
 }
 
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
