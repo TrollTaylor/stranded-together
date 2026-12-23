@@ -31,6 +31,7 @@
 #include "partner_source.hpp"
 #include "perf_cost.hpp"
 #include "perf_rules.hpp"
+#include "players_rules.hpp"
 #include "real_body.hpp"
 #include "scene_sync.hpp"
 #include "shot_sync.hpp"
@@ -6597,6 +6598,13 @@ bool FoldWanted(const PropSet& s, game::Entity* body, bool body_on) {
     return body && body_on && realbody::SlotIsFragileSuit(s.slot) && x.p.live && x.p.shown && x.hood_part >= 0 && x.parts_ok;
 }
 
+// Our Sam's backpack entity (0: none, or `lp` is no player whose inventory checks out).
+static std::uintptr_t OurBackpack(std::uintptr_t lp) noexcept {
+    if (!lp || Q(lp) != mem::Base() + kPlayerVtable) return 0;
+    const std::uintptr_t inv = Q(lp + kPInv);
+    return inv && Q(inv + kCompOwner) == lp ? RefEntity(Q(inv + kInvPack)) : 0;
+}
+
 void Tick(game::Entity* local, bool local_active, double now_ms) noexcept {
     if (!g_enabled || !realbody::HookInstalled()) return;
     if (local_active && g_chk.ok) WatchWeapon(local, now_ms);
@@ -6638,10 +6646,7 @@ void Tick(game::Entity* local, bool local_active, double now_ms) noexcept {
                 prop = reinterpret_cast<std::uintptr_t>(ps.props[i].sp.e);
                 break;
             }
-        if (lp && Q(lp) == mem::Base() + kPlayerVtable) {
-            const std::uintptr_t inv = Q(lp + kPInv);
-            if (inv && Q(inv + kCompOwner) == lp) ours = RefEntity(Q(inv + kInvPack));
-        }
+        ours = OurBackpack(lp);
         if (prop && (ps.want.flags & wire::kGearPackParts)) {
             const std::uint64_t pa[1] = {ps.want.pack_apply}, pv[1] = {ps.want.pack_visible};
             MirrorParts(g_pack_pm, prop, ours, pa, pv, 64, now_ms);
@@ -7055,13 +7060,79 @@ bool BeginPropByKey(const char* key, const game::WorldTransform& at, std::uint32
         if (std::strcmp(d.key, key) == 0) return realbody::BeginByPath(d.path, d.guid, at, tag, out, why, cap);
     return std::snprintf(why, cap, "no prop '%s'", key), false;
 }
-bool AdoptLooseProp(game::Entity* e, const char* label, char* why, std::size_t cap) noexcept {
+static bool AdoptChecked(game::Entity* e, bool entity_item, const char* label, char* why, std::size_t cap) noexcept {
     if (!e) return std::snprintf(why, cap, "no entity"), false;
-    if (!ValidateProp(e, false, why, cap)) return false;
+    if (!ValidateProp(e, entity_item, why, cap)) return false;
     partner::SetVisible(e, false);
     partner::WakeIfAsleep(e);
     if (!vsync::CopyCollisionOff(e, label)) return std::snprintf(why, cap, "its collision could not be turned off"), false;
     return true;
+}
+bool AdoptLooseProp(game::Entity* e, const char* label, char* why, std::size_t cap) noexcept { return AdoptChecked(e, false, label, why, cap); }
+
+// ---------------------------------------------------------------- the further players' still props (extra_gear.cpp)
+static_assert(kStillKeys >= kKeyCount && kKeyEntity >= 0, "StillDraw::key");
+
+int StillEntityKey(unsigned res) noexcept { return res < wire::kMaxGearRes ? kKeyEntity + static_cast<int>(res) : -1; }
+
+bool StillOf(const wire::GearItem& it, const wire::GearRes* res, const bool (&refused)[kStillKeys], StillDraw* out) noexcept {
+    *out = StillDraw{};
+    if (it.kind != wire::GearKind::backpack && it.kind != wire::GearKind::cargo && it.kind != wire::GearKind::entity) return false;
+    int k = PropForKind(it);
+    if (it.kind == wire::GearKind::cargo && IsBagKey(k) && (refused[k] || !bagmodel::Available(nullptr, 0))) {
+        // as SetPropFor: the cutscene case of the same model
+        const std::uint8_t m = cargorules::CutsceneFallback(it.model);
+        k = m < cargorules::kModels ? kModelMap[m].prop : kPropNone;
+    }
+    if (k < 0 || k >= kKeyCount || refused[k]) return false;
+    out->key = k;
+    if (it.kind == wire::GearKind::entity) {
+        const wire::GearRes& r = res[it.res];
+        if (r.path[0]) out->path = r.path, out->guid = r.guid, out->label = r.path;
+        else out->label = "a resource not named yet";
+        return true;
+    }
+    if (!KeySource(g_sets[0], k, &out->path, &out->guid, &out->label)) *out = StillDraw{};
+    return out->key >= 0;
+}
+
+bool StillBegin(const StillDraw& d, const game::WorldTransform& at, std::uint32_t tag, holo::Spawn* out, char* why, std::size_t cap) noexcept {
+    if (d.key < 0 || !d.path || !d.guid) return std::snprintf(why, cap, "nothing to load"), false;
+    if (IsBagKey(d.key)) return BagBegin(static_cast<unsigned>(d.key - kKeyBag), at, out, why, cap);
+    std::uint8_t guid[16];
+    std::memcpy(guid, d.guid, sizeof(guid));
+    return realbody::BeginByPathGuid(d.path, guid, at, tag, out, why, cap);
+}
+
+bool StillAdopt(int key, game::Entity* e, const char* label, char* why, std::size_t cap) noexcept {
+    return AdoptChecked(e, key >= kKeyEntity, label, why, cap);
+}
+
+bool StillUndrawn(int key, game::Entity* e) noexcept {
+    int bound = -1, entries = -1;
+    if (!IsBagKey(key) || !bagmodel::RepState(e, &bound, &entries) || bound <= 0 || entries != 0) return false;
+    bagmodel::NoteUndrawn();
+    return true;
+}
+
+void StillPackParts(unsigned p, game::Entity* local, game::Entity* prop, const wire::GearFrame& f, double now_ms) noexcept {
+    static PartsMirror pm[players::kMaxPlayers] = {{"player 0's backpack prop"}, {"player 1's backpack prop"}, {"player 2's backpack prop"},
+                                                   {"player 3's backpack prop"}, {"player 4's backpack prop"}, {"player 5's backpack prop"},
+                                                   {"player 6's backpack prop"}, {"player 7's backpack prop"}};
+    if (p >= players::kMaxPlayers || !(f.flags & wire::kGearPackParts)) return;
+    const std::uint64_t pa[1] = {f.pack_apply}, pv[1] = {f.pack_visible};
+    MirrorParts(pm[p], reinterpret_cast<std::uintptr_t>(prop), OurBackpack(reinterpret_cast<std::uintptr_t>(local)), pa, pv, 64, now_ms);
+}
+
+StillLook StillApplyLook(game::Entity* e, const wire::GearLook& want, bool check, char* why, std::size_t cap) noexcept {
+    if (why && cap) why[0] = 0;
+    if (!g_looks_on || !look::ApplyAvailable()) return StillLook::off;
+    const auto a = reinterpret_cast<std::uintptr_t>(e);
+    if (check && look::Satisfied(a, want) && LookPartsMatch(a, want, false, nullptr)) return StillLook::shown;
+    const look::ApplyResult r = look::Apply(a, want, why, cap);
+    if (r == look::ApplyResult::off) return StillLook::off;
+    LookPartsMatch(a, want, true, nullptr);
+    return r == look::ApplyResult::done ? StillLook::applied : r == look::ApplyResult::partial ? StillLook::partly : StillLook::failed;
 }
 
 bool CargoProp(std::uint8_t model, const char** key, const char** path, const char** guid) noexcept {

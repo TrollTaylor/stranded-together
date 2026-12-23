@@ -29,6 +29,7 @@
 #include "body_table.hpp"
 #include "game_api.hpp"
 #include "partner_holo.hpp"
+#include "players_rules.hpp"
 #include "pose_wire.hpp"
 
 namespace st::realbody {
@@ -313,7 +314,10 @@ struct GearProp {
     float r[3][3] = {};         // rotation rows in the anchor's frame
 };
 inline constexpr unsigned kMaxGearProps = wire::kMaxGearItems + 1;  // the items, then the exo carrier (section 32)
+// The body the props hang on: its number is real_body's body slot. partner_gear.cpp owns the first two; a further player's
+// (GearSlotOf, p 1..7) are extra_gear.cpp's and go to PublishGear, PlaceGearNow, GearPublished and GearCounters only.
 enum class GearSlot : std::uint8_t { partner = 0, self = 1 };
+constexpr GearSlot GearSlotOf(unsigned p) { return static_cast<GearSlot>(players::BodySlotOf(p)); }
 // Game thread. n > 0 publishes the list (it replaces the previous one); n = 0 unpublishes it and
 // waits until no detour uses it (call before removing a published prop).
 void PublishGear(GearSlot slot, const GearProp* props, unsigned n) noexcept;
@@ -345,15 +349,18 @@ bool BeginByPathGuid(const char* path, const std::uint8_t (&guid)[16], const gam
 // checks out). The same prop again only replaces the joints. sp = nullptr / pose = nullptr clears the
 // target (waits until no detour uses it: call before the prop is removed). A pose write that faults
 // turns gear poses off for the session (false from then on). Game thread.
-inline constexpr unsigned kMaxPoseTargets = 11;
+inline constexpr unsigned kMaxPoseTargets = 13;
 // Targets 0..7 are the gear's (partner_gear.cpp); target 8 is the partner's vehicle copy (vehicle_sync.cpp,
 // docs/real-partner-body.md section 22); targets 9 and 10 (round 29 O2, section 12.10) the partner's Odradek arm and body
-// props (partner_gear.cpp OdraApplyPoses).
+// props (partner_gear.cpp OdraApplyPoses); targets 11 and 12 the backpacks of the two further players that are drawn with gear
+// (extra_gear.cpp).
 inline constexpr unsigned kGearPoseTargets = 8;
 inline constexpr unsigned kVehiclePoseTarget = 8;
 inline constexpr unsigned kOdraArmPoseTarget = 9;
 inline constexpr unsigned kOdraBodyPoseTarget = 10;
-static_assert(kOdraBodyPoseTarget < kMaxPoseTargets && kOdraArmPoseTarget > kVehiclePoseTarget, "pose targets");
+inline constexpr unsigned kExtraPoseTarget = 11;
+inline constexpr unsigned kExtraPoseTargets = 2;
+static_assert(kExtraPoseTarget > kOdraBodyPoseTarget && kExtraPoseTarget + kExtraPoseTargets == kMaxPoseTargets && kOdraArmPoseTarget > kVehiclePoseTarget, "pose targets");
 // `ip` (optional; the vehicle copy): `pose` is the pose at ip->key_a and ip->b the pose at ip->key_b (same skeleton and
 // joint count); the prop's own model update interpolates between them at that moment's play time (ip->play_ms now,
 // advanced by the QPC time since), as the partner body's does (smooth bit kSmoothDetourInterp; without it `pose` stands).

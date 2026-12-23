@@ -319,8 +319,8 @@ struct BodySlot {
 };
 // More than two players (docs/coop-session.md "More than two players"): slots 2..8 are the players past the first partner, by player
 // number (players::BodySlotOf: a player's slot never changes when somebody joins or leaves). Their poses come from a ring and a
-// published frame of their own (g_xring, g_apply_x; no per-update interpolation); no gear props, suit colours of a Fragile body,
-// textures or enemy stimulus on them. Never used in a two-player session (nothing begins one there).
+// published frame of their own (g_xring, g_apply_x; no per-update interpolation); still gear props (extra_gear.cpp), but no suit
+// colours of a Fragile body, textures or enemy stimulus on them. Never used in a two-player session (nothing begins one there).
 constexpr unsigned kBodySlots = players::kBodySlots;
 BodySlot g_slots[kBodySlots];
 BodySlot& g_p = g_slots[players::kPartnerSlot];  // partner / debug
@@ -520,15 +520,17 @@ struct GearSet {
     std::uint32_t n = 0;
     GearProp p[kMaxGearProps];
 };
-SeqLock<GearSet> g_gear[2];
-std::atomic<std::uint32_t> g_gear_n[2] = {};  // 0: nothing published (the detour skips at once)
-std::atomic<std::uint32_t> g_gear_placed[2] = {}, g_gear_aba[2] = {}, g_gear_bad[2] = {};
+// One list per body slot (GearSlot): the partner's, the self view's, then the further players' (extra_gear.cpp), whose still props are
+// placed as the partner's are but never extrapolated or metered: those arrays keep their two entries.
+SeqLock<GearSet> g_gear[kBodySlots];
+std::atomic<std::uint32_t> g_gear_n[kBodySlots] = {};  // 0: nothing published (the detour skips at once)
+std::atomic<std::uint32_t> g_gear_placed[kBodySlots] = {}, g_gear_aba[kBodySlots] = {}, g_gear_bad[kBodySlots] = {};
 // The placement fixes of v0.21 (docs/real-partner-body.md section 26.7; `self_view 14 <mask>`, default 3, 0 = v0.20): bit 1
 // the self view's props are also placed in the self body's own update (they update after it and before Sam: the BB pod drew
 // the previous frame's tick placement, 9 cm running and 34-37 cm driving at 11 m/s), bit 2 the tick's placement is
 // extrapolated one frame in the body's frame (the props whose update races the body's on another worker thread).
 std::atomic<int> g_gear_fix{3};
-std::atomic<std::uint32_t> g_gear_gen[2] = {};  // PublishGear bumps it: a new list starts the history again
+std::atomic<std::uint32_t> g_gear_gen[kBodySlots] = {};  // PublishGear bumps it: a new list starts the history again
 struct GearHistSet {
     gearx::Hist h[kMaxGearProps];
     gearx::Hist body;  // the body's own world at its updates (the self slot's tick extrapolates it; section 26.7)
@@ -546,8 +548,8 @@ std::atomic<std::uint32_t> g_gear_xbody{0};  // self slot ticks placed on the bo
 // pose writes the last pose written again. Bit 8: the self view's carrier placed in its own update on the world the self body
 // takes in that frame (PlaceSelfCarrier).
 std::atomic<int> g_exo_fix{0};
-std::atomic<std::uint32_t> g_gear_sgen[2] = {};  // the shape generation: bumped only when a prop or an anchor changes
-std::atomic<std::uint32_t> g_gear_pubs[2] = {}, g_gear_spubs[2] = {};  // republishes, of them shape changes (the meter)
+std::atomic<std::uint32_t> g_gear_sgen[kBodySlots] = {};  // the shape generation: bumped only when a prop or an anchor changes
+std::atomic<std::uint32_t> g_gear_pubs[kBodySlots] = {}, g_gear_spubs[kBodySlots] = {};  // republishes, of them shape changes (the meter)
 std::atomic<std::uintptr_t> g_xt_rooted[2] = {};  // the carrier entity whose last pose write had its root in it (bit 2), else 0
 std::atomic<std::uint32_t> g_self_body_frame{0};  // the capture frame of the self body's last pose write (the game's update)
 
@@ -1426,19 +1428,20 @@ unsigned PlaceGear(int slot, const Xf& world, std::uintptr_t mb, const std::uint
     static thread_local GearSet set;
     if (!g_gear[slot].Read(set) || set.n == 0 || set.n > kMaxGearProps) return 0;
     // issue #28 (bit 2): the exo carrier whose pose carries its own root is placed on the body's world itself
-    const std::uintptr_t rooted = g_xt_rooted[slot].load(std::memory_order_acquire);
+    const bool two = slot < 2;  // the partner's and the self view's list: the exo carrier, the extrapolation and the meter are theirs
+    const std::uintptr_t rooted = two ? g_xt_rooted[slot].load(std::memory_order_acquire) : 0;
     Xf w[kMaxGearProps];
     bool have[kMaxGearProps] = {};
     unsigned placed = 0;
-    const bool meter = g_gm_on.load(std::memory_order_relaxed);
+    const bool meter = two && g_gm_on.load(std::memory_order_relaxed);
     const double now_ms = QpcMs();
     // the tick: the body-update records (fix bit 2)
     static thread_local GearHistSet xh;
-    const bool xtrap = kind == kPlaceTick && (g_gear_fix.load(std::memory_order_relaxed) & 2) && now_ms > 0 && g_gear_hist[slot].Read(xh);
+    const bool xtrap = two && kind == kPlaceTick && (g_gear_fix.load(std::memory_order_relaxed) & 2) && now_ms > 0 && g_gear_hist[slot].Read(xh);
     const double frame_ms = g_frame_ms.load(std::memory_order_relaxed);
     std::uint32_t xt = 0, xp = 0;
     // the body's own update: keep the placements (one writer; a colliding forced update skips)
-    const bool record = kind == kPlaceBody && now_ms > 0 && !g_gear_hist_busy[slot].exchange(true, std::memory_order_acquire);
+    const bool record = two && kind == kPlaceBody && now_ms > 0 && !g_gear_hist_busy[slot].exchange(true, std::memory_order_acquire);
     GearHistSet* hw = record ? &g_gear_hist_w[slot] : nullptr;
     // v0.21: the self body moves in its own update, after the tick (follow 4), so the tick's world is the previous
     // update's: the self slot's tick composes the extrapolated locals with the body's world one update ahead too (a prop
@@ -2528,6 +2531,11 @@ void ApplyBody(BodySlot& b, std::uintptr_t sm, bool live) {
             if (meter) GmRecBody(0, w);
             PlaceGear(0, w, Field<std::uintptr_t>(hdr, kHdrModel), b.inv, kPlaceBody);
         }
+    }
+    // The same for a further player's (slots 2 and up; extra_gear.cpp publishes them).
+    if (const int xs = static_cast<int>(&b - g_slots); !live && xs >= 2 && g_gear_n[xs].load(std::memory_order_acquire)) {
+        Xf w;
+        if (ReadWorld(owner, &w)) PlaceGear(xs, w, Field<std::uintptr_t>(hdr, kHdrModel), b.inv, kPlaceBody);
     }
     // The self view's props (the BB pod) update after the self body and before Sam (section 26.7): only a placement made
     // here, on the world the body has now (follow 4's prediction) and the pose just written, is what they draw with it.
@@ -3687,9 +3695,9 @@ bool Teardown(BodySlot& b, const char* why) {
     }
     // round 27 M4: the destroy guard no longer watches it
     rmhook::Watch(WatchOf(b), 0);  // (-1, the self view: nothing)
-    // Player collision: the partner body's capsule leaves the world while the body is still live
+    // Player collision: the partner body's (or a further player's) capsule leaves the world while the body is still live
     // (a teardown that cannot remove the entity must not leave an invisible wall).
-    if (&b == &g_p && b.spawn.e) collision::BodyGoing(b.spawn.e);
+    if (&b != &g_me && b.spawn.e) collision::BodyGoing(b.spawn.e);
     // The same for whatever other modules hung on a further player's body. No entity: the game took it, there is nothing to undo.
     if (const unsigned p = ExtraOfSlot(b); p && b.phase == Phase::live && g_extra_going) g_extra_going(p, b.spawn.e);
     // her folded hood (section 37.8): our view masks and LOD pin written back while the body is still live
@@ -6009,19 +6017,21 @@ struct PropFreq {
     std::uint8_t misses = 0;
 };
 PropFreq g_prop_freq[2 * kMaxGearProps];
+PropFreq g_prop_freq_x[64];  // the further players' props (at most kGearPlayers x kMaxProps of extra_gear_rules.hpp, 48)
 double g_next_prop_freq_ms = 0;
 std::uint32_t g_prop_boosts = 0, g_prop_restores = 0;
 
-void DriveGearFreq(bool local_active, double now_ms) {
-    if (!local_active || now_ms < g_next_prop_freq_ms) return;
-    g_next_prop_freq_ms = now_ms + 250;
+// One pass over the lists of slots [first, last), remembered in `table`.
+template <std::size_t N>
+void GearFreqPass(PropFreq (&table)[N], int first, int last) {
     const bool boost = (g_smooth.load(std::memory_order_relaxed) & kSmoothBoost) && !g_freq.off;
     static GearSet set;
-    for (PropFreq& p : g_prop_freq)
+    for (PropFreq& p : table)
         if (p.e && p.misses < 255) ++p.misses;  // cleared below for every prop still published
-    for (int slot = 0; slot < 2; ++slot) {
+    for (int slot = first; slot < last; ++slot) {
+        if (slot >= 2 && g_gear_n[slot].load(std::memory_order_acquire) == 0) continue;  // (most further players have none)
         if (g_gear_n[slot].load(std::memory_order_acquire) == 0 || !g_gear[slot].Read(set) || set.n > kMaxGearProps) {
-            for (PropFreq& p : g_prop_freq) p.misses = 0;  // a torn or empty read: no conclusions this pass
+            for (PropFreq& p : table) p.misses = 0;  // a torn or empty read: no conclusions this pass
             continue;
         }
         for (unsigned i = 0; i < set.n; ++i) {
@@ -6033,7 +6043,7 @@ void DriveGearFreq(bool local_active, double now_ms) {
                 continue;
             PropFreq* pf = nullptr;
             PropFreq* free_pf = nullptr;
-            for (PropFreq& p : g_prop_freq) {
+            for (PropFreq& p : table) {
                 if (p.e == g.e && p.guid == g.guid) pf = &p;
                 else if (!free_pf && (p.e == 0 || p.orig == 0xFF || p.misses >= 8)) free_pf = &p;
             }
@@ -6041,8 +6051,8 @@ void DriveGearFreq(bool local_active, double now_ms) {
             if (!Rd(g.e + kEntFreq, cur)) continue;
             if (!pf) {
                 if (!free_pf) {  // the table is full of props that may be gone: start over
-                    for (PropFreq& p : g_prop_freq) p = PropFreq{};
-                    free_pf = &g_prop_freq[0];
+                    for (PropFreq& p : table) p = PropFreq{};
+                    free_pf = &table[0];
                 }
                 pf = free_pf;
                 pf->e = g.e;
@@ -6052,11 +6062,17 @@ void DriveGearFreq(bool local_active, double now_ms) {
             pf->misses = 0;
             const std::uint8_t want = boost ? kFreq240Hz : pf->orig;
             if (cur == want) continue;
-            const int r = SetFreq(g.e, want, slot ? "gear-self" : "gear", "prop", g_prop_boosts + g_prop_restores < 6);
+            const int r = SetFreq(g.e, want, slot == 1 ? "gear-self" : slot ? "xgear" : "gear", "prop", g_prop_boosts + g_prop_restores < 6);
             if (r == 1) ++(boost ? g_prop_boosts : g_prop_restores);
             if (g_freq.off) return;
         }
     }
+}
+void DriveGearFreq(bool local_active, double now_ms) {
+    if (!local_active || now_ms < g_next_prop_freq_ms) return;
+    g_next_prop_freq_ms = now_ms + 250;
+    GearFreqPass(g_prop_freq, 0, 2);
+    if (g_extra_live.load(std::memory_order_relaxed) && !g_freq.off) GearFreqPass(g_prop_freq_x, 2, static_cast<int>(kBodySlots));
 }
 
 // ---------------------------------------------------------------- smoothness meter (tick)
@@ -6631,11 +6647,11 @@ void ExtraCounters(unsigned p, ExtraStats* out) noexcept {
 }
 
 void PublishGear(GearSlot slot, const GearProp* props, unsigned n) noexcept {
-    const int i = slot == GearSlot::self ? 1 : 0;
+    const int i = static_cast<int>(slot);
     if (!g_fn_setwt && mem::CodeMatches(mem::Base() + kSetWorldTransform, "48 85 C9 74 1C 53 48 83 EC 20 48 8B D9 E8 ?? ?? ?? ?? 33 D2 48 8B CB E8"))
         g_fn_setwt = mem::Base() + kSetWorldTransform;
     static GearSet set;
-    static GearSet shape[2];  // the last list's props and anchors (issue #28: the shape generation)
+    static GearSet shape[kBodySlots];  // the last list's props and anchors (issue #28: the shape generation)
     set.n = props && g_fn_setwt ? (n < kMaxGearProps ? n : kMaxGearProps) : 0;
     for (unsigned k = 0; k < set.n; ++k) set.p[k] = props[k];
     bool same = set.n != 0 && shape[i].n == set.n;
@@ -6659,7 +6675,7 @@ void PublishGear(GearSlot slot, const GearProp* props, unsigned n) noexcept {
         const ULONGLONG until = GetTickCount64() + 50;
         while (g_inflight.load(std::memory_order_seq_cst) != 0 && GetTickCount64() < until) SwitchToThread();
         if (g_inflight.load(std::memory_order_seq_cst) != 0)
-            Log("[%s] gear unpublish: detour still busy after 50 ms (continuing)", i ? "gear-self" : "gear");
+            Log("[%s] gear unpublish: detour still busy after 50 ms (continuing)", i == 1 ? "gear-self" : i ? "xgear" : "gear");
         return;
     }
     g_gear[i].Write(set);
@@ -6669,7 +6685,7 @@ void PublishGear(GearSlot slot, const GearProp* props, unsigned n) noexcept {
 }
 
 unsigned PlaceGearNow(GearSlot slot) noexcept {
-    const int i = slot == GearSlot::self ? 1 : 0;
+    const int i = static_cast<int>(slot);
     BodySlot& b = g_slots[i];
     const std::uintptr_t sm = b.sm.load(std::memory_order_acquire), e = b.e.load(std::memory_order_acquire);
     if (!sm || !e || b.phase != Phase::live || g_gear_n[i].load(std::memory_order_acquire) == 0) return 0;
@@ -6683,7 +6699,7 @@ unsigned PlaceGearNow(GearSlot slot) noexcept {
 }
 
 void GearCounters(GearSlot slot, std::uint32_t* placed, std::uint32_t* aba, std::uint32_t* bad) noexcept {
-    const int i = slot == GearSlot::self ? 1 : 0;
+    const int i = static_cast<int>(slot);
     if (placed) *placed = g_gear_placed[i].load();
     if (aba) *aba = g_gear_aba[i].load();
     if (bad) *bad = g_gear_bad[i].load();
@@ -7432,7 +7448,7 @@ bool BeginByPathGuid(const char* path, const std::uint8_t (&guid)[16], const gam
     return StartByPath("gear", path, "prop", path, guid, tag, at, true, out, why, cap) == BeginResult::started;
 }
 
-unsigned GearPublished(GearSlot slot) noexcept { return g_gear_n[slot == GearSlot::self ? 1 : 0].load(std::memory_order_acquire); }
+unsigned GearPublished(GearSlot slot) noexcept { return g_gear_n[static_cast<int>(slot)].load(std::memory_order_acquire); }
 
 bool ResourceIdentity(game::Entity* e, char* path, std::size_t cap, std::uint8_t (&guid)[16], const char** type) noexcept {
     if (type) *type = nullptr;
@@ -7866,8 +7882,7 @@ void EmergencyStop() noexcept {
     g_self_src.store(0, std::memory_order_seq_cst);
     g_menu_sm.store(0, std::memory_order_seq_cst);
     g_menu_e.store(0, std::memory_order_seq_cst);
-    g_gear_n[0].store(0, std::memory_order_seq_cst);
-    g_gear_n[1].store(0, std::memory_order_seq_cst);
+    for (std::atomic<std::uint32_t>& n : g_gear_n) n.store(0, std::memory_order_seq_cst);
     g_pt_live.store(0, std::memory_order_seq_cst);
     g_bt.sm.store(0, std::memory_order_seq_cst);
     g_xt[0].sm.store(0, std::memory_order_seq_cst);
