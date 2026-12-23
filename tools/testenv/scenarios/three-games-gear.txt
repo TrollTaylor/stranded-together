@@ -1,0 +1,113 @@
+# More than two players (docs/coop-session.md "More than two players: what they carry"): the backpack and cargo on the bodies past the
+# first partner, and their collision. Three games on the launcher's own Local test files with "A second guest", all three players Sam,
+# on the 100% save (each carries a backpack with cargo), hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios three-games-gear -SeedSaves complete-100 -GuestSeed profile-only
+# Pass:
+#   G1 every screen hangs the further player's gear on his body (`[xgear] player N ... live`), and on every screen both other players
+#      are seen from behind with their cargo (G1-host, G2-guest, G3-guest2: look at them);
+#   G4 the further player blocks our Sam: the host walks into guest 2 and stops at his capsule (`[coll] player 2: trace d=`, never
+#      under 0.79 m);
+#   G5 the distance rule: guest 2 goes about 45 m off (his backpack alone), 90 m off (nothing) and comes back (everything).
+# Saves unchanged and no game server write (every run checks).
+# covers: players3 gear collision partner-body
+role host
+graphics low
+timeout 900
+launcherini local-test
+players 3
+ini my_character=sam
+waitready 90
+@guest waitready 120
+@guest2 waitready 150
+waitlog 120 \[link\] CONNECTED
+@guest waitlog 120 \[link\] CONNECTED
+waitlog 120 \[link\] guest 2 CONNECTED .*\(the star: guest slot 2 of 2\)
+@guest2 waitlog 60 \[link\] CONNECTED
+waitlog 60 \[coop\] host: guest 2 connected \(link session #[0-9]+\): her own save session
+pad A 150
+waitlog 30 \[coop\] host: title Continue
+@guest waitlog 120 \[coop\] guest: wrote the host's save #1 as manualsave5
+@guest2 waitlog 180 \[coop\] guest: wrote the host's save #1 as manualsave5
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+@guest2 waitlog 240 \[coop\] guest: in the world after
+@guest2 waitplayer 60
+# ---- G1: the bodies, then what hangs on them
+waitlog 120 \[sync\] partner body: real 'sam'
+@guest waitlog 120 \[sync\] partner body: real 'sam'
+@guest2 waitlog 120 \[sync\] partner body: real 'sam'
+waitlog 120 \[players\] second partner body: real 'sam' is live for '[^']+'
+@guest waitlog 120 \[players\] second partner body: real 'sam' is live for '[^']+'
+@guest2 waitlog 120 \[players\] second partner body: real 'sam' is live for '[^']+'
+waitlog 30 \[xgear\] player 2: everything drawn
+@guest waitlog 30 \[xgear\] player 2: everything drawn
+@guest2 waitlog 30 \[xgear\] player 1: everything drawn
+waitlog 40 \[xgear\] player 2 10s: .*: [1-9][0-9]* live, [1-9][0-9]* shown, 0 loading, 0 failing
+@guest waitlog 40 \[xgear\] player 2 10s: .*: [1-9][0-9]* live, [1-9][0-9]* shown, 0 loading, 0 failing
+@guest2 waitlog 40 \[xgear\] player 1 10s: .*: [1-9][0-9]* live, [1-9][0-9]* shown, 0 loading, 0 failing
+# all three stand on the save's spot and look the same way: the guests go ahead of the host, side by side
+@guest action teleport -1097.59 276.47 352.5
+@guest2 action teleport -1095.94 275.34 352.5
+wait 4000
+screenshot G1-host
+# close by: guest 2 (further player), then guest 1 (first partner) at the same place, to compare
+@guest action teleport -1095.26 270.50 352.5
+@guest2 action teleport -1098.73 274.10 352.5
+wait 3000
+waitnew 40 \[xgear\] player 2 10s: .* backpack pose on, .*; looks [1-9]
+screenshot G1b-host-guest2-close
+@guest2 action teleport -1105.14 277.30 352.5
+@guest action teleport -1098.73 274.10 352.5
+wait 3000
+screenshot G1c-host-guest1-close
+@guest2 action teleport -1095.94 275.34 352.5
+# the host and guest 2 ahead of guest 1
+@guest action teleport -1100.20 273.90 352.5
+action teleport -1097.59 276.47 352.5
+wait 4000
+@guest screenshot G2-guest
+# the host and guest 1 ahead of guest 2
+@guest2 action teleport -1101.05 272.66 352.5
+@guest action teleport -1096.79 274.10 352.5
+action teleport -1098.43 275.23 352.5
+wait 4000
+@guest2 screenshot G3-guest2
+# ---- G4: the host walks into guest 2
+action teleport -1100.20 273.90 352.5
+@guest action teleport -1095.26 270.50 352.5
+@guest2 action teleport -1098.22 276.78 352.5
+wait 3000
+action collision 2 9000
+pad none 900 ly=32767
+screenshot G4-host-at-guest2
+pad none 2600 ly=32767
+wait 500
+waitlog 5 \[coll\] player 2: on: the partner blocks Sam
+action collision 0
+# ---- G5: the distance rule, on the host's screen
+@guest2 action snap_teleport -1118.2 245.7
+waitlog 30 \[xgear\] player 2: backpack only drawn
+wait 2000
+@guest2 action snap_teleport -1151.1 199.7
+waitlog 30 \[xgear\] player 2: nothing drawn
+wait 2000
+@guest2 action teleport -1096.70 276.35 352.5
+waitnew 60 \[xgear\] player 2: everything drawn
+waitnew 40 \[xgear\] player 2 10s: .*: [1-9][0-9]* live, [1-9][0-9]* shown, 0 loading, 0 failing
+screenshot G5-host-back-again
+nolog \[xgear\] player [0-9]: '.*' refused
+@guest nolog \[xgear\] player [0-9]: '.*' refused
+@guest2 nolog \[xgear\] player [0-9]: '.*' refused
+nolog \[xgear\] .*placement fault
+@guest nolog \[xgear\] .*placement fault
+@guest2 nolog \[xgear\] .*placement fault
+nolog \[players\] second partner body (failed|lost|not started)
+@guest nolog \[players\] second partner body (failed|lost|not started)
+@guest2 nolog \[players\] second partner body (failed|lost|not started)
+@guest2 quit
+wait 2000
+@guest quit
+wait 3000
+quit

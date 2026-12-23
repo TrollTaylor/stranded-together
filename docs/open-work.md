@@ -786,8 +786,9 @@ body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2
 
 - v1.5.0 draws up to seven other players (docs/coop-session.md "More than two players: everybody's body"), with Sam's outfit. Where this
   list says "second partner" it holds for each of them.
-- The second partner body has no gear props, suit colour, textures, hood, look, face, collision capsule, NPC-double
-  guard or enemy stimulus; no hologram fallback (a body that cannot load leaves her undrawn). player_sync's first-partner
+- The second partner body has no weapons, Odradek, BB pod, exoskeleton, suit colour of a Fragile body, textures, hood,
+  look, face, NPC-double guard or enemy stimulus (its backpack, cargo and capsule: docs/coop-session.md "what they carry, and walking
+  into them"; gear on the nearest two only); no hologram fallback (a body that cannot load leaves her undrawn). player_sync's first-partner
   singletons are not a `Partner` per player (the further players are a separate, smaller path: `ExtraTick`).
 - Speech (STS1 talk) is not relayed yet; the relayed sound frames (STA1) play for one partner only (no voice or sound
   emitter for the second partner).

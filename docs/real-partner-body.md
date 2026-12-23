@@ -1460,6 +1460,9 @@ Code:
   moved.
 - `native/mod/game_actions.cpp`: the gates on the local player (`LocalCollisionBlock`).
 
+With more than two players every further body has its own capsule (v1.5.0, `TickExtra`; docs/coop-session.md "what they carry, and
+walking into them").
+
 ### 11.1 How it works [V: decompiles and byte checks; runs below]
 
 DS uses Havok Physics (hknp). A character's collision is a `CapsuleComponent`. Its mover is one of two
@@ -1730,6 +1733,9 @@ Code:
 - `native/mod/pose_wire.{hpp,cpp}`: STC1 v2, STR1, `GearAssignProps`, `GearRetryDelayMs` (ctest
   `st_net_tests`, `TestGearFrames`, `TestGearV2`). `native/mod/link.cpp`: their datagrams and queues.
   `native/mod/player_sync.cpp`: send, receive, echo.
+
+This is the first partner's gear. The still backpack and cargo of further players is `native/mod/extra_gear.cpp` (v1.5.0,
+docs/coop-session.md "what they carry, and walking into them").
 
 ### 12.1 What the game draws on Sam [V: census run `20261117-130343-census`, `gear 9 0`]
 
@@ -2014,7 +2020,7 @@ profile-only seed may have no Odradek; the props carry no lights; RoomRegainTick
 Goal: "her Odradek animates on the other screen: it opens, flaps, points and folds". O1's props hold their neutral pose; O2
 drives their joints from the sender's own Odradek. `native/mod/partner_gear.cpp` (OdraPoseRead, OdraFkCheck, TakeSendPose,
 OdraPoseRx, OdraApplyPoses, PublishNow), pure part `native/mod/odra_pose_rules.hpp` (tests `tests/odra_pose_tests.cpp`);
-two new pose targets in `real_body` (`kOdraArmPoseTarget` 9, `kOdraBodyPoseTarget` 10; `kMaxPoseTargets` 11; the gear keeps
+two new pose targets in `real_body` (`kOdraArmPoseTarget` 9, `kOdraBodyPoseTarget` 10; `kMaxPoseTargets` 11, 13 since v1.5.0 for two further players; the gear keeps
 0..7, the vehicle copy 8); scenario `two-games-odradek-pose`; the actions `gear 40 5|6|7`. Not run in a game yet.
 
 **Wire (no new version).**
