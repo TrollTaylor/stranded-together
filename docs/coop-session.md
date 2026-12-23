@@ -7244,12 +7244,12 @@ name tag. All of it goes by the player's number, so nobody's body changes hands 
   * **Logs.** `[xgear] player 2: everything drawn (4 m away, budget level 3)`, every 10 s `[xgear] player 2 10s: ...` and `[xgear] 10s:
     ... us a frame`, and one line for each refused or failed prop.
 * **Proof.** `st_extra_gear_rules_tests` (distance rule, places, plan, budget), `st_link_star_tests` (whose STK1 comes through). Hidden run with
-  three games `20261222-184955-three-games-gear` PASS (three Sams on the 100% save, 88 steps): on all three screens both other players
+  three games `20261222-194503-three-games-gear` PASS (three Sams on the 100% save, 88 steps): on all three screens both other players
   are seen from behind with their bags, pouches and hip cargo, the further one like the first partner beside him (`G1`, `G1b`, `G1c`,
-  `G2`, `G3`); 20 of 25 items drawn (18 of 23 of guest 1's), 0 failed, 0 refused, 0 partly; 49 to 135 us a frame. The host walked into
+  `G2`, `G3`); 20 of 25 items drawn (18 of 23 of guest 1's), 0 failed, 0 refused, 0 partly; 54 to 156 us a frame (the mean of 2 s; longest single frame 1.7 ms). The host walked into
   guest 2 and stopped at 0.81 m. Guest 2 went off: the backpack alone, then nothing, then everything again.
   Two games after the change: `20261222-190506-two-games-collision` (67 steps) and `20261222-193338-two-games-gear-look` (93 steps) PASS,
-  all props live, no `[xgear]` line.
+  all props live, no `[xgear]` line (the folders of these two runs were deleted by mistake after they were read).
   Not proven: two further players with gear at once (that needs four games), the budget's steps in a game (its test only),
   a Fragile body carrying gear, gear while driving, Steam.
 
