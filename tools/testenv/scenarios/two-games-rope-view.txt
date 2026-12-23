@@ -33,13 +33,13 @@ wait 1500
 @guest pad none 0
 wait 12000
 @both screenshot 04-after
-waitlog 15 \[rope\] 10s: p0-p1: end gap max 
-@guest waitlog 15 \[rope\] 10s: p0-p1: end gap max 
+waitlog 15 \[rope\] 10s: p0-p1: end gap max
+@guest waitlog 15 \[rope\] 10s: p0-p1: end gap max
 # ---- too far, and back
 @guest action collision 0
 @guest goto mknot-road
 waitlog 30 \[rope\] p0-p1: not drawn: too far apart
-@guest waitlog 30 \[rope\] p0-p1: not drawn: 
+@guest waitlog 30 \[rope\] p0-p1: not drawn:
 @guest goto road-holo
 wait 5000
 @both screenshot 05-back

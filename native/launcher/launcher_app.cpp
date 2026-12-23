@@ -1699,7 +1699,7 @@ void LauncherUi::DebugSavesTab(Phase phase) {
         if (lt.second_guest)
             Text("A second guest: a third game, in the host's world like the first one. She shares the save, the story, what is built "
                  "and the enemies, and sees the vehicles move. Driving, riding, BTs, order cargo, handing over, voice and sounds "
-                 "stay with the host and the first guest. Both guest windows follow the pad. Three games need about 30 GB of "
+                 "stay with the host and the first guest. Both guest windows follow the pad. Three games need about 40 GB of "
                  "free memory, RAM and page file together.",
                  col::kTextFaint, kSmall, nullptr, 0.0f);
     }

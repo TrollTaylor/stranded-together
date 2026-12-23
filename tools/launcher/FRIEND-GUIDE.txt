@@ -1,10 +1,11 @@
 Stranded Together @VERSION@: guide for the player who joins
 ===========================================================
 
-Stranded Together lets two people play DEATH STRANDING DIRECTOR'S CUT together
-online. One of you HOSTS (plays on their own save), the other JOINS (plays in
-the host's world). This guide is for the player who joins. It takes about ten
-minutes. It is a fan project, not made by Kojima Productions, 505 Games or Sony.
+Stranded Together lets you and your friends play DEATH STRANDING DIRECTOR'S CUT
+together online. One of you HOSTS (plays on their own save), the others JOIN
+(play in the host's world). This guide is for a player who joins. It takes about
+ten minutes. It is a fan project, not made by Kojima Productions, 505 Games or
+Sony. (Two players on ONE PC: the host's launcher, Play > Split screen.)
 
 
 1. WHAT YOU NEED

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <b>Two-player online co-op for DEATH STRANDING DIRECTOR'S CUT</b><br>
+  <b>Online co-op and split screen for DEATH STRANDING DIRECTOR'S CUT</b><br>
   Windows · Steam · <a href="https://github.com/TrollTaylor/stranded-together/releases">Download</a>  
   
 </p>
@@ -15,11 +15,15 @@
   <img src="docs/images/readme-two-players.png" alt="Sam (the host) and Fragile (the guest) side by side at a river under snowy mountains" width="800">
 </p>
 
-Stranded Together lets two people play DEATH STRANDING DIRECTOR'S CUT together over Steam. One player **hosts**: they
-play their own save, exactly as in single player. The other **joins** and plays in the host's world: the same story,
-the same roads, the same cargo and the same enemies. Each player picks Sam or Fragile in her porter suit (by default
-the host is Sam and the guest Fragile; both may pick the same one), and cutscenes always show Sam on both screens. The host's game saves the progress; the guest's
-own saves are never opened or changed.
+Stranded Together lets you play DEATH STRANDING DIRECTOR'S CUT together over Steam, or two of you on one PC. One player
+**hosts**: they play their own save, exactly as in single player. The other **joins** and plays in the host's world: the
+same story, the same roads, the same cargo and the same enemies. Two players is the default; more can join
+([More than two players](#more-than-two-players)). Each player picks a character (by default the host is Sam and the guest
+is Fragile in her porter suit; both may pick the same one), and cutscenes always show Sam on every screen. The host's game
+saves the progress; the guest's own saves are never opened or changed.
+
+New in 1.5: a rope that ties you to your friends and other [Fun modes](#fun-modes), [Split screen](#split-screen) on one PC,
+and more than two players.
 
 A fan project built on the launcher and network stack of
 [Diamond Dogs Together](https://github.com/TrollTaylor/diamond-dogs-together) (MGSV co-op). Not affiliated with Kojima
@@ -28,8 +32,9 @@ Productions, 505 Games or Sony Interactive Entertainment.
 ## Requirements
 
 - DEATH STRANDING DIRECTOR'S CUT on **Steam** (not the Epic Games Store version), Windows 10 or 11.
-- Steam running and logged in on both PCs, each with its own account, and the two of you friends on Steam.
-- The **same Stranded Together version** and the same game version on both PCs (the launcher checks both).
+- Steam running and logged in on every PC, each with its own account, and every guest a Steam friend of the host.
+- The **same Stranded Together version** and the same game version on every PC (the launcher checks both).
+- For split screen: one PC, one copy of the game and one Steam account, but a strong PC ([Split screen](#split-screen)).
 - No port forwarding: the connection goes through Steam.
 
 ## Install
@@ -53,6 +58,7 @@ when the launcher starts the game.
 2. **Join:** **Play → Join**, paste the code, **Join game**. Your game waits on its title screen ("Waiting for <host> to
    start the game"), receives the host's save and puts you next to the host as your character. Steam's own **Join Game** on
    the host in your friends list fills the code in for you.
+3. **On one PC:** **Play → Split screen**, pick a controller for each player, **Start split screen**.
 
 Keep the launcher open while you play: its **In game** page shows the connection. The player who joins finds every step
 in plain words in [FRIEND-GUIDE.txt](tools/launcher/FRIEND-GUIDE.txt) (also in the zip, under `stranded_together\`).
@@ -62,7 +68,56 @@ in plain words in [FRIEND-GUIDE.txt](tools/launcher/FRIEND-GUIDE.txt) (also in t
   <sub>The same moment on both PCs: the host's screen (left, "Guest" above Fragile) and the guest's (right, "Host" above Sam).</sub>
 </p>
 
+## Fun modes
+
+Open **Fun** in the launcher and switch on what you like. Everything is off by default. The host decides, and everyone in the game
+gets it. It works online and in split screen. Save your game before you try a new one.
+
+- **REALLY STRANDED TOGETHER** (2 or 3 players): a real rope between you, bright orange. Run, and you pull your friend along.
+  - Hold both triggers to stand firm.
+  - If one of you falls over an edge, the rope holds. The other walks away from the edge to haul them up.
+  - If you hang: let go of both triggers, then hold both for a second to be let down.
+  - You choose the length (3 to 15 m), how strict the rope is, and whether a hard pull can make you stumble. A stumble can cost a
+    little health.
+  - Three players make a chain in the order you joined. With four or more the rope stays off.
+  - The rope takes a break in menus, cutscenes, private rooms, vehicles and boss fights.
+- **BONK**: your punch knocks a friend flat. The punch costs no health, but cargo can fall, and Lou will not like it.
+- **OVERCAFFEINATED / MOLASSES**: the whole world runs faster or slower, from 60 to 140 %.
+- **SHARED PAIN**: when one gets hurt, everyone does. A share never kills you.
+- **MOON BOOTS**: you fall slowly, and landing no longer hurts. You do not jump higher.
+
+## Split screen
+
+Two players on one PC: **Play → Split screen**. Your friend needs no copy of the game and no Steam account.
+
+- Side by side, top and bottom, or a monitor each.
+- Pick a controller for each player. One of you can use keyboard and mouse.
+- Player 1 plays the real save, and the launcher makes a backup first. Player 2 is a guest in that world and has no save.
+- Cutscenes you are both in fill the whole screen. Afterwards both halves are back.
+- The game runs twice, so it needs a strong PC: about 10 GB of free memory and 9 to 10 GB on the graphics card. A card with 8 GB
+  is below that. The Low picture and 30 frames per second help.
+- Turn Steam Input off for DEATH STRANDING, or one controller may move both players.
+
+## More than two players
+
+**Play → Host → Players**, up to 8. Everyone joins with the same code. Two is still the default. Five and more are experimental and
+need a fast upload on the host's side: with 8 players the host's game sent about 8 Mbit/s. That was measured with two real games and
+six simulated guests, never with that many real people.
+
+| Everyone | Only the host and the first guest to join |
+| --- | --- |
+| The host's save and story, cutscenes, weather | Driving and riding in vehicles |
+| Everything that is built (the host pays) | BTs and bosses |
+| Enemies: every hit counts | Order cargo and deliveries |
+| Seeing each other: body, name, outfit, and the backpack and cargo of the players nearest to you | Handing things over, friendly fire |
+| Seeing the vehicles move, with their drivers | Hearing each other's character: voice and sounds |
+
+Later guests meet BTs of their own. A package they pick up is only in their copy of the world, and that copy is gone when they
+leave. MULEs only notice the host and the first guest.
+
 ## What is synced
+
+This is what two players share. What a third player and later ones get: [More than two players](#more-than-two-players).
 
 - **One world, one story:** the guest plays a copy of the host's save and follows the host's loads, story saves,
   flashbacks, the Beach and other area changes, and watches the story's cutscenes together with the host.
@@ -72,8 +127,8 @@ in plain words in [FRIEND-GUIDE.txt](tools/launcher/FRIEND-GUIDE.txt) (also in t
 - **Vehicles:** every vehicle is one shared vehicle; ride along in your partner's passenger seat.
 - **Structures:** postboxes, bridges, generators, ladders, ropes and ziplines either player builds appear in both
   worlds and stay in the host's save; both can pay materials into the same structure.
-- **Cargo and orders:** the host's orders reach the guest and she can carry his order cargo. Handing cargo over and her
-  deliveries of his cargo are built but have no in-game control yet.
+- **Cargo and orders:** the host's orders reach the guest, and she can carry his order cargo and deliver it at the order's
+  terminal. To give each other something, put it down and let the other one pick it up.
 - **Enemies and BTs:** MULE camps and terrorists are shared (the guest's hits count, a camp near her runs in her game);
   BT fields, hunts, voidouts and catchers show in both games; Cliff, Higgs and the catchers are linked between the two
   games (partly: see the limits).
@@ -92,8 +147,10 @@ Every feature in detail: [docs/features.md](docs/features.md) and [docs/coop-ses
 - Boss fights are only partly shared: some are proven with test hits only, and the Titans and some scripted story
   moments still run in each world on their own.
 - Steam achievements and stats on the guest's account may react to events in the host's world.
-- Two players only. Two-PC sessions over Steam are new in 1.0: everything above is tested with two games on one PC
-  ([docs/friend-test.md](docs/friend-test.md) lists what only a two-PC session can prove).
+- Our own tests run two or three games on one PC ([docs/friend-test.md](docs/friend-test.md) lists what only a two-PC
+  session can prove). Not tested yet: the Fun modes and more than two players between real PCs, more than three real
+  players, and split screen with real controllers.
+- The rope can pass through rocks and cargo. It was only tested at 6 m and Normal strength.
 - With OptiScaler or another frame-generation mod installed, the in-game debug menu (F9) and the name tags stay off
   (drawing over its swapchain crashed the game on an Intel Arc B580); co-op itself is not affected.
 
@@ -122,7 +179,7 @@ Your saves are not touched.
 - [FRIEND-GUIDE.txt](tools/launcher/FRIEND-GUIDE.txt): the guide for the player who joins.
 - [docs/friend-test.md](docs/friend-test.md): a first two-PC session, step by step, and what to write down.
 - [docs/coop-session.md](docs/coop-session.md): how the host-held save session works.
-- [docs/launcher.md](docs/launcher.md): every launcher page (Debug, Tools, Local two-player test on one PC).
+- [docs/launcher.md](docs/launcher.md): every launcher page (Play, Fun, Tools, Debug with the Local test on one PC).
 
 ## For developers
 

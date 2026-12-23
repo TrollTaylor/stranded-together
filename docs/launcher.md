@@ -233,15 +233,17 @@ gets is `split_view.hpp`.
 * Choices: `launcher-settings.json` `"split"` (absent while they are the defaults: Sam on keyboard and mouse, Fragile on the
   first controller).
 
-Not proven by the unit tests, which use a made-up PC: the start through Steam, real controllers, the order of the windows on a
-real desktop, and how much memory the Low picture needs.
+The unit tests use a made-up PC. A hidden run with two real games took the window places, volumes and characters this launcher writes
+(`20261223-012415-two-games-split-launchervalues` PASS, on test saves). Not proven: the written `host.ini` itself on a real save, the start
+through Steam, real controllers, the sound and the order of the windows on a real desktop, the real launcher closed and opened again
+beside two games, and how much memory the Low picture needs.
 
 ### Fun modes
 
 The list of modes, their options, ranges and texts is `native/mod/fun_table.cpp`, shared with the mod. All are off by default;
 the choices are in `launcher-settings.json` `"fun"` (only what is not the default). The host decides: Host, Split screen's
 player 1 and the Local test's host get the `fun_` keys, with every option of a mode that is on. A mode that is not for this many
-players is left out (`core::FunIni`) and stays picked. 
+players is left out (`core::FunIni`) and stays picked: the rope is for 2 or 3 players, the others for any number a host can choose.
 
 **A guest is made ready at the start.** A guest's modes are the host's and come over the link, but what they hook goes in best
 while her game starts (BONK's health guard: without it she is not knocked down until her next start). `fun_expected=<bits>` asks
@@ -362,12 +364,13 @@ Three tabs (`ui::DebugTab`):
   only written when on): a third game, started a few seconds after the guest (`instances\guest2`, sandbox
   `local-guest2` prepared like `local-guest`, UDP port 27557, `instance_number=3`, the guest's character and pad); the
   host's file gets `max_players=3`. The card says what she shares, what stays with the host and the first guest, and that three games need
-  about 30 GB of free memory; while the games run it shows her pid and link state. docs/coop-session.md "More than two players".
+  about 40 GB of free memory; while the games run it shows her pid and link state. docs/coop-session.md "More than two players".
 * **Players** (Play > Host; launcher-settings.json `"debug"` `"host_players"`, 2 by default and saved only when another
   number): 2 up to `core::kOfferedSessionPlayers`, from 5 on marked "(experimental: needs a fast upload)". Above 2 the
   host's session.ini gets `max_players=<n>` (`--write-session host` too); the join code is the same for all guests. The note
   under it (`ui::PlayersNoteFor`) says what everybody shares, what only the first guest gets, what the host pays and, from 5
-  on, the upload. `core::kMaxSessionPlayers` is what a file may say. Both are the link's own numbers
+  on, the upload (`HostUploadMbit`: worked out and rounded up, 10 Mbit/s for 8 players; a run with six simulated guests measured about
+  8). `core::kMaxSessionPlayers` is what a file may say. Both are the link's own numbers
   (`stcoop::link::kMaxPlayers`, `kOfferedPlayers`): lowering `kOfferedPlayers` alone takes numbers out of the list and the texts
   (a stored higher one then reads as the highest offered), and the mod follows. docs/coop-session.md "More than two players".
 * **Never silent when they are off.** With Host holds the save off, Host and the local test card say what that
