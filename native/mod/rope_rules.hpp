@@ -194,10 +194,12 @@ inline void StepEdge(Edge& e, const V* want, const Rope& r, const V& a, const V&
         e.off *= std::exp(-10.0 * dt);
         e.top += std::min(2.0 * dt, std::max(-2.0 * dt, top - e.top));
     } else if (e.on) {
-        // Loose, it just falls. Tight, it comes back to the straight line first.
+        // Loose, it just falls. Tight, it comes back to the straight line first. But whoever was hauled up is put beside the other one
+        // all at once: a rope from him out to the edge and back again would be seen for most of a second.
         const V d = b - a;
         const double l2 = Dot(d, d), u = l2 > 1e-9 ? std::min(1.0, std::max(0.0, Dot(e.at - a, d) / l2)) : 0.0;
-        if (len > Path(e, a, b) + 0.15 || glide(a + d * u)) e = Edge{};
+        const double way = Path(e, a, b);
+        if (len > way + 0.15 || way > 2.0 * std::sqrt(l2) + 1.0 || glide(a + d * u)) e = Edge{};
     }
     if (e.on) e.node = std::min(kNodes - 2.0, std::max(1.0, detail::EdgeNode(e, a, b, len) + e.off));
 }

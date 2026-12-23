@@ -213,6 +213,24 @@ void TestOverEdge() {
         }
         CHECK(e.on == (want != nullptr) && (!want || Dist(e.at, moved) < 1e-9));
     }
+    // he hung and is put beside the one on top, at once or in a few steps as another game sees it: the rope lies between the two in
+    // the next frame, and does not run out to the edge and back
+    for (const int steps : {1, 2, 6}) {
+        Rope p;
+        Edge g;
+        const V up{-6.6, 0, 51}, hang{0.4, 0, 49.5}, beside{-5.2, 0, 51};
+        for (int i = 0; i < 120; ++i) StepEdge(g, &edge, p, up, hang, 7.2, 1.0 / 60), Step(p, up, hang, 7.2, 1.0 / 60, kNoBody, kNoBody, g);
+        CHECK(g.on);
+        for (int i = 1; i <= steps; ++i) {
+            const V now = Mix(hang, beside, static_cast<double>(i) / steps);
+            StepEdge(g, &edge, p, up, now, 7.2, 1.0 / 60), Step(p, up, now, 7.2, 1.0 / 60, kNoBody, kNoBody, g);
+        }
+        CHECK(!g.on);
+        for (int i = 0; i < 12; ++i) StepEdge(g, &edge, p, up, beside, 7.2, 1.0 / 60), Step(p, up, beside, 7.2, 1.0 / 60, kNoBody, kNoBody, g), Rays(p);
+        double far = -100;
+        for (const V& q : p.p) far = std::max(far, q.x);
+        CHECK(!g.on && far < -2.0);
+    }
     // a slack rope stays on the edge while they both stand, the loose part with the upper one
     Rope s;
     Edge f;
