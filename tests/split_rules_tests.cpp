@@ -273,6 +273,8 @@ void TestPadState() {
     std::memset(s, 0x5A, sizeof(s));
     CHECK(SayNoPad(s) == 1);
     CHECK(PadRead(s) == 0 && PadButtonsOf(s) == 0 && s[0] == 0 && s[kPadStateSize - 1] == 0);
+    // a PlayStation pad given to the other player is left once, a kept one never, and none (or an XInput pad) is no pad to stop
+    CHECK(LeftPsPad(0, 1) == 0 && LeftPsPad(2, -1) == 2 && LeftPsPad(1, 1) == -1 && LeftPsPad(-1, 0) == -1 && LeftPsPad(-1, -1) == -1);
     s[kPsLT] = 200;        // the triggers are travel, not buttons
     std::memset(s, 0, sizeof(s));
     s[kPsLT] = s[kPsRT] = 200;

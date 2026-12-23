@@ -39,6 +39,8 @@ inline std::uint8_t SayNoPad(std::uint8_t* s) noexcept {
     std::memset(s, 0, kPadStateSize);
     return 1;
 }
+// The PlayStation pad (its index, -1 none) this game had and has no more: its motors go on until somebody stops them. -1: none.
+inline int LeftPsPad(int had, int has) noexcept { return had != has ? had : -1; }
 inline std::uint16_t PadButtonsOf(const std::uint8_t* s) noexcept {
     std::uint16_t b = 0;
     for (const PadButton& p : kPadButtons)

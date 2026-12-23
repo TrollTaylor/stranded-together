@@ -50,6 +50,11 @@ constexpr Site kPsSites[] = {
     {kPsConnected, "48 83 EC 58 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 40 48 63 C2 48 8D 54 24 20 8B 8C 81 18 00", "PlayStation pad connected"},
     {kPsRead,      "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 80 3D ?? ?? ?? ?? 00 41 8B F8 48 8B DA 8B F1", "PlayStation pad read"},
 };
+// A PlayStation pad's motors: (pads, index, large, small), as the game's vibration 0x1419B36A0 calls it.
+constexpr std::uintptr_t kPsMotors = 0x1419B91D0;
+constexpr Site kMotorSites[] = {
+    {kPsMotors, "48 83 EC 38 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 44 24 28 48 63 C2 48 8D 54 24 20 44 88 44 24 21 44 88 4C 24 20 8B 8C 81 18 00 01 00", "PlayStation pad motors"},
+};
 // clang-format on
 constexpr std::size_t kCtlPs = 0x08, kCtlDevice = 0x28, kCtlOthers = 0x66, kCtlIndex = 0x6C;
 constexpr std::size_t kPsHandles = 0x10018, kPsEntry = 0x78;
@@ -59,11 +64,13 @@ constexpr std::uint32_t kPsIntercepted = 0x80000000;  // the system has the pad:
 using FnReader = std::uint8_t (*)(void* ctrl, void* state, std::uint64_t last, std::uint64_t* stamp);
 using FnPsConnected = std::uint8_t (*)(void* pads, int index);
 using FnPsRead = int (*)(int handle, void* out, int count);
+using FnPsMotors = void (*)(void* pads, int index, std::uint8_t large, std::uint8_t small_);
 FnReader o_reader = nullptr;
 
 std::atomic<bool> g_on{false};       // Install ran for a split game
 std::atomic<bool> g_hooked{false};
 std::atomic<bool> g_ps_ok{false};    // kPsSites checked
+std::atomic<bool> g_motors_ok{false};  // kMotorSites checked
 std::atomic<std::uint32_t> g_choice{0};  // kind << 8 | index
 std::atomic<std::uint32_t> g_xinput_mask{0}, g_ps_mask{0}, g_ps_active{0};
 std::atomic<int> g_read{-1};         // the player's own controller, as last read: 1 a pad, 2 not the active program, 0 none, -1 never
@@ -136,6 +143,20 @@ void Sample(const std::uint8_t* ctrl, const split::Pad& own, std::uint16_t own_b
     g_ps_active.store(active, std::memory_order_relaxed);
 }
 
+// A PlayStation pad that is no longer ours: the game sends its "stop" to the pad it has now, and this one would shake on in the other
+// player's hands. On the game's own reading thread; the game's library fails a call for a pad that is gone by itself.
+bool StopPs(const std::uint8_t* ctrl, int index) noexcept {
+    void* pads = nullptr;
+    std::memcpy(&pads, ctrl + kCtlPs, sizeof(pads));
+    if (!pads) return true;
+    __try {
+        reinterpret_cast<FnPsMotors>(A(kPsMotors))(pads, index, 0, 0);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 std::uint8_t HookReader(void* ctrl, void* state, std::uint64_t last, std::uint64_t* stamp) {
     auto* c = static_cast<std::uint8_t*>(ctrl);
     auto* s = static_cast<std::uint8_t*>(state);
@@ -147,6 +168,17 @@ std::uint8_t HookReader(void* ctrl, void* state, std::uint64_t last, std::uint64
     const bool hidden_ps = pad.kind == split::PadKind::ps && automation::Enabled();
     const bool use = own && pad.kind != split::PadKind::none && !hidden_ps;
     const std::int32_t device = use ? static_cast<std::int32_t>(pad.kind) : 0, index = pad.index;
+    if (own) {
+        static int had = -1;
+        const int has = use && pad.kind == split::PadKind::ps ? pad.index : -1;
+        const int left = LeftPsPad(had, has);
+        had = has;
+        if (left >= 0 && g_motors_ok.load(std::memory_order_relaxed)) {
+            const bool ok = StopPs(c, left);
+            if (!ok) g_motors_ok.store(false);
+            Log("[split] pads: PlayStation controller %d is not this game's any more: its motors %s", left + 1, ok ? "stopped" : "could not be stopped (a fault): not tried again");
+        }
+    }
     // "No device" also keeps the game's rumble and its button pictures off a controller that is the other player's.
     std::memcpy(c + kCtlDevice, &device, sizeof(device));
     c[kCtlOthers] = 0;
@@ -235,6 +267,7 @@ void Install(const split::SplitConfig& cfg) noexcept {
     Tell();
     if (!ok) return;
     g_ps_ok.store(Check(kPsSites, sizeof(kPsSites) / sizeof(kPsSites[0]), "the launcher is not told which PlayStation controllers there are"));
+    g_motors_ok.store(Check(kMotorSites, sizeof(kMotorSites) / sizeof(kMotorSites[0]), "a PlayStation controller that shakes while it is swapped may shake on"));
     Log("[split] pads: this game takes %s only (pad reader 0x%llX)", cfg.pad.kind == split::PadKind::none ? "no controller (keyboard and mouse)" : split::PadName(cfg.pad).c_str(),
         static_cast<unsigned long long>(kReader));
 }
@@ -246,7 +279,7 @@ void Assign(const split::Pad& pad) noexcept {
     g_read.store(-1, std::memory_order_relaxed);
     Tell();
     const split::Pad old = Unpack(before);
-    if (old.kind == split::PadKind::xinput) input::StopRumble(old.index);  // whatever shook last would go on in the other player's hands
+    if (old.kind == split::PadKind::xinput) input::StopRumble(old.index);  // whatever shook last would go on in the other player's hands (a PlayStation pad: HookReader)
     Log("[split] pads: this game takes %s from now on (%s before)", pad.kind == split::PadKind::none ? "no controller" : split::PadName(pad).c_str(), split::PadName(old).c_str());
 }
 

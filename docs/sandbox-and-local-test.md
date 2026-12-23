@@ -106,7 +106,8 @@ Two players on one PC, each in a game of his own (`split_rules.hpp` lists and ch
   takes itself for the active program, so it is told so when the window is found, and again whenever the flag is off.
 * **Controllers** (`split_pads.*`): a detour on the game's pad reader 0x1419B3090 (`uint8_t(controller, state, last, stamp*)`) sets the device
   and the index before each read, for XInput and PlayStation pads alike. Only the first player slot gets one; `none` answers "no pad" and
-  device 0, which also keeps rumble off the other player's controller. The menu's, the waiting screen's and the passenger's blocks are applied
+  device 0, which also keeps rumble off the other player's controller. A pad given to the other player while it shakes is stopped first
+  (`XInputSetState`; a PlayStation pad through the game's own 0x1419B91D0, on the reading thread). The menu's, the waiting screen's and the passenger's blocks are applied
   to the state it read, and its buttons go to `RidePadButtons`. Other code bytes: one line, `kErrPad`, and XInput pads are still kept apart
   through `XInputGetState`.
 * **Volume** (`split_audio.*`, `split_gain.hpp`): the samples are scaled in `IAudioRenderClient::ReleaseBuffer` (float, 16, 24 and 32 bit).
