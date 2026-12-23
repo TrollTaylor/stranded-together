@@ -247,6 +247,7 @@ add_library(st_mod SHARED
   native/mod/world_cargo.cpp
   native/mod/handover.cpp
   native/mod/delivery.cpp
+  native/mod/delivery_route.cpp
   native/mod/store_guard.cpp
   native/mod/vehicle_cargo.cpp
   native/mod/mule_theft.cpp

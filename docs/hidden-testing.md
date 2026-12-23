@@ -6429,6 +6429,40 @@ stood in), WorldReady on a native death retry, a second guest receiving the mask
 delivery of a held copy (B3's run `20261214-153928-two-games-delivery-lost` covers it: his held piece deleted). two-games-cargo-give was not rerun (its owner reruns it). All passing runs:
 saves unchanged, 0 game-server writes; they are in tools/testenv/protected-runs.txt.
 
+## r23: a lost job's leftovers (v1.0.19; `delivery_lost=3`; the launcher's Local test files with no ini lines)
+
+docs/coop-session.md "A lost job's leftovers (r23)": a tester's host crashed on the results screen at ds.exe+0x3250844 (once) and
+ds.exe+0x3409FEB (three times). New scenario two-games-delivery-lost-results (complete-100, `-GuestSeed profile-only`; covers `delivery`,
+`world-cargo`); two-games-delivery-likes has a new leg E. The first ten rows have DLL ed83557afb2f5e0d (the control runs: the same DLL with the
+fixes off, `delivery 7 3 0`); the last four have the final one, c1cbd603e826587e (after the review: the record's key stays armed over an area
+change, no route erase while a world loads).
+
+| run | scenario | result |
+|---|---|---|
+| `20261222-164003-r23-control-results` | fixes off: a lost job, then his results screen | **the tester's first crash**: the list holds 1 record of a freed order (key 0), its route is left as [1194, 1194) closed; the results screen: access violation at ds.exe+0x3250844, main thread, read 0x74. |
+| `20261222-164505-r23-control-route` | fixes off: a closed route with the range 0x80338E70 planted, another one erased, in one of the recorder's own jobs | **the tester's second crash**: access violation at ds.exe+0x3409FEB, a Worker, the tester's call chain (0x14341D07A, 0x14341097C, 0x143409FEB). The bad range is planted, not grown from the empty one. |
+| `20261222-164938-two-games-delivery-lost-results` | first version | FAIL (scenario: two `waitnew` for lines written together). Both leftovers were gone. |
+| `20261222-165502-two-games-delivery-lost-results` | | FAIL at the start: the guest's game had not loaded the mod after 10 s (27 MB, no log); the same in `20261222-165754-two-games-delivery-lost`. Cause not found; the same DLL started in every other run. |
+| `20261222-170140-two-games-delivery-lost-results` | the shipped defaults | **PASS** (103 steps): 60 Likes and the native line as before; 0 records, 1 kept out; the lost order's route erased, the three others unchanged by the game's real erase; the results screen asked for: nothing, no crash; the planted range left out by the guard (one log line with its values), the game goes on. |
+| `20261222-170613-two-games-delivery-lost` | unchanged | **PASS** (93 steps). |
+| `20261222-165608-two-games-delivery-likes` | story-pack; leg E: his results screen after a delivery of a real order of his | **PASS** (149 steps): that record is kept (order 60, 592 Likes) and the real results screen shows it. |
+| `20261222-170338`, `-170810`, `-171151-two-games-delivery-likes` | leg E also closes the screen with the pad | FAIL (scenario): too few presses twice; the third closed it (list empty, back in the world) but expected the order's route to be erased. |
+| `20261222-171849-two-games-delivery-likes` | leg E, final | **PASS**: the screen closed with the pad, the list empty, back in the world. |
+| `20261222-173646-two-games-vehicle-cargo` | story-pack, unchanged (the selector's pick) | **PASS**. |
+| `20261222-175055-two-games-delivery-lost-results` | final DLL | **PASS** (103 steps): the same results as 170140. |
+| `20261222-175541-two-games-delivery-lost` | final DLL | **PASS** (93 steps). |
+| `20261222-175739-two-games-delivery-likes` | final DLL, story-pack | **PASS** (203 steps, leg E with the results screen opened and closed). |
+| `20261222-180451-two-games-delivery-group` | final DLL, story-pack | **PASS**: a group delivery with the push detour in. The run before it, `-180051`, FAILED at step 15: the scenario still expected `delivery_lost=2` (the default is 3 since r16); its four lines were corrected. |
+
+Found by leg E: his results screen did **not** erase the delivered order's route. 0x1433A5030 skips an order that is running (attempt +0x2C 4), and
+this one, delivered as the game's partial delivery, ran again 0.5 s after it had completed. So an empty closed entry can stay for a while without a
+lost job; the guard is for that one too. A relayed delivery whose order stays finished was not observed up to its results screen.
+
+Not run: a bad range growing from an empty entry over several deliveries in the game (the game's code did it offline, and the rule tests do); a save
+that holds one, loaded (the tester's save was not in the bundle); a lost job while his terminal is open; his own delivery at a real terminal;
+the guard on the guest or alone (its byte checks passed on the guest); an older guest; an area change or a load right after a lost job (the
+rules for it are unit-tested only). two-games-vehicle-cargo and the control runs were not repeated on the final DLL.
+
 ## r22: a lost package beside his cargo menu (devdash `r22`; `lost_take`, `cargo_drop`, `cargo_hold_menu`; the launcher's Local test files with no ini lines)
 
 docs/coop-session.md "A lost package beside his cargo menu (r22)". The faults were found in r20's logs: `20261221-203738` (his menu gave

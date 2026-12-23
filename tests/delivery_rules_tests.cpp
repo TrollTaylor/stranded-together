@@ -3,6 +3,7 @@
 #include <cstring>
 #include <initializer_list>
 
+#include "delivery_route_rules.hpp"
 #include "delivery_rules.hpp"
 
 using namespace st::dlvrules;
@@ -698,7 +699,115 @@ void TestLostLines() {
     CHECK(std::strcmp(b, "Put it down for Sam to deliver") == 0);
 }
 
+// r23: his results list keeps every record but the lost jobs' own
+void TestLostRecord() {
+    const unsigned long long lost = 0x20000000009896A8ull;
+    LostRecordKeys k;
+    CHECK(!k.Any() && !k.Take(true, lost));  // no lost job runs: his own lost-cargo delivery
+    CHECK(!k.Take(true, 0) && !k.Has(0));
+    k.Arm(lost), k.Arm(lost);
+    CHECK(k.Any() && k.Has(lost));
+    CHECK(!k.Take(true, lost + 1));  // his own, while hers runs
+    CHECK(!k.Take(true, 800));       // a story order
+    CHECK(!k.Take(false, lost));     // not read: the game's code decides
+    CHECK(k.Take(true, lost));
+    CHECK(!k.Take(true, lost) && !k.Any());  // once
+    k.Arm(800), k.Arm(0);  // a relayed real order's record stays, whatever is asked for
+    CHECK(!k.Any() && !k.Take(true, 800));
+    // a completion held back past its job's end: the next job's key does not push the first one out
+    k.Arm(lost), k.Arm(lost + 1);
+    CHECK(k.Take(true, lost + 1) && k.Take(true, lost) && !k.Any());
+    for (unsigned i = 0; i < 9; ++i) k.Arm(lost + i);  // full: the first one makes room
+    CHECK(!k.Has(lost) && k.Has(lost + 1) && k.Has(lost + 8));
+    k.Clear();
+    CHECK(!k.Any());
+    // armed in load 3: an area change (not ready, or ready again in the same load) keeps the key, another load forgets it
+    CHECK(!LostOtherWorld(3, false, 0) && !LostOtherWorld(3, false, 4) && !LostOtherWorld(3, true, 3) && LostOtherWorld(3, true, 4));
+    // the route is erased only in that same world, with nothing loading
+    CHECK(LostRouteEraseOk(3, true, 3, false));
+    CHECK(!LostRouteEraseOk(3, true, 3, true) && !LostRouteEraseOk(3, false, 3, false) && !LostRouteEraseOk(3, true, 4, false));
+}
+
+// r23: the game's route recorder. Compact is the game's 0x143409F20 on the ranges alone (read from its code), with the 4 bytes in
+// front of the array (nodes[-1]'s mark) given; false: it reads outside, where the game crashed.
+namespace rr = st::routerules;
+bool Compact(rr::Entry* e, int n, int& count, int before) {
+    int mark[64];
+    for (int& m : mark) m = -1;
+    for (int i = 0; i < n; ++i)
+        for (int k = e[i].begin; k < e[i].end; ++k) {
+            if (k < 0 || k >= count) return false;
+            mark[k] = k;
+        }
+    int kept = 0;
+    for (int k = 0; k < count; ++k)
+        if (mark[k] >= 0) mark[k] = kept++;
+    for (int i = 0; i < n; ++i) {
+        const int b = e[i].begin, len = e[i].end - b;
+        int nb = kept;
+        if (b < count) {
+            if (b < -1) return false;
+            nb = b == -1 ? before : mark[b];
+        }
+        e[i].begin = nb, e[i].end = nb + len;
+    }
+    count = kept;
+    return true;
+}
+rr::Entry E(unsigned long long key, int b, int e, bool closed) {
+    rr::Entry x;
+    x.key = key, x.begin = b, x.end = e, x.closed = closed;
+    return x;
+}
+// The tester's save: an empty closed route of a lost job, then three orders erased one after the other.
+bool ThreeErases(bool guard) {
+    rr::Entry e[5] = {E(1, 0, 6, false), E(0x20000000009896A8ull, 5, 5, true), E(10, 0, 5, false), E(77, 0, 4, false), E(5, 0, 3, true)};
+    int n = 5, count = 6;
+    for (const unsigned long long key : {1ull, 10ull, 77ull}) {  // the orders erased, as his results screens do
+        int gone = 0;
+        while (gone < n && e[gone].key != key) ++gone;
+        if (gone == n) return false;
+        for (int i = gone; i + 1 < n; ++i) e[i] = e[i + 1];
+        --n;
+        if (guard) n = rr::HealRanges(e, n, count).kept;
+        if (!Compact(e, n, count, static_cast<int>(0x80338E70u))) return false;
+    }
+    return true;
+}
+void TestRouteGuard() {
+    CHECK(!ThreeErases(false));  // the crash
+    CHECK(ThreeErases(true));
+    {   // the crash dump's list: a stray number first of four; the three others stay as they are, in order
+        rr::Entry e[4] = {E(7, static_cast<int>(0x80338E70u), static_cast<int>(0x80338E70u), true), E(1, 0, 2, true), E(2, 2, 5, false), E(3, 1, 5, false)};
+        const rr::Heal h = rr::HealRanges(e, 4, 5);
+        CHECK(h.kept == 3 && h.changed && h.dropped == 1 && h.out_of_range == 1);
+        CHECK(h.first.key == 7 && h.first.begin == static_cast<int>(0x80338E70u));
+        CHECK(e[0].key == 1 && e[1].key == 2 && e[2].key == 3 && e[1].begin == 2 && e[1].end == 5 && !e[1].closed && e[0].closed);
+    }
+    {   // nothing wrong: nothing changed (a fresh open entry waits at the end)
+        rr::Entry e[3] = {E(1, 0, 3, true), E(2, 1, 4, false), E(3, 4, 4, false)};
+        const rr::Heal h = rr::HealRanges(e, 3, 4);
+        CHECK(!h.changed && h.kept == 3 && h.dropped == 0 && h.out_of_range == 0 && e[2].begin == 4);
+    }
+    {   // an empty OPEN one is kept (its order runs), at the end; a range with nodes is cut, never left out
+        rr::Entry e[4] = {E(1, -1, -1, false), E(2, 1, 1, false), E(3, -5, 2, true), E(4, 2, 900, true)};
+        const rr::Heal h = rr::HealRanges(e, 4, 3);
+        CHECK(h.kept == 4 && h.dropped == 0 && h.out_of_range == 3);
+        CHECK(e[0].begin == 3 && e[0].end == 3 && e[1].begin == 3 && e[1].end == 3);
+        CHECK(e[2].begin == 0 && e[2].end == 2 && e[3].begin == 2 && e[3].end == 3);
+    }
+    {   // no node at all, and only empty closed ones: an empty list
+        rr::Entry e[2] = {E(1, 0, 0, true), E(2, 9, 9, true)};
+        CHECK(rr::HealRanges(e, 2, 0).kept == 0);
+        CHECK(rr::HealRanges(e, 0, 0).kept == 0);
+    }
+    CHECK(rr::CountsOk(1, 0) && rr::CountsOk(rr::kMaxEntries, rr::kMaxNodes));
+    CHECK(!rr::CountsOk(0, 5) && !rr::CountsOk(-1, 5) && !rr::CountsOk(rr::kMaxEntries + 1, 5) && !rr::CountsOk(3, -1) && !rr::CountsOk(3, rr::kMaxNodes + 1));
+}
+
 int main() {
+    TestLostRecord();
+    TestRouteGuard();
     TestLostMode3();
     TestLostPieceCheck();
     TestLostSteps();

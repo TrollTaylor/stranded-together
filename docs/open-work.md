@@ -1,6 +1,17 @@
-# Open work after v1.0.18
+# Open work after v1.0.19
 
-What v1.0.18 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+What v1.0.19 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+(round 23 / r23, hotfix: a tester's host crashed on the results screen at ds.exe+0x3250844 and ds.exe+0x3409FEB after the guest had
+delivered a lost package; docs/coop-session.md "A lost job's leftovers (r23)", docs/hidden-testing.md "r23". Both crash addresses reproduced
+with the fixes off, 0x3409FEB with a planted value: that the lost job was the tester's cause there is the likely reading, not proven. Open
+from it: a save that holds a bad entry was never loaded in a run, the tester's own included (it was not in the bundle): a next bundle should
+show `[route] guard: act ...` with the old value once an order's route is erased; if a host still crashes there, that line, or its absence,
+says more. Read in the code only: a lost job while his terminal is open (his order then lives until the terminal closes), a completion later
+than 20 s or held back by an area change, a load right after a lost job (no route erase then). His results screen leaves the route of an
+order that is running (attempt +0x2C 4): seen after a partial relayed delivery, whose order ran again 0.5 s after it completed (why was not
+looked into); the guard drops such a route when empty, one with nodes is harmless and stays. A relayed delivery whose order stays finished
+was not followed to its results screen. The kept-out record is not freed (about 1 KB per lost delivery). Two runs failed at the start
+because the guest's game had not loaded the mod after 10 s; cause not found.)
 (round 22 / r22: a lost package beside his cargo menu is one package again; docs/coop-session.md "A lost package beside his cargo menu
 (r22)", docs/hidden-testing.md "r22". Open from it: he takes the package in his menu while hers is already in a vehicle or on a
 carrier: her game refuses TAKE there, both have one (older than r22; TAKE would have to look into her vehicles). Unit-tested or

@@ -4,6 +4,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -15,8 +16,10 @@
 #include "cargo_rules.hpp"
 #include "coop_session.hpp"
 #include "cut_diff.hpp"
+#include "delivery_route.hpp"
 #include "delivery_rules.hpp"
 #include "dev_tools.hpp"
+#include "game_actions.hpp"
 #include "game_api.hpp"
 #include "handover.hpp"
 #include "like_relay.hpp"
@@ -162,6 +165,32 @@ bool LostMakeRaw(std::uintptr_t ms, std::uintptr_t bag) noexcept {
     }
 }
 const char* RoleName();
+// r23 (a tester's host crashed at ds.exe+0x3250844 on his results screen): the completion pushes a result record (vtable
+// 0x143E900E8) with a raw pointer to the order (+0x40). A lost job's order is completed with no terminal open, so the game frees it
+// in the same update ([0x147C0D6C0]+0x58 bit 0 clear at 0x14334A18D) and the record is left with an emptied order: his next
+// results screen reads its description without a check. So the record of a lost job's order (its key armed by LostExec) is not pushed
+// at all. Every other record goes on. The record is not freed: the game's own early return in the push
+// (its +0x210 is 0) leaves it the same way, and nothing else keeps the pointer.
+constexpr std::uintptr_t kRecVt = 0x143E900E8, kGroupVt = 0x143E90110, kRecDtor = 0x143244EB0, kRecOrder = 0x40, kOrderKey = 0x38;
+using FnPush = std::uintptr_t (*)(std::uintptr_t, std::uintptr_t);
+FnPush o_push = nullptr;
+bool g_push_hook = false;
+std::atomic<bool> g_push_drop{true};  // the dev op's control run turns it off
+D::LostRecordKeys g_rec_keys;
+std::uint32_t g_rec_load = 0;  // the world (coop::WorldReady's load counter) the keys were armed in
+std::atomic<unsigned> g_rec_dropped{0};
+std::uintptr_t H_Push(std::uintptr_t mgr, std::uintptr_t rec) {
+    if (g_push_drop && g_rec_keys.Any()) {
+        std::uintptr_t vt = 0, order = 0;
+        std::uint64_t key = 0;
+        const bool read = mem::Rd(rec, vt) && vt == A(kRecVt) && mem::Rd(rec + kRecOrder, order) && order && mem::Rd(order + kOrderKey, key);
+        if (g_rec_keys.Take(read, key)) {
+            ++g_rec_dropped;
+            return 0;
+        }
+    }
+    return o_push(mgr, rec);
+}
 // His (or her sandbox's) lost-cargo order for piece `bag` made by the game's own handler; false: refused or a fault.
 // r16 fixer (review): 0x1433AF510 takes the mission system's SRW lock (MS+0x98) before it reads through the piece's +0x28 item
 // and its destination: a fault inside would leave that lock held (the game thread hangs on its next take), and the game's VEH
@@ -260,6 +289,8 @@ struct LostRun {
     bool made_here = false, wait_logged = false;
     D::LostGate waited = D::LostGate::run;
     Job w;  // the watch (the terminal's leave, the Likes): RunJob's fields
+    unsigned rec0 = 0;       // r23: g_rec_dropped before his game's completion
+    std::uint32_t load = 0;  // r23: the world it was delivered in (coop::WorldReady's load counter)
 };
 LostRun g_lr;
 unsigned g_lost_started = 0, g_lost_delivered = 0, g_lost_completed = 0, g_lost_fell = 0, g_lost_made = 0, g_lost_gone = 0;
@@ -337,6 +368,26 @@ std::uintptr_t ResultsMgr() {
     if (g_res_sites != 1) return 0;
     const std::uintptr_t ui = mem::Q(A(kUiGlobal));
     return ui ? mem::Q(ui + kUiResults) : 0;
+}
+// r23: the detour on the push, for the host's lost jobs. ResultsMgr's own byte check of the push runs first (cached): it would read
+// our jump afterwards.
+bool HookPush() {
+    ResultsMgr();
+    if (g_res_sites != 1 || mem::Q(A(kRecVt)) != A(kRecDtor)) {
+        Log("[dlv] host: the result record's byte checks FAILED: delivery_lost=3's game call is OFF (his held piece shows again)");
+        return false;
+    }
+    void* target = reinterpret_cast<void*>(A(kResultsPush));
+    MH_STATUS st = MH_CreateHook(target, reinterpret_cast<void*>(&H_Push), reinterpret_cast<void**>(&o_push));
+    if (st == MH_OK) st = MH_EnableHook(target);
+    if (st != MH_OK) {
+        if (st != MH_ERROR_ALREADY_CREATED) MH_RemoveHook(target);
+        Log("[dlv] host: the detour on the results manager's push 0x143245CB0 failed (%s): delivery_lost=3's game call is OFF (his held piece shows again)",
+            MH_StatusToString(st));
+        return false;
+    }
+    Log("[dlv] host: a lost job leaves no result record (the detour on the results manager's push 0x143245CB0 is in)");
+    return true;
 }
 bool ReadResults(std::int32_t* n, std::uintptr_t* newest) {
     const std::uintptr_t rm = ResultsMgr();
@@ -1179,6 +1230,7 @@ void LostLine(const char* line) {
 // 'released' to her (world_cargo LostJobEnd); one native line. Never a delete.
 void LostFallback(D::LostWhy w, const char* detail = nullptr) {
     ++g_lost_fell, g_lost_last = w;
+    g_rec_keys.Take(true, g_lr.key);  // r23: disarmed: he may deliver that piece himself: his own record stays
     const bool had = wcargo::LostJobEnd(g_lr.j.sid, false, D::LostWhyText(w));
     Log("[dlv] host: lost job (her GONE #%08X, piece sid %u, NameCode 0x%08X): NOT delivered by his game: %s%s%s; %s", g_lr.j.gone, g_lr.j.sid, g_lr.j.code,
         D::LostWhyText(w), detail ? " " : "", detail ? detail : "",
@@ -1207,6 +1259,19 @@ void LostWatchTick(double now) {
     if (lw != D::LostWatch::timeout) ++g_lost_completed;
     if (lw == D::LostWatch::gone) ++g_lost_gone;
     const long long likes = CompletionLikes(g_lr.j.gone, w, false);
+    // r23: nothing of the order stays behind: its result record was not pushed (H_Push), its route goes now (his results screen,
+    // which would ask for that, knows nothing of it). "Gone" can also be a world that loads: then no erase is asked for (the entry is
+    // the loaded save's, the guard is there for it), and a record that has not come yet stays watched for (the key stays armed).
+    if (lw != D::LostWatch::timeout) {
+        std::uint32_t load = 0;
+        const bool ready = coop::WorldReady(&load), ok = D::LostRouteEraseOk(g_lr.load, ready, load, game::LoadOrSetup(nullptr, nullptr) != nullptr);
+        const bool dropped = g_rec_dropped != g_lr.rec0 && !g_rec_keys.Has(g_lr.key), erased = ok && route::Erase(g_lr.key);
+        Log("[dlv] host: lost job (her GONE #%08X): cleaned up after his order: its result record %s, its route %s", g_lr.j.gone,
+            dropped        ? "was not put in his results list"
+            : !g_push_drop ? "is in his results list (the drop is off: dev)"
+                           : "was not seen yet (kept out when it comes)",
+            erased ? "erased" : ok ? "NOT erased" : "NOT erased (his world is loading or another one)");
+    }
     Log("[dlv] host: lost job (her GONE #%08X, piece sid %u): his lost-cargo order 0x%llX %s %.1f s after his game took his piece (attempt %u, state %u); %lld Like(s) "
         "counted; COMPLETED in his world: %s", g_lr.j.gone, g_lr.j.sid, static_cast<unsigned long long>(g_lr.key),
         lw == D::LostWatch::completed ? "reports completed" : lw == D::LostWatch::gone ? "is gone from his registry (a completed dynamic order)" : "did NOT report completed",
@@ -1229,6 +1294,8 @@ void LostExec(double now, const wcargo::LostHoldView& hv, const Piece& p, const 
     ExecOut e;
     ++g_exec;
     const unsigned ref0 = wcargo::LtRefusals();
+    coop::WorldReady(&g_lr.load);  // ready: LostGateOf
+    g_lr.rec0 = g_rec_dropped, g_rec_load = g_lr.load, g_rec_keys.Arm(g_lr.key);  // r23: the completion's result record is not pushed
     g_build_mode = 1;  // the builder's mode 1: its list of every running order (mode 0 lists no dynamic lost-cargo order)
     wcargo::LtSuspendRefusal(hv.host_idx, true);  // C5: the hold's can-move refusal lifted for this piece around the terminal path
     const bool called = Exec(p.bag, o.point, g_lr.key, false, true, total, &e);
@@ -1981,10 +2048,48 @@ void NoticeTick(double now) {
     }
 }
 
+// ---------------------------------------------------------------- r23: dev ops 6 and 7
+// The results list: a record (vtable 0x143E900E8) or a group (0x143E90110: +0x48 the count, +0x50 the records), each record's order.
+void DumpResults() {
+    const std::uintptr_t rm = ResultsMgr();
+    std::int32_t n = 0;
+    if (!rm || !ReadResults(&n, nullptr)) return Log("[dlv] %s: the results list was not read", RoleName());
+    const std::uintptr_t arr = mem::Q(rm + kResultsArr);
+    unsigned records = 0, dead = 0;
+    const auto one = [&](std::uintptr_t rec, int at) {
+        const std::uintptr_t order = mem::Q(rec + kRecOrder), desc = order ? mem::Q(order) : 0;
+        const std::uint64_t key = order ? Rv<std::uint64_t>(order + kOrderKey) : 0;
+        ++records, dead += desc ? 0 : 1;
+        Log("[dlv] %s:   result record in place %d: order key 0x%llX, its description %s", RoleName(), at, static_cast<unsigned long long>(key), desc ? "there" : "GONE (a freed order)");
+    };
+    for (std::int32_t i = 0; i < n && i < 16; ++i) {
+        const std::uintptr_t x = mem::Q(arr + 8ull * static_cast<unsigned>(i)), vt = x ? mem::Q(x) : 0;
+        if (vt == A(kRecVt)) one(x, i);
+        if (vt != A(kGroupVt)) continue;
+        const std::int32_t k = Rv<std::int32_t>(x + 0x48);
+        const std::uintptr_t recs = mem::Q(x + 0x50);
+        for (std::int32_t j = 0; j < k && j < 16; ++j) one(mem::Q(recs + 8ull * static_cast<unsigned>(j)), i);
+    }
+    Log("[dlv] %s: results list: %d page(s), %u record(s), %u of a freed order; %u record(s) of lost jobs kept out so far", RoleName(), n, records, dead, g_rec_dropped.load());
+}
+// 0x1433C9940 (no arguments): opens the results screen when the list holds a record.
+constexpr std::uintptr_t kOpenResults = 0x1433C9940;
+constexpr const char* kOpenResultsSig = "48 83 EC 38 E8 ?? ?? ?? ?? 83 78 48 00 7E 37 48 8D 4C 24 40 66 C7 44 24 40 01 02 48 89 4C 24 20";
+bool OpenResults() noexcept {
+    if (!mem::CodeMatches(A(kOpenResults), kOpenResultsSig) || !ResultsMgr()) return false;
+    __try {
+        reinterpret_cast<void (*)()>(A(kOpenResults))();
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 }  // namespace
 
 void Install(const Config& cfg) noexcept {
     g_role = cfg.role == Role::host ? 1 : cfg.role == Role::guest ? 2 : 0;
+    route::Install();  // r23: every role: a bad route entry is in the save
     g_gate = D::GateOf(g_role, cfg.host_save, cfg.delivery, handover::Takes());
     if (g_role == 0) return;
     std::snprintf(g_local, sizeof(g_local), "%s", cfg.player_name.c_str());
@@ -2003,6 +2108,7 @@ void Install(const Config& cfg) noexcept {
         g_hook = g_on && g_role == 2;
     }
     g_group = g_on && cfg.delivery_group;  // r15 B3
+    if (g_on && g_role == 1 && g_lost_mode == 3) g_push_hook = HookPush();  // r23
     if (g_on) {
         wcargo::SetDeliveryHandler(&OnBag);
         if (g_role == 2) handover::SetDeliveringFn(&Delivering);
@@ -2037,7 +2143,8 @@ bool TakesCredit() noexcept { return CreditTakes(); }
 bool TakesGroup() noexcept { return g_group; }
 
 int QueueLostJob(std::uint32_t gone, std::uint16_t sid, std::uint16_t her_idx, std::uint32_t code, double now, const char** why) noexcept {
-    const char* no = g_role != 1 ? "not the host" : !g_on ? "the delivery is off here (its byte checks)" : g_lost_mode != 3 ? "delivery_lost=3 is not on here" : nullptr;
+    const char* no = g_role != 1 ? "not the host" : !g_on ? "the delivery is off here (its byte checks)" : g_lost_mode != 3 ? "delivery_lost=3 is not on here"
+                     : !g_push_hook ? "the results list's detour is not in" : nullptr;
     if (no) {
         if (why) *why = no;
         ++g_lost_fell, g_lost_last = D::LostWhy::off;
@@ -2082,7 +2189,12 @@ bool LostOrderMake(int idx, std::uint64_t* key, const char** why) noexcept {
 }
 
 void Tick(double now_ms) noexcept {
+    route::Tick();  // r23
     if (!g_on) return;
+    if (std::uint32_t load = 0; g_rec_keys.Any()) {  // r23: a load (not an area change): he may have that piece again and deliver it himself
+        const bool ready = coop::WorldReady(&load);
+        if (D::LostOtherWorld(g_rec_load, ready, load)) g_rec_keys.Clear();
+    }
     NoticeTick(now_ms);  // round 50 (r14): deliverable_notice
     if (g_role == 1) HostTick(now_ms);
     else GuestTick(now_ms);
@@ -2160,6 +2272,35 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         }
         Put(msg, cap, "order %llu: state %u, point %d", static_cast<unsigned long long>(id), o.ostate, o.point_ok ? static_cast<int>(o.point) : -1);
         return true;
+    }
+    if (op == 6) {  // r23, read only: what his next results screen would show, and the routes his game keeps per order
+        DumpResults();
+        route::Dump(RoleName());
+        return Put(msg, cap, "delivery 6: the results list and the routes are in the log"), true;
+    }
+    if (op == 7) {  // r23: the control runs
+        if (!dev::Enabled() || dev::RealSaveRefusal() || !automation::SavesRedirected()) return Put(msg, cap, "delivery 7: dev tools and redirected saves only"), false;
+        if (!coop::WorldReady(nullptr)) return Put(msg, cap, "delivery 7: not in the world"), false;
+        const int what = static_cast<int>(v[1]);
+        if (what == 1) {
+            const bool ok = OpenResults();
+            Log("[dlv] %s: dev op: his results screen: %s", RoleName(), ok ? "asked for (the game opens it when the list holds a record)" : "NOT asked for (byte check or a fault)");
+            return Put(msg, cap, "delivery 7 1: %s", ok ? "asked for" : "NOT asked for"), ok;
+        }
+        if (what == 2) {
+            const std::int32_t bad = v[2] != 0 && v[2] >= -2147483648.0 && v[2] <= 2147483647.0 ? static_cast<std::int32_t>(v[2]) : static_cast<std::int32_t>(0x80338E70u);
+            const bool ok = route::Plant(bad);
+            Log("[dlv] %s: dev op: a route with the range [%d, %d) planted and another one erased in the recorder's next job: %s", RoleName(), bad, bad, ok ? "queued" : "NOT queued");
+            return Put(msg, cap, "delivery 7 2: %s", ok ? "queued" : "NOT queued"), ok;
+        }
+        if (what == 3) {
+            const int m = static_cast<int>(v[2]);
+            g_push_drop = (m & 1) != 0, route::SetGuard((m & 2) != 0), route::SetErase((m & 4) != 0);
+            Log("[dlv] %s: dev op: r23's fixes now: a lost job's record %s, the route guard %s, a lost job's route %s", RoleName(), m & 1 ? "dropped" : "PUSHED", m & 2 ? "on" : "OFF",
+                m & 4 ? "erased" : "LEFT");
+            return Put(msg, cap, "delivery 7 3: fixes %d", m & 7), true;
+        }
+        return Put(msg, cap, "delivery 7: 1 open the results screen, 2 [n] plant a bad route, 3 <1 record + 2 guard + 4 erase> the fixes on"), false;
     }
     if (!g_on) return Put(msg, cap, "delivery: %s", D::GateText(g_gate)), false;
     if (op == 1 || op == 2 || op == 4 || op == 5) {
@@ -2267,7 +2408,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
         return called && !e.fault;
     }
     Put(msg, cap, "delivery: 0 status, 1 [sid] ask the host (guest), 2 [sid] her terminal path (guest), 3 <order id> the order's point, 4 the last request again (guest), "
-                  "5 <her slot | -1> [point] her terminal path for that piece (guest)");
+                  "5 <her slot | -1> [point] her terminal path for that piece (guest), 6 the results list and the routes, 7 <1 | 2 | 3> r23's control runs");
     return false;
 }
 

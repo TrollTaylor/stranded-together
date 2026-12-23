@@ -11,6 +11,7 @@
 // never runs it again; his hold of the piece ends at the delivery (no second delivery of that sid). Unit-tested in
 // tests/delivery_rules_tests.cpp. No game.
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -1016,6 +1017,52 @@ inline LostWatch LostWatchOf(double now, double t_taken, bool info_read, std::ui
     if (now - t_taken >= kWatchMs) return LostWatch::timeout;
     return LostWatch::wait;
 }
+// r23: the orders of lost jobs whose result record has not come yet. The game frees such an order at once, so its record must not
+// wait in his results list. Normally one key for one frame; an area change can hold the completion back past the job's end, so a key
+// stays until its record comes, the job falls back, or another world is loaded. A key armed for too long costs one results page.
+class LostRecordKeys {
+public:
+    void Arm(std::uint64_t key) noexcept {
+        if (!IsLostKey(key) || Has(key)) return;
+        for (auto& k : k_) {
+            std::uint64_t none = 0;
+            if (k.compare_exchange_strong(none, key)) return;
+        }
+        k_[next_++ % kKeys] = key;  // full: an early one makes room
+    }
+    // Is this record an armed order's own? Then its key is spent. One that was not read, or any other order's, is his.
+    bool Take(bool read, std::uint64_t key) noexcept {
+        if (!read || !IsLostKey(key)) return false;
+        for (auto& k : k_) {
+            std::uint64_t want = key;
+            if (k.compare_exchange_strong(want, 0)) return true;
+        }
+        return false;
+    }
+    bool Has(std::uint64_t key) const noexcept {
+        for (const auto& k : k_)
+            if (key && k == key) return true;
+        return false;
+    }
+    bool Any() const noexcept {
+        for (const auto& k : k_)
+            if (k) return true;
+        return false;
+    }
+    void Clear() noexcept {
+        for (auto& k : k_) k = 0;
+    }
+
+private:
+    static constexpr unsigned kKeys = 8;
+    std::atomic<std::uint64_t> k_[kKeys]{};
+    unsigned next_ = 0;
+};
+// Another world than the one of load `then` is loaded and ready: he may have the piece again and deliver it himself. A world that is
+// not ready says nothing (an area change is no load).
+inline bool LostOtherWorld(std::uint32_t then, bool ready, std::uint32_t load) noexcept { return ready && load != then; }
+// The lost order's route may be erased: still the world of load `then`, ready, nothing loading.
+inline bool LostRouteEraseOk(std::uint32_t then, bool ready, std::uint32_t load, bool loading) noexcept { return ready && !loading && load == then; }
 // delivery_lost's values: 0 off, 2 her sandbox delivers and his held piece is deleted, 3 her sandbox delivers and his game
 // delivers his held piece (r16 B3); 1 is reserved (a DLV2-style "his game delivers, her terminal takes it out").
 inline bool LostModeOk(int m) noexcept { return m == 0 || m == 2 || m == 3; }

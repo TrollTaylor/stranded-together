@@ -1,0 +1,119 @@
+# r23 (v1.0.19; a tester's host crashed on his results screens after the guest had delivered a lost package;
+# docs/coop-session.md "A lost job's leftovers (r23)"): his game completes the lost-cargo order of a lost job with no terminal open and
+# frees it at once. Left behind before r23: its result record (his next results screen read the freed order: ds.exe+0x3250844) and
+# its empty route in the route recorder (saved; later erases made it a wild number: ds.exe+0x3409FEB).
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-delivery-lost-results -SeedSaves complete-100 -GuestSeed profile-only
+# D, L. two-games-delivery-lost's legs (her pick-up, her terminal path, his lost job), without her Retry.
+# P. his results list is empty and no route of that order stays; the results screen is asked for (nothing to show, no crash).
+# Q. a route with the wild range of the tester's crash is planted and another one erased in the recorder's own job: the guard leaves
+#    the planted one out, the game goes on.
+# The control runs (the fixes off: delivery 7 3 0 before L or before Q) crashed at these two addresses: docs/hidden-testing.md "r23".
+# covers: delivery world-cargo
+role host
+graphics low
+timeout 600
+launcherini local-test
+start control 200
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+waitlog 5 \[config\] delivery_group=1 delivery_lost=3
+@guest waitlog 5 \[config\] delivery_group=1 delivery_lost=3
+waitlog 5 \[dlv\] host: guest delivery \(r15 B3\): delivery_group on .*; delivery_lost 3 \(her sandbox delivers lost cargo he holds for her: his game delivers his held piece, .*\(byte check ok\)\)
+@guest waitlog 5 \[dlv\] guest: guest delivery \(r15 B3\): delivery_group on .*; delivery_lost 3
+@guest waitlog 5 \[dlv\] guest: delivery on \(10/10 byte checks ok
+waitlog 5 \[route\] guard on \(2/2 byte checks ok\)
+@guest waitlog 5 \[route\] guard on \(2/2 byte checks ok\)
+waitlog 5 \[dlv\] host: a lost job leaves no result record
+waitlog 30 \[wcargo\] host: the guest takes BAG1
+@guest waitlog 30 \[wcargo\] guest: the host takes BAG1
+waitlog 60 \[wcargo\] host: give: the guest's game takes TAKE \(her GIVE hello\)
+waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 30 \[dev\] dev tools: [0-9]+/[0-9]+ byte checks ok
+@guest waitlog 60 \[wcargo\] guest: drop: her world is steady
+# ---- D. her pick-up of the NormalSmall: held for her
+log D: HER PICK-UP OF LOST CARGO
+@guest log D: HER PICK-UP OF LOST CARGO
+goto mknot
+@guest goto -1288.6 262.9
+wait 5000
+@guest action dev_cargo 10 422166702 1
+@guest waitnew 5 \[dev\] cargo adopt: piece #[0-9]+ \(NameCode 422166702 = 0x1929C0AE, on the ground near Sam\) remembered
+@guest action dev_cargo 3
+@guest waitlog 10 \[dev\] cargo pick-up: piece #[0-9]+: .*: on Sam
+waitlog 15 \[wcargo\] host: lost take: her pick-up of piece sid [0-9]+ \(NameCode 0x1929C0AE, her slot #[0-9]+\): HIS piece #[0-9]+ at .* HELD for her
+@guest waitlog 10 \[wcargo\] guest: lost take: the host's answer for her pick-up of her piece #[0-9]+ NameCode 0x1929C0AE \(sid [0-9]+\): his piece is hidden and held for her; her piece's order key
+@guest waitlog 10 \[wcargo\] guest: lost take: her piece #[0-9]+ NameCode 0x1929C0AE 5 s after her pick-up: order key
+@guest wait 2000
+@guest screenshot D-guest-carries-lost-cargo
+# ---- L. her terminal delivers it in her sandbox; HIS game delivers his held piece
+log L: HER SANDBOX DELIVERS IT, HIS GAME DELIVERS HIS
+@guest log L: HER SANDBOX DELIVERS IT, HIS GAME DELIVERS HIS
+action delivery 0
+waitnew 5 \[dlv\] status \(r16 B3\): delivery_lost 3; lost jobs \(host\): 0 started
+@guest action delivery 5 -1
+@guest waitnew 10 \[wcargo\] guest: her terminal delivered her piece #[0-9]+ \(NameCode 0x1929C0AE\) in her sandbox: its GONE says so
+@guest waitlog 5 \[dlv\] guest: dev op: her own terminal path for her piece #[0-9]+ \(NameCode 0x1929C0AE, order key 0x2[0-9A-F]+: a lost-cargo order, .*: called; .*the evaluation TOOK it \(delivered in her sandbox\); the detour took 0 entries out, 1 lost-cargo piece\(s\) noted delivered in her sandbox
+@guest waitlog 15 \[wcargo\] guest: drop: her piece #[0-9]+ NameCode 0x1929C0AE \(sid [0-9]+\) left her holders without a drop: delivered in her sandbox: GONE #[0-9]+
+waitlog 15 \[wcargo\] host: drop: her GONE #[0-9]+ \(her piece #[0-9]+ NameCode 0x1929C0AE sid [0-9]+: delivered in her sandbox\): his game delivers his held piece #[0-9]+: a lost job queued
+waitlog 5 \[dlv\] host: lost job queued \(her GONE #[0-9A-F]+, piece sid [0-9]+, her slot #[0-9]+, NameCode 0x1929C0AE\)
+@guest waitlog 10 \[wcargo\] guest: drop: the host's answer to her GONE #[0-9]+ \(NameCode 0x1929C0AE\): her GONE noted
+waitlog 10 \[dlv\] host: lost job \(her GONE #[0-9A-F]+, piece sid [0-9]+, NameCode 0x1929C0AE\): started
+waitlog 10 \[dlv\] host: lost job \(her GONE #[0-9A-F]+\): (his lost-cargo order 0x2[0-9A-F]+ \(.*\) made by the game's own handler \(0x1433AF510\) on his held piece|his held piece #[0-9]+ has its lost-cargo order 0x2[0-9A-F]+ already)
+waitlog 15 \[dlv\] host: lost job \(her GONE #[0-9A-F]+\): his lost-cargo order 0x2[0-9A-F]+ runs \(attempt 4, .*destination point [0-9]+
+waitlog 5 \[dlv\] host: lost job \(her GONE #[0-9A-F]+\): his held piece #[0-9]+ \(sid [0-9]+, NameCode 0x1929C0AE, his lost-cargo order 0x2[0-9A-F]+\) at the order's point [0-9]+ through the game's own path \(builder mode 1\): called; .*his order's entry built.*the evaluation took his piece \(delivered\)
+waitlog 5 \[dlv\] host: lost job \(her GONE #[0-9A-F]+\): ended as the terminal ends one: run
+waitlog 5 \[wcargo\] host: lost take: piece sid [0-9]+: his game delivered his held piece #[0-9]+ \(delivery_lost=3's lost job\): the hold ends, nothing shown
+@guest waitlog 10 \[wcargo\] guest: lost take: the host's answer for her piece #[0-9]+ NameCode 0x1929C0AE \(sid [0-9]+\): the hold ended \(her remembered held pick-up forgotten\)
+waitlog 40 \[dlv\] host: lost job \(her GONE #[0-9A-F]+, piece sid [0-9]+\): his lost-cargo order 0x2[0-9A-F]+ (reports completed|is gone from his registry).*; [1-9][0-9]{0,3} Like\(s\) counted; COMPLETED in his world: yes
+waitlog 5 \[dlv\] host: native info log: "[^"]* delivered lost cargo for [^"]*: [1-9][0-9]{0,3} Likes?"
+@guest waitlog 15 \[like\] guest: rx the host's delivery receipt: [1-9][0-9]{0,3} like\(s\)
+wait 3000
+action world_cargo 0
+waitnew 5 \[wcargo\] status: cargo_drop: on .*GONE rx [1-9][0-9]* \(0 shown, 0 deleted, [0-9]+ nothing\).*lost jobs \(r16 B3, delivery_lost=3\): 1 queued, [0-9]+ GONE\(s\) again, 0 not queued; 1 hold\(s\) delivered by his game
+action delivery 0
+waitnew 5 \[dlv\] status \(r16 B3\): delivery_lost 3; lost jobs \(host\): 1 started, 1 delivered by his game \(1 completed, [01] gone from his registry\), 0 fell back
+action delivery 0
+waitnew 5 \[dlv\] status:   the mission system's event lists \(a save waits while any is not empty\): counts [0-9]+ [0-9]+ [0-9]+ 0 0 0
+action world_cargo 8 422166702 400
+waitnew 5 \[wcargo\] host: pieces of NameCode 0x1929C0AE in this world: 0 held, 0 in a holder, 0 lying within 400 m of this Sam
+@guest action delivery 0
+@guest waitnew 5 \[dlv\] status \(r15 B3\): .*lost cargo: 1 entry left to her sandbox \(1 piece\(s\) taken there\), 0 taken out
+screenshot L-host-delivered
+@guest screenshot L-guest-after-delivery
+# ---- P. nothing of the order stays behind
+log P: HIS NEXT RESULTS SCREEN
+waitlog 5 \[dlv\] host: lost job \(her GONE #[0-9A-F]+\): cleaned up after his order: its result record was not put in his results list, its route erased
+wait 1000
+action delivery 6
+waitnew 5 \[dlv\] host: results list: 0 page\(s\), 0 record\(s\), 0 of a freed order; 1 record\(s\) of lost jobs kept out so far
+waitlog 5 \[route\] host: [0-9]+ route\(s\), [0-9]+ node\(s\) \(guard on, erase on\)
+nolog \[route\] host:   order 0x2000000000[0-9A-F]+: .* closed empty
+action delivery 7 1
+waitnew 5 \[dlv\] host: dev op: his results screen: asked for
+wait 5000
+screenshot P-host-after-results
+# ---- Q. the wild range of the tester's save
+log Q: A WILD ROUTE RANGE
+action delivery 7 2
+waitnew 5 \[dlv\] host: dev op: a route with the range \[-2144104848, -2144104848\) planted and another one erased in the recorder's next job: queued
+waitlog 5 \[route\] guard: act [0-9]+: order 0x2000000000FFFF01's route range \[-2144104848, -2144104848\) of [0-9]+ node\(s\) was empty or outside the list
+wait 3000
+action delivery 6
+waitnew 5 \[route\] host: [0-9]+ route\(s\), [0-9]+ node\(s\) \(guard on, erase on\)
+nolog \[route\] host:   order 0x2000000000FFFF0
+nolog \[route\] host:   .* OUTSIDE
+wait 3000
+nolog \[dlv\].*FAULT
+@guest nolog \[dlv\].*FAULT
+nolog \[dlv\].*FAILED
+@guest nolog \[dlv\].*FAILED
+nolog \[wcargo\].*FAILED
+@guest nolog \[wcargo\].*FAILED
+nolog \[wcargo\] host: drop: her GONE .*shown again
+nolog \[wcargo\] host: lost take: .*shown again where it lay
+nolog \[dlv\] host: lost job .*NOT delivered by his game
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+@guest quit
+wait 3000
+quit

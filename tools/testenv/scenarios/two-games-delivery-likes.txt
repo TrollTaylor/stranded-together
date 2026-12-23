@@ -148,7 +148,71 @@ waitnew 5 \[dlv\] status \(host: on; the partner takes the delivery: yes\): host
 @guest waitnew 5 \[dlv\] status \(guest: on, detour on; the partner takes the delivery: yes\): .*guest 0 waiting, 1 asked, 1 completed, 0 delivered, 0 refused, 0 failed, 0 given up, 1 entry taken out by the detour \(0 faulted, 0 evaluation\(s\) skipped, 0 proxy piece\(s\) deselected
 action handover 0
 waitnew 5 \[hand\] status \(host: on; .*host holds 0 active, 1 offer\(s\), 1 handed, 0 returned, .*1 delivered
-# ---- E. his save, loaded in the world (the guest follows)
+# ---- E. (r23) a real order's record stays in his list, his next results screen shows it, the pad closes it and the list is empty.
+# (The order's route stays in the route recorder after it, closed and empty: run 20261222-171151. The game does not erase the route of an
+# order that is running (attempt +0x2C 4), and this one, a partial delivery, runs again after it. The route guard is for such entries too.)
+log E: HIS NEXT RESULTS SCREEN
+action delivery 6
+waitnew 5 \[dlv\] host: results list: 1 page\(s\), 1 record\(s\), 0 of a freed order; 0 record\(s\) of lost jobs kept out so far
+waitlog 5 \[dlv\] host:   result record in place 0: order key 0x3C, its description there
+action delivery 7 1
+waitnew 5 \[dlv\] host: dev op: his results screen: asked for
+wait 6000
+screenshot E-host-results-screen
+wait 6000
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+pad A 150
+wait 1200
+wait 3000
+screenshot E-host-results-closed
+action delivery 6
+waitnew 5 \[dlv\] host: results list: 0 page\(s\), 0 record\(s\)
+screenshot E-host-back-in-the-world
 nolog \[dlv\].*FAULT
 @guest nolog \[dlv\].*FAULT
 nolog \[dlv\].*FAILED

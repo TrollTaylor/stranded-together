@@ -35,8 +35,8 @@ waitlog 5 \[hand\] host: hand-over on
 @guest waitlog 5 \[hand\] guest: hand-over on
 waitlog 5 \[dlv\] host: delivery on \(10/10 byte checks ok
 @guest waitlog 5 \[dlv\] guest: delivery on \(10/10 byte checks ok
-waitlog 5 \[config\] delivery_group=1 delivery_lost=2
-@guest waitlog 5 \[config\] delivery_group=1 delivery_lost=2
+waitlog 5 \[config\] delivery_group=1 delivery_lost=3
+@guest waitlog 5 \[config\] delivery_group=1 delivery_lost=3
 waitlog 5 \[dlv\] host: guest delivery \(r15 B3\): delivery_group on
 @guest waitlog 5 \[dlv\] guest: guest delivery \(r15 B3\): delivery_group on
 waitlog 30 \[scene\] partner caps \(caps2 0x[0-9A-F]*F\)
@@ -141,9 +141,9 @@ waitnew 10 \[hand\] host: count: NameCode 1366003053 \(0x516B8D6D\) in this worl
 action delivery 3 60
 waitnew 10 \[dlv\] host: order 60 \(.*\): read; .*state 4 \(completed\)
 action delivery 0
-waitnew 5 \[dlv\] status \(r15 B3\): delivery_group on \(the partner takes it: yes\), delivery_lost 2; host: [0-9]+ group\(s\) received, 1 run, 2 refused
+waitnew 5 \[dlv\] status \(r15 B3\): delivery_group on \(the partner takes it: yes\), delivery_lost 3; host: [0-9]+ group\(s\) received, 1 run, 2 refused
 @guest action delivery 0
-@guest waitnew 5 \[dlv\] status \(r15 B3\): delivery_group on \(the partner takes it: yes\), delivery_lost 2; .*guest: 3 group\(s\) listed, 0 waiting, [0-9]+ asked, 1 completed, 2 refused, 0 given up
+@guest waitnew 5 \[dlv\] status \(r15 B3\): delivery_group on \(the partner takes it: yes\), delivery_lost 3; .*guest: 3 group\(s\) listed, 0 waiting, [0-9]+ asked, 1 completed, 2 refused, 0 given up
 action save_guard 5
 waitnew 5 \[save\] why now: refusal reasons
 action delivery 0

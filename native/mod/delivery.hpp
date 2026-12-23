@@ -54,7 +54,8 @@ void Tick(double now_ms) noexcept;
 // Debug action "Delivery" (debug_actions.cpp; game thread): 0 status; 1 [sid] the guest: her proxy's delivery asked of the host
 // without a terminal; 2 [sid] the guest: her game's own terminal path for her proxy (builder + evaluation through the detour; her
 // sandbox only); 3 <order id> this game's order: its delivery point and state; 4 the guest: her last request sent again (the same
-// delivery id: the host answers from his ledger).
+// delivery id: the host answers from his ledger); r23: 6 the results list and the recorded routes (read only), 7 the control runs of
+// the lost job's clean-up (docs/debug-actions.md).
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 }  // namespace st::delivery

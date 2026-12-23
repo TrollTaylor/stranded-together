@@ -4803,6 +4803,64 @@ delivered and his piece stayed where it lay, two pieces, nothing for him).
 - Works with a v1.0.11 guest (her GONE is unchanged on the wire). A v1.0.11 host with a new guest gets mode 2's delete.
 - Runs: docs/hidden-testing.md "r16: lost cargo delivered by his game".
 
+#### A lost job's leftovers (r23, v1.0.19; no key of its own: part of `delivery_lost=3`)
+
+A tester's host (v1.0.17 and v1.0.18) crashed four times on the results screen after his own deliveries: once at ds.exe+0x3250844,
+0.8 s after it opened, and three times at ds.exe+0x3409FEB, 7 to 55 s after, again after each restart from the save. How sure the cause is:
+
+* **0x3250844: proven in a run.** The lost job above leaves a record of a freed order, and the next results screen crashes on it at that
+  address, on the main thread, reading 0x74.
+* **0x3409FEB: most likely the lost job too, not proven.** A run showed that the lost job leaves an empty closed route, and that the bad value
+  read out of the tester's error.txt crashes at that address with the same call chain (planted by a dev op). The game's own code, run offline,
+  makes such a value out of an empty closed route. The tester's logs fit (the first crashing game was continued from an autosave taken 10 s
+  after a lost job). Not seen: the value growing in a running game, and which order the tester's bad entry belonged to.
+
+A player's own lost-cargo delivery happens at a terminal: the terminal flow sets bit 0 of [0x147C0D6C0]+0x58
+(0x14341F110), the completion 0x143348F70 then only marks the dynamic order (0x14334A18D: order+0x30 |= 0x80), and the flow's end
+0x1434033B0 frees it after the results screen. The lost job runs with no terminal open, so the order is freed in the same update, and
+two things keep pointing at it:
+
+* **Its result record.** 0x143348F70 pushes it (0x143245CB0, called at 0x143349EA6) with a raw pointer to the order at +0x40. The freed
+  order's description is 0, and the results page builder 0x143250150 reads description+0x74 without a check: ds.exe+0x3250844.
+* **Its route.** The game's route recorder ([[0x147C0AFF8]+8]+0x28, then one more pointer) keeps Sam's route per order: entries {key, begin, end,
+  closed} at +0x48, nodes at +0x58. The results screen's end asks for the erase (0x143248250 -> 0x1433A5030 -> 0x14340A3C0), but
+  only for an order still in the registry. The lost order opens and closes on the spot, so an empty closed entry stays, and is saved.
+  The game's compaction 0x143409F20 (after every erase) then gives that entry the mark of a node nobody uses, -1; at the next one it reads
+  the 4 bytes in front of the node array, and a negative number there crashes the one after: ds.exe+0x3409FEB, on a Worker. begin and end
+  are saved and loaded with no check, so the save keeps crashing.
+
+What the mod does now:
+
+1. **No record** (host, `delivery_lost=3`): a detour on the push 0x143245CB0. A lost job arms its order's key right before the game call
+   (`dlvrules::LostRecordKeys`, up to 8); a single record (vtable 0x143E900E8) of that very order is not pushed. Every other
+   record goes on: his own deliveries, and the guest's deliveries of his real orders (their order stays in the registry). The key is
+   disarmed by the drop, by the job's fallback, and when another world is loaded and ready (another load counter). The job's end and an area
+   change leave it armed: the game skips the mission update during an area change, so the completion and its record can come later
+   (read in the code, not run). The record itself is left alone, not freed, as the game's own early
+   return in the push does (about 1 KB per lost delivery). He loses the results page for the guest's lost package; the native line, the
+   Likes and her receipt stay. When the detour or a byte check fails, the job is refused and his piece shows again.
+2. **No route**: when the lost order is seen completed or gone, the game's own erase 0x14340A3C0 is called for its key, but only in the
+   world the piece was delivered in, ready and with nothing loading ("gone" can also mean that a world loads). Otherwise it is skipped and
+   logged, and the guard is there for the entry.
+3. **The guard** (every role, also alone; `delivery_route.cpp`, rules `delivery_route_rules.hpp`): a detour on the compaction. Before the
+   game's code, every range is cut to 0..nodes, an empty closed entry is left out, an empty open one starts at the end. It should also
+   clean a save that holds a bad entry already (read in the code; no such save was loaded in a run): the compaction runs only when the
+   game erases a finished order's route, normally at the end of that order's results screen, and the save after that is clean. Such an entry has no route, so nothing the player can see is lost. It runs
+   inside the recorder's job, which owns the arrays (everybody else takes the lock and waits for the job), so it takes no lock and logs
+   nothing there; the tick logs `[route] guard: act n: order 0x...'s route range [b, e) of n node(s) ...` with the values as they were.
+   Counts that look wrong are left to the game and logged.
+
+A results screen does not always erase a route: 0x1433A5030 skips an order that is running (its attempt +0x2C is 4). Seen once, in
+two-games-delivery-likes leg E (runs 20261222-171151 and -171849): the guest's delivery of Order 5 went through as the game's partial delivery (request entry
+"partial 1"; all 6 pieces in it were taken), the order read completed (attempt 1, order state +0x2A 4), and 0.5 s later it was in progress again
+(attempt 4, order state still 4). Its empty closed route [0, 0) was still there after the results screen. That is the game's rule for a running order;
+why the order runs again was not looked into. A relayed delivery whose order stays finished was not followed to its results screen. The mod does
+not erase that route itself, because his results page reads it; the guard drops it at the next erase of another order's route.
+
+The push's own byte check (`ResultsMgr`) runs before its detour goes in: afterwards it would read our jump (the r21 mistake). Log at the end of
+a lost job: `[dlv] host: lost job (...): cleaned up after his order: its result record was not put in his results list, its route erased`.
+Dev ops: `delivery 6` and `7`. Runs: docs/hidden-testing.md "r23".
+
 ### Vehicle cargo (round 43, M9 G71)
 
 A shared vehicle's cargo is the host's: his census of each shared vehicle's DSBaggage2 carrier is the truth, the guest's sandbox
