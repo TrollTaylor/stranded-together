@@ -7145,7 +7145,8 @@ The code is `fun_modes.cpp`, its rules `fun_rules.hpp`. Gate: `two-games-fun-mod
 * No health is lost: `ride_together`'s fall guard is open for 2.5 s, and without its hook nobody is knocked down. In the gate the game
   tried to set 830 and 949 of 1000, both were dropped, and he slid 3.6 m. Cargo and Lou's stress are the game's own business.
 * The hook goes in at the start on a host with `fun_bonk` and a guest with `fun_expected`, else at the title screen. A guest who gets the rule
-  in a loaded world without it is not knocked down until his next start.
+  in a loaded world without it is not knocked down until his next start. The launcher writes `fun_expected` for every guest: the host's
+  modes on the host's own PC, all of them for Join (docs/launcher.md "Fun modes"). No run had an online guest's file with all of them yet.
 * OVERCAFFEINATED / MOLASSES: one entry for the world, the player and the camera alike, priority 0x10. The game's own slow motion has 0x80
   and wins, and ours counts again after it; a cutscene takes ours out. The entry comes and goes with the gate, so a menu of
   one player's own has the normal pace in his game only. `[fun] speed: the game's clock runs at N %` is the game's clock read back

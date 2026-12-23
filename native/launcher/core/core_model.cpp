@@ -284,6 +284,8 @@ std::map<std::string, int> FunIni(const FunSettings& in, int players) {
     return out;
 }
 
+const int kOnlineGuestFun = static_cast<int>(fun::kAllModes);
+
 int FunMask(const std::map<std::string, int>& ini) {
     std::uint32_t mask = 0;
     for (const auto& kv : ini) {
@@ -613,6 +615,7 @@ public:
         ini.story_guest_lock = debug_.guest_orders_lock ? 3 : 0;   // round 39 G41: her copy never completes orders alone
         ini.strip_order_cargo = debug_.strip_order_cargo ? 1 : 0;  // round 40 G50: her copy of his order cargo goes after each load
         ini.guest_kit = debug_.guest_kit ? 1 : 0;                  // round 42 G62: her own kit across loads of his save
+        ini.fun_expected = kOnlineGuestFun;
         session_visit_ = false;
         return StartSession(ini, Role::join, error_out);
     }
@@ -2154,8 +2157,7 @@ private:
                                 : "Load a save in each window (Continue). The second game may first say it cannot reach the game server: press OK.";
             local_.tone = linked ? LinkView::Tone::good : LinkView::Tone::neutral;
             if (local_.second_guest)
-                local_.detail += " The second guest's window: link and presence only for now (she sees and follows the others; "
-                                 "enemies, BTs, vehicles and pickups stay host + first guest).";
+                local_.detail += " The second guest gets what a third player gets online: Play > Host lists it under Players.";
             return;
         }
         if (!local_.gone_since) local_.gone_since = now;
@@ -3120,6 +3122,7 @@ int RunWriteSession(const std::wstring& game_dir, const WriteSessionRequest& req
             ini.story_guest_lock = DebugOptionsFromSettings(settings).guest_orders_lock ? 3 : 0;   // round 39 G41, as Join
             ini.strip_order_cargo = DebugOptionsFromSettings(settings).strip_order_cargo ? 1 : 0;  // round 40 G50, as Join
             ini.guest_kit = DebugOptionsFromSettings(settings).guest_kit ? 1 : 0;                  // round 42 G62, as Join
+            ini.fun_expected = kOnlineGuestFun;                                                    // as Join
         }
     } else if (request.role == "echo" || request.role == "solo") {
         ini.role = request.role;

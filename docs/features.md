@@ -9,13 +9,25 @@ developer material.
 
 - Two players connect over Steam (Steam Networking Messages, relayed, no port forwarding)
   with a join code `DST1-XXXXX-XXXXX-XXXXX-XXXXX-CC@<host SteamID64>`.
-- In progress, not on by default: three players (Play > Host, "Players": 3). Two guests join with the same code; the
-  host links to both and passes their presence between them. Both guests get the host's save and follow his story,
-  sections and cutscenes, and every screen shows the other players' bodies with their names, outfits, backpacks and cargo,
-  and you cannot walk through any of them. All share structures and the host's enemies, he pays for what they spend, and
-  everybody sees the shared vehicles move with their drivers. Driving a shared vehicle, riding along, BTs, order cargo, deliveries
-  and handing over stay between the host and the first guest, and the later guests' voice, sounds, weapons and Odradek are not shown
-  yet. See [coop-session.md](coop-session.md) "More than two players".
+- **More than two players** (v1.5.0; two is the default): Play > Host, "Players". Every guest joins with the same code. Five and
+  more are marked experimental and need a fast upload on the host's side. The first guest to join has everything two players have.
+  *Every guest* gets the host's save, story, sections, cutscenes, weather and clock; shares structures (the host pays) and
+  enemies (hits count); sees the shared vehicles move with their drivers; and sees every other player's body, name and outfit,
+  with a backpack and cargo on the two nearest. Nobody can walk through anybody.
+  *Only the first guest:* driving and riding, BTs and bosses, order cargo and deliveries, handing things over, friendly fire,
+  voice and sounds. A later guest fights BTs of her own, a package she picks up is only in her copy of the world, and the MULEs
+  notice only the host and the first guest.
+  Tried with three real games on one PC; not tried: more real games, and more than two players over Steam. See
+  [coop-session.md](coop-session.md) "More than two players".
+- **Split screen** (v1.5.0): two players on one PC, Play > Split screen. Side by side, top and bottom, or a monitor each. Player 1
+  plays the real save (a backup is made first), player 2 is a guest without a save, so one copy of the game is enough. In a story
+  cutscene both are in, player 1's picture fills the whole screen; afterwards both halves are back. The game runs twice: a graphics
+  card with 8 GB is less than two games use. Not tried yet with two real controllers. See [launcher.md](launcher.md) "Split screen".
+- **Fun modes** (v1.5.0, all off by default): the launcher's Fun page. The host decides, everyone in the game gets them.
+  *REALLY STRANDED TOGETHER* ties two players with a rope: they pull each other, stand firm with both triggers, hang when they
+  fall over an edge and haul each other up. *BONK:* your punch knocks a friend flat. *OVERCAFFEINATED / MOLASSES:* the world runs
+  too fast or too slow. *SHARED PAIN:* when one gets hurt, everyone does, but a share never kills. *MOON BOOTS:* you fall slowly
+  and landing no longer hurts. See [coop-session.md](coop-session.md) "Fun modes".
 - New, not yet tested between two PCs: friendly visits. Play > Host "Allow friendly visitors" (off by default) takes one
   random Stranded Together visitor into your world with no prompt for the visit length (20 minutes by default) while no
   friend is linked; Play > Join "Visit someone" finds such a host at the episode you choose or earlier (you must choose

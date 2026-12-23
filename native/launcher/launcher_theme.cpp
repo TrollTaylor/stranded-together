@@ -279,11 +279,6 @@ void DrawIcon(ImDrawList* d, Icon icon, ImVec2 c, float size, ImU32 color) {
         star(0.32f, -0.30f, 0.18f);
         break;
     }
-    case Icon::big_head:   // a very large head on a small body
-        d->AddCircleFilled(P(0.0f, -0.14f), s * 0.34f, color);
-        d->PathArcTo(P(0.0f, 0.48f), s * 0.20f, 3.14159265f, 2.0f * 3.14159265f);
-        d->PathFillConvex(color);
-        break;
     case Icon::bonk: {   // a hit: a dot and the lines that fly off it
         d->AddCircleFilled(P(-0.18f, 0.18f), s * 0.24f, color);
         const float w = std::fmax(1.6f, s * 0.13f);

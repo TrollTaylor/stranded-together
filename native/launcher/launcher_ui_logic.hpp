@@ -102,6 +102,9 @@ struct PlayersNote {
     std::string untested;     // what nobody has tried yet
 };
 PlayersNote PlayersNoteFor(int players);
+// How many players a Fun mode is for, from its row: "For 2 players", "For 2 or 3 players", "For 2 to 5 players"; "" when it goes with
+// every number a host can choose.
+std::string ModePlayersText(int min_players, int max_players);
 
 // ---- Play > Split screen -------------------------------------------------------
 // The line under a player's controller: whether it is there, and "this one" while a button on it is held (`running`: the games run).
@@ -117,6 +120,8 @@ std::string SplitSizeText(const SplitView& view);
 std::string SplitRenderText(const SplitView& view);
 // What the picture's shape costs on this screen: black bands above and below, or left and right ("" when it fills its part).
 std::string SplitBandsText(const SplitView& view);
+// What happens to the two pictures in a cutscene both players are in (native/mod/split_rules.hpp "one screen").
+std::string SplitCutsceneText(SplitLayoutKind layout);
 
 // ---- Updates -----------------------------------------------------------------
 // The card on top of Play: an update to install, its download, its install, Update

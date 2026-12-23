@@ -47,6 +47,9 @@ void FunToSettings(const FunSettings& fun, json::Value& settings);
 // says what was played). Empty when nothing is on.
 std::map<std::string, int> FunIni(const FunSettings& settings, int players);
 int FunMask(const std::map<std::string, int>& ini);   // the modes in such a map as bits (SessionIni::fun_expected)
+// fun_expected of an online guest: every mode. Her launcher does not know the host's choice, and what a mode needs is hooked best
+// while her game starts. Until his rule comes the hooks only pass the game's own calls on.
+extern const int kOnlineGuestFun;
 // The Fun page's switch: `mode_key` on or off. Switching one on switches the modes off that cannot be on with it; their titles.
 FunSettings SwitchFun(const FunSettings& settings, const std::string& mode_key, bool on, std::vector<std::string>* switched_off = nullptr);
 // The titles of the modes that are on: with `fits` the ones that go with this many players, without it the ones that do not.
