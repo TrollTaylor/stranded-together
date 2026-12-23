@@ -793,6 +793,9 @@ struct Config {
     // relay_thin (a host of five or more players, players_rules.hpp RelayThin): guests far from each other get fewer of each other's
     // joint and gear frames, which saves the host's upload. 0: every frame goes to everybody.
     bool relay_thin = true;
+    // extra_gear (every player's own choice; nothing in a two-player game): the backpack and cargo on the nearest two players past the
+    // first partner (extra_gear.cpp). 0: their bodies carry nothing. Also off with partner_gear=0.
+    bool extra_gear = true;
     // Friendly visits (docs/coop-session.md "Friendly visits"; visit.cpp, visit_rules.hpp, steam_lobby.cpp). Opt-in keys the
     // launcher writes (they stay 0 by default by design: a player ticks them):
     //   visits=1 (a host): "Allow friendly visitors": while in the open world, safe (the follow save's safety test) and with no

@@ -230,8 +230,9 @@ private:
 // More than two players (docs/coop-session.md "More than two players"): every screen shows every other player. The first partner is
 // everything below (unchanged); each further one (a host's guests 2..7, a guest's other guests: link::PopExtraPose /
 // PopExtraJoints) gets a Partner of its own, by player number: its pose ring, hidden state, character debounce and real body
-// (realbody's slot of that number), moved and posed on its own timeline, its Sam's outfit and its name tag. Not drawn: its sounds,
-// voice, gear, look, and a Fragile suit's colours.
+// (realbody's slot of that number), moved and posed on its own timeline, its Sam's outfit, its capsule (partner_collision.hpp), its
+// name tag, and on the nearest two the backpack and cargo (extra_gear.hpp). Not drawn: its sounds, voice, weapons, look, and a
+// Fragile suit's colours.
 struct Partner {
     std::uint32_t gen = 0;          // link::ExtraInfo epoch
     Ring ring;
@@ -241,6 +242,7 @@ struct Partner {
     char who[24] = {};              // what the logs call it: "second partner" (the first one there was) or "player N"
     bool hidden = false;
     std::uint32_t hidden_seq = 0;
+    bool in_vehicle = false;        // the newest live pose says it rides (its capsule then stays out of the world)
     double pos[3] = {};             // the newest live pose's position
     bodies::StableId body_id;
     double next_spawn_ms = 0;
@@ -1437,6 +1439,7 @@ void ExtraTakeFrames(unsigned p) {
             Log("[players] %s live again: its body may come back in 1 s", x.who);
         }
         x.pos[0] = pose.x, x.pos[1] = pose.y, x.pos[2] = pose.z;
+        x.in_vehicle = (pose.flags & wire::kPoseInVehicle) != 0;
         if (x.ring.Push(pose.sender_ms, r, pose.x, pose.y, pose.z, pose.rot)) x.last_live_ms = r;
     }
     static wire::JointFrame jf;
@@ -1581,6 +1584,22 @@ void ExtraTick(double now) {
         const double dx = at[p].pos.x - g_local_wt.pos.x, dy = at[p].pos.y - g_local_wt.pos.y, dz = at[p].pos.z - g_local_wt.pos.z;
         want[p].dist_m = std::sqrt(dx * dx + dy * dy + dz * dz);
         loading = loading || realbody::ExtraPhase(p) == realbody::Phase::loading;
+    }
+    // What hangs on the bodies, now that they stand where they belong this frame: the capsule of each, the gear of the nearest two.
+    for (unsigned p = 1; p < players::kMaxPlayers; ++p)
+        if (g_x[p].gen)
+            collision::TickExtra(p, g_local, g_local_active && g_local_valid, realbody::ExtraEntity(p), g_x[p].in_vehicle,
+                                 g_x[p].last_live_ms > 0 ? now - g_x[p].last_live_ms : 1e9, now);
+    {
+        extragear::TickIn gin;
+        gin.local = g_local;
+        gin.local_active = g_local_active && g_local_valid;
+        gin.sam[0] = g_local_wt.pos.x, gin.sam[1] = g_local_wt.pos.y, gin.sam[2] = g_local_wt.pos.z;
+        // (a body comes first, and nothing loads while the gates of TrySpawn are shut)
+        gin.hold = loading || realbody::GetPhase() == realbody::Phase::loading || g_local_stop || partner::GameRemovingEchoes() || holo::DbChanged() ||
+                   UiLoadHeld(now);
+        gin.now_ms = now;
+        ST_PERF("extragear::Tick", extragear::Tick(gin));
     }
     const unsigned p = g_x_gate.Next(want, loading, now);
     if (!p) return;
@@ -2710,7 +2729,6 @@ static void TickBody() noexcept {
 
     // Gear (partner_gear.hpp): our gear read, the partner's and the self view's props kept on their bodies.
     ST_PERF("gear::Tick", gear::Tick(g_local, g_local_active && g_local_valid, now));
-    extragear::Tick(now);  // more than two players: the further players' gear (extra_gear.hpp)
 
     // Round 48 (M14 G129, npc_double.hpp): a story NPC of the partner's character near the partner body (the porter body meanwhile;
     // FollowPeerCharacter respawns the body on the guard's change next tick)
