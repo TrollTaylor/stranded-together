@@ -123,6 +123,15 @@ constexpr unsigned StepsSeconds(unsigned limit) {
 //   players 3                    role host + launcherini only (more than two players, stage 0): a third game, guest2, on the
 //                                launcher's guest2.ini (--write-session local-test --second-guest; ST_INSTANCE_DIR
 //                                automation\guest2, port 27557, its own scratch, profile-only); "@guest2 <step>" goes to it
+//   players <2..8>               ... and more: the host's max_players. At most 3 of them are real games, the rest are fakes:
+//   fakes <n> [options]          the last <n> of the players are fake guests: tools\fakepeer, which the host's game (and every
+//                                other real one) takes for players: a body, a name, a way. "players 8" + "fakes 6": the host, the
+//                                guest and 6 fakes; "players 2" + "fakes 1": one real game. launcherini only. Options: st_fakepeer's
+//                                (docs/testing.md), but not the ones about the link, which the supervisor gives.
+//   fakes start [k] | fakes stop | fakes start: k more of them (all that are left), once every real guest is linked, so that the
+//                                real guest is guest 1. None in the scenario: right after its "start" line. stop: all of them.
+//   @fakes <step>                waitlog / waitnew / nolog on the fakes' output (<run>\fakes.log), or one of their actions
+//                                ("@fakes @2 hide 5"; tools\fakepeer\fake_rules.hpp kVerbs)
 //   launcherini local-test       role host only: both games run the session.ini the launcher's Local test writes
 //                                (supervisor --launcher-ini <dir>, HiddenIniFromLauncher); no "ini" lines then
 //   timeout <s>                  steps limit, 30..1200 (default 360); the game's lifetime cap follows (RunLifetimeSeconds)
@@ -152,7 +161,7 @@ constexpr unsigned StepsSeconds(unsigned limit) {
 // nolog: fails when the log already has a matching line (a negative check, no waiting).
 // relaunch (round 50, r14; "@guest relaunch" only): after "@guest quit", waits for the guest's exit, starts her game again (a cold
 // start: a new process with the same folder and automation channel) and confirms its save redirect, as at the run's start.
-enum class StepKind { mod, waitready, waitlog, nolog, until, sleep, note, waitnew, textures, relaunch };
+enum class StepKind { mod, waitready, waitlog, nolog, until, sleep, note, waitnew, textures, relaunch, fakes_start, fakes_stop, fakes_do };
 struct Step {
     StepKind kind = StepKind::mod;
     int line = 0;
@@ -162,7 +171,8 @@ struct Step {
     bool fresh = false;         // untilnew: only lines written since the step started
     std::uint32_t seconds = 0;  // waitready / waitlog / until
     std::uint32_t ms = 0;       // sleep / until interval
-    int target = 0;             // 0 the first game, 1 the second (guest), 2 both (mod commands, waitready), 3 the third (guest2)
+    int target = 0;             // 0 the first game, 1 the second (guest), 2 both (mod commands, waitready), 3 the third (guest2), 4 the fakes
+    unsigned count = 0;         // fakes_start: how many (0: the rest)
 };
 struct Scenario {
     std::string role = "solo";
@@ -184,8 +194,13 @@ struct Scenario {
     std::string launcher_ini;
     int launcher_ini_line = 0;
     // "players 3" (more than two players, stage 0): a third game (guest2) on the launcher's guest2.ini. 2 = the two games.
+    // Up to 8 with fakes.
     unsigned players = 2;
     int players_line = 0;
+    unsigned fakes = 0;                    // the last `fakes` of the players are st_fakepeer's
+    int fakes_line = 0;
+    std::vector<std::string> fakes_args;   // its options, one word each
+    unsigned RealGames() const { return role == "host" ? players - fakes : 1; }
     // "start": the quickstart spec ("" = no start line) and how long the world may take
     std::string quickstart;
     int quickstart_line = 0;
@@ -208,7 +223,8 @@ bool ScenarioIniKeyAllowed(const std::string& key);
 // automation / sandbox key at all (the mod must refuse it in DllMain).
 std::string UnredirectedGuestIniText(unsigned port_local, unsigned port_peer);
 // places: the named places "goto <name>" may use (nullptr: none, only coordinates).
-bool ParseScenario(const std::string& text, Scenario* out, std::string* error, const std::vector<Place>* places = nullptr);
+// running: more steps for a run that is on (a held session): its games and fakes are what the prefixes are checked against.
+bool ParseScenario(const std::string& text, Scenario* out, std::string* error, const std::vector<Place>* places = nullptr, const Scenario* running = nullptr);
 // Seconds the supervisor waits for the ack of one mod command.
 unsigned AckTimeoutSeconds(const std::string& mod_command);
 

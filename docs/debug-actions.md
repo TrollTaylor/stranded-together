@@ -378,13 +378,14 @@ every 60 s in the world `[perf] 60 s: mod tick mean <ms>, max <ms>; ticks over 2
 then `[actidx] 60 s: <n> generations; actor_index=..; generation ..; last pass .. ms (period .., overrun .., max age ..); reads
 per tick mean .., max ..; its tick mean .. us, max .. us; resets ..; uses / fallbacks: etarget a / b, esync .., esync camps ..,
 census .., carriers .., bots ..`. In hidden runs a third line names the ten modules with the largest max (`[perf] 60 s modules
-by max (hidden runs): ...`). A timer over 0.5 us per call turns the per-module timers off for the session (`slow modules: not
+by max (hidden runs): ...`), a fourth the spread (`[perf] 60 s spread (hidden runs): mod tick p50 .. p95 .. p99 .. ms; frame p50 ..`). A timer over 0.5 us per call turns the per-module timers off for the session (`slow modules: not
 timed`).
 
 | Op | What it does |
 |---|---|
 | `0` | The current window now: `[perf] now (<s> s): ...` (the same format, since the last minute line), the hidden-run module list, and `[actidx] now: ...`. |
 | `1` | The machine benches again: `[perf] machine (the perf action): ...`. |
+| `2` | A new window from now on (a scenario's next minute line then holds nothing older). |
 
 Scenarios: `perf-host-alone`, `perf-two-games` (hidden-testing.md "r17: B2").
 

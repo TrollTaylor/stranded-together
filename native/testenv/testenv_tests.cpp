@@ -1265,7 +1265,33 @@ void SandboxRules() {
           "scenario: @guest2 needs players 3");
     Check(!te::ParseScenario("role host\ngraphics low\nplayers 3\nquit\n", &sc, &err), "scenario: players 3 needs launcherini local-test");
     Check(!te::ParseScenario("role solo\nplayers 3\nquit\n", &sc, &err), "scenario: players 3 needs role host");
-    Check(!te::ParseScenario("role host\ngraphics low\nlauncherini local-test\nplayers 4\nquit\n", &sc, &err), "scenario: players 2|3 only");
+    Check(!te::ParseScenario("role host\ngraphics low\nlauncherini local-test\nplayers 4\nquit\n", &sc, &err), "scenario: more than three players need fakes");
+    // v1.5.0: "players <n>" with "fakes <k>": the last k are st_fakepeer's
+    const std::string two = "role host\ngraphics low\nlauncherini local-test\n";
+    Check(te::ParseScenario(two + "players 8\nfakes 6 --radius 6 --path walk --name \"A porter\"\nstart story 12\n@fakes waitlog 60 6 of 6\n@fakes @2 hide 5\n@guest snapshot\nquit\n", &sc, &err) &&
+              sc.players == 8 && sc.fakes == 6 && sc.RealGames() == 2 && sc.fakes_args.size() == 6 && sc.fakes_args[5] == "A porter",
+          "scenario: players 8 with 6 fakes", err);
+    Check(sc.steps.size() == 7 && sc.steps[1].target == 2 && sc.steps[2].kind == te::StepKind::fakes_start && sc.steps[2].count == 0 && sc.steps[3].target == 4 &&
+              sc.steps[3].kind == te::StepKind::waitlog && sc.steps[3].seconds == 60 && sc.steps[4].kind == te::StepKind::fakes_do && sc.steps[4].count == 2 && sc.steps[4].text == "@2 hide 5",
+          "scenario: the fakes start after the start line, and take steps");
+    Check(te::ParseScenario(two + "players 8\nfakes 6\nstart\nfakes start 2\nfakes start 4\nfakes stop\nquit\n", &sc, &err) && sc.steps.size() == 6 && sc.steps[2].count == 2 &&
+              sc.steps[3].count == 4 && sc.steps[4].kind == te::StepKind::fakes_stop,
+          "scenario: fakes in two lots", err);
+    Check(te::ParseScenario(two + "players 2\nfakes 1\nstart\nquit\n", &sc, &err) && sc.RealGames() == 1 && sc.steps[0].target == 0 && sc.steps[1].target == 0,
+          "scenario: one real game and a fake", err);
+    Check(te::ParseScenario(two + "players 5\nfakes 2\n@guest2 waitready 60\nquit\n", &sc, &err) && sc.RealGames() == 3, "scenario: three real games and two fakes", err);
+    for (const char* bad : {"players 8\nfakes 4\nquit\n", "players 3\nfakes 3\nquit\n", "players 9\nfakes 7\nquit\n", "fakes 0\nquit\n", "fakes 2\nquit\n", "players 3\nfakes 1\nfakes 1\nquit\n",
+                            "players 3\nfakes 1 --what\nquit\n", "players 3\nfakes 1 --secret ABC\nquit\n", "players 3\nfakes 1 --count 2\nquit\n", "players 3\nfakes 1 --name \"a\nquit\n",
+                            "players 3\nfakes 1\n@fakes dance\nquit\n", "players 3\nfakes 1\n@fakes quit\nquit\n", "players 3\nfakes 1\nfakes start 2\nquit\n", "players 3\n@fakes leave\nquit\n",
+                            "players 3\nfakes start\nquit\n", "players 2\nfakes 1\n@guest snapshot\nquit\n", "players 3\nfakes 1\n@guest2 snapshot\nquit\n", "players 3\nfakes 1\n@fakes waitlog x\nquit\n"})
+        Check(!te::ParseScenario(two + bad, &sc, &err), "scenario: a bad fakes / players line refused", bad);
+    Check(!te::ParseScenario("role host\ngraphics low\nplayers 3\nfakes 1\nquit\n", &sc, &err), "scenario: fakes need launcherini local-test");
+    {   // a held session's steps are checked against the run that is on
+        te::Scenario on, more;
+        Check(te::ParseScenario(two + "players 4\nfakes 2\nstart\nquit\n", &on, &err), "scenario: a run with two fakes", err);
+        Check(te::ParseScenario("@fakes leave\n@guest snapshot\nfakes start 1\n", &more, &err, nullptr, &on) && more.steps.size() == 3 && !more.fakes_line, "held steps: the run's fakes and guest", err);
+        Check(!te::ParseScenario("@guest2 snapshot\n", &more, &err, nullptr, &on) && !te::ParseScenario("fakes 1\n@fakes leave\n", &more, &err, nullptr, &on), "held steps: no third game, no new fakes line");
+    }
     // round 6 T2: launcherini may add the test switches of Fragile's textures / the v0.23 tint, nothing else
     Check(te::ParseScenario("role host\ngraphics low\nlauncherini local-test\nini fragile_suit_colour=1\n@guest ini textures_send=0\nquit\n", &sc, &err) &&
               sc.ini.size() == 1 && sc.guest_ini.size() == 1,

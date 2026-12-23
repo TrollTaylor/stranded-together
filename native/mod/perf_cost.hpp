@@ -7,7 +7,7 @@
 //     cost of one mod read: a kernel call, a property of the machine) and a 2,000-call QPC bench. A timer over 0.5 us per call (a
 //     hypervisor's) turns the per-module timers off for the session: the cost line must not become a cost on a slow-kernel machine.
 //   * '[perf] 60 s: ...' every minute in the world (perf_rules.hpp FormatWindow), then the actor index's own line.
-//   * the debug action `perf`: 0 the current window now ('[perf] now (<s> s): ...'), 1 the benches again.
+//   * the debug action `perf`: 0 the current window now ('[perf] now (<s> s): ...'), 1 the benches again, 2 a new window.
 // Game thread only.
 #pragma once
 #include <cstddef>
@@ -42,7 +42,7 @@ struct Scope {
 // frame gap is counted then; the machine bench runs after 5 s of it).
 void TickDone(double t0_us, double now_ms, bool in_world) noexcept;
 
-// The debug action `perf` (debug_actions.cpp): 0 the current window now, 1 the benches again.
+// The debug action `perf` (debug_actions.cpp): 0 the current window now, 1 the benches again, 2 a new window.
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;
 
 }  // namespace st::perfcost

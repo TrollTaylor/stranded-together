@@ -285,7 +285,7 @@ std::wstring ChildEnvironment(bool steam_app_id, const std::vector<std::wstring>
 // Only that one handle is inherited (PROC_THREAD_ATTRIBUTE_HANDLE_LIST).
 bool Launch(Owned& o, const std::wstring& exe, const std::wstring& args, const std::wstring& cwd, bool steam_env,
             const std::wstring& stdout_file = {}, const std::vector<std::wstring>& extra_env = {}, HANDLE* process_out = nullptr,
-            DWORD* pid_out = nullptr) {
+            DWORD* pid_out = nullptr, bool tool = false) {  // tool: a console program: no window, and its output goes behind the file's end
     std::wstring desk = L"WinSta0\\" + te::Widen(o.desktop_name);
     STARTUPINFOEXW six{};
     STARTUPINFOW& si = six.StartupInfo;
@@ -297,11 +297,11 @@ bool Launch(Owned& o, const std::wstring& exe, const std::wstring& args, const s
     std::wstring env = ChildEnvironment(steam_env, extra_env);
     HANDLE out = INVALID_HANDLE_VALUE;
     std::vector<unsigned char> attr_buf;
-    DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP;
+    DWORD flags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP | (tool ? CREATE_NO_WINDOW : 0ul);
     if (!stdout_file.empty()) {
         SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-        out = CreateFileW(stdout_file.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL,
-                          nullptr);
+        out = CreateFileW(stdout_file.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, tool ? OPEN_ALWAYS : CREATE_ALWAYS,
+                          FILE_ATTRIBUTE_NORMAL, nullptr);
         SIZE_T size = 0;
         InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
         attr_buf.resize(size);
@@ -505,6 +505,16 @@ struct Guest {
     std::string ini_text;  // round 50 (r14): its session.ini as deployed (the mod takes it once; "@guest relaunch" writes it again)
 };
 
+// One st_fakepeer process with `count` of the scenario's fake guests (numbers first .. first + count - 1).
+struct FakePeer {
+    HANDLE process = nullptr;
+    DWORD pid = 0;
+    unsigned first = 1, count = 0;
+    std::wstring control;   // the file it takes its actions from
+    bool quit_sent = false, ended = false;
+    std::string name() const { return "fakes" + std::to_string(first); }
+};
+
 // Resource use of the game processes (two-game runs: what two low-settings games cost).
 struct ResourceSample {
     double t = 0;
@@ -525,6 +535,8 @@ struct Run {
     Owned o;
     Guest g;
     Guest g2;  // more than two players, stage 0 ("players 3"): the third game, guest2
+    std::vector<FakePeer> fakes;   // "fakes <n>": the processes started so far
+    std::wstring fakes_log;        // what they all print: <run>\fakes.log
     te::Scenario scenario;
     ULONGLONG deadline = 0;
     unsigned seq = 0;
@@ -542,7 +554,7 @@ struct Run {
     int failures = 0;
     std::vector<te::Place> places;     // --places
     // waitnew: each game's log size when the previous step started and when this one started
-    unsigned long long log_prev[3] = {}, log_cur[3] = {};  // [2]: guest2
+    unsigned long long log_prev[4] = {}, log_cur[4] = {};  // [2]: guest2, [3]: the fakes
     std::size_t step_index = 0, step_total = 0;  // progress.jsonl
     std::string end_reason;
     std::string error_before;  // sha256 of <game>\error.txt before the run ("" = none)
@@ -639,6 +651,8 @@ void SampleResources(Run& r, bool force = false) {
     if (r.o.process && Alive(r.o)) procs.push_back({r.o.process, r.o.pid, "host"});
     if (r.g.on && r.g.process && WaitForSingleObject(r.g.process, 0) == WAIT_TIMEOUT) procs.push_back({r.g.process, r.g.pid, "guest"});
     if (r.g2.on && r.g2.process && WaitForSingleObject(r.g2.process, 0) == WAIT_TIMEOUT) procs.push_back({r.g2.process, r.g2.pid, "guest2"});
+    for (const FakePeer& f : r.fakes)
+        if (f.process && WaitForSingleObject(f.process, 0) == WAIT_TIMEOUT) procs.push_back({f.process, f.pid, "fakes"});
     if (procs.empty()) return;
     double tot_ws = 0, tot_gpu = 0, tot_cpu = 0, tot_priv = 0;
     for (const P& p : procs) {
@@ -649,7 +663,7 @@ void SampleResources(Run& r, bool force = false) {
             r.tracks.push_back(ResourceTrack{});
             t = &r.tracks.back();
             t->pid = p.pid;
-            t->name = r.g.on ? p.name : "game";
+            t->name = r.scenario.role == "host" ? p.name : "game";
         }
         ResourceSample s;
         s.t = static_cast<double>(now - g_t0) / 1000.0;
@@ -718,8 +732,22 @@ bool OneGuestAlive(const Guest& g) { return !g.on || !g.process || WaitForSingle
 bool GuestAlive(const Run& r) { return OneGuestAlive(r.g) && OneGuestAlive(r.g2); }
 // A step's guest game: target 1 the guest, 3 guest2 (players 3); nullptr: the first game.
 Guest* GuestFor(Run& r, int target) { return target == 1 && r.g.on ? &r.g : target == 3 && r.g2.on ? &r.g2 : nullptr; }
-const char* TargetPrefix(int target) { return target == 1 ? "@guest " : target == 2 ? "@both " : target == 3 ? "@guest2 " : ""; }
-int LogIndex(int target) { return target == 1 ? 1 : target == 3 ? 2 : 0; }
+const char* TargetPrefix(int target) { return target == 1 ? "@guest " : target == 2 ? "@both " : target == 3 ? "@guest2 " : target == 4 ? "@fakes " : ""; }
+int LogIndex(int target) { return target == 1 ? 1 : target == 3 ? 2 : target == 4 ? 3 : 0; }
+
+// A fakes process that ends on its own is a failed run, but the games go on (what the host does then is worth seeing).
+void CheckFakes(Run& r) {
+    for (FakePeer& f : r.fakes)
+        if (!f.ended && f.process && WaitForSingleObject(f.process, 0) != WAIT_TIMEOUT) {
+            f.ended = true;
+            DWORD code = 0;
+            GetExitCodeProcess(f.process, &code);
+            if (f.quit_sent) continue;
+            ++r.failures;
+            Out("FAIL: the fake guests %u to %u ended by themselves (exit %lu): see fakes.log", f.first, f.first + f.count - 1, code);
+        }
+}
+
 
 // Waits `ms` while watching the process and the safety rules. False = stop the run.
 bool Watch(Run& r, DWORD ms) {
@@ -743,6 +771,7 @@ bool Watch(Run& r, DWORD ms) {
             if (r.end_reason.empty()) r.end_reason = "the guest2 game exited";
             return false;
         }
+        CheckFakes(r);
         SampleResources(r);
         if (Expired(r)) {
             r.end_reason = "run timeout";
@@ -809,7 +838,7 @@ bool ModCommand(Run& r, const std::string& cmd, std::string* detail, int target 
 bool LogMatches(Run& r, const std::regex& re, std::string* line_out, int target = 0, unsigned long long from = 0) {
     std::string text;
     const Guest* gp = GuestFor(r, target);
-    if (!te::ReadFileBytes(gp ? gp->log_path : r.log_path, &text)) return false;
+    if (!te::ReadFileBytes(target == 4 ? r.fakes_log : gp ? gp->log_path : r.log_path, &text)) return false;
     std::size_t at = from <= text.size() ? static_cast<std::size_t>(from) : 0;  // a shorter log (rotated): all of it
     if (at > 0 && text[at - 1] != '\n') {  // the offset fell inside a line: from the next one
         const std::size_t nl = text.find('\n', at);
@@ -1013,6 +1042,90 @@ bool TexturesCommand(Run& r, const std::string& cmd, std::string* detail) {
 }
 
 bool WaitSavesEvidence(Run& r, std::string* detail, int target = 0);
+
+// ---- the fake guests ("fakes <n>"): st_fakepeer from this program's own folder, in the run's job like the games. They learn the
+// host's port and secret from the session.ini he was deployed with (its copy in the run folder), never from a command line.
+bool StartFakes(Run& r, unsigned want, std::string* detail) {
+    unsigned have = 0;
+    for (const FakePeer& f : r.fakes) have += f.count;
+    if (have >= r.scenario.fakes) return *detail = "all " + std::to_string(have) + " fakes have been started", false;
+    FakePeer f;
+    f.first = have + 1;
+    f.count = want ? want : r.scenario.fakes - have;
+    if (have + f.count > r.scenario.fakes) return *detail = "only " + std::to_string(r.scenario.fakes - have) + " fakes are left", false;
+    // Places are given in the order they come: the real guests first.
+    const ULONGLONG t0 = GetTickCount64();
+    std::string line;
+    for (int g = 1; g <= 2; ++g) {
+        if (!(g == 1 ? r.g.on : r.g2.on)) continue;
+        const std::regex re(g == 1 ? "\\[link\\] CONNECTED" : "\\[link\\] guest 2 CONNECTED");
+        while (!LogMatches(r, re, &line))
+            if (GetTickCount64() - t0 > 120000 || !Watch(r, 250)) return *detail = "guest " + std::to_string(g) + "'s game is not linked to the host's", false;
+    }
+    std::wstring self(1024, L'\0');
+    self.resize(GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())));
+    const std::wstring dir = self.substr(0, self.find_last_of(L'\\'));
+    f.control = r.run + L"\\fakes-" + std::to_wstring(r.fakes.size() + 1) + L"-control.txt";
+    if (!te::WriteFileAtomic(f.control, "")) return *detail = "no control file", false;
+    std::wstring args = L"--host-ini \"" + r.run + L"\\session-host-deployed.ini\" --control \"" + f.control + L"\" --count " + std::to_wstring(f.count) + L" --first " +
+                        std::to_wstring(f.first) + L" --of " + std::to_wstring(r.scenario.fakes) + L" --report";
+    for (const std::string& a : r.scenario.fakes_args) args += L" \"" + te::Widen(a) + L"\"";
+    if (!Launch(r.o, dir + L"\\st_fakepeer.exe", args, r.run, false, r.fakes_log, {}, &f.process, &f.pid, true)) return *detail = "st_fakepeer.exe could not be started", false;
+    r.fakes.push_back(f);
+    *detail = "fake guests " + std::to_string(f.first) + " to " + std::to_string(f.first + f.count - 1) + " of " + std::to_string(r.scenario.fakes) + " started (pid " +
+              std::to_string(f.pid) + ", output fakes.log)";
+    return true;
+}
+
+void TellFakes(const FakePeer& f, const std::string& line) {
+    // Behind what is there: the tool reads on from where it was.
+    const HANDLE h = CreateFileW(f.control.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_ALWAYS, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD n = 0;
+    WriteFile(h, line.data(), static_cast<DWORD>(line.size()), &n, nullptr);
+    WriteFile(h, "\n", 1, &n, nullptr);
+    CloseHandle(h);
+}
+
+// They say goodbye and end; one that does not within 5 s is ended (this run's own process, by its handle).
+void StopFakes(Run& r, std::string* detail) {
+    unsigned n = 0, forced = 0;
+    for (FakePeer& f : r.fakes)
+        if (f.process && !f.ended && !f.quit_sent) f.quit_sent = true, TellFakes(f, "quit"), ++n;
+    for (FakePeer& f : r.fakes) {
+        if (!f.process || f.ended) continue;
+        if (WaitForSingleObject(f.process, 5000) == WAIT_TIMEOUT) TerminateProcess(f.process, 1), WaitForSingleObject(f.process, 2000), ++forced;
+        f.ended = true;
+    }
+    *detail = std::to_string(n) + " fakes process(es) ended" + (forced ? ", " + std::to_string(forced) + " by force" : "");
+}
+
+// An action for one fake (who) or all of them: done when each has said so.
+bool FakesDo(Run& r, const te::Step& s, std::string* detail) {
+    unsigned want = 0;
+    const unsigned long long from = FileSize(r.fakes_log);
+    for (FakePeer& f : r.fakes) {
+        if (f.ended || f.quit_sent || (s.count && (s.count < f.first || s.count >= f.first + f.count))) continue;
+        want += s.count ? 1 : f.count;
+        TellFakes(f, s.text);
+    }
+    if (!want) return *detail = "no such fake is running", false;
+    const ULONGLONG end = GetTickCount64() + 5000;
+    for (;;) {
+        std::string text;
+        te::ReadFileBytes(r.fakes_log, &text);
+        unsigned done = 0, not_done = 0;
+        for (std::size_t at = from < text.size() ? static_cast<std::size_t>(from) : text.size(); (at = text.find("] " + s.text + " -> ", at)) != std::string::npos;) {
+            at += s.text.size() + 6;
+            const std::string l = text.substr(at, text.find_first_of("\r\n", at) - at);
+            (l.rfind("done", 0) == 0 ? done : not_done) += 1;
+            if (detail->size() < 400) *detail += (detail->empty() ? "" : " | ") + l;
+        }
+        if (done + not_done >= want) return not_done == 0;
+        detail->clear();
+        if (GetTickCount64() >= end || !Watch(r, 100)) return *detail = std::to_string(done + not_done) + " of " + std::to_string(want) + " fakes answered", false;
+    }
+}
 // Round 50 (r14, "@guest relaunch"): the guest's cold start. After her own quit ("@guest quit"): her exit (90 s at most, else
 // her process alone is ended), then her game again with the same folder, environment and automation channel (a new process:
 // nothing of the first one's memory), and its save redirect confirmed as at the run's start (else it is ended and the step fails).
@@ -1069,6 +1182,7 @@ bool RunStep(Run& r, const te::Step& s) {
         r.log_cur[0] = FileSize(r.log_path);
         r.log_cur[1] = r.g.on ? FileSize(r.g.log_path) : 0;
         r.log_cur[2] = r.g2.on ? FileSize(r.g2.log_path) : 0;
+        r.log_prev[3] = r.log_cur[3], r.log_cur[3] = FileSize(r.fakes_log);
         const ULONGLONG t0 = GetTickCount64();
         bool ok = false;
         std::string detail, what;
@@ -1080,6 +1194,19 @@ bool RunStep(Run& r, const te::Step& s) {
             case te::StepKind::relaunch:
                 what = "@guest relaunch";
                 ok = RelaunchGuest(r, &detail);
+                break;
+            case te::StepKind::fakes_start:
+                what = "fakes start" + (s.count ? " " + std::to_string(s.count) : std::string());
+                ok = StartFakes(r, s.count, &detail);
+                break;
+            case te::StepKind::fakes_stop:
+                what = "fakes stop";
+                StopFakes(r, &detail);
+                ok = true;
+                break;
+            case te::StepKind::fakes_do:
+                what = "@fakes " + s.text;
+                ok = FakesDo(r, s, &detail);
                 break;
             case te::StepKind::note:
                 what = "note " + s.text;
@@ -1258,10 +1385,10 @@ void Hold(Run& r) {
             // The steps parse as a scenario of the run's role; nothing that changes the run's set-up.
             te::Scenario sc;
             std::string err;
-            const bool parsed = te::ParseScenario("role " + r.scenario.role + "\n" + text, &sc, &err, &r.places);
+            const bool parsed = te::ParseScenario(text, &sc, &err, &r.places, &r.scenario);
             if (parsed && (!sc.quickstart.empty() || !sc.ini.empty() || !sc.host_ini.empty() || !sc.guest_ini.empty() || !sc.launcher_ini.empty() ||
-                           sc.low_graphics || sc.guest_unredirected || sc.timeout_s != te::kDefaultRunSeconds))
-                err = "a held session's steps cannot set start / ini / graphics / timeout / launcherini / guest (the run is set up already)";
+                           sc.low_graphics || sc.guest_unredirected || sc.players_line || sc.fakes_line || sc.timeout_s != te::kDefaultRunSeconds))
+                err = "a held session's steps cannot set start / ini / graphics / timeout / launcherini / guest / players / fakes <n> (the run is set up already)";
             if (!parsed || !err.empty()) {
                 Out("held session %s: REFUSED: %s", te::Narrow(base).c_str(), err.c_str());
                 te::WriteFileAtomic(outbox + L"\\" + base + L".json", "{\"ok\":false,\"error\":\"" + te::JsonEscape(err) + "\",\"steps\":[]}\n");
@@ -1468,20 +1595,21 @@ int RunGame(Args& a) {
             Out("REFUSED: --launcher-ini does not go with --sandbox-session / --no-mod");
             return 2;
         }
-        if (r.scenario.players == 3 && !te::ReadFileBytes(d + L"\\guest2.ini", &launcher_guest2_ini)) {
-            Out("REFUSED: players 3: --launcher-ini %s has no guest2.ini (StrandedTogether.exe --write-session local-test --second-guest)",
+        if (r.scenario.RealGames() == 3 && !te::ReadFileBytes(d + L"\\guest2.ini", &launcher_guest2_ini)) {
+            Out("REFUSED: a third game: --launcher-ini %s has no guest2.ini (StrandedTogether.exe --write-session local-test --second-guest)",
                 te::Narrow(d).c_str());
             return 2;
         }
         // The launcher's host-save guest folder has no save slot (SeedSessionGuest): the same for the guest's scratch.
-        if (launcher_guest_ini.find("\nhost_save=1") != std::string::npos && !a.guest_profile_only) {
+        if (r.scenario.RealGames() >= 2 && launcher_guest_ini.find("\nhost_save=1") != std::string::npos && !a.guest_profile_only) {
             a.guest_profile_only = true;
             Out("--launcher-ini: the guest's file has host_save=1: guest seed profile-only (as the launcher's local-guest folder)");
         }
     }
     const unsigned limit = std::min(a.timeout_s, r.scenario.timeout_s);
     // role host: a second (guest) game in <mod>\automation\guest (ST_INSTANCE_DIR=automation\guest)
-    r.g.on = r.scenario.role == "host";
+    r.g.on = r.scenario.role == "host" && r.scenario.RealGames() >= 2;  // not with fakes only ("players 2" + "fakes 1")
+    r.fakes_log = r.run + L"\\fakes.log";
     if (r.g.on) {
         r.g.dir = r.mod_dir + L"\\automation\\guest";
         r.g.auto_in = r.g.dir + L"\\automation\\in";
@@ -1494,7 +1622,7 @@ int RunGame(Args& a) {
         }
     }
     // players 3 (more than two players, stage 0): a third game in <mod>\automation\guest2 (ST_INSTANCE_DIR=automation\guest2)
-    r.g2.on = r.g.on && r.scenario.players == 3;
+    r.g2.on = r.g.on && r.scenario.RealGames() == 3;
     if (r.g2.on) {
         r.g2.dir = r.mod_dir + L"\\automation\\guest2";
         r.g2.auto_in = r.g2.dir + L"\\automation\\in";
@@ -1620,6 +1748,7 @@ int RunGame(Args& a) {
     so.extra = r.scenario.ini;                         // scenario "ini key=value" lines (allow-listed)
     so.extra.insert(so.extra.end(), r.scenario.host_ini.begin(), r.scenario.host_ini.end());  // "@host ini": this game only
     so.extra.insert(so.extra.end(), tex_lines.begin(), tex_lines.end());                      // "textures": the run's folder
+    if (r.scenario.fakes) so.extra.push_back("max_players=" + std::to_string(r.scenario.players));  // the launcher's file says 2 or 3
     // launcherini: each game's file is the launcher's, with only the save location swapped for this run's redirect
     std::string host_text = a.no_mod ? te::RedirectOnlyIniText(extra_root) : a.sandbox_session ? te::SandboxSessionIniText(sandbox_name, foreign) : te::SessionIniText(so);
     if (!launcher_host_ini.empty()) {
@@ -1925,6 +2054,12 @@ int RunGame(Args& a) {
             const auto any_guest = [&]() { return (r.g.on && r.g.process && OneGuestAlive(r.g)) || (r.g2.on && r.g2.process && OneGuestAlive(r.g2)); };
             while ((Alive(r.o) || any_guest()) && GetTickCount64() < end) Sleep(250);
             if (Alive(r.o) || any_guest()) KillOwned(r.o, "did not exit after quit");
+        }
+        if (!r.fakes.empty()) {
+            std::string d;
+            StopFakes(r, &d);
+            Out("fakes: %s", d.c_str());
+            for (FakePeer& f : r.fakes) CloseHandle(f.process), f.process = nullptr;
         }
         KillOwned(r.o, "end of run (no-op when everything exited)");
         if (r.g.on && r.g.process) {
@@ -2269,6 +2404,7 @@ int RunGame(Args& a) {
         j += gl;
         j += ",\"guest2_saves_evidence\":\"" + te::JsonEscape(r.g2.evidence) + "\",\"guest2_scratch_changes\":" + JsonList(guest2_scratch_changes);
     }
+    j += ",\"players\":" + std::to_string(r.scenario.role == "host" ? r.scenario.players : 1u) + ",\"fakes\":" + std::to_string(r.scenario.fakes);
     j += ",\"graphics_settings_cfg\":\"" + te::JsonEscape(appdir ? (a.settings_cfg.empty() ? std::string("low") : te::Narrow(a.settings_cfg)) : std::string()) + "\"";
     j += ",\"resources\":" + resources;
     j += ",\"steps\":[";

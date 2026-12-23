@@ -70,6 +70,11 @@ param(
     # then "quit". Every scenario line works, "goto <place>" too (tools\testenv\places.txt).
     [string[]]$Steps,
     [ValidateSet('solo', 'host')][string]$Role = 'solo',  # -Steps: one game, or two (role host; -LauncherIni: the Local test's)
+    # -Steps with -LauncherIni: so many players (2..8), the last -Fakes of them st_fakepeer's fake guests, with its options, e.g.
+    # -Players 5 -Fakes 3 -FakeArgs '--path walk --radius 6' (docs/hidden-testing.md "Fake guests").
+    [ValidateRange(2, 8)][int]$Players = 2,
+    [ValidateRange(0, 7)][int]$Fakes = 0,
+    [string]$FakeArgs,
     [string]$Start = 'continue',                          # -Steps: the start line's spec (continue | story <n> | load <type> <i>)
     [switch]$NoStart,                                     # -Steps: no start line (the title flow is the test)
     [string]$Name,                                        # -Steps: the run folder's name (default "steps")
@@ -81,6 +86,7 @@ param(
     [switch]$NoPrune
 )
 $ErrorActionPreference = 'Stop'
+if (-not $Steps -and ($Fakes -or $Players -ne 2 -or $FakeArgs)) { throw '-Players / -Fakes / -FakeArgs go with -Steps (a scenario file has its own lines)' }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if (-not $BuildDir) { $BuildDir = Join-Path $repo 'build-testenv' }
 $bin = Join-Path $BuildDir $Config
@@ -109,7 +115,7 @@ if (-not $NoBuild) {
         & cmake -S $repo -B $BuildDir -G 'Visual Studio 17 2022' -A x64 | Out-Host
         if ($LASTEXITCODE) { throw 'cmake configure failed' }
     }
-    & cmake --build $BuildDir --config $Config --target st_mod st_testenv_supervisor st_testenv_probe st_launcher st_textool -- '/m' '/verbosity:minimal' | Out-Host
+    & cmake --build $BuildDir --config $Config --target st_mod st_testenv_supervisor st_testenv_probe st_launcher st_textool st_fakepeer -- '/m' '/verbosity:minimal' | Out-Host
     if ($LASTEXITCODE) { throw 'build failed' }
 }
 $sup = Join-Path $bin 'st_testenv_supervisor.exe'
@@ -154,7 +160,12 @@ if (-not (Get-Process -Name st_testenv_supervisor -ErrorAction SilentlyContinue)
 if ($Steps) {
     # Inline steps: a scenario file in the run folder (the supervisor keeps a copy as scenario.txt too)
     $lines = @("# Start-TestRun.ps1 -Steps ($(Get-Date -Format s))")
-    if ($LauncherIni) { $lines += 'role host', 'graphics low', 'launcherini local-test' }
+    if (($Fakes -or $Players -ne 2) -and -not $LauncherIni) { throw '-Players / -Fakes need -LauncherIni (they join with its secret)' }
+    if ($LauncherIni) {
+        $lines += 'role host', 'graphics low', 'launcherini local-test'
+        if ($Players -ne 2 -or $Fakes) { $lines += "players $Players" }
+        if ($Fakes) { $lines += "fakes $Fakes $FakeArgs".Trim() }
+    }
     else {
         $lines += "role $Role"
         if ($Role -eq 'host') { $lines += 'graphics low' }
@@ -219,8 +230,14 @@ if ($LauncherIni) {
     $launcher = $launcherExe
     if (-not (Test-Path $launcher)) { throw "missing $launcher (build st_launcher first)" }
     $iniDir = Join-Path $run 'launcher-ini'
-    # 'players 3' (more than two players, stage 0): the Local test with "A second guest" (guest2.ini too, the host's max_players=3)
-    $threeGames = [bool](Select-String -Path $scenarioFile -Pattern '^\s*players\s+3\s*$' -Quiet)
+    # Three real games (more than two players, stage 0): the Local test with "A second guest" (guest2.ini too, the host's
+    # max_players=3). 'players <n>' counts everybody, 'fakes <k>' the ones st_fakepeer plays (docs/hidden-testing.md "Fake guests").
+    $count = @{}
+    foreach ($verb in 'players', 'fakes') {
+        $m = Select-String -Path $scenarioFile -Pattern "^\s*$verb\s+(\d+)(\s|$)" | Select-Object -First 1
+        $count[$verb] = if ($m) { [int]$m.Matches[0].Groups[1].Value } else { 0 }
+    }
+    $threeGames = ($count.players - $count.fakes) -eq 3
     $writeArgs = @('--write-session', 'local-test', '--out', $iniDir, '--game-dir', $GameDir)
     if ($threeGames) { $writeArgs += '--second-guest' }
     & $launcher @writeArgs | Out-Host
@@ -238,7 +255,7 @@ if ($NoGameStdout) { $supArgs += '--no-game-stdout' }
 # Run stamp (Select-Scenarios.ps1 -Reuse; docs/hidden-testing.md "Test economy"): the binaries this run tests, so a passing run
 # on an unchanged build is not repeated. Never fails the run.
 try {
-    $stampLines = @(foreach ($f in 'winhttp.dll', 'StrandedTogether.exe', 'st_testenv_supervisor.exe', 'st_textool.exe') {
+    $stampLines = @(foreach ($f in 'winhttp.dll', 'StrandedTogether.exe', 'st_testenv_supervisor.exe', 'st_textool.exe', 'st_fakepeer.exe') {
         $p = if ($f -eq 'winhttp.dll') { $mod } elseif ($f -eq 'StrandedTogether.exe') { $launcherExe } else { Join-Path $bin $f }
         if (Test-Path -LiteralPath $p) { '{0}={1}' -f $f, (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() }
     })

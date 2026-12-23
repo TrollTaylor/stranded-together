@@ -12,6 +12,7 @@
 #include <sstream>
 
 #include "automation.hpp"
+#include "fake_rules.hpp"
 #include "fun_table.hpp"
 #include "steam_stats_rules.hpp"
 
@@ -586,8 +587,32 @@ const Place* FindPlace(const std::vector<Place>& places, const std::string& name
     return nullptr;
 }
 
-bool ParseScenario(const std::string& text, Scenario* out, std::string* error, const std::vector<Place>* places) {
+// The words after "fakes <n>" ("..." keeps a word's spaces), checked by the tool's own parser. What the supervisor itself gives, or
+// what would make the tool something else than n guests of this run's host, is refused.
+bool FakesOptions(const std::string& text, std::vector<std::string>* out, std::string* why) {
+    out->clear();
+    std::string word;
+    bool in = false, quoted = false;
+    for (const char c : text) {
+        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7E || c == '\\') return *why = "plain characters only, no backslash", false;
+        if (c == '"') quoted = !quoted, in = true;
+        else if (c == ' ' && !quoted) {
+            if (in) out->push_back(word);
+            word.clear(), in = false;
+        } else word += c, in = true;
+    }
+    if (quoted) return *why = "a quote is open", false;
+    if (in) out->push_back(word);
+    for (const std::string& w : *out)
+        for (const char* own : {"--host-ini", "--control", "--count", "--first", "--of", "--secret", "--remote", "--peer", "--local", "--role", "--seconds", "--selftest", "--report"})
+            if (w == own) return *why = w + " is the supervisor's", false;
+    fake::Options o;
+    return fake::ParseOptions(*out, &o, why);
+}
+
+bool ParseScenario(const std::string& text, Scenario* out, std::string* error, const std::vector<Place>* places, const Scenario* running) {
     *out = Scenario{};
+    if (running) out->role = running->role, out->players = running->players, out->fakes = running->fakes;
     std::size_t start_at = 0;  // where the "start" line's steps go (inserted once the role is known)
     std::istringstream in(text);
     std::string raw;
@@ -623,9 +648,49 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
         }
         if (verb == "players") {
             std::uint32_t n = 0;
-            if (words.size() != 2 || !ParseU(words[1], 2, 3, &n) || st.optional) return fail("players 2|3 (3: a third game, guest2)");
+            if (words.size() != 2 || !ParseU(words[1], 2, fake::kMaxFakes + 1, &n) || st.optional) return fail("players 2..8 (3: a third game, guest2; more: with 'fakes')");
             out->players = n;
             out->players_line = lineno;
+            continue;
+        }
+        if (verb == "fakes" && words.size() >= 2 && (words[1] == "start" || words[1] == "stop")) {
+            const bool start = words[1] == "start";
+            std::uint32_t n = 0;
+            if (words.size() > (start ? 3u : 2u) || (words.size() == 3 && !ParseU(words[2], 1, fake::kMaxFakes, &n))) return fail("fakes start [1..7] | fakes stop");
+            st.kind = start ? StepKind::fakes_start : StepKind::fakes_stop;
+            st.count = n;
+            st.target = 4;
+            out->steps.push_back(st);
+            continue;
+        }
+        if (verb == "fakes") {
+            std::uint32_t n = 0;
+            if (words.size() < 2 || !ParseU(words[1], 1, fake::kMaxFakes, &n) || st.optional) return fail("fakes <1..7> [st_fakepeer's options] | fakes start [k] | fakes stop");
+            if (out->fakes) return fail("one fakes line per scenario");
+            out->fakes = n;
+            out->fakes_line = lineno;
+            if (!FakesOptions(automation::detail::Rest(line, 2), &out->fakes_args, error)) return fail("fakes: " + std::string(*error));
+            continue;
+        }
+        if (verb == "@fakes") {
+            const std::string rest = automation::detail::Rest(line, 1);
+            const std::string what = words.size() > 1 ? automation::detail::Lower(words[1]) : std::string();
+            st.target = 4;
+            if (what == "waitlog" || what == "waitnew" || what == "nolog") {
+                Scenario one;
+                std::string err;
+                if (!ParseScenario(rest, &one, &err, places)) return fail(err);
+                st.kind = one.steps[0].kind, st.seconds = one.steps[0].seconds, st.text = one.steps[0].text;
+            } else {
+                fake::Action a;
+                std::string why;
+                if (!fake::ParseAction(rest, false, &a, &why)) return fail("@fakes " + why);
+                if (a.verb == "quit") return fail("@fakes quit: that is 'fakes stop'");
+                st.kind = StepKind::fakes_do;
+                st.text = a.text;
+                st.count = a.who;
+            }
+            out->steps.push_back(st);
             continue;
         }
         if (verb == "start") {
@@ -890,7 +955,7 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
     }
     if (!out->quickstart.empty()) {
         // the start line's steps, for every game (the role is known now)
-        const int both = out->role == "host" && !out->guest_unredirected ? 2 : 0;
+        const int both = out->role == "host" && !out->guest_unredirected && (!out->fakes || out->players > out->fakes + 1) ? 2 : 0;
         Step r, w;
         r.line = w.line = out->quickstart_line;
         r.kind = StepKind::waitready;
@@ -900,11 +965,42 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
         w.text = "waitworld " + std::to_string(out->quickstart_control_s);
         w.target = both;
         out->steps.insert(out->steps.begin() + static_cast<std::ptrdiff_t>(start_at), {r, w});
+        start_at += 2;
+    }
+    if (out->fakes && !running) {
+        const std::string at = "line " + std::to_string(out->fakes_line) + ": fakes ";
+        if (out->role != "host") return *error = at + "needs 'role host'", false;
+        if (out->launcher_ini.empty()) return *error = at + "needs 'launcherini local-test' (they join with its secret)", false;
+        if (out->guest_unredirected) return *error = at + "and guest unredirected do not go together", false;
+        if (out->players < out->fakes + 1 || out->players > out->fakes + 3)
+            return *error = at + std::to_string(out->fakes) + " of players " + std::to_string(out->players) + ": one to three are real games", false;
+        unsigned starts = 0, asked = 0;
+        for (const Step& s : out->steps)
+            if (s.kind == StepKind::fakes_start) ++starts, asked += s.count;
+        if (asked > out->fakes) return *error = at + std::to_string(out->fakes) + ": the fakes start lines ask for " + std::to_string(asked), false;
+        if (!starts) {
+            Step s;
+            s.line = out->fakes_line;
+            s.kind = StepKind::fakes_start;
+            s.target = 4;
+            out->steps.insert(out->steps.begin() + static_cast<std::ptrdiff_t>(out->quickstart.empty() ? 0 : start_at), s);
+        }
     }
     if (out->steps.empty()) {
         *error = "the scenario has no steps";
         return false;
     }
+    for (const Step& s : out->steps)
+        if (s.target == 4 && !out->fakes) {
+            *error = "line " + std::to_string(s.line) + ": the fakes' steps need a 'fakes <n>' line";
+            return false;
+        }
+    for (const Step& s : out->steps)
+        if ((s.target == 1 || s.target == 2) && out->role == "host" && out->RealGames() < 2) {
+            *error = "line " + std::to_string(s.line) + ": @guest / @both steps need a second real game (players " + std::to_string(out->players) + ", fakes " +
+                     std::to_string(out->fakes) + " is the host alone)";
+            return false;
+        }
     for (const Step& s : out->steps)
         if (s.target != 0 && out->role != "host") {
             *error = "line " + std::to_string(s.line) + ": @guest / @both steps need 'role host' (two games)";
@@ -915,11 +1011,12 @@ bool ParseScenario(const std::string& text, Scenario* out, std::string* error, c
         return false;
     }
     for (const Step& s : out->steps)
-        if (s.target == 3 && out->players != 3) {
-            *error = "line " + std::to_string(s.line) + ": @guest2 steps need 'players 3' (a third game)";
+        if (s.target == 3 && out->RealGames() != 3) {
+            *error = "line " + std::to_string(s.line) + ": @guest2 steps need a third real game ('players 3', or more with fakes)";
             return false;
         }
-    if (out->players == 3) {
+    if (out->players > 3 && !out->fakes && !running) return *error = "line " + std::to_string(out->players_line) + ": players " + std::to_string(out->players) + ": at most 3 real games, so it needs 'fakes <n>'", false;
+    if (out->players == 3 && !out->fakes && !running) {
         const std::string at = "line " + std::to_string(out->players_line) + ": players 3 ";
         if (out->role != "host") return *error = at + "needs 'role host'", false;
         if (out->launcher_ini.empty()) return *error = at + "needs 'launcherini local-test' (the third game plays the launcher's guest2.ini)", false;

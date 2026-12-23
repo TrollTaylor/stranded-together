@@ -1,0 +1,111 @@
+# The load gate for eight players (v1.5.0; docs/hidden-testing.md "Fake guests"): one real host, one real guest and six fakes
+# (st_fakepeer), each with another character, in a row 6 m before the host. Hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios players-load-8 -SeedSaves complete-100
+#   python tools\testenv\players-load.py <run folder>
+# About 14 minutes: longer than one 10 minute tool call. One minute of cost with no fakes, then 2, 4 and 6 of them; the last for five
+# minutes. This file checks what a log line can say: every body live on both real screens with clean counts, a p99 of the mod's
+# tick under 8 ms in every minute, nobody lost. players-load.py compares the phases with the first one (the tick's median at most
+# 2.0 ms more, the host's GPU memory at most 1.5 GB more) and prints the frame times and the host's upload.
+# Needs a body for every player (more than one further partner on screen).
+# covers: players3 partner-body
+role host
+graphics low 240
+timeout 1200
+launcherini local-test
+players 8
+fakes 6 --path stand --offset -1,6 --gap 1.6
+start control 200
+waitlog 10 \[config\] max_players=8
+waitlog 120 \[link\] CONNECTED
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 120 \[sync\] partner body: real '
+@guest waitlog 120 \[sync\] partner body: real '
+# No frame cap: a cap would hide the cost (the launcher's file says 60, and the preset's own limit is 240 here).
+@both action smooth 2 0
+wait 10000
+# A step before every minute: a Sam left alone sits down and falls asleep, and a sleeping one is hidden on the others' screens.
+screenshot 00-host-0-fakes
+@both log LOAD PHASE 0 fakes
+@both pad none 400 ly=16000
+@both action perf 2
+waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+fakes start 2
+@fakes waitlog 60 2 of 2 in the world
+waitlog 120 \[players\] .* body: real 'sam' is live for 'Fake 1'
+waitlog 120 \[players\] .* body: real 'guard' is live for 'Fake 2'
+@guest waitlog 120 \[players\] .* body: real 'sam' is live for 'Fake 1'
+@guest waitlog 120 \[players\] .* body: real 'guard' is live for 'Fake 2'
+wait 15000
+@both log LOAD PHASE 2 fakes
+@both pad none 400 ly=16000
+@both action perf 2
+waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+screenshot 02-host-2-fakes
+fakes start 2
+@fakes waitnew 60 2 of 2 in the world
+waitlog 120 \[players\] .* body: real 'higgs' is live for 'Fake 3'
+waitlog 120 \[players\] .* body: real 'medic' is live for 'Fake 4'
+@guest waitlog 120 \[players\] .* body: real 'higgs' is live for 'Fake 3'
+@guest waitlog 120 \[players\] .* body: real 'medic' is live for 'Fake 4'
+wait 15000
+@both log LOAD PHASE 4 fakes
+@both pad none 400 ly=16000
+@both action perf 2
+waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+screenshot 04-host-4-fakes
+fakes start 2
+@fakes waitnew 60 2 of 2 in the world
+waitlog 120 \[players\] .* body: real 'deadman' is live for 'Fake 5'
+waitlog 120 \[players\] .* body: real 'fragile' is live for 'Fake 6'
+@guest waitlog 120 \[players\] .* body: real 'deadman' is live for 'Fake 5'
+@guest waitlog 120 \[players\] .* body: real 'fragile' is live for 'Fake 6'
+wait 15000
+screenshot 06-host-6-fakes
+@guest screenshot 06-guest-6-fakes
+@both log LOAD PHASE 6 fakes
+@both pad none 400 ly=16000
+@both action perf 2
+waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@both pad none 400 ly=16000
+waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@both pad none 400 ly=16000
+waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@both pad none 400 ly=16000
+waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@both pad none 400 ly=16000
+waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+@guest waitnew 90 \[perf\] 60 s spread \(hidden runs\): mod tick p50 [0-9.]+ p95 [0-9.]+ p99 [0-7]\.[0-9] ms
+snapshot
+@guest snapshot
+waitnew 30 \[players\] .* 10s: 'Fake 1' body 'sam' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+waitnew 30 \[players\] .* 10s: 'Fake 2' body 'guard' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+waitnew 30 \[players\] .* 10s: 'Fake 3' body 'higgs' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+waitnew 30 \[players\] .* 10s: 'Fake 4' body 'medic' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+waitnew 30 \[players\] .* 10s: 'Fake 5' body 'deadman' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+waitnew 30 \[players\] .* 10s: 'Fake 6' body 'fragile' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+@guest waitnew 30 \[players\] .* 10s: 'Fake 1' body 'sam' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+@guest waitnew 30 \[players\] .* 10s: 'Fake 2' body 'guard' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+@guest waitnew 30 \[players\] .* 10s: 'Fake 3' body 'higgs' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+@guest waitnew 30 \[players\] .* 10s: 'Fake 4' body 'medic' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+@guest waitnew 30 \[players\] .* 10s: 'Fake 5' body 'deadman' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+@guest waitnew 30 \[players\] .* 10s: 'Fake 6' body 'fragile' live at .* from its newest pose, [0-9]\.[0-9] m from our Sam \| poses \+[1-9][0-9]* joints \+[1-9][0-9]* \| .*\| torn \+0 rejects \+0 aba \+0 wpm \+0 faults 0
+screenshot 06-host-after
+@guest screenshot 06-guest-after
+nolog \[players\] .* body (failed|lost|not started)
+@guest nolog \[players\] .* body (failed|lost|not started)
+nolog \[link\] (guest [0-9] lost|lost peer)
+@guest nolog \[link\] (lost|rejected)
+nolog \[gate\] OTGC WRITE
+@guest nolog \[gate\] OTGC WRITE
+fakes stop
+@guest quit
+wait 3000
+quit
