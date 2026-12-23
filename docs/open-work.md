@@ -1,6 +1,7 @@
-# Open work after v1.0.19
+# Open work after v1.0.19, and what v1.5.0 leaves open
 
-What v1.0.19 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open.
+What v1.0.19 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open. What v1.5.0 adds:
+"Fun modes", "Split screen" and "More than two players" below.
 (round 23 / r23, hotfix: a tester's host crashed on the results screen at ds.exe+0x3250844 and ds.exe+0x3409FEB after the guest had
 delivered a lost package; docs/coop-session.md "A lost job's leftovers (r23)", docs/hidden-testing.md "r23". Both crash addresses reproduced
 with the fixes off, 0x3409FEB with a planted value: that the lost job was the tester's cause there is the likely reading, not proven. Open
@@ -783,7 +784,41 @@ delivery.cpp. Open:
 - Ask the tester: which parts of the pack they changed (colour, patches, the cover, attachments) and on which character; a
   Collect-logs bundle from a rejoin.
 
-## More than two players (stages 0 and 1 done: the link, presence; the rest open)
+## Fun modes (v1.5.0, built and run on one PC)
+
+docs/coop-session.md "Fun modes". Runs on the merged build or its lanes, all PASS: `20261222-234248-two-games-tether`,
+`20261222-223020-two-games-tether-hang`, `20261222-212007-two-games-tether-menu`, `20261222-231912-three-games-rope`,
+`20261222-232929-two-games-fun-modes`, `20261222-214402-two-games-fun-off`. Open:
+
+- Nothing of it was run between two PCs. An online guest's own `session.ini` (`fun_expected` with every mode) was in no run.
+- The rope is for two or three players (`fun_table.cpp`); four or more switch it off, no run has tried them. Not run: Soft and Strict, other
+  lengths than 6 m, very different loads, swimming, ladders and ziplines (the rope should rest there), keyboard and mouse, one of three over an
+  edge, a load while the rope is drawn, a refused "put beside the partner" while he hangs, the guest hanging in photo mode.
+- Nobody has watched the drawn rope move, and it was judged by day only. It passes through rocks and cargo. A loose one sinks into deep snow.
+- After a stall of more than half a second a tight rope is tied again as long as the way is then, and comes in only as they walk together:
+  6 m stayed 6.9 and 9.0 m in the three-player run.
+- The hold on saves while somebody hangs has only unit tests: the game itself refused the one save forced in the air.
+- BONK, the pace, SHARED PAIN and MOON BOOTS were not run with three or more players. BONK not beside a cliff, in water or with loose cargo;
+  the pace not against the game's own slow motion or a cutscene; the 10 % floor of SHARED PAIN has unit tests only.
+- `20261222-232622-two-games-rope-look` counts as failed: the host's game built a server request of its own (`otgc_set_mission_progress`) after a
+  teleport and the gate of the hidden runs dropped it. What triggered it was not found.
+- There is no BIG HEADS mode: the game gives no way to do it (docs/coop-session.md "The rope and the mover").
+
+## Split screen (v1.5.0, built and run on one PC)
+
+docs/launcher.md "Split screen", docs/sandbox-and-local-test.md "Split screen". Runs, all PASS: `20261222-234135-two-games-split`,
+`20261222-234624-two-games-split-cutscene`, `20261223-012415-two-games-split-launchervalues` (the launcher's window places, volumes and characters
+on test saves). Open:
+
+- Not run: the launcher's own `host.ini` on the real save (no save redirect, so the hidden runs cannot take it), player 1 started through Steam,
+  two real controllers and above all two PlayStation ones, Steam Input, clicks and the order of the windows on a real desktop, monitors of
+  different scale, and what one hears.
+- Not run: the real launcher closed and opened again beside two games, controllers and volumes changed from it, the mouse lock after a swap
+  (hidden runs switch the lock off).
+- What the Low picture saves is not measured. Two games peaked at 8.5 to 9.6 GB of graphics memory on a 16 GB card.
+- Steam Cloud and the real `game_settings.cfg` during a split session were not looked at.
+
+## More than two players (v1.5.0: up to eight; what is shared, what is not, what no run has shown)
 
 Stage 0 (2026-12-10, hidden run `20261210-004913-three-games-link` PASS): the host runs one link session per guest (the star,
 `stcoop::link::SessionSet`), `max_players=3` (default 2, unchanged two-player path), the presence frames relayed between
@@ -793,8 +828,16 @@ game (`players 3`, `@guest2`). docs/coop-session.md "More than two players".
 Stage 1 (2026-12-10, hidden run `20261210-012331-three-games-presence` PASS; two-player regressions story-follow,
 cutscene-mirror, body-load-time PASS at max_players=2): every guest gets the host's save and story follow (one STX1 sender
 per guest), the host's story / section / cutscene follow goes to both guests, every screen draws the second partner (real
-body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2 / 3, default 2). Open:
+body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2 / 3 then, up to 8 since v1.5.0, default 2). Open:
 
+- v1.5.0, eight players (`20261223-005515-players-load-8-short` PASS, a shortened copy of `players-load-8`): two real games and six simulated guests,
+  every body live on both screens for two minutes. The host's tick went from 1.4 to 1.6 ms (p99 5.1 to 5.4), its upload from 26 to 959 KB/s
+  (about 8 Mbit/s, over loopback). `players-load-8` as first written failed twice (`20261222-204121`, `20261223-001345`): after about five minutes
+  the host's world progress moved, he sent his save, the guest loaded it, and the last checks fell into that load; his game also built a server
+  request, which fails a hidden run. Not shown: the bodies coming back after that load with eight players, more than three real games, a real
+  upload of that size, and real guests in slots 3 to 7.
+- v1.5.0, the merged build with three games, all PASS: `20261223-003323-three-games-share`, `20261223-012726-three-games-vehicles`,
+  `20261223-004126-three-games-guest1-leaves`, `20261223-004559-three-games-gear`.
 - v1.5.0 draws up to seven other players (docs/coop-session.md "More than two players: everybody's body"), with Sam's outfit. Where this
   list says "second partner" it holds for each of them.
 - The second partner body has no weapons, Odradek, BB pod, exoskeleton, suit colour of a Fragile body, textures, hood,
@@ -810,13 +853,13 @@ body slot `real2`, a second name tag), and Play > Host has a "Players" choice (2
   `20261222-181655-three-games-guest1-leaves` for East): a save session per guest, one world number, the roster, and the host's story, orders,
   weather and clock for the second guest, also after the first one's game quit (she got Order 39, loaded his autosave, followed his area change).
   Her copy of his bot was posed as a mirror (log only: it was 1.2 km away). Seen in no run: the subtitles, his Hey and pings on the second guest's game, a cutscene with her alone, her RESYNC,
-  the first guest coming back, and more than three games (unit tests only).
+  the first guest coming back, and more than three real games.
 - v1.5.0, structures, what the host pays and enemies (2026-12-22, hidden run `20261222-192655-three-games-share` PASS, 169 steps): guest 2's
   watchtower stood once in all three worlds; her 32 crystals for it were debited once from the host's, a resend was "seen before", and a spend of
   guest 1 with the same number was paid as its own; guest 1 dismantled the tower everywhere. In a MULE camp with guest 1 far away guest 2 had 10
   copies of the host's MULEs, her 11 hits and guest 1's one were applied and answered each to the one who hit, and the faint reached both. Not seen
   in a run: the refusal near the game's limit, two guests picking up the same ladder, a guest who comes back in another slot, a real shot of guest
-  2's (the hits were the test action's), the hits' owner as her own body (they had none in this build). Unit tests only.
+  2's (the hits were the test action's). Unit tests only. In the merged build her hits have her own body as their owner (`20261223-003323`).
 - v1.5.0, the sight of the shared vehicles (2026-12-22, hidden run `20261222-202821-three-games-vehicles` PASS, 164 steps; an earlier PASS is
   `20261222-202229`): guest 2 saw the truck the host drove, the truck guest 1 drove, and that one again with the host 3 km away ("not spawned
   here" on the host); the drivers' name tags stood over the cabs. Her truck was mostly 0.05 to 0.4 m from the owner's while driving, 0.74 m at

@@ -77,7 +77,7 @@ action rope 3 0
 waitnew 30 \[rope\] live: p0-p1
 wait 1500
 screenshot 11-model-again
-waitlog 15 \[rope\] 10s: p0-p1: end gap max 
+waitlog 15 \[rope\] 10s: p0-p1: end gap max
 # ---- rough ground
 goto mknot-road
 wait 2000

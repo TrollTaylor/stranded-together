@@ -9,24 +9,25 @@ developer material.
 
 - Two players connect over Steam (Steam Networking Messages, relayed, no port forwarding)
   with a join code `DST1-XXXXX-XXXXX-XXXXX-XXXXX-CC@<host SteamID64>`.
-- **More than two players** (v1.5.0; two is the default): Play > Host, "Players". Every guest joins with the same code. Five and
+- **More than two players** (v1.5.0; two is the default, eight the most): Play > Host, "Players". Every guest joins with the same code. Five and
   more are marked experimental and need a fast upload on the host's side. The first guest to join has everything two players have.
   *Every guest* gets the host's save, story, sections, cutscenes, weather and clock; shares structures (the host pays) and
   enemies (hits count); sees the shared vehicles move with their drivers; and sees every other player's body, name and outfit,
   with a backpack and cargo on the two nearest. Nobody can walk through anybody.
-  *Only the first guest:* driving and riding, BTs and bosses, order cargo and deliveries, handing things over, friendly fire,
-  voice and sounds. A later guest fights BTs of her own, a package she picks up is only in her copy of the world, and the MULEs
-  notice only the host and the first guest.
-  Tried with three real games on one PC; not tried: more real games, and more than two players over Steam. See
+  *Only the host and the first guest:* driving and riding, BTs and bosses, order cargo and deliveries, handing things over, friendly
+  fire, and hearing each other's character (voice lines and sounds). A later guest fights BTs of her own, a
+  package she picks up is only in her copy of the world, and the MULEs notice only the host and the first guest.
+  Tried with three real games on one PC, and with eight players as two real games and six simulated guests (the host then sent
+  about 8 Mbit/s). Not tried: more than three real games, and more than two players over Steam. See
   [coop-session.md](coop-session.md) "More than two players".
 - **Split screen** (v1.5.0): two players on one PC, Play > Split screen. Side by side, top and bottom, or a monitor each. Player 1
   plays the real save (a backup is made first), player 2 is a guest without a save, so one copy of the game is enough. In a story
   cutscene both are in, player 1's picture fills the whole screen; afterwards both halves are back. The game runs twice: a graphics
   card with 8 GB is less than two games use. Not tried yet with two real controllers. See [launcher.md](launcher.md) "Split screen".
 - **Fun modes** (v1.5.0, all off by default): the launcher's Fun page. The host decides, everyone in the game gets them.
-  *REALLY STRANDED TOGETHER* ties two players with a rope: they pull each other, stand firm with both triggers, hang when they
-  fall over an edge and haul each other up. *BONK:* your punch knocks a friend flat. *OVERCAFFEINATED / MOLASSES:* the world runs
-  too fast or too slow. *SHARED PAIN:* when one gets hurt, everyone does, but a share never kills. *MOON BOOTS:* you fall slowly
+  *REALLY STRANDED TOGETHER* ties two or three players with an orange rope: they pull each other, stand firm with both triggers, hang
+  when they fall over an edge and haul each other up. Three make a chain in the order they joined; with four or more the rope stays off.
+  *BONK:* your punch knocks a friend flat. *OVERCAFFEINATED / MOLASSES:* the world runs too fast or too slow. *SHARED PAIN:* when one gets hurt, everyone does, but a share never kills. *MOON BOOTS:* you fall slowly
   and landing no longer hurts. See [coop-session.md](coop-session.md) "Fun modes".
 - New, not yet tested between two PCs: friendly visits. Play > Host "Allow friendly visitors" (off by default) takes one
   random Stranded Together visitor into your world with no prompt for the visit length (20 minutes by default) while no
@@ -285,7 +286,7 @@ developer material.
 
 ## Download
 
-Get `StrandedTogether-<version>.zip` from [Releases](https://github.com/TrollTaylor/stranded-together/releases). Both players need the **same version**.
+Get `StrandedTogether-<version>.zip` from [Releases](https://github.com/TrollTaylor/stranded-together/releases). Everyone who plays together needs the **same version**.
 
 The launcher updates itself: when a new version is out, Play shows **Update now**, which downloads it, checks it, installs it and restarts the launcher (not while the game runs). **About → Check for updates** looks again; the check when the launcher opens can be switched off there. The launcher's only network access is that check against this repository's releases and, on **Update now**, the download of the new zip.
 
