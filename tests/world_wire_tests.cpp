@@ -1003,6 +1003,9 @@ void TestGuests() {
     CHECK(wr::ShareMask(g, 4, kGenerator, all) == 7u && wr::InWorldMask(g, 4) == 6u && wr::ContribMask(g, 4, all) == 2u);
     // a pick-up: to all but the one who has it in her hands
     CHECK(wr::RemMask(7u, -1) == 7u && wr::RemMask(7u, 1) == 5u && wr::RemMask(1u, 0) == 0u && wr::RemMask(4u, 1) == 4u);
+    // three guests take the same ladder at once: whoever asks later, the first one keeps hers
+    CHECK(wr::RemMask(7u, wr::FirstPicker(0, 0)) == 6u && wr::RemMask(7u, wr::FirstPicker(-1, 0)) == 6u && wr::RemMask(7u, wr::FirstPicker(-1, 2)) == 3u);
+    CHECK(wr::FirstPicker(-1, -1) < 0);  // the host's own pick-up: everybody gives theirs back
     // the per-category limit (ladders and ropes: 128)
     CHECK(!wr::NearlyFull(119, 128) && wr::NearlyFull(120, 128) && wr::NearlyFull(128, 128) && wr::NearlyFull(400, 128));
     CHECK(!wr::NearlyFull(8, 10) && wr::NearlyFull(9, 10) && wr::NearlyFull(4, 4) && !wr::NearlyFull(3, 4) && !wr::NearlyFull(500, 0));

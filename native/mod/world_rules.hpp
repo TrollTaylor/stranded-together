@@ -207,6 +207,9 @@ inline unsigned ContribMask(const GuestLine* g, unsigned n, const HostParts& h) 
 }
 // A ladder or rope a guest picked up is gone from her world already: its REM goes to everybody else. `remover` < 0: nobody's pick-up.
 inline unsigned RemMask(unsigned dest, int remover) noexcept { return remover < 0 ? dest : dest & ~(1u << remover); }
+// Who picked it up first: `pending` is noted until the others were told, `kept` stays known after it (a third guest who picked it up in
+// the same moment asks when the second one has used `pending` up). < 0: no guest, so the host himself.
+inline int FirstPicker(int pending, int kept) noexcept { return pending >= 0 ? pending : kept; }
 
 // ---------------------------------------------------------------- removals (the host's census)
 enum class Removal : std::uint8_t { manual = 1, evicted = 2, decay = 3, area = 4, pickup = 5 };

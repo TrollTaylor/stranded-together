@@ -2498,7 +2498,7 @@ void AreaSendTick(double now) {
         g_fake_mom = FakeMoment{};
     }
     R::AreaMsg m = R::AreaOf(g_hs, g_pending_now, g_lc.gs | g_fake_mom.gs);
-    m.gs = R::AreaGsFor(m.gs, PeerCan(R::kCapFaint));  // round 38 (G35): the Faint bit only to a guest that takes it
+    m.gs = R::AreaGsFor(m.gs, AnyCan(R::kCapFaint));  // round 38 (G35): the Faint bit only while a guest takes it
     if (g_al.sent_any && !R::AreaChanged(m, g_al.last) && now < g_al.next_ms) return;
     std::uint8_t b[R::kScnAreaSize];
     if (!Send(b, R::EncodeArea(g_ln.seq, m, b, sizeof(b)))) return;

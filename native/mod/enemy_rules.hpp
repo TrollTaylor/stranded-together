@@ -1205,8 +1205,10 @@ inline constexpr double kApplyMaxM = 3.0;      // the host: the point turned int
 // ---------------------------------------------------------------- the host's serial
 // The MULE's own dedupe ring ignores a serial seen within 4 s: the same guest serial (one bullet hitting twice) maps to the same
 // host serial; a guest serial of 0 maps by the HIT's sequence. Never 0, never a game serial's range (they count up from 1).
-inline constexpr std::uint32_t HostSerial(std::uint32_t guest_serial, std::uint32_t hit_seq) noexcept {
-    return guest_serial ? 0x5C000000u | (guest_serial & 0xFFFFFFu) : 0x5D000000u | (hit_seq & 0xFFFFFFu);
+// Every game counts from 1, so two guests can send the same serial: a further one's (`slot` 1 to 7) has her number in it.
+inline constexpr std::uint32_t HostSerial(std::uint32_t guest_serial, std::uint32_t hit_seq, unsigned slot = 0) noexcept {
+    const std::uint32_t n = guest_serial ? guest_serial : hit_seq, form = guest_serial ? 0x5C000000u : 0x5D000000u;
+    return form | (slot ? (slot & 7u) << 21 | (n & 0x1FFFFFu) : n & 0xFFFFFFu);
 }
 
 // ---------------------------------------------------------------- the host's rate (game thread)

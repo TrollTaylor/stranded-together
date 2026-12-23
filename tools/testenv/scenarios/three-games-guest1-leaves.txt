@@ -10,6 +10,8 @@
 #      with the order;
 #   L4 the host changes area (East -> Central): she follows him by the same area change, at his position. (Last: story_area drops both
 #      at the origin of the new area, in the air, where the game refuses to save: run 20261222-181655.)
+#   L5 the host faints and wakes far away (as two-games-host-faint A): with the first guest gone she still hears of it, is asked whether
+#      she wants to go to him, and gets there.
 # Saves unchanged and no game server write (every run checks).
 # covers: players3 section-follow story-follow orders bt-weather host-save
 role host
@@ -68,6 +70,24 @@ waitlog 90 \[story\] area jump: in area 200 after
 wait 3000
 screenshot L4-host-central
 @guest2 screenshot L4-guest2-central
+# ---- L5: the host's faint
+goto road-holo
+@guest2 goto -1444.20 403.10 0
+wait 3000
+log HOST: DEV FAINT
+action dev_faint -1741.90 2037.95 226.17
+waitlog 10 \[scene\] faint #1: this game's Sam \(his .+\) fainted \(gs bit 14\)
+@guest2 waitlog 10 \[scene\] faint: the host fainted \(his AREA, gs bit 14\)
+@guest2 screenshot L5-guest2-host-fainted
+waitlog 60 \[scene\] faint #1 over: this game's Sam woke [0-9]+ m from where he fainted \(moved
+@guest2 waitlog 30 \[scene\] faint over: the host woke [0-9]+ m from where he fainted \(moved.*: the regroup offer opens
+@guest2 screenshot L5-guest2-offer
+@guest2 pad X 1500
+@guest2 waitlog 10 \[scene\] regroup offer #1 accepted \(the pad's X
+@guest2 waitlog 20 \[scene\] regroup #1 \(the regroup offer\): placed at the host's position
+@guest2 waitlog 10 \[scene\] regroup #1 check: she is [0-9.]+ m from the host
+wait 2000
+@guest2 screenshot L5-guest2-with-host
 @guest2 action story_follow 0
 nolog \[link\] guest 2 (lost|pinned)
 @guest2 nolog \[link\] (lost|rejected)

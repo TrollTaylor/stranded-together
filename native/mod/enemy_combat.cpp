@@ -1429,7 +1429,7 @@ erules::HitResult HostHit(const ewire::Hit& h, std::uint32_t msg_guids, const es
     erules::HitResult r = erules::ApplyGate(in);
     if (r == erules::HitResult::applied && !g_rate[slot].Allow(h.key, g_now, static_cast<unsigned>(g_cfg.enemy_hit_rate), 60)) r = erules::HitResult::rate;
     ApplyResult ar;
-    const std::uint32_t hs = erules::HostSerial(h.serial, h.hit_seq);
+    const std::uint32_t hs = erules::HostSerial(h.serial, h.hit_seq, slot);
     if (r == erules::HitResult::applied) {
         const double nl[3] = {h.normal[0], h.normal[1], h.normal[2]}, il[3] = {h.impulse[0], h.impulse[1], h.impulse[2]};
         ApplyOne(h.key, h, local, nl, il, g_cfg.enemy_hit_owner, g_cfg.enemy_hit_path, hs, ar, slot);

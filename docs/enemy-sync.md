@@ -991,7 +991,7 @@ game thread under SEH, as BulletDamageA does for a bullet:
 
 1. `recv = entity + 0x38` with its entity byte set and vt+0x10 OnHit (else `receiver`).
 2. `ctx = 0x14298AC90(owner, attack)`, `P = 0x14294DDF0(ctx)` (= ctx + 0x120), P+0x0C and P+0x18 (the resource) checked.
-3. P stamped from the HIT: the serial (`HostSerial`: `0x5C000000 | guest serial`, or `0x5D000000 | hit_seq`), b12E, v130,
+3. P stamped from the HIT: the serial (`HostSerial`: `0x5C000000 | guest serial`, or `0x5D000000 | hit_seq`; a further guest's has her slot in bits 21 to 23), b12E, v130,
    b180, the power, v188; in the credit mode P+0x20 = the player's attacker id (0).
 4. A 0xB0-byte DamageInfo from `0x142314190(DI, Q(ctx+0xE8), &[0x147BC3B80], amount, &impulse, a20, -1, part)`, the point
    turned into the host copy's frame at DI+0x80, DI+0x98 = 1, the normal, the multiplier.

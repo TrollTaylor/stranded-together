@@ -572,6 +572,14 @@ void TestHostSerial() {
     CHECK(HostSerial(0xAB123456u, 1) == 0x5C123456u);
     CHECK(HostSerial(0, 5) == 0x5D000005u && HostSerial(0, 6) != HostSerial(0, 5));
     CHECK(HostSerial(0, 0) != 0 && HostSerial(0, 0x1000000) != 0);
+    // more than two players: the same serial from two guests is two hits; the first guest's stays as it was
+    CHECK(HostSerial(0x243, 1, 0) == HostSerial(0x243, 1) && HostSerial(0, 7, 0) == HostSerial(0, 7));
+    for (unsigned a = 0; a < 7; ++a)
+        for (unsigned b = 0; b < 7; ++b) {
+            CHECK((HostSerial(0x243, 1, a) == HostSerial(0x243, 2, b)) == (a == b));
+            CHECK((HostSerial(0, 7, a) == HostSerial(0, 7, b)) == (a == b) && HostSerial(0, 0x243, a) != HostSerial(0x243, 0, b));
+        }
+    CHECK(HostSerial(0xFFFFFFFFu, 0, 6) == 0x5CDFFFFFu);
 }
 void TestRateLimit() {
     RateLimit r;

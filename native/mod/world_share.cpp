@@ -1192,6 +1192,7 @@ void HostDiff() {
         HostNew hn;
         const bool known = HostNewTake(id, &hn);
         g_rem_sent.erase(id);
+        g_picked_by.erase(id);
         const unsigned to = guests.Share(c.type) & in_world;
         const bool part = SharedType(c.type);  // for the log, as above
         if (!part && wrules::Pod(c.type) && g_pods_ok && !g_pods_unshared_told && scene::PeerHelloKnown()) {
@@ -1825,9 +1826,11 @@ void HostOnMessage(const wwire::Header& h, const std::uint8_t* m, std::size_t n,
                     // everybody else hears of it here: our census sends nothing more for it)
                     g_rem_sent.insert(b.hid);
                     const auto first = g_picked_up.find(b.hid);
-                    const int remover = first != g_picked_up.end() ? static_cast<int>(first->second) : -1;
-                    if (remover >= 0) g_picked_up.erase(first);
-                    else g_host_picked.insert(b.hid);
+                    const auto kept = g_picked_by.find(b.hid);
+                    const int remover = wrules::FirstPicker(first != g_picked_up.end() ? static_cast<int>(first->second) : -1,
+                                                            kept != g_picked_by.end() ? static_cast<int>(kept->second) : -1);
+                    if (first != g_picked_up.end()) g_picked_up.erase(first);
+                    if (remover < 0) g_host_picked.insert(b.hid);
                     const GuestLines guests;
                     if (const unsigned to = wrules::RemMask(guests.Share(c->type) & guests.InWorld(), remover)) SendRem(b.hid, c->type, c->pos, wwire::RemReason::pickup, to);
                     if (remover == static_cast<int>(slot))
