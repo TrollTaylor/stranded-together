@@ -707,8 +707,9 @@ private:
     void Hanging(const Tune& t, const LinkIn& in, float dt) noexcept {
         if (!in.airborne) return Go(Link::suspended, in, state_ == Link::hang ? "back on the ground" : "let down to the ground");
         if (state_ == Link::hang) {
+            // (The way to him counts besides his step: what he did while a menu of ours stood still is no step.)
             const char* why = !in.rule ? "the rope is off" : !in.neighbour ? "he left" : !in.fresh ? "no news from him" : !in.my_gate ? "our gate" : !in.his_gate ? "his gate"
-                              : in.his_step > 3.0f ? "he was moved" : !Supported(in) ? "he lost his own footing" : in.hang != HangMode::full ? "no holding now" : nullptr;
+                              : in.his_step > 3.0f ? "he was moved" : in.d > 2.0f * (len_ + t.band) ? "too far at once" : !Supported(in) ? "he lost his own footing" : in.hang != HangMode::full ? "no holding now" : nullptr;
             if (why) return Fall(Link::lower, in, why);  // from the last good place
             if (in.supports) rope_ = in.rope;
         }

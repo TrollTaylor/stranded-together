@@ -241,6 +241,9 @@ void Drop(Rope& r, const char* why) noexcept {
     Log("[rope] p%u-p%u: removed (%s)", r.a, r.b, why);
     r = Rope{};
 }
+// The prop is gone, and its colour with it. The handles go too: the next prop's drawable may get the same address, and the game's undo
+// (0x14237A960) of an override that its mesh does not have works on a pointer it never set.
+void Unpainted(Rope& r) noexcept { r.painted = 0, r.paint = suitcol::Paint{}; }
 void ModelOff(const char* why) noexcept {
     std::snprintf(g_model_off, sizeof(g_model_off), "%s", why);
     Log("[rope] the rope's model is not used any more in this game run: %s; a plain line instead", why);
@@ -255,7 +258,7 @@ void PropFailed(Rope& r, const char* what, const char* why) noexcept {
     r.sp = holo::Spawn{};
     r.loading = r.live = r.posed = false;
     r.freq = 0xFF;
-    r.painted = 0;
+    Unpainted(r);
     if (g_fails >= kMaxFails && !g_model_off[0]) ModelOff(why);
 }
 
@@ -269,7 +272,7 @@ bool Prop(Rope& r, double now) noexcept {
             if (r.sp.e || r.sp.sp) holo::SpawnTeardown(r.sp, "the line instead", step, sizeof(step));
             r.sp = holo::Spawn{};
             r.loading = r.live = r.posed = false;
-            r.painted = 0;
+            Unpainted(r);
         }
         return false;
     }
@@ -279,7 +282,7 @@ bool Prop(Rope& r, double now) noexcept {
         r.sp = holo::Spawn{};
         r.live = r.posed = r.visible = false;
         r.freq = 0xFF;
-        r.painted = 0;
+        Unpainted(r);
         Log("[rope] p%u-p%u: the game removed the prop; loading it again", r.a, r.b);
     }
     if (!r.live && !r.loading) {

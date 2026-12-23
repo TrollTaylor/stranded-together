@@ -2,7 +2,8 @@
 #   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-tether-menu -SeedSaves complete-100 -GuestSeed profile-only -WaitForGameSec 240
 # The place of two-games-tether-hang. First his map on flat ground: that the button works at all. Then he hangs over the edge twice:
 # once with the button of the map (the game ignores it in the air: run 20261222-212007), once with photo mode, which opens, for longer
-# than one may hang. The rope must hold him and not count the time; then she hauls him up.
+# than one may hang. The rope must hold him and not count the time; then she hauls him up. Last he hangs in photo mode once more, and she
+# goes 160 m away meanwhile: when he closes it he is let down from where she stood, not put beside her far away.
 # covers: fun
 role host
 graphics low
@@ -79,6 +80,29 @@ waitlog 8 \[tether\] put beside the partner .*: ok
 wait 2500
 @both action tether 0
 @both screenshot 04-end
+# ---- 4. he hangs in photo mode, and she is gone when he comes back
+@guest goto -1308.8 323.0 359.5
+goto -1308.8 321.6 359.5
+wait 2500
+@guest pad none 300 lt=255 rt=255 keep
+pad none 600 lx=-27030 ly=-18550 keep
+pad A 150 lx=-27030 ly=-18550 keep
+wait 700
+pad none 0
+wait 3000
+pad DPAD_UP 150
+waitnew 4 \[tether\] he hangs, and a menu is open: the rope waits for it
+wait 1500
+@guest pad none 0
+@guest goto road-holo
+wait 3000
+action tether 0
+pad B 150
+waitlog 6 \[tether\] link lower: too far at once
+wait 6000
+action tether 0
+action log_positions
+screenshot 05-let-down
 @guest quit
 wait 3000
 quit

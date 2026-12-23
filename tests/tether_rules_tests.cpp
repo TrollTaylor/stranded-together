@@ -573,6 +573,22 @@ void TestLink() {
         q.in.now_ms += 60000, q.side.Stood(60000);
         CHECK(q.Run(50) == Link::lower && !q.out.rescue);  // nor is he stuck or let down for too long
     }
+    {  // He hangs with a menu open, and his partner loads or fast travels meanwhile: nobody saw the step, but the way says it. He is let
+       // down from the last good place, and never put beside a partner who is far away.
+        Rig r;
+        r.Hang();
+        const double z = r.out.rope.hold[2];
+        r.in.now_ms += 60000, r.side.Stood(60000);
+        r.in.his_step = 0, r.in.dt = 0, r.in.rope.hold[0] = 300.0, r.in.d = 300.0f;
+        CHECK(r.Run(50) == Link::lower && std::strstr(r.out.why, "too far") && !r.out.rescue && r.out.rope.hold[0] == 0.0 && r.out.rope.hold[2] == z);
+        r.in.dt = 0.05f;
+        CHECK(r.Run(4000) == Link::lower && r.out.rope.hold[0] == 0.0);
+        Rig q;  // he only walked a few steps: the hang goes on
+        q.Hang();
+        q.in.now_ms += 60000, q.side.Stood(60000);
+        q.in.d += 3.5f;
+        CHECK(q.Run(1000) == Link::hang);
+    }
     {  // Let me down: both triggers, but not those he held already when he fell
         Rig r;
         r.in.triggers = true;
