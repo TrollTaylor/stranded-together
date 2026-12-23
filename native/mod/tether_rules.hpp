@@ -51,6 +51,7 @@ struct Tune {
 
 inline constexpr float kMinMass = 60.0f, kMaxMass = 400.0f, kSamMass = 80.0f;
 inline constexpr float kMaxDt = 0.1f;  // a longer frame is a hitch, not a move
+inline constexpr double kHipM = 1.0;  // the rope is tied this far above the feet
 inline constexpr double kLinkMaxM = 60.0;  // a rope is not tied over a longer way
 
 inline Tune Preset(int strength, float length_m) noexcept {

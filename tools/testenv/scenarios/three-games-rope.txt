@@ -1,0 +1,133 @@
+# REALLY STRANDED TOGETHER with three players (docs/coop-session.md "Fun modes"): a chain host - guest 1 - guest 2, hidden:
+#   pwsh -NoProfile -File tools\testenv\Run-Batch.ps1 -Scenarios three-games-rope -SeedSaves complete-100 -GuestSeed profile-only -WaitForGameSec 240
+# On the flat road south of Mountain Knot City. Pass:
+#   R1 each game ties its own ropes (the ends of the line one, the middle one two) and draws both;
+#   R2 the last one runs: the middle one is pulled, and through him the first one; everybody comes along;
+#   R3 the middle one holds with both triggers: the last one runs against him, and he does not move, nor does the first one;
+#   R4 the first one runs the other way: the pull goes along the line the other way round;
+#   R5 the last one leaves: his rope is gone on both screens, the other one stays tied and pulls.
+# covers: fun players3
+role host
+graphics low
+timeout 560
+launcherini local-test
+players 3
+ini my_character=sam
+ini fun_tether=1
+@guest ini fun_expected=1
+@guest2 ini fun_expected=1
+waitready 90
+@guest waitready 120
+@guest2 waitready 150
+waitlog 120 \[link\] CONNECTED
+@guest waitlog 120 \[link\] CONNECTED
+waitlog 120 \[link\] guest 2 CONNECTED .*\(the star: guest slot 2 of 2\)
+@guest2 waitlog 60 \[link\] CONNECTED
+pad A 150
+waitlog 30 \[coop\] host: title Continue
+@guest waitlog 120 \[coop\] guest: wrote the host's save #1 as manualsave5
+@guest2 waitlog 180 \[coop\] guest: wrote the host's save #1 as manualsave5
+until 240 5000 \[sync\] local player entity 0+ -> 0*[1-9A-F] => pad A 120
+waitplayer 60
+@guest waitlog 180 \[coop\] guest: in the world after
+@guest waitplayer 60
+@guest2 waitlog 240 \[coop\] guest: in the world after
+@guest2 waitplayer 60
+?action dev_weather 0
+action set_time_of_day 12
+action name_tags 3 0
+@guest action name_tags 3 0
+@guest2 action name_tags 3 0
+goto -1303 324 359.5
+@guest goto -1304.7 327.6
+@guest2 goto -1306.4 331.2
+wait 3000
+# (the first press of a pad in a run can be lost: one for each)
+pad none 200 lx=9000
+@guest pad none 200 lx=9000
+@guest2 pad none 200 lx=9000
+# ---- R1
+waitlog 60 \[rope\] live: p0-p1: joints 143
+waitlog 60 \[rope\] live: p1-p2: joints 143
+@guest waitlog 60 \[rope\] live: p0-p1: joints 143
+@guest waitlog 60 \[rope\] live: p1-p2: joints 143
+@guest2 waitlog 60 \[rope\] live: p0-p1: joints 143
+@guest2 waitlog 60 \[rope\] live: p1-p2: joints 143
+wait 2000
+action tether 0
+@guest action tether 0
+@guest2 action tether 0
+waitlog 3 \[tether\] status: p1 link slack
+@guest waitlog 3 \[tether\] status: p0 link slack
+@guest waitlog 3 \[tether\] status: p2 link slack
+@guest2 waitlog 3 \[tether\] status: p1 link slack
+screenshot R1-host
+@guest screenshot R1-guest
+@guest2 screenshot R1-guest2
+action log_positions
+@guest action log_positions
+@guest2 action log_positions
+# ---- R2
+log R2
+@guest2 pad none 7000 lx=-28377 ly=16384 keep
+screenshot R2-host
+@guest screenshot R2-guest
+@guest2 screenshot R2-guest2
+@guest2 pad none 0
+waitlog 3 \[tether\] link taut: taut \(p1
+@guest waitlog 3 \[tether\] link taut: taut \(p2
+@guest waitlog 3 \[tether\] link taut: taut \(p0
+@guest2 waitlog 3 \[tether\] link taut: taut \(p1
+action rope 0
+@guest action rope 0
+wait 1500
+action log_positions
+@guest action log_positions
+@guest2 action log_positions
+# ---- R3
+log R3
+@guest pad none 300 lt=255 rt=255 keep
+@guest2 pad none 4000 lx=-28377 ly=16384 keep
+@guest action tether 0
+action tether 0
+@guest screenshot R3-guest
+@guest2 pad none 0
+@guest pad none 0
+wait 1500
+action log_positions
+@guest action log_positions
+@guest2 action log_positions
+# ---- R4
+log R4
+pad none 7000 lx=28377 ly=-16384 keep
+screenshot R4-host
+@guest screenshot R4-guest
+@guest2 screenshot R4-guest2
+pad none 0
+wait 1500
+action log_positions
+@guest action log_positions
+@guest2 action log_positions
+# ---- R5
+log R5
+@guest2 quit
+waitlog 60 \[rope\] p1-p2: removed
+@guest waitlog 60 \[rope\] p1-p2: removed
+wait 3000
+screenshot R5-host
+@guest screenshot R5-guest
+action tether 0
+@guest action tether 0
+pad none 4000 lx=28377 ly=-16384 keep
+@guest screenshot R5-guest-towed
+pad none 0
+wait 1000
+action log_positions
+@guest action log_positions
+nolog \[tether\] off:
+@guest nolog \[tether\] off:
+nolog \[rope\] .*FAULTED
+@guest nolog \[rope\] .*FAULTED
+@guest quit
+wait 3000
+quit

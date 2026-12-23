@@ -281,9 +281,9 @@ struct GameArray {
     std::uint64_t* data = nullptr;
 } g_arr;
 
-bool CallCore(std::uintptr_t drawable, FakeSet* set, int mesh) {
+bool CallCore(std::uintptr_t drawable, FakeSet* set, int mesh, const char** node = &g_node) {
     __try {
-        reinterpret_cast<void (*)(std::uintptr_t, const char**, FakeSet*, GameArray*, int)>(mem::Base() + kCore)(drawable, &g_node, set, &g_arr, mesh);
+        reinterpret_cast<void (*)(std::uintptr_t, const char**, FakeSet*, GameArray*, int)>(mem::Base() + kCore)(drawable, node, set, &g_arr, mesh);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -896,6 +896,56 @@ void Apply(Dress& d, std::uintptr_t e, std::uint8_t colour, double now_ms, int t
         look.color.r, look.color.g, look.color.b, colour >= kSilver ? (colour == kGold ? ", gold" : ", silver") : "", look.reflectance.r,
         look.reflectance.g, look.reflectance.b, look.roughness, g.test_metal, calls, meshes, d.nh,
         reinterpret_cast<void*>(dr));
+}
+
+bool PaintModel(Paint& p, std::uintptr_t e, const char* node, std::uint32_t rgb, char* why, std::size_t cap) noexcept {
+    static NodeString s_node;  // lives for the session: the core may keep it
+    std::snprintf(s_node.text, sizeof(s_node.text), "%s", node);
+    s_node.len = static_cast<std::uint32_t>(std::strlen(s_node.text));
+    const char* const text = s_node.text;
+    const auto no = [&](const char* w) {
+        std::snprintf(why, cap, "%s", w);
+        return false;
+    };
+    if (!Available()) return no(Why());
+    int meshes = 0;
+    const std::uintptr_t dr = e ? Drawable(e, &meshes) : 0;
+    if (!dr) return no("no model drawable");
+    if (p.drawable == dr)
+        for (unsigned i = 0; i < p.nh; ++i)
+            if (!CallUndo(dr, &p.handles[i])) return Fault("the override undo"), no("a game call faulted");
+    p = Paint{};
+    // the colour, and what makes cloth of a metal: hardly any shine
+    const std::uintptr_t t[2] = {MakeTexture(Rgb{static_cast<std::uint8_t>(rgb >> 16), static_cast<std::uint8_t>(rgb >> 8), static_cast<std::uint8_t>(rgb)}, true),
+                                 MakeTexture(Rgb{0x0A, 0x0A, 0x0A}, false)};
+    if (!t[0] || !t[1]) return no("no colour texture");
+    SetEntry entry[2] = {};
+    SetDesc desc[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        const std::uint32_t type = i ? kTypeReflectance : kTypeColor;
+        entry[i].pack[0] = static_cast<std::uint8_t>(type), entry[i].pack[1] = static_cast<std::uint8_t>(0x10 | type), entry[i].pack[2] = static_cast<std::uint8_t>(0x20 | type);
+        entry[i].tex = t[i];
+        entry[i].flags = 1;
+        desc[i].type = type;
+        desc[i].path = mem::Base() + kEmptyString + 0x10;
+        desc[i].active = 1, desc[i].gamma = i ? 0 : 1;
+    }
+    FakeSet set{};
+    set.entries_n = set.entries_cap = 2;
+    set.entries = entry;
+    set.descs_n = set.descs_cap = 2;
+    set.descs = desc;
+    p.drawable = dr;
+    for (int m = 0; m < meshes; ++m) {
+        g_arr.n = 0;
+        if (!CallCore(dr, &set, m, const_cast<const char**>(&text))) return Fault("the texture-set override core"), no("a game call faulted");
+        for (int i = 0; i < g_arr.n && g_arr.data; ++i)
+            if (p.nh < sizeof(p.handles) / sizeof(p.handles[0])) p.handles[p.nh++] = g_arr.data[i];
+        g_arr.n = 0;
+    }
+    if (!CallRefresh(dr)) return Fault("the override refresh"), no("a game call faulted");
+    std::snprintf(why, cap, "%u binding(s) over %d mesh(es)", p.nh, meshes);
+    return p.nh != 0;
 }
 
 const char* Describe(const Dress& d, char* buf, std::size_t cap) noexcept {

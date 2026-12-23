@@ -34,12 +34,16 @@
 #include "player_roster.hpp"
 #include "real_body.hpp"
 #include "rope_rules.hpp"
+#include "suit_colour.hpp"
+#include "tether.hpp"
+#include "tether_rules.hpp"
 #include "vehicle_sync.hpp"
 
 namespace st::ropeview {
 namespace {
 
 namespace R = st::roperules;
+namespace T = st::tetherrules;
 using R::V;
 
 constexpr char kPath[] = "ds/entities/cinematics/demo_ship_rope_def";
@@ -79,6 +83,7 @@ struct End {
 struct Pub {
     R::Shape shape;
     End end[2];
+    double rise[2] = {};      // of each end's turns, over the look's own height
     bool sam_is_end[2] = {};  // the end is our Sam's own body, not a self view's
     std::uint64_t tsc = 0;    // the tick
     bool ahead = true;
@@ -136,7 +141,7 @@ bool Fill(unsigned k, const double (&p)[3], const float (&r)[3][3], realbody::Ro
         std::uint64_t done = 0;
         R::Waist now;
         if (partner::mem::Read(reinterpret_cast<std::uintptr_t>(e.sam.e) + kStampEnd, &done, sizeof(done)) && done >= u.tsc) {
-            if (ReadWaist(e.sam, u.shape.look.up, &now) && R::Len(now.c - e.sam_c) < 1.5) {
+            if (ReadWaist(e.sam, u.shape.look.up + u.rise[k2], &now) && R::Len(now.c - e.sam_c) < 1.5) {
                 if (u.sam_is_end[k2]) w[k2] = now;
                 else w[k2].c = w[k2].c + (now.c - e.sam_c);
             } else {
@@ -176,18 +181,34 @@ struct Rope {
     double angle[2] = {};
     bool angle_ok = false, hair = false;
     R::Rope sim;
+    R::Edge edge;
+    suitcol::Paint paint;
+    std::uint32_t painted = 0;
     unsigned span = 0, ray = 0;
-    double len = 0;
+    double len = 0;             // as the pull or the rule has it
+    double shown = 0;           // the drawn one: from knot to knot
+    double rise[2] = {};        // End.rise
+    // an edge we looked for ourselves
+    V seen, seen_a, seen_b;
+    bool have_seen = false, looked = false;
+    unsigned unseen = 0;
+    double look_ms = 0;
     bool drawn = false;       // shown now, as the model or as the line
     const char* why = nullptr;  // why it is not, as last logged
 };
 Rope g_rope[kMaxRopes];
-struct LinkSay {
-    double ms = -1e18, len = 0;
-    bool tied = true;
+// What is known of a rope besides the rule: from our own pull, or from the frames of the two it ties.
+struct Link {
+    R::See::Pull pull = R::See::Pull::silent;
+    double len = 0;
+    float e = 0;         // how taut
+    bool bent = false;
+    V bend;
 };
-LinkSay g_say[roster::kMaxPlayers][roster::kMaxPlayers];
 R::Look g_look;
+// The model is a dark steel grey cable, on a road black on black. A climbing rope is made to be seen: Bridges orange.
+std::uint32_t g_colour = 0xD8701C;
+bool g_paint_logged = false;
 bool g_dev = false, g_stopped = false, g_ahead = true, g_line_test = false;
 double g_test_len = 0;             // the debug action's own rope
 unsigned g_fails = 0;              // loads that failed or props that were refused
@@ -234,6 +255,7 @@ void PropFailed(Rope& r, const char* what, const char* why) noexcept {
     r.sp = holo::Spawn{};
     r.loading = r.live = r.posed = false;
     r.freq = 0xFF;
+    r.painted = 0;
     if (g_fails >= kMaxFails && !g_model_off[0]) ModelOff(why);
 }
 
@@ -247,6 +269,7 @@ bool Prop(Rope& r, double now) noexcept {
             if (r.sp.e || r.sp.sp) holo::SpawnTeardown(r.sp, "the line instead", step, sizeof(step));
             r.sp = holo::Spawn{};
             r.loading = r.live = r.posed = false;
+            r.painted = 0;
         }
         return false;
     }
@@ -256,6 +279,7 @@ bool Prop(Rope& r, double now) noexcept {
         r.sp = holo::Spawn{};
         r.live = r.posed = r.visible = false;
         r.freq = 0xFF;
+        r.painted = 0;
         Log("[rope] p%u-p%u: the game removed the prop; loading it again", r.a, r.b);
     }
     if (!r.live && !r.loading) {
@@ -302,6 +326,12 @@ bool Prop(Rope& r, double now) noexcept {
         }
     }
     realbody::BoostEntity(r.sp.e, "rope", &r.freq);
+    if (r.painted != g_colour + 1) {
+        r.painted = g_colour + 1;  // one try for each prop: without it the rope keeps the model's own grey
+        const bool ok = suitcol::PaintModel(r.paint, reinterpret_cast<std::uintptr_t>(r.sp.e), "inSampler_TextureSet", g_colour, why, sizeof(why));
+        if (!ok || !g_paint_logged || DevAllowed()) Log("[rope] p%u-p%u: colour %06X %s: %s", r.a, r.b, g_colour, ok ? "on" : "NOT on (its own grey)", why);
+        g_paint_logged = true;
+    }
     if (!r.posed) {
         // 35 m of rope straight up is what the model shows by itself: never drawn before our pose is in it
         r.posed = realbody::RopeApplies(Index(r)) > 0;
@@ -352,6 +382,63 @@ void Ground(Rope& r) noexcept {
     }
 }
 
+// Our own look for an edge between the two (when nobody hangs the pull has none): one standing below a wall, a rope down a cliff.
+// Waist to waist. nullptr: none, or none that is known.
+const V* SeenEdge(Rope& r, const V& a, const V& b, double now) noexcept {
+    if (g_ray_fault || std::fabs(a.z - b.z) < T::kBendDropM) return r.have_seen = false, nullptr;
+    if (now < r.look_ms || (r.looked && !r.unseen && R::Len(a - r.seen_a) < 0.3 && R::Len(b - r.seen_b) < 0.3)) return r.have_seen ? &r.seen : nullptr;
+    r.look_ms = now + 200.0;
+    r.looked = true, r.seen_a = a, r.seen_b = b;
+    const V &up = a.z > b.z ? a : b, &low = a.z > b.z ? b : a;
+    const auto ground = [](double x, double y, double top, double* z) noexcept {
+        const double from[3] = {x, y, top + 1.0}, to[3] = {x, y, top - 2.0};
+        double hit[3];
+        if (ecombat::RawRay(from, to, hit, ecombat::kRayLayerStatic, &g_ray_fault) <= 0 || !std::isfinite(hit[2])) return false;
+        *z = hit[2];
+        return true;
+    };
+    const double u[3] = {up.x, up.y, up.z}, l[3] = {low.x, low.y, low.z};
+    double floor = 0, at[3] = {};
+    const bool found = ground(up.x, up.y, up.z - 1.0, &floor) && T::FindEdge(u, l, floor, [&](double x, double y, double* z) noexcept { return ground(x, y, floor, z); }, at);
+    if (found) r.seen = V{at[0], at[1], at[2]}, r.have_seen = true, r.unseen = 0;
+    else if (!r.have_seen || ++r.unseen >= 3) r.have_seen = false, r.unseen = 0;  // one look that finds nothing is not a change
+    return r.have_seen ? &r.seen : nullptr;
+}
+
+// What the pull says of the rope between a and b.
+Link Pull(unsigned a, unsigned b) noexcept {
+    using P = R::See::Pull;
+    Link k;
+    const unsigned me = fun::Me();
+    if (a == me || b == me) {
+        const tether::RopeState s = tether::Rope(a == me ? 1 : 0);
+        using Is = tether::RopeState::Is;
+        k.pull = s.is == Is::silent ? P::silent : s.is == Is::parted ? P::parted : s.is == Is::tied && s.p == (a == me ? b : a) ? P::tied : P::rests;
+        if (k.pull == P::tied) k.len = s.len, k.e = s.e, k.bent = s.bent, k.bend = V{s.bend[0], s.bend[1], s.bend[2]};
+        return k;
+    }
+    fun::Peer q[2];
+    bool stands = false;
+    for (int i = 0; i < 2; ++i) {
+        if (!fun::GetPeer(i ? b : a, &q[i]) || !q[i].fresh) continue;
+        const fun::StfSide& s = i ? q[i].f.prev : q[i].f.next;
+        const T::Link l = s.link <= T::kLinkMax ? static_cast<T::Link>(s.link) : T::Link::off;
+        const P says = T::Tied(l) ? P::tied : l == T::Link::parted ? P::parted : l == T::Link::off ? P::silent : P::rests;
+        if (says == P::silent) continue;
+        // one of the two may be a moment behind: tied counts most, then parted
+        if (k.pull == P::silent || says == P::tied || (says == P::parted && k.pull == P::rests)) k.pull = says;
+        if (says != P::tied) continue;
+        k.len = std::max(k.len, static_cast<double>(T::CmIn(s.len_cm))), k.e = std::max(k.e, T::FracIn(s.e));
+        // The edge is told from his hips as they are now, and we have his place as it was: the one who stands tells it right.
+        const bool on_feet = (q[i].f.state & fun::kStfGrounded) != 0;
+        if (q[i].f.wrap_side != (i ? 1 : 2) || !q[i].placed || (k.bent && !(on_feet && !stands))) continue;
+        k.bent = true, stands = on_feet;
+        k.bend = V{q[i].pos[0] + q[i].f.wrap[0] * 0.01, q[i].pos[1] + q[i].f.wrap[1] * 0.01, q[i].pos[2] + T::kHipM + q[i].f.wrap[2] * 0.01};
+    }
+    if (k.pull == P::tied && !(k.len > 0.2)) k.pull = P::rests;
+    return k;
+}
+
 struct Who {
     game::Entity* e = nullptr;
     game::Entity* sam = nullptr;  // own: our Sam (`e`: he, or the self view's body in his place)
@@ -400,7 +487,8 @@ void ReadSide(Rope& r, int k, const Who& who, double pace) noexcept {
     }
     s.world_before = s.world, s.before_ok = s.world_ok;
     s.world_ok = game::TryGetTransform(who.e, &s.world);
-    s.have = ReadWaist(s.body, g_look.up, &s.w);
+    const double up = g_look.up + r.rise[k];
+    s.have = ReadWaist(s.body, up, &s.w);
     s.end.own = who.own;
     if (!s.have || !who.own) return;
     V c = s.w.c;
@@ -409,7 +497,7 @@ void ReadSide(Rope& r, int k, const Who& who, double pace) noexcept {
     } else {
         if (s.end.sam.e != who.sam || !s.end.sam.n) s.end.sam = JointsOf(who.sam);
         R::Waist w;
-        if (!ReadWaist(s.end.sam, g_look.up, &w)) {
+        if (!ReadWaist(s.end.sam, up, &w)) {
             s.end.own = false;
             return;
         }
@@ -456,10 +544,9 @@ void Why(Rope& r, const char* why) noexcept {
 // One rope, one frame. False: not drawn now.
 bool Step(Rope& r, const fun::TickIn& in, bool test, double rule_len, overlay::tags::RopeFrame* line) noexcept {
     const Who w[2] = {Player(r.a, in, test), Player(r.b, in, test)};
-    double len = rule_len;
-    bool tied = true;
-    const LinkSay& say = g_say[std::min(r.a, r.b)][std::max(r.a, r.b)];
-    if (!test && in.now_ms - say.ms <= 1000.0) len = say.len, tied = say.tied;
+    const Link link = test ? Link{} : Pull(r.a, r.b);
+    const bool tied = link.pull == R::See::Pull::silent || link.pull == R::See::Pull::tied;
+    const double len = link.pull == R::See::Pull::tied ? link.len : rule_len;
     const double dt = r.last_ms > 0 ? (in.now_ms - r.last_ms) / 1000.0 : 0.0;
     r.last_ms = in.now_ms;
     // his next step is as long as this frame, not as long as the last one
@@ -467,10 +554,11 @@ bool Step(Rope& r, const fun::TickIn& in, bool test, double rule_len, overlay::t
     r.last_dt = dt;
     r.len = len;
     R::See see;
-    see.rule = tied, see.world = in.sam_ok && !game::LoadOrSetup(nullptr, nullptr) && !(fun::OwnState() & (fun::kStfAway | fun::kStfCutscene));
+    see.rule = true, see.world = in.sam_ok && !game::LoadOrSetup(nullptr, nullptr) && !(fun::OwnState() & (fun::kStfAway | fun::kStfCutscene));
     see.other = w[0].here && w[1].here;
     see.riding = w[0].riding || w[1].riding;
     see.len = len;
+    see.pull = link.pull, see.rest_max = T::kLinkMaxM;
     if (see.world && see.other) {
         for (int k = 0; k < 2; ++k) ReadSide(r, k, w[k], pace);
         see.other = r.side[0].have && r.side[1].have;
@@ -480,40 +568,54 @@ bool Step(Rope& r, const fun::TickIn& in, bool test, double rule_len, overlay::t
             if (!w[0].own && !w[1].own && std::min(R::Len(r.side[0].w.c - me), R::Len(r.side[1].w.c - me)) > kOthersM) see.gap = 1e9;
         }
     }
-    const char* why = R::Hidden(see, r.drawn);
-    if (!tied) why = "the two were parted";
+    const char* const why = R::Hidden(see, r.drawn);
     if (why) {
         Why(r, why);
         Hide(r);
         r.sim.live = false;
+        r.edge = R::Edge{};
+        r.shown = 0;
         r.angle_ok = false;
         for (Side& s : r.side) s.last_ok = false;
         return false;
     }
     for (int k = 0; k < 2; ++k) MeasureGap(r, k);
     for (int k = 0; k < 2; ++k) {
-        const double want = R::AimAngle(r.side[k].w, g_look, r.side[1 - k].w.c, r.angle[k]);
+        const double want = R::AimAngle(r.side[k].w, g_look, r.edge.on ? r.edge.at : r.side[1 - k].w.c, r.angle[k]);
         r.angle[k] = r.angle_ok ? R::TurnTo(r.angle[k], want, dt) : want;
     }
     r.angle_ok = true;
     const V a = R::TiePoint(r.side[0].w, g_look, r.angle[0]), b = R::TiePoint(r.side[1].w, g_look, r.angle[1]);
     R::Body body[2];
     for (int k = 0; k < 2; ++k) body[k].on = true, body[k].c = r.side[k].w.c, body[k].top = r.side[k].w.c.z - 0.05, body[k].r = 0.15;
+    // Where it lies over an edge: as the pull has it, else as we see it.
+    const V &ca = r.side[0].w.c, &cb = r.side[1].w.c;
+    V bend = link.bend;
+    bool bent = link.bent;
+    if (!bent)
+        if (const V* const e = SeenEdge(r, ca, cb, in.now_ms)) bend = *e, bent = true;
+    if (bent) bend = R::DrawnEdge(bend, ca.z > cb.z ? ca : cb);
+    R::StepEdge(r.edge, bent ? &bend : nullptr, r.sim, a, b, r.shown, dt);
+    // The pull measures from hip to hip, the rope is seen from knot to knot: it must be straight just when the pull begins.
+    const double path = R::Path(r.edge, a, b);
+    double want = std::max(0.3, len - (R::Path(r.edge, ca, cb) - path));
+    if (link.e > 0) want = std::min(want, path);
+    R::StepLen(r.shown, want, path, tied, dt);
     const unsigned resets = r.sim.resets;
-    R::Step(r.sim, a, b, len, dt, body[0], body[1]);
+    R::Step(r.sim, a, b, r.shown, dt, body[0], body[1], r.edge);
     if (r.sim.resets != resets) {
         // a new start: the whole ground at once, then settled on it
         for (unsigned k = 0; k < R::kNodes; k += kRays) Ground(r);
-        for (int k = 0; k < 60; ++k) R::Step(r.sim, a, b, len, 1.0 / 60.0, body[0], body[1]);
+        for (int k = 0; k < 60; ++k) R::Step(r.sim, a, b, r.shown, 1.0 / 60.0, body[0], body[1], r.edge);
     }
     Ground(r);
-    r.span = R::SpanBones(std::max(len, see.gap), g_look, r.span);
+    r.span = R::SpanBones(std::max(r.shown, path), g_look, r.span);
     Pub u;
     std::copy(std::begin(r.sim.p), std::end(r.sim.p), std::begin(u.shape.p));
-    u.shape.len = len, u.shape.span = r.span;
+    u.shape.len = std::max(r.shown, path), u.shape.span = r.span, u.shape.edge = r.edge.on ? r.edge.node : -1.0;
     u.shape.a = r.side[0].w, u.shape.b = r.side[1].w, u.shape.angle_a = r.angle[0], u.shape.angle_b = r.angle[1];
     u.shape.look = g_look;
-    for (int k = 0; k < 2; ++k) u.end[k] = r.side[k].end, u.sam_is_end[k] = u.end[k].sam.e == r.side[k].body.e;
+    for (int k = 0; k < 2; ++k) u.rise[k] = r.rise[k], u.end[k] = r.side[k].end, u.sam_is_end[k] = u.end[k].sam.e == r.side[k].body.e;
     u.tsc = __rdtsc(), u.ahead = g_ahead;
     g_mail[Index(r)].Write(u);
     const V mid = R::Mix(r.side[0].w.c, r.side[1].w.c, 0.5);
@@ -579,9 +681,11 @@ void Tick(const fun::TickIn& in) noexcept {
     static overlay::tags::RopeFrame line;  // 4 KB: not on the stack of every frame
     line.show = false, line.count = 0;
     bool wanted[kMaxRopes] = {}, drawn = false;
-    const auto one = [&](unsigned a, unsigned b, bool test, double len) {
+    // `before`, `after`: a wears a rope to the one before him too, b one to the one after him
+    const auto one = [&](unsigned a, unsigned b, bool test, double len, bool before = false, bool after = false) {
         Rope* const r = Slot(a, b);
         if (!r) return;
+        r->rise[0] = before ? R::kPairRise : 0.0, r->rise[1] = after ? -R::kPairRise : 0.0;
         wanted[Index(*r)] = true;
         if (Step(*r, in, test, len, &line)) {
             r->wanted_ms = in.now_ms;
@@ -598,7 +702,8 @@ void Tick(const fun::TickIn& in) noexcept {
             one(0, 1, true, len);  // a hidden run's own rule in a solo game
         } else {
             const roster::View v = roster::Get();
-            for (unsigned i = 0; i + 1 < roster::kMaxPlayers && v.order[i + 1] != roster::kNobody; ++i) one(v.order[i], v.order[i + 1], false, len);
+            for (unsigned i = 0; i + 1 < roster::kMaxPlayers && v.order[i + 1] != roster::kNobody; ++i)
+                one(v.order[i], v.order[i + 1], false, len, i > 0, i + 2 < roster::kMaxPlayers && v.order[i + 2] != roster::kNobody);
         }
     }
     g_any = false;
@@ -622,11 +727,6 @@ void Tick(const fun::TickIn& in) noexcept {
     Report(in.now_ms);
 }
 
-void SetLink(unsigned a, unsigned b, double len_m, bool tied) noexcept {
-    if (a >= roster::kMaxPlayers || b >= roster::kMaxPlayers || a == b || !(len_m > 0.2) || !(len_m < 100.0)) return;
-    g_say[std::min(a, b)][std::max(a, b)] = LinkSay{link::NowMsPrecise(), len_m, tied};
-}
-
 void EmergencyStop() noexcept {
     // no game call any more: the detour's targets are cleared by realbody's own stop
     g_stopped = true;
@@ -648,6 +748,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
                     r.visible ? "the model" : r.drawn ? "drawn" : "not drawn: ", r.visible || r.drawn ? "" : r.why ? r.why : "?", R::Length(r.sim), r.len, r.span,
                     r.sim.resets, std::max(g_m.gap[0], g_m.gap[1]), c);
                 if (!r.drawn) continue;
+                Log("[rope] status: p%u-p%u: %.2f m from knot to knot for %.2f m of way%s", r.a, r.b, r.shown, R::Path(r.edge, r.sim.p[0], r.sim.p[R::kNodes - 1]), r.edge.on ? ", over an edge" : "");
                 // how high it lies over the ground, node by node, in cm: as used now / as a new ray has it (-: nothing under it)
                 char h[600];
                 std::size_t at = 0;
@@ -686,7 +787,12 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
             g_ahead = v[1] != 0;
             std::snprintf(msg, cap, "rope: the ends moved on: %s", g_ahead ? "on" : "off");
             break;
-        default: return std::snprintf(msg, cap, "rope %d: no such operation (0 status, 1..4)", op), false;
+        case 5:
+            if (!(v[1] >= 0 && v[1] <= 0xFFFFFF)) return std::snprintf(msg, cap, "rope 5 <colour>: 0 to 16777215 (red x 65536 + green x 256 + blue)"), false;
+            g_colour = static_cast<std::uint32_t>(v[1]);
+            std::snprintf(msg, cap, "rope: colour %06X", g_colour);
+            break;
+        default: return std::snprintf(msg, cap, "rope %d: no such operation (0 status, 1..5)", op), false;
     }
     Log("[rope] %s", msg);
     return true;

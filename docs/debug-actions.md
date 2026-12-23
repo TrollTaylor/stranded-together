@@ -2708,7 +2708,9 @@ lies over the ground in cm (`used/now`: the height the rope uses / a new ray), a
 model`. Hidden runs or dev_tools=1 only: `1 <m>` a test rope that long to the partner's body without the rule (`1 0`: off again);
 `2 <n> <value>` how it looks, for this game run (0 half the width of the turn round the waist, 1 half its depth, 2 its height over
 the hips, 3 the knot in front of it, 4 the thickness, 5 the loose tail; metres, 4 a factor); `3 <0|1>` as if the model could not be
-used: the plain line; `4 <0|1>` the ends moved on to where the bodies will be when the frame is drawn (default 1).
+used: the plain line; `4 <0|1>` the ends moved on to where the bodies will be when the frame is drawn (default 1);
+`5 <colour>` its colour, red x 65536 + green x 256 + blue (14184476 is the orange D8701C it has). A drawn rope also tells its length
+and the way from knot to knot, and `over an edge` when it lies on one.
 
 ### Split (`split`; split screen, docs/sandbox-and-local-test.md "Split screen")
 

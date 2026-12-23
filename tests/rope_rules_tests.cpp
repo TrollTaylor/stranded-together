@@ -120,6 +120,152 @@ void TestTaut() {
     }
     for (int k = 0; k < kNodes; ++k) CHECK(std::fabs(r.p[k].x - 4) >= 1 || r.p[k].z > 1.99);
 }
+// A cliff at x = 0: the ground is 50 m high before it and 38 m behind it.
+double Cliff(const V& p) { return p.x < 0 ? 50.0 : 38.0; }
+void Rays(Rope& r) {
+    for (int i = 0; i < kNodes; ++i) r.ground[i] = r.p[i].z > Cliff(r.p[i]) - 1.0 ? Cliff(r.p[i]) : kNoGround;
+}
+double ToCurve(const Rope& r, const V& at) {
+    double best = 1e9;
+    for (int i = 1; i < kNodes; ++i) {
+        const V d = r.p[i] - r.p[i - 1];
+        const double u = std::min(1.0, std::max(0.0, Dot(at - r.p[i - 1], d) / std::max(1e-12, Dot(d, d))));
+        best = std::min(best, Dist(Mix(r.p[i - 1], r.p[i], u), at));
+    }
+    return best;
+}
+void TestUnder() {
+    const V up{-2, 0, 51}, edge{0.1, 0, 50.1};
+    CHECK(Under(up, V{0.4, 0, 45}, edge, false) && Under(V{0.4, 0, 45}, up, edge, false));  // he hangs
+    CHECK(!Under(up, V{4, 0, 51}, edge, true));                                             // both on top of something
+    CHECK(!Under(up, V{0.4, 0, 50.9}, edge, false));                                        // he only just jumped
+    CHECK(Under(up, V{-0.3, 0, 45}, edge, false));                                          // he swung in under the edge
+    CHECK(Under(V{0.1, 0, 51}, V{0.1, 0, 45}, edge, false));                                // straight above him
+    CHECK(!Under(V{-2, 0, 45}, V{2, 0, 44}, edge, true));                                   // both below it: it is not theirs
+    CHECK(!Under(up, V{kNan, 0, 45}, edge, true) && !Under(up, V{0.4, 0, 45}, V{0, kNan, 0}, true));
+    const V bend{0.4, 0, 50.1}, on = DrawnEdge(bend, up);
+    CHECK(std::fabs(on.x - 0.08) < 1e-9 && on.z == bend.z && Dist(DrawnEdge(bend, V{0.3, 0, 51}), V{0.3, 0, 50.1}) < 1e-9);
+}
+void TestOverEdge() {
+    const V edge{0.1, 0, 50.1};
+    for (double fps : {30.0, 60.0, 144.0}) {
+        // He walks off the edge, falls, hangs, is hauled up and stands on top again; the partner goes back 4 m for it.
+        Rope r;
+        Edge e;
+        double shown = 0, biggest = 0, away = 0, under = 0;
+        unsigned came = 0, went = 0, hung = 0;
+        const double len = 6, dt = 1.0 / fps;
+        V before[kNodes];
+        for (int i = 0; i < static_cast<int>(16 * fps); ++i) {
+            const double t = i * dt;
+            V a{-2, 0, 51}, b{-1, 0, 51};
+            if (t > 2) b.x = std::min(0.4, -1 + 3 * (t - 2));
+            const double fall = t - 2.6, want_z = fall > 0 ? std::max(51 - 4.9 * fall * fall, 46.0) : 51.0;
+            b.z = want_z;
+            if (t > 6) a.x = std::max(-6.6, -2 - 1.0 * (t - 6)), b.z = std::min(51.0, 46 + 1.0 * (t - 6));
+            if (b.z >= 50.95 && t > 6) b.x = std::max(-1.0, 0.4 - 1.0 * (t - 11));
+            const bool was = e.on;
+            StepEdge(e, &edge, r, a, b, shown, dt);
+            came += !was && e.on, went += was && !e.on;
+            const double path = Path(e, a, b);
+            StepLen(shown, len, path, true, dt);
+            Step(r, a, b, shown, dt, kNoBody, kNoBody, e);
+            Rays(r);
+            CHECK(r.resets == 1);
+            if (e.on) {
+                away = std::max(away, Dist(e.at, edge) < 1e-9 ? ToCurve(r, edge) : 0.0);  // (it was glided to)
+                // nothing of the upper part goes into the ground behind the edge
+                for (int k = 0; k < kNodes; ++k)
+                    if (r.p[k].x < 0 && k < e.node - 1) under = std::max(under, 50.0 - r.p[k].z);
+                hung += t > 4 && t < 6 && std::fabs(Length(r) - std::max(shown, path)) < 0.05 * len;
+                // tight, the part he hangs on is a straight line
+                if (t > 4 && t < 6)
+                    for (int k = static_cast<int>(e.node) + 2; k < kNodes; ++k) {
+                        const V d = b - edge, q = r.p[k] - edge;
+                        CHECK(Len(q - d * (Dot(q, d) / Dot(d, d))) < 0.12);
+                    }
+            }
+            if (i > 0)
+                for (int k = 0; k < kNodes; ++k) biggest = std::max(biggest, Dist(before[k], r.p[k]) / dt);
+            std::memcpy(before, r.p, sizeof(before));
+        }
+        if (came != 1 || went != 1 || away > 0.08 || under > 0.35 || biggest > 20)
+            std::printf("edge fps %.0f: came %u went %u, off the edge %.3f m, in the ground %.3f m, fastest %.1f m/s\n", fps, came, went, away, under, biggest);
+        CHECK(came == 1 && went == 1);  // no coming and going
+        CHECK(away <= 0.08 && under <= 0.35);  // (a point that slides in from below is lifted out in a moment)
+        CHECK(biggest <= 20);  // the fall itself is 10 m/s: nothing jumps
+        CHECK(hung > fps);
+    }
+    // a place of the edge that moves, or is lost, is followed without a jump; tight, it comes back to the straight line
+    Rope r;
+    Edge e;
+    const V a{-2, 0, 51}, b{0.4, 0, 45}, moved{0.1, 1.5, 50.1};
+    for (int i = 0; i < 120; ++i) StepEdge(e, &edge, r, a, b, 5, 1.0 / 60), Step(r, a, b, 5, 1.0 / 60, kNoBody, kNoBody, e);
+    CHECK(e.on && Dist(e.at, edge) < 1e-9);
+    for (const V* want : {&moved, static_cast<const V*>(nullptr)}) {
+        for (int i = 0; i < 120; ++i) {
+            const V at = e.at;
+            const bool on = e.on;
+            StepEdge(e, want, r, a, b, 5, 1.0 / 60);
+            if (on && e.on) CHECK(Dist(at, e.at) <= 6.0 / 60 + 1e-9);
+            if (on && !e.on) CHECK(Len(Cross(at - a, b - a)) / Len(b - a) < 0.12);  // it left from the straight line
+            Step(r, a, b, 5, 1.0 / 60, kNoBody, kNoBody, e);
+        }
+        CHECK(e.on == (want != nullptr) && (!want || Dist(e.at, moved) < 1e-9));
+    }
+    // a slack rope stays on the edge while they both stand, the loose part with the upper one
+    Rope s;
+    Edge f;
+    const V low{3, 0, 39};
+    double shown = 0;
+    for (int i = 0; i < 600; ++i) {
+        StepEdge(f, &edge, s, a, low, shown, 1.0 / 60);
+        StepLen(shown, 18, Path(f, a, low), true, 1.0 / 60);
+        Step(s, a, low, shown, 1.0 / 60, kNoBody, kNoBody, f);
+        Rays(s);
+    }
+    CHECK(f.on && f.top > 0.99 && ToCurve(s, edge) < 0.08 && std::fabs(shown - 18) < 1e-9);
+    double on_top = 0;
+    for (int k = 1; k < static_cast<int>(f.node); ++k) {
+        on_top += Dist(s.p[k], s.p[k - 1]);
+        CHECK(s.p[k].z > 49.99);
+    }
+    CHECK(on_top > 5);
+    // what is not a number changes nothing
+    const Edge was = f;
+    StepEdge(f, &edge, s, V{kNan, 0, 0}, low, 18, 0.016);
+    StepEdge(f, &edge, s, a, low, 18, kNan);
+    CHECK(std::memcmp(&was, &f, sizeof(f)) == 0);
+    // a bone of the model reaches over the edge, and the ends that moved on leave the edge alone
+    Shape sh;
+    for (int i = 0; i < kNodes; ++i) sh.p[i] = r.p[i];
+    sh.edge = 20;
+    sh.a = Stand(-2, 0, 50, 0), sh.b = Stand(0.4, 0, 44, 0);
+    const V at = sh.p[20];
+    MoveEnds(sh, Stand(-2.1, 0, 50, 0), Stand(0.4, 0, 43.8, 0));
+    CHECK(Dist(sh.p[20], at) < 1e-9);
+}
+void TestLen() {
+    double now = 0;
+    StepLen(now, 6, 3, true, 0.016);
+    CHECK(now == 6);  // the first time at once
+    // at rest it is given out as he walks away, at 3 m/s at most, and is never tight for long
+    for (int i = 0; i < 600; ++i) {
+        const double was = now, path = 3 + i * 0.02;
+        StepLen(now, 6, path, false, 0.016);
+        CHECK(now >= was - 1e-12 && now - was <= 3 * 0.016 + 1e-9 && now >= std::min(path + 0.1, 1e9));
+    }
+    // tied again: it comes in, to the pull's word
+    for (int i = 0; i < 600; ++i) {
+        const double was = now;
+        StepLen(now, 6, 5, true, 0.016);
+        CHECK(was - now <= 3 * 0.016 + 1e-9);
+    }
+    CHECK(std::fabs(now - 6) < 1e-9);
+    StepLen(now, kNan, 5, true, 0.016);
+    StepLen(now, 6, kNan, false, 0.016);
+    CHECK(std::fabs(now - 6) < 1e-9);
+}
 void TestMoving() {
     // two players run about: the ends are always held, the rope never stretches much and never leaves for the sky
     for (double fps : {30.0, 60.0, 144.0}) {
@@ -241,12 +387,12 @@ void TestJoints() {
                 }
                 px = ux;
             }
-            // straight pieces cut the bends a little, most in a short pile
-            CHECK(std::fabs(drawn - std::max(len, Dist(ta, tb))) < 0.08 * len + 0.02);
+            // straight pieces cut the bends a little, most in a short pile of pieces 30 cm long
+            CHECK(std::fabs(drawn - std::max(len, Dist(ta, tb))) < (len < 4 ? 0.17 : 0.08) * len + 0.02);
             // the turn goes round the waist and closes
             for (unsigned j = kFirstBone + 1; j < kFirstBone + kBeltBones; ++j) {
                 const V d = Row(m[j], 3) + origin - a.c;
-                CHECK(std::fabs(Dot(d, a.up)) < 0.03 && Len(d) > 0.9 * std::min(k.side, k.front) && Len(d) < 1.1 * std::max(k.side, k.front) + 0.02);
+                CHECK(std::fabs(Dot(d, a.up)) < 0.5 * kTurns * kTurnRise + 0.003 && Len(d) > 0.9 * std::min(k.side, k.front) && Len(d) < 1.1 * std::max(k.side, k.front) + 0.02);
                 CHECK(Dist(Row(m[j - 1], 3) + Row(m[j - 1], 1) * kBoneLen, Row(m[j], 3)) < 0.003);
             }
             const Mat& close = m[kFirstBone + kBeltBones - 1];
@@ -293,7 +439,7 @@ void TestMoveEnds() {
 }
 void TestSpan() {
     const Look k;
-    CHECK(SpanBones(6, k, 0) == 29 && SpanBones(0.5, k, 0) == kMinSpan && SpanBones(60, k, 0) == kMaxSpan);
+    CHECK(SpanBones(6, k, 0) == 19 && SpanBones(0.5, k, 0) == kMinSpan && SpanBones(60, k, 0) == kMaxSpan);
     // reeled in from 12 m to 6 m at 1 m/s: only a few changes
     unsigned now = SpanBones(12, k, 0), changes = 0;
     for (double l = 12; l > 6; l -= 1.0 / 60) {
@@ -322,6 +468,19 @@ void TestHidden() {
     CHECK(Hidden(s, true));
     s.other = true, s.rule = false;
     CHECK(Hidden(s, true));
+    // the pull's word counts: tied over 30 m it is there, parted it is not, at rest it is there as far as the pull would tie it
+    s.rule = true, s.gap = 30;
+    CHECK(Hidden(s, true));
+    s.pull = See::Pull::tied;
+    CHECK(!Hidden(s, true) && !Hidden(s, false));
+    s.pull = See::Pull::rests;
+    CHECK(!Hidden(s, true));
+    s.gap = 60.1;
+    CHECK(Hidden(s, true));
+    s.pull = See::Pull::parted, s.gap = 5;
+    CHECK(Hidden(s, true));
+    s.pull = See::Pull::tied, s.riding = true;
+    CHECK(Hidden(s, true));
 }
 }  // namespace
 
@@ -329,6 +488,9 @@ int main() {
     TestWaist();
     TestSlack();
     TestTaut();
+    TestUnder();
+    TestOverEdge();
+    TestLen();
     TestMoving();
     TestJoints();
     TestMoveEnds();

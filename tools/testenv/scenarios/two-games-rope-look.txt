@@ -1,0 +1,76 @@
+# How the rope between the players looks by day (docs/coop-session.md "The drawn rope"; rope_view.hpp): pictures to look at, nothing else.
+#   pwsh -NoProfile -Command "& .\tools\testenv\Run-Batch.ps1 -Scenarios two-games-rope-look -SeedSaves complete-100 -GuestSeed profile-only -StartTestRunArgs @('-SettingsCfg','tools\testenv\settings-readme-shot.cfg','-GameSettings','tools\testenv\game-settings-readme-shot.cfg')"
+# On the road, on rough ground, by the river and in the snow: slack, and tight while she pulls; some other colours (rope 5 <colour>).
+# covers: fun
+role host
+graphics low
+timeout 420
+launcherini local-test
+ini fun_tether=1
+ini fun_tether_length=6
+@guest ini fun_expected=1
+start control 200
+@guest waitlog 120 \[world\] guest: snapshot #1 complete
+?action dev_weather 0
+action set_time_of_day 11
+@both action name_tags 3 0
+@both goto road-holo
+@guest waitlog 60 \[sync\] partner body: real
+# ---- the road
+goto -1303 324 359.5
+@guest goto -1304.7 327.6
+wait 3500
+pad none 200 lx=9000
+@guest pad none 200 lx=9000
+waitlog 60 \[rope\] live: p0-p1: joints 143, no collision
+@guest waitlog 60 \[rope\] live: p0-p1: joints 143, no collision
+wait 2500
+@both screenshot 01-road
+@both action rope 0
+@both action rope 5 14725200
+wait 700
+screenshot 01-road-straw
+@both action rope 5 12603418
+wait 700
+screenshot 01-road-red
+@both action rope 5 14184476
+@guest pad none 3000 lx=-28377 ly=16384 keep
+@both screenshot 02-road-tow-a
+@both action rope 0
+@both screenshot 02-road-tow-b
+@guest pad none 0
+wait 1500
+# ---- rough ground
+goto mknot-road
+@guest goto -1218.9 295.1
+wait 3500
+@both screenshot 03-rough
+# ---- the river south-west of Lake Knot City
+goto 1350 1050
+@guest goto 1348.3 1053.6
+wait 5000
+@both screenshot 04-river
+@guest pad none 2500 ly=25000 keep
+@both screenshot 05-river-tow
+@guest pad none 0
+# ---- the snow
+goto -1213 -170
+@guest goto -1214.7 -166.4
+wait 6000
+@both screenshot 06-snow
+@both action rope 5 14725200
+wait 700
+@both screenshot 06-snow-straw
+@both action rope 5 14184476
+@guest pad none 2500 ly=25000 keep
+@both screenshot 07-snow-tow
+@guest pad none 0
+@both action log_positions
+@both action rope 0
+nolog \[rope\] .*NOT on
+nolog \[rope\] .*FAULTED
+@guest nolog \[rope\] .*NOT on
+@guest nolog \[rope\] .*FAULTED
+@guest quit
+wait 3000
+quit

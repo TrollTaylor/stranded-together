@@ -82,7 +82,7 @@ constexpr int kReactAction = 0x14, kStumble = 0x1D;
 bool ModeOk(int m) noexcept { return m == 1 || m == 2 || m == 3 || m == 5; }
 constexpr double kStaleMs = 250.0;
 constexpr float kMaxChange = 12.0f;  // no change of one update is larger, m/s
-constexpr double kHipM = 1.0;        // the rope is tied this far above the feet
+using T::kHipM;
 
 // ---------------------------------------------------------------- set-up
 std::uintptr_t g_base = 0;
@@ -931,17 +931,22 @@ void FillFrame(fun::StfFrame& f) noexcept {
 
 bool OnRope() noexcept { return g_on_rope.load(std::memory_order_relaxed); }
 
-bool Rope(unsigned side, RopeState* out) noexcept {
-    if (side > 1 || !out || !g_mover.load(std::memory_order_relaxed)) return false;
+RopeState Rope(unsigned side) noexcept {
+    RopeState s;
+    if (side > 1 || !g_hooked.load(std::memory_order_relaxed) || g_stopped) return s;
+    s.is = RopeState::Is::rests;
     const End& e = g_end[side];
-    if (e.p < 0 || !T::Tied(e.out.state)) return false;
-    *out = RopeState{};
-    out->p = static_cast<unsigned>(e.p);
-    out->len = e.out.len;
-    out->e = e.out.hang ? 1.0f : e.e;
-    out->bent = e.bent || e.link.State() == T::Link::lower;
-    std::memcpy(out->bend, e.out.hang ? e.out.rope.hold : e.at, sizeof(out->bend));
-    return true;
+    if (!g_mover.load(std::memory_order_relaxed) || e.p < 0) return s;
+    s.p = static_cast<unsigned>(e.p);
+    if (e.out.state == T::Link::parted) s.is = RopeState::Is::parted;
+    if (!T::Tied(e.out.state)) return s;
+    s.is = RopeState::Is::tied;
+    s.len = e.out.len;
+    s.e = e.out.held ? 1.0f : e.e;
+    // Let down, he hangs from the last good place, wherever the partner is by now.
+    s.bent = e.out.hang ? e.out.rope.bent : e.bent;
+    std::memcpy(s.bend, e.out.hang ? e.out.rope.hold : e.at, sizeof(s.bend));
+    return s;
 }
 
 void EmergencyStop() noexcept {

@@ -6,7 +6,7 @@
 // rope, 25 cm long along +Y and 2.8 cm thick. The pieces do not bend, and the game draws them from the pose's local joints, whose
 // scale is one number a bone can use (S * R * T * parent; the finished matrices are made anew for the picture, measured in run
 // 20261222-161920). So a bone is laid from one point to the next and scaled to reach exactly that far: the closer the points, the
-// thinner the rope. In this order: a turn round the first player's waist and the loose tail of its knot, the span, a turn and a tail
+// thinner the rope. In this order: two turns round the first player's waist and the loose tail of the knot, the span, turns and a tail
 // on the second one; what is left over is scaled to nothing inside the last turn. World metres, Z up.
 #pragma once
 
@@ -37,7 +37,7 @@ inline V Mix(const V& a, const V& b, double u) noexcept { return a + (b - a) * u
 inline constexpr unsigned kJoints = 143, kFirstBone = 2, kBones = kJoints - kFirstBone;
 inline constexpr double kBoneLen = 0.25;
 inline constexpr unsigned kEndPiece = 2;  // the last two bones carry the ship rope's own end piece: never shown
-inline constexpr unsigned kBeltBones = 9, kTailBones = 2;
+inline constexpr unsigned kTurns = 2, kBeltBones = 7 * kTurns, kTailBones = 2;  // the rope goes twice round a waist
 inline constexpr unsigned kMaxSpan = kBones - kEndPiece - 2 * (kBeltBones + kTailBones);
 inline constexpr unsigned kMinSpan = 6;
 inline constexpr double kGone = 0.002;  // the scale of a bone that is not used: half a millimetre of rope
@@ -47,9 +47,12 @@ struct Look {
     double side = 0.235, front = 0.200;  // the turn round the waist: half its width and half its depth
     double up = 0.06;                    // the turn above the hip joint
     double out = 0.02;                   // the knot in front of the turn
-    double thick = 0.85;                 // x the model's own 2.8 cm; also how long a bone of the span is (x 25 cm)
+    double thick = 1.3;                  // x the model's own 2.8 cm; also how long a bone of the span is (x 25 cm)
     double tail = 0.11;                  // a bone of the loose tail under the knot (0: no tail)
 };
+inline constexpr double kTurnRise = 0.028;  // from one turn round the waist to the next
+// Who has a rope on both sides wears two: the one to the next player sits over the one to the player before him.
+inline constexpr double kPairRise = 0.03;
 
 // ---------------------------------------------------------------- a player's waist
 struct Waist {
@@ -127,9 +130,100 @@ inline double Length(const Rope& r) noexcept {
     return l;
 }
 
+
+// ---------------------------------------------------------------- over an edge
+// Where the rope lies over an edge between the two players. It is there only while the straight line between them would pass under
+// it, so the rope comes to lie on it and leaves it again without a jump; a new place for it (the pull found it a little elsewhere)
+// is glided to.
+struct Edge {
+    bool on = false;
+    V at;             // where the rope lies now
+    double node = 0;  // the point of the curve there, 0 to kNodes - 1
+    double off = 0;   // how far `node` still is from where the lengths have it (it came to lie there with another point)
+    double top = 0.5;  // how much of the slack is on the first player's side: it lies with the upper one
+};
+// The straight line a-b passes under `e`. `now`: the rope lies on it.
+inline bool Under(const V& a, const V& b, const V& e, bool now) noexcept {
+    if (!Finite(a) || !Finite(b) || !Finite(e)) return false;
+    const double x = b.x - a.x, y = b.y - a.y, way = x * x + y * y;
+    const double u = way > 1e-4 ? std::min(1.0, std::max(0.0, ((e.x - a.x) * x + (e.y - a.y) * y) / way)) : a.z < b.z ? 0.0 : 1.0;
+    return a.z + (b.z - a.z) * u < e.z + (now ? 0.05 : -0.02) && std::max(a.z, b.z) > e.z - 0.3;
+}
+// The pull bends 40 cm outside the edge, so that whoever hangs comes up along the wall. The rope one sees lies on the edge itself.
+inline V DrawnEdge(const V& bend, const V& upper) noexcept {
+    const V d{upper.x - bend.x, upper.y - bend.y, 0};
+    const double l = Len(d);
+    return l > 1e-6 ? bend + d * (std::min(l, 0.32) / l) : bend;
+}
+// The way along the rope: straight, or over the edge.
+inline double Path(const Edge& e, const V& a, const V& b) noexcept { return e.on ? Len(e.at - a) + Len(b - e.at) : Len(b - a); }
 namespace detail {
-inline void Solve(Rope& r, const V& a, const V& b, double rest, const Body& ba, const Body& bb, int passes) noexcept {
+inline double EdgeNode(const Edge& e, const V& a, const V& b, double len) noexcept {
+    const double pa = Len(e.at - a), pb = Len(b - e.at), l = std::max(len, pa + pb);
+    if (!(l > 1e-6)) return (kNodes - 1) * 0.5;
+    return std::min(kNodes - 2.0, std::max(1.0, (pa + (l - pa - pb) * e.top) / l * (kNodes - 1)));
+}
+}  // namespace detail
+// One frame. `want`: the edge as it is known now, nullptr: none.
+inline void StepEdge(Edge& e, const V* want, const Rope& r, const V& a, const V& b, double len, double dt) noexcept {
+    if (!Finite(a) || !Finite(b) || !(dt >= 0)) return;
+    dt = std::min(dt, 0.05);
+    const auto glide = [&](const V& to) {
+        const V d = to - e.at;
+        const double way = Len(d), step = std::min(6.0, std::max(1.0, 8.0 * way)) * dt;
+        e.at = way <= step ? to : e.at + d * (step / way);
+        return way <= step;
+    };
+    const double top = std::min(1.0, std::max(0.0, 0.5 + (a.z - b.z) * 0.5));
+    if (want && Under(a, b, *want, e.on)) {
+        if (!e.on) {
+            e = Edge{};
+            e.on = true;
+            e.at = *want;
+            e.top = top;
+            if (r.live) {  // from where the rope is now
+                double best = 1e18;
+                int k = 1;
+                for (int i = 1; i < kNodes - 1; ++i)
+                    if (const double d = Len(r.p[i] - *want); d < best) best = d, k = i;
+                e.at = r.p[k];
+                e.off = k - detail::EdgeNode(e, a, b, len);
+            }
+        }
+        glide(*want);
+        e.off *= std::exp(-10.0 * dt);
+        e.top += std::min(2.0 * dt, std::max(-2.0 * dt, top - e.top));
+    } else if (e.on) {
+        // Loose, it just falls. Tight, it comes back to the straight line first.
+        const V d = b - a;
+        const double l2 = Dot(d, d), u = l2 > 1e-9 ? std::min(1.0, std::max(0.0, Dot(e.at - a, d) / l2)) : 0.0;
+        if (len > Path(e, a, b) + 0.15 || glide(a + d * u)) e = Edge{};
+    }
+    if (e.on) e.node = std::min(kNodes - 2.0, std::max(1.0, detail::EdgeNode(e, a, b, len) + e.off));
+}
+// The drawn rope's length. Tied: what the pull says. At rest (a menu, a ladder) the rope is given out, a little loose, so that it never
+// looks as if it held somebody who walks away. Never at once: 3 m/s.
+inline void StepLen(double& now, double want, double path, bool tied, double dt) noexcept {
+    if (!std::isfinite(want) || !std::isfinite(path)) return;
+    const double to = tied ? want : std::max(want, path + std::min(0.4, 0.05 * path));
+    if (!(now > 0)) now = to;
+    const double step = 3.0 * std::min(0.1, std::max(0.0, dt));
+    now += std::min(step, std::max(-step, to - now));
+}
+
+namespace detail {
+inline void Solve(Rope& r, const V& a, const V& b, double rest, const Body& ba, const Body& bb, const Edge& e, int passes) noexcept {
     V* const p = r.p;
+    const int ek = e.on ? std::min(kNodes - 2, static_cast<int>(e.node)) : 0;
+    const double eu = e.node - ek;
+    const auto hold = [&] {
+        // the point of the curve at the edge is at the edge: its two neighbours move, never the ends
+        const double wa = ek == 0 ? 0.0 : 1.0 - eu, wb = ek + 1 == kNodes - 1 ? 0.0 : eu, k = wa * (1.0 - eu) + wb * eu;
+        if (k < 1e-9) return;
+        const V d = e.at - Mix(p[ek], p[ek + 1], eu);
+        p[ek] = p[ek] + d * (wa / k);
+        p[ek + 1] = p[ek + 1] + d * (wb / k);
+    };
     const auto pair = [&](int i) {
         const V d = p[i + 1] - p[i];
         const double l = Len(d);
@@ -158,6 +252,7 @@ inline void Solve(Rope& r, const V& a, const V& b, double rest, const Body& ba, 
         for (int n = 2; n <= 4; n += 2) {
             const double least = (n == 2 ? 1.85 : 3.1) * rest;
             for (int i = 0; i + n < kNodes; ++i) {
+                if (e.on && i < e.node && i + n > e.node) continue;  // but over an edge
                 const V d = p[i + n] - p[i];
                 const double l = Len(d);
                 if (l >= least || l < 1e-9) continue;
@@ -174,8 +269,14 @@ inline void Solve(Rope& r, const V& a, const V& b, double rest, const Body& ba, 
             const V db = p[i] - b;
             const double lb = Len(db), mb = rest * (kNodes - 1 - i);
             if (lb > mb) p[i] = b + db * (mb / lb);
+            if (!e.on) continue;
+            const V de = p[i] - e.at;
+            const double le = Len(de), me = rest * std::fabs(i - e.node);
+            if (le > me) p[i] = e.at + de * (me / le);
         }
+        if (e.on) hold();
     }
+    const bool low_b = e.on && b.z < a.z;
     for (int i = 1; i < kNodes - 1; ++i) {
         for (const Body* q : {&ba, &bb}) {
             if (!q->on || p[i].z > q->top) continue;
@@ -183,11 +284,15 @@ inline void Solve(Rope& r, const V& a, const V& b, double rest, const Body& ba, 
             if (l >= q->r || l < 1e-6) continue;
             p[i].x = q->c.x + dx * q->r / l, p[i].y = q->c.y + dy * q->r / l;
         }
-        if (r.ground[i] > kNoGround && p[i].z < r.ground[i] + kRopeRadius) p[i].z = r.ground[i] + kRopeRadius;
+        // (below an edge the ray may still find the top of it)
+        if (e.on && (low_b ? i > e.node : i < e.node) && r.ground[i] > p[i].z + 0.3) continue;
+        // out of the ground, but not at once: a point that slides in over an edge from below would jump
+        const double deep = r.ground[i] > kNoGround ? r.ground[i] + kRopeRadius - p[i].z : 0.0;
+        if (deep > 0) p[i].z += !e.on || deep < 0.1 ? deep : std::max(0.1, 0.3 * deep);
     }
     p[0] = a, p[kNodes - 1] = b;
 }
-inline void Sub(Rope& r, const V& a, const V& b, double rest, const Body& ba, const Body& bb, double h, int passes) noexcept {
+inline void Sub(Rope& r, const V& a, const V& b, double rest, const Body& ba, const Body& bb, const Edge& e, double h, int passes) noexcept {
     V old[kNodes];
     for (int i = 0; i < kNodes; ++i) old[i] = r.p[i];
     const double drag = std::exp(-1.5 * h), grip = std::exp(-14.0 * h);
@@ -196,7 +301,7 @@ inline void Sub(Rope& r, const V& a, const V& b, double rest, const Body& ba, co
         r.v[i] = r.v[i] * drag;
         r.p[i] = r.p[i] + r.v[i] * h;
     }
-    Solve(r, a, b, rest, ba, bb, passes);
+    Solve(r, a, b, rest, ba, bb, e, passes);
     for (int i = 1; i < kNodes - 1; ++i) {
         V d = r.p[i] - old[i];
         const bool lies = r.ground[i] > kNoGround && r.p[i].z <= r.ground[i] + kRopeRadius + 0.004;
@@ -215,18 +320,19 @@ inline void Sub(Rope& r, const V& a, const V& b, double rest, const Body& ba, co
 }  // namespace detail
 
 // A new start: hanging loosely between the ends, settled for a second.
-inline void Reset(Rope& r, const V& a, const V& b, double len, const Body& ba, const Body& bb) noexcept {
-    const double d = Len(b - a), l = std::max(len, d);
+inline void Reset(Rope& r, const V& a, const V& b, double len, const Body& ba, const Body& bb, const Edge& e = {}) noexcept {
+    const double d = Path(e, a, b), l = std::max(len, d);
     const V along = Unit(V{b.x - a.x, b.y - a.y, 0}, V{1, 0, 0}), side{-along.y, along.x, 0};
     const double spare = std::sqrt(std::max(0.0, l * l - d * d)) * 0.35;
     for (int i = 0; i < kNodes; ++i) {
         const double u = static_cast<double>(i) / (kNodes - 1);
         r.p[i] = Mix(a, b, u) + side * (spare * 0.8 * std::sin(2 * kPi * u)) - V{0, 0, 1} * std::min(0.95, spare * 1.5 * std::sin(kPi * u));
+        if (e.on) r.p[i] = i <= e.node ? Mix(a, e.at, i / e.node) : Mix(e.at, b, (i - e.node) / (kNodes - 1 - e.node));
         r.v[i] = V{};
         // until a ray says better: the ground is level between the two players' feet
-        r.ground[i] = Mix(a, b, u).z - 1.0;
+        r.ground[i] = e.on ? kNoGround : Mix(a, b, u).z - 1.0;
     }
-    for (int k = 0; k < 60; ++k) detail::Sub(r, a, b, l / (kNodes - 1), ba, bb, 1.0 / 60.0, 10);
+    for (int k = 0; k < 60; ++k) detail::Sub(r, a, b, l / (kNodes - 1), ba, bb, e, 1.0 / 60.0, 10);
     for (V& v : r.v) v = V{};
     r.live = true;
     ++r.resets;
@@ -234,9 +340,9 @@ inline void Reset(Rope& r, const V& a, const V& b, double len, const Body& ba, c
 
 // One frame. `len`: the rope's length now; further apart than that, it is as long as the gap and straight. An end that jumped
 // over 2 m (a teleport, a load) starts it anew.
-inline void Step(Rope& r, const V& a, const V& b, double len, double dt, const Body& ba, const Body& bb) noexcept {
+inline void Step(Rope& r, const V& a, const V& b, double len, double dt, const Body& ba, const Body& bb, const Edge& e = {}) noexcept {
     if (!Finite(a) || !Finite(b) || !std::isfinite(len) || !std::isfinite(dt)) return;
-    if (!r.live || Len(a - r.p[0]) > 2.0 || Len(b - r.p[kNodes - 1]) > 2.0) return Reset(r, a, b, len, ba, bb);
+    if (!r.live || Len(a - r.p[0]) > 2.0 || Len(b - r.p[kNodes - 1]) > 2.0) return Reset(r, a, b, len, ba, bb, e);
     const V a0 = r.p[0], b0 = r.p[kNodes - 1];
     dt = std::min(std::max(dt, 0.0), 0.05);
     if (dt < 1e-5) {
@@ -249,17 +355,18 @@ inline void Step(Rope& r, const V& a, const V& b, double len, double dt, const B
         const double u = static_cast<double>(s) / sub;
         const V as = Mix(a0, a, u), bs = Mix(b0, b, u);
         // 0.03 % longer than the gap at least: a rope pulled dead straight would shake with the rounding
-        const double l = std::max(len, Len(bs - as) * 1.0003);
-        detail::Sub(r, as, bs, l / (kNodes - 1), ba, bb, h, 10);
+        const double l = std::max(len, Path(e, as, bs) * 1.0003);
+        detail::Sub(r, as, bs, l / (kNodes - 1), ba, bb, e, h, 10);
     }
     for (int i = 0; i < kNodes; ++i)
-        if (!Finite(r.p[i])) return Reset(r, a, b, len, ba, bb);
+        if (!Finite(r.p[i])) return Reset(r, a, b, len, ba, bb, e);
 }
 
 // ---------------------------------------------------------------- the model's joints on the curve
 struct Shape {
     V p[kNodes];          // the curve; its ends are the two tie points at that moment
     double len = 6;       // the rope's length
+    double edge = -1;     // the point of the curve that lies on an edge; below 0: none
     unsigned span = 60;   // bones in the span (SpanBones)
     Waist a, b;
     double angle_a = 0, angle_b = 0;
@@ -287,7 +394,9 @@ inline void MoveEnds(Shape& s, const Waist& a, const Waist& b) noexcept {
     const double slack = std::min(1.0, std::max(0.0, (s.len - gap) / std::max(0.1, 0.1 * s.len)));
     const double reach = std::max(1.0, s.len * (1.0 - slack) + 1.2 * slack), node = std::max(gap, s.len) / (kNodes - 1);
     for (int i = 0; i < kNodes; ++i) {
-        const double fa = std::max(0.0, 1.0 - i * node / reach), fb = std::max(0.0, 1.0 - (kNodes - 1 - i) * node / reach);
+        double fa = std::max(0.0, 1.0 - i * node / reach), fb = std::max(0.0, 1.0 - (kNodes - 1 - i) * node / reach);
+        // what lies on an edge stays there, and neither end moves the other's side
+        if (s.edge > 0) fa = std::max(0.0, 1.0 - i / s.edge), fb = std::max(0.0, 1.0 - (kNodes - 1 - i) / (kNodes - 1 - s.edge));
         s.p[i] = s.p[i] + da * fa + db * fb;
     }
     s.p[0] = na, s.p[kNodes - 1] = nb;
@@ -348,11 +457,11 @@ inline bool Joints(const Shape& s, const V& origin, Local (&out)[kJoints]) noexc
     unsigned n = 0;
     const V ta = s.p[0], tb = s.p[kNodes - 1];
     const auto turn = [&](const Waist& w, double angle, const V& tie) {
-        // from the knot round the body and back to it; the two ends side by side, not in each other
+        // from the knot twice round the body and back to it, one turn over the other
         V at = tie;
         for (unsigned k = 1; k <= kBeltBones; ++k) {
             const double u = static_cast<double>(k) / kBeltBones;
-            const V to = k == kBeltBones ? tie : BeltPoint(w, s.look, angle + 2 * kPi * u) + w.up * ((u - 0.5) * 0.02);
+            const V to = k == kBeltBones ? tie : BeltPoint(w, s.look, angle + 2 * kPi * kTurns * u) + w.up * ((u - 0.5) * kTurns * kTurnRise);
             piece[n++] = {at, to};
             at = to;
         }
@@ -414,15 +523,20 @@ struct See {
     bool other = false;       // the other one's body is live here, and he is not in one of those himself
     bool riding = false;      // one of the two drives or rides: the rope is off until he gets off
     double gap = 0, len = 6;  // metres between the two; the rope's length
+    // What the pull says of this rope (tether.hpp), when it says something: it alone decides then how far is too far.
+    enum class Pull : unsigned char { silent, tied, rests, parted } pull = Pull::silent;
+    double rest_max = 60;     // at rest: further apart than this the pull will not tie them again
 };
-inline constexpr double kPartedOver = 10.0;
+inline constexpr double kPartedOver = 10.0;  // without the pull's word
 // nullptr: drawn; otherwise why not. `drawn`: it is now (a parted pair is tied again a little nearer than it was lost).
 inline const char* Hidden(const See& s, bool drawn) noexcept {
     if (!s.rule) return "the rope is not on";
     if (!s.world) return "a load, a cutscene or the private room";
     if (!s.other) return "the partner is not here";
     if (s.riding) return "a vehicle";
-    if (!(s.gap <= s.len + (drawn ? kPartedOver : kPartedOver - 2.0))) return "too far apart";
+    if (s.pull == See::Pull::parted) return "the two were parted";
+    const double most = s.pull == See::Pull::silent ? s.len + (drawn ? kPartedOver : kPartedOver - 2.0) : s.rest_max * (s.pull == See::Pull::tied ? 2.0 : 1.0);
+    if (!(s.gap <= most)) return "too far apart";
     return nullptr;
 }
 

@@ -4,6 +4,8 @@
 # stands beside him. She jumps again: she lets herself down (both triggers, held) and stands below unhurt. He jumps: he hangs on her
 # and she hauls him. (`action save_guard 1` while he hangs is refused by the game itself, reason 0x400, his state: run
 # 20261222-192410-two-games-tether-hang. The hold of save_guard and coop_session behind it is checked by the unit tests only.)
+# By day and without name tags: the pictures show the drawn rope, waist to edge to waist on both screens (02: a row while he hauls, for
+# a jump of the rope at the edge; 04: she stands below, he above).
 # covers: fun
 role host
 graphics low
@@ -19,6 +21,9 @@ ini test_net_loss_permille=20
 @guest ini test_net_loss_permille=20
 start control 200
 @guest waitlog 120 \[world\] guest: snapshot #1 complete
+?action dev_weather 0
+action set_time_of_day 12
+@both action name_tags 3 0
 @both goto -1303 322.2 359.5
 wait 3500
 @guest waitlog 30 \[sync\] partner body: real
@@ -36,12 +41,18 @@ pad none 300 lt=255 rt=255 keep
 @guest wait 700
 @guest pad none 0
 @guest waitlog 4 \[tether\] link hang: over an edge, the rope holds
-wait 3000
+@both waitlog 60 \[rope\] live: p0-p1: joints 143
+@both screenshot 01-she-hangs-a
+wait 2000
 @both screenshot 01-she-hangs
+@both action rope 0
 @both action tether 0
 pad none 3000 lx=27030 ly=18550 keep
 @both screenshot 02-he-hauls
 pad none 5000 lx=27030 ly=18550 keep
+@both screenshot 02-he-hauls-b
+@both screenshot 02-he-hauls-c
+@both screenshot 02-he-hauls-d
 @guest waitlog 8 \[tether\] put beside the partner .*: ok
 @guest waitlog 3 \[tether\] hang #1: depth [0-9.]+, .*health [0-9]+
 pad none 0
@@ -63,8 +74,11 @@ wait 2500
 @guest waitlog 2 \[tether\] hang #2: .*health 1000\.0
 pad none 0
 wait 2500
-@guest screenshot 04-let-down
-@guest action tether 0
+@both screenshot 04-let-down
+@both action rope 0
+@both action tether 0
+pad none 1200 lx=27030 ly=18550
+@both screenshot 04-let-down-b
 # ---- 3. he falls, she stands
 @guest goto -1308.8 323.0 359.5
 goto -1308.8 321.6 359.5
@@ -77,8 +91,7 @@ pad none 0
 waitlog 4 \[tether\] link hang: over an edge, the rope holds
 wait 2000
 wait 1000
-screenshot 05-he-hangs
-@guest screenshot 05-she-holds
+@both screenshot 05-he-hangs
 @guest pad none 8000 lx=27030 ly=18550 keep
 waitlog 8 \[tether\] put beside the partner .*: ok
 @guest pad none 0

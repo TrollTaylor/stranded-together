@@ -83,6 +83,17 @@ void Apply(Dress& d, std::uintptr_t e, std::uint8_t colour, double now_ms, int t
 void Undo(Dress& d, const char* why) noexcept;
 void Forget(Dress& d) noexcept;  // the body is gone: its drawable took the overrides with it, nothing to call
 
+// Any other model of ours in one plain colour (the rope between the players, rope_view.cpp): the Color and Reflectance
+// channels of every mesh, the rest of its material (normal map, occlusion, roughness) stays the game's. `node`: the name of the
+// texture set in the model's shader (up to 31 letters). Game thread. A new colour takes the old one off first;
+// a model that is gone took its colour with it. False: `why`, and it keeps its own look.
+struct Paint {
+    std::uintptr_t drawable = 0;
+    std::uint64_t handles[16] = {};
+    unsigned nh = 0;
+};
+bool PaintModel(Paint& p, std::uintptr_t e, const char* node, std::uint32_t rgb, char* why, std::size_t cap) noexcept;
+
 // Debug / hidden tests (real_outfit 6 / 7): the body's drawable and meshes to the log; which meshes and channels the next
 // binds use (mesh_mask -1: the product's choice; bit i: mesh i; -2: the whole model at once, mesh index -1; channels 0:
 // the product's choice, else Channel bits).

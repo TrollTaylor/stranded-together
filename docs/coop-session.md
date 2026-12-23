@@ -7160,16 +7160,34 @@ A picture only, each game's own: nothing collides with it, nothing of it is sent
 
 * **The model** is the game's own ship rope `ds/entities/cinematics/demo_ship_rope_def` (143 joints: Root, Hips and 141 bones, each a
   stiff piece of rope 25 cm long and 2.8 cm thick), spawned by path while a rope is wanted, without collision, one for each pair of
-  neighbours in the line of players. Its pose is replaced in its own model update (`real_body.cpp`, the detour's rope part): 9 bones
-  round the first waist, 2 for the loose tail of the knot, the span, the same again on the other waist, the rest scaled to nothing.
+  neighbours in the line of players. Its pose is replaced in its own model update (`real_body.cpp`, the detour's rope part): 14 bones
+  for two turns round the first waist, 2 for the loose tail of the knot, the span, the same again on the other waist, the rest scaled to nothing.
+  Who has a rope on both sides wears the two 6 cm apart, one over the other.
 * **The pose is the local joints.** The game makes the finished matrices again from them for the picture, so matrices written over the
   finished ones are never seen (run `20261222-161920-rope-tmp`), and a bone's scale is one number for all three axes. The bones are
-  therefore laid from point to point, equally far apart, and scaled to reach the next one: no gaps, one thickness (2.4 cm).
+  therefore laid from point to point, equally far apart, and scaled to reach the next one: no gaps, one thickness (3.6 cm).
+* **The colour.** The model is a dark steel grey cable, on a road by night or day black on black. It is painted with the game's own
+  per-drawable texture-set override, the one the suit colours use (`suit_colour.cpp PaintModel`): the Color and Reflectance channels of
+  its texture set become one plain orange (D8701C, `rope 5 <colour>` tries another), its normal map, occlusion and roughness stay, so
+  the strands are still there. The set is called `inSampler_TextureSet` in this shader, not `inSampler_Main_TextureSet` as on the
+  suits: with the wrong name the game answers with a binding that shows nothing. `[rope] p0-p1: colour D8701C on: 2 binding(s) over 1
+  mesh(es)`; when it cannot be done the line says `NOT on (its own grey)` and why, and the rope is drawn all the same.
+* **The pull says what it is** (`tether::Rope`, every frame): how long, tied, at rest or parted, how taut, and where it lies over an
+  edge. For the rope between two others their state frames say it (STF1: the length, the state, how taut, `wrap`). The pull measures from
+  hip to hip, the picture from knot to knot, so the drawn length is the pull's less that difference: straight just when the pull
+  begins. It changes by 3 m/s at most. At rest (a menu, a ladder) the rope is given out as somebody walks away: it holds nobody then,
+  and does not look as if it did. Parted it is gone, `not drawn: the two were parted`, and there again when the pull ties it. Only
+  where the pull does not work at all (a failed byte check) the old rule counts: gone at 10 m over its length.
+* **Over an edge** the rope runs from waist to edge to waist. The place comes from the pull (it bends 40 cm outside the edge, the
+  picture lies on the edge itself), else from the frames, else from a look of its own five times a second (`FindEdge`: one of the two
+  stands below the other). The rope lies on it only while the straight line between the two would pass under it, begins there with the
+  point of the curve that is nearest, and a tight one leaves it along that straight line, so it neither jumps nor comes and goes
+  (`rope_rules.hpp StepEdge`, `Under`; the slack lies with the upper one).
 * **The curve**: 40 points, moved by a small rope simulation in the tick (gravity, length, stiffness, the two bodies), lying on the
   static ground (8 rays a tick). The tick hands it over; the model's update moves its ends on to where the bodies will be when the
   frame is drawn. The prop is moved by a hair every frame: the game draws a new pose only for a prop that moved.
 * **When it is there**: the rule is on, both players are in the world and seen. Not on a vehicle, in a load, in a cutscene, in a
-  private room, or more than 10 m further apart than the rope is long (again from 8 m): `[rope] p0-p1: not drawn: <why>`, then
+  private room, parted, or at rest more than 60 m apart: `[rope] p0-p1: not drawn: <why>`, then
   `drawn, 6.0 m long, 3.0 m between them`. Hidden for 15 s it is removed, and loaded again when it is needed.
 * **Without the model** (three failed loads, a refused prop, collision that comes back, a pose step that faulted) it is a plain line in
   the overlay for the rest of the game run: `[rope] the rope's model is not used any more in this game run: <why>; a plain line instead`.

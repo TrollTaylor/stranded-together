@@ -1,0 +1,66 @@
+# How the rope between the players looks by day (docs/coop-session.md "The drawn rope"), one hidden game with the echo partner's body as
+# the other end: pictures to look at, with some other colours (rope 5 <colour>).
+#   pwsh -NoProfile -Command "& .\tools\testenv\Run-Batch.ps1 -Scenarios rope-look-solo -SeedSaves complete-100 -StartTestRunArgs @('-SettingsCfg','tools\testenv\settings-readme-shot.cfg','-GameSettings','tools\testenv\game-settings-readme-shot.cfg')"
+# On the road, in the grass by the river and in the snow, from behind and from the side; the waist from the front.
+# covers: fun
+role echo
+timeout 420
+ini partner_body=real
+ini partner_character=sam
+ini echo_delay_s=3.0
+ini name=RopeEcho
+start control 200
+until 120 500 ly=32760 -> ok: .*player moved ([1-9]|[1-9][0-9]+)\.[0-9]+ m => pad none 1000 ly=32760
+waitlog 40 \[sync\] partner body: real
+?action dev_weather 0
+action set_time_of_day 11
+action name_tags 3 0
+goto road-holo
+wait 2500
+action collision 3 4
+wait 1000
+action rope 1 6
+waitlog 60 \[rope\] live: p0-p1: joints 143, no collision
+waitlog 15 \[rope\] p0-p1: colour [0-9A-F]+ on: 2 binding
+wait 3000
+screenshot 01-road-behind
+pad none 500 rx=32767
+wait 1000
+screenshot 02-road-side
+action rope 5 14725200
+wait 500
+screenshot 02-road-side-straw
+action rope 5 12603418
+wait 500
+screenshot 02-road-side-red
+action rope 5 14184476
+pad none 500 rx=32767
+wait 1000
+screenshot 03-road-front
+action collision 3 9
+wait 2500
+pad none 1000 rx=-32767
+wait 1000
+screenshot 04-road-9m
+pad none 500 rx=32767
+wait 1000
+screenshot 05-road-9m-side
+goto 1350 1050
+wait 4000
+action collision 3 4
+wait 3500
+screenshot 06-grass-side
+pad none 400 rx=-32767
+wait 1000
+screenshot 07-grass
+goto -1213 -170
+wait 4000
+action collision 3 4
+wait 3500
+screenshot 08-snow
+pad none 500 rx=32767
+wait 1000
+screenshot 09-snow-side
+nolog \[rope\] .*NOT on
+nolog \[rope\] .*FAULTED
+quit
