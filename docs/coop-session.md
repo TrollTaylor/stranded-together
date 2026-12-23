@@ -7031,8 +7031,8 @@ Measured with `fun-probe-solo`, `fun-pace-solo` and `two-games-fun-strike` (the 
 * The two trigger bits of param+0x5BC are L2 0x100 and R2 0x80: braced is both.
 * Falls run at 39.2 m/s2, four times the earth's. In mode 2 the fall keeps its own speed and hands it to the mover new each
   update, so MOON BOOTS keeps a second, slower fall speed (`tether_rules.hpp MoonFall`) and gives the mover that one. The way up of a
-  jump is an animation and stays as it is. A slow fall costs as much health as the game's own from the same height (about 250 of 1000
-  from 12.5 m).
+  jump is an animation and stays as it is. A slow fall still hurts: from the same edge 40 % cost about
+  as much as the game's own (250 of 1000), 20 % about 120, with a rock touched on the way.
 * Hanging holds: the fall is braked by the rope before the game's step, so the game never sees him land; held for 24 s his health
   does not change. A let-down does end in a landing the game counts as a fall from the edge, so `ride_together`'s fall guard drops the
   decreases of his health while he hangs and 2.5 s after (`[ride] fall guard: our Sam's health kept at ...`).
