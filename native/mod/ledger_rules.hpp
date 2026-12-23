@@ -295,10 +295,11 @@ inline int TypeOf(const std::uint8_t* b, std::size_t n) noexcept {
 
 // ---------------------------------------------------------------- the host: each spend id once
 // The ids the host applied (across link sessions, for the game's life) with the answer each got: a resend gets the same
-// answer, never a second debit. The oldest is forgotten past kCap (her game resends only its newest unanswered ones).
+// answer, never a second debit. The oldest is forgotten past kCap (her game resends only its newest unanswered ones: at most
+// kMaxPending each, of up to seven guests).
 class Applied {
 public:
-    static constexpr unsigned kCap = 256;
+    static constexpr unsigned kCap = 1024;
     const Ack* Find(std::uint32_t nonce, std::uint32_t seq) const noexcept {
         for (unsigned i = 0; i < n_; ++i)
             if (ids_[i].nonce == nonce && ids_[i].seq == seq) return &ids_[i];
@@ -314,6 +315,45 @@ public:
 private:
     Ack ids_[kCap] = {};
     unsigned n_ = 0, next_ = 0;
+};
+// The spends that wait for his world, in the order they came, each with the guest (her slot) who gets the answer. The same spend is
+// never in it twice: her resend over a new link session, maybe in another slot, only moves the answer there.
+class SpendQueue {
+public:
+    static constexpr unsigned kCap = 32;
+    static constexpr unsigned kAlone = 16;    // two players: what the one guest may have waiting
+    static constexpr unsigned kPerGuest = 8;  // more players: what each may, so one of them never fills it for the others
+    struct Item {
+        Spend s;
+        unsigned slot = 0;
+    };
+    enum class Put : std::uint8_t { queued, waiting, full };  // full: she sends it again
+    Put Add(const Spend& s, unsigned slot, unsigned per_guest) noexcept {
+        unsigned hers = 0;
+        for (unsigned i = 0; i < n_; ++i) {
+            if (q_[i].s.nonce == s.nonce && q_[i].s.seq == s.seq) {
+                q_[i].slot = slot;
+                return Put::waiting;
+            }
+            if (q_[i].slot == slot) ++hers;
+        }
+        if (n_ == kCap || hers >= per_guest) return Put::full;
+        q_[n_].s = s;
+        q_[n_++].slot = slot;
+        return Put::queued;
+    }
+    bool Take(Item* out) noexcept {
+        if (!n_) return false;
+        *out = q_[0];
+        for (unsigned i = 1; i < n_; ++i) q_[i - 1] = q_[i];
+        --n_;
+        return true;
+    }
+    unsigned Size() const noexcept { return n_; }
+
+private:
+    Item q_[kCap] = {};
+    unsigned n_ = 0;
 };
 
 // ---------------------------------------------------------------- the host: what he pays

@@ -614,7 +614,7 @@ bool FunRound(Guest& g, unsigned p, std::uint32_t serial, std::uint32_t gen) {
     return WaitFor([&] { return L::PopFun(buf, sizeof(buf), &n, &from, &got); }, 2000) && from == p && got == gen && n == 48 && Serial(Bytes(buf, buf + n)) == serial;
 }
 
-// As shipped (the story part open, the others closed): the host's follow reaches a further guest, masked; of hers only what she takes and
+// As shipped (the story and the structures open, the others closed): the host's follow reaches a further guest, masked; of hers only what she takes and
 // her ask for a resync reach the modules.
 int RunThree() {
     const std::uint16_t port = StartHost(3);
@@ -649,14 +649,24 @@ int RunThree() {
     // The second guest's messages are taken off the line and dropped; the first guest's arrive, from slot 0.
     for (unsigned i = 0; i < 100; ++i) {
         CHECK(WaitFor([&] { return b.SendReliable(6, Scn(1, i)); }, 3000));
-        CHECK(WaitFor([&] { return b.SendReliable(1, Msg("SWS1", 8, 1, i)); }, 3000));
+        CHECK(WaitFor([&] { return b.SendReliable(3, Msg("SVM1", 5, 1, i)); }, 3000));
     }
-    CHECK(WaitFor([&] { return !b.Unacked(6) && !b.Unacked(1); }, 5000));
+    CHECK(WaitFor([&] { return !b.Unacked(6) && !b.Unacked(3); }, 5000));
     CHECK(a.SendReliable(6, Scn(1, 500)) && a.SendReliable(1, Msg("SWS1", 8, 1, 501)));
     {
         const std::vector<Tagged> s = PopN(&L::PopScene, 1), w = PopN(&L::PopWorldEvent, 1);
         CHECK(s.size() == 1 && Serial(s[0].b) == 500 && s[0].slot == 0 && s[0].current);
         CHECK(w.size() == 1 && Serial(w[0].b) == 501 && w[0].slot == 0);
+        std::uint8_t raw[1100];
+        std::size_t size = 0;
+        std::uint32_t gen = 0;
+        CHECK(!L::PopVehicleEvent(raw, sizeof(raw), size, gen));
+    }
+    // Her structures and spends are the game's: hers, by her slot.
+    CHECK(b.SendReliable(1, Msg("SWS1", 8, 1, 510)) && b.SendReliable(6, Msg("LDG1", 1, 1, 511)));
+    {
+        const std::vector<Tagged> w = PopN(&L::PopWorldEvent, 1), l = PopN(&L::PopLedger, 1);
+        CHECK(w.size() == 1 && Serial(w[0].b) == 510 && w[0].slot == 1 && w[0].current && l.size() == 1 && Serial(l[0].b) == 511 && l[0].slot == 1);
     }
     CHECK(b.SendReliable(6, Capped(0, 0x1234)) && b.SendReliable(6, Capped(11, 7)) && b.SendReliable(6, Scn(18, 502)) && b.SendReliable(6, Scn(20, 503)));
     {

@@ -128,7 +128,7 @@ inline Bind BindEntry(bool guest_has_id, int guest_type, const double (&guest_po
 }
 
 // ---------------------------------------------------------------- the guest's build, at the host
-enum class GuestBuild : std::uint8_t { ok, invalid, type, disabled, too_far, not_ready, host_real };
+enum class GuestBuild : std::uint8_t { ok, invalid, type, disabled, too_far, not_ready, host_real, full };
 struct GuestBuildIn {
     bool record_valid = false;
     bool host_ready = false;
@@ -141,8 +141,18 @@ struct GuestBuildIn {
     double body[3] = {};            // where the host sees the guest's body (its STD1 / pose), or the guest's own report
     bool dev = false;               // a dev build
     bool host_allows_dev = false;   // the host's own dev rules (its saves sandboxed)
+    bool nearly_full = false;       // a further guest's build, and the category is nearly full (NearlyFull below)
 };
 inline constexpr double kGuestBuildMaxM = 60.0;
+// The game allows so many player structures of a category (ladders and ropes: 128 each) and takes the oldest one away for one more.
+// With three to eight players building, that would be one of the host's own: a further guest's build is refused (her tool comes
+// back) while fewer than kLimitSpare places are left. The host and the first guest build as in a two-player game.
+inline constexpr std::uint32_t kLimitSpare = 8;
+inline bool NearlyFull(std::uint32_t have, std::uint32_t limit) noexcept {
+    if (!limit) return false;  // not read
+    const std::uint32_t spare = limit / 8 < kLimitSpare ? limit / 8 : kLimitSpare;  // a small limit keeps most of its places
+    return have + spare >= limit;
+}
 inline GuestBuild ValidateGuestBuild(const GuestBuildIn& in) noexcept {
     if (!in.record_valid) return GuestBuild::invalid;
     if (!in.host_ready) return GuestBuild::not_ready;
@@ -153,8 +163,50 @@ inline GuestBuild ValidateGuestBuild(const GuestBuildIn& in) noexcept {
     // a dev build is placed by the action, not by her body; a real one is within reach of her body
     if (!in.dev && Dist(in.place, in.body) > kGuestBuildMaxM) return GuestBuild::too_far;
     if (!in.dev && in.has_pcc && Dist(in.pcc, in.body) > kGuestBuildMaxM) return GuestBuild::too_far;
+    if (in.nearly_full) return GuestBuild::full;
     return GuestBuild::ok;
 }
+
+// ---------------------------------------------------------------- more than two players: who gets what (the host)
+// What the host knows of one guest: her HELLO, and whether she is in his world now (her SNAP_REQ named it).
+struct GuestLine {
+    bool up = false;        // linked
+    bool hello = false;     // her HELLO is here
+    bool on = false;        // ... and says world sync is on
+    bool in_world = false;
+    std::uint8_t parts = 0; // her HELLO's parts: bit0 build, bit1 contributions, bit2 ladders and ropes, bit3 ziplines
+    bool pods = false;      // her scene CAPS take his cargo pods
+};
+// The parts this game has (its config and byte checks).
+struct HostParts {
+    bool contrib = false, ladders = false, ziplines = false, pods = false;
+};
+inline bool Listens(const GuestLine& g) noexcept { return g.up && g.hello && g.on; }
+inline bool SharesType(const GuestLine& g, int type, const HostParts& h) noexcept {
+    return IsSynced(type, h.ladders && (g.parts & 4u), h.ziplines && (g.parts & 8u), h.pods && g.pods);
+}
+// The guests (a bit each) whose game shares structures of this type; those of them who are in his world get its ADD and REM.
+inline unsigned ShareMask(const GuestLine* g, unsigned n, int type, const HostParts& h) noexcept {
+    unsigned m = 0;
+    for (unsigned k = 0; k < n; ++k)
+        if (Listens(g[k]) && SharesType(g[k], type, h)) m |= 1u << k;
+    return m;
+}
+inline unsigned InWorldMask(const GuestLine* g, unsigned n) noexcept {
+    unsigned m = 0;
+    for (unsigned k = 0; k < n; ++k)
+        if (Listens(g[k]) && g[k].in_world) m |= 1u << k;
+    return m;
+}
+// ... and those who get levels, materials and durabilities (STATE, DUR).
+inline unsigned ContribMask(const GuestLine* g, unsigned n, const HostParts& h) noexcept {
+    unsigned m = 0;
+    for (unsigned k = 0; h.contrib && k < n; ++k)
+        if (Listens(g[k]) && g[k].in_world && (g[k].parts & 2u)) m |= 1u << k;
+    return m;
+}
+// A ladder or rope a guest picked up is gone from her world already: its REM goes to everybody else. `remover` < 0: nobody's pick-up.
+inline unsigned RemMask(unsigned dest, int remover) noexcept { return remover < 0 ? dest : dest & ~(1u << remover); }
 
 // ---------------------------------------------------------------- removals (the host's census)
 enum class Removal : std::uint8_t { manual = 1, evicted = 2, decay = 3, area = 4, pickup = 5 };

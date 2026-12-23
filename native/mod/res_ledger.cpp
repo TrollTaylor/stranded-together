@@ -18,6 +18,7 @@
 #include "log.hpp"
 #include "native_ui.hpp"
 #include "partner_source.hpp"
+#include "random_nonce.hpp"
 #include "road_rules.hpp"
 #include "save_guard.hpp"
 #include "visit.hpp"
@@ -135,8 +136,7 @@ struct RoadAfter {
 // host
 L::Applied g_applied;
 L::Totals g_paid_tot;
-L::Spend g_hq[16];
-unsigned g_hq_n = 0;
+L::SpendQueue g_hq;
 unsigned g_refused = 0, g_resent_seen = 0, g_faults = 0;
 struct PieceVerify {
     std::uint32_t idx[L::kMaxTake] = {}, code[L::kMaxTake] = {};
@@ -194,9 +194,12 @@ bool CallChiral(int n) noexcept {
     }
 }
 
-const char* PeerLabel(char* out, std::size_t cap) {
+// Who a spend is from / an answer is for: the first guest or, on a host of more than two players, the guest in that slot.
+const char* PeerLabel(char* out, std::size_t cap, unsigned slot = 0) {
     std::uint32_t gen = 0;
-    if (!link::PeerName(out, cap, &gen, nullptr) || !out[0]) std::snprintf(out, cap, "%s", g_role == 1 ? "the guest" : "the host");
+    if (slot ? link::PeerName(slot, out, cap, &gen) && out[0] : link::PeerName(out, cap, &gen, nullptr) && out[0]) return out;
+    if (slot) std::snprintf(out, cap, "guest %u", slot + 1);
+    else std::snprintf(out, cap, "%s", g_role == 1 ? "the guest" : "the host");
     return out;
 }
 
@@ -471,15 +474,15 @@ void GuestTick(double now) {
 }
 
 // ---------------------------------------------------------------- host: each spend once (game thread)
-void Answer(const L::Ack& a) {
+void Answer(const L::Ack& a, unsigned slot) {
     std::uint8_t b[L::kAckRoadSize];  // round 45: a road answer carries his paver's numbers
     const std::size_t n = L::EncodeAck(a, b, sizeof(b));
-    if (!n || !link::SendCombat(b, n)) Log("[kit] host: the answer to spend #%u was not sent (the guest resends; it is answered then)", a.seq);
+    if (!n || !link::SendCombatTo(slot, b, n)) Log("[kit] host: the answer to spend #%u was not sent (the guest resends; it is answered then)", a.seq);
 }
 
-void Apply(const L::Spend& s, double now) {
+void Apply(const L::Spend& s, unsigned slot, double now) {
     char who[64];
-    PeerLabel(who, sizeof(who));
+    PeerLabel(who, sizeof(who), slot);
     L::Ack a;
     a.nonce = s.nonce, a.seq = s.seq;
     const bool road = s.kind == L::Kind::road;
@@ -491,7 +494,7 @@ void Apply(const L::Spend& s, double now) {
         g_applied.Add(a);
         ++g_refused;
         Log("[kit] host: spend #%u from %s is a dev test spend and his saves are real: refused (not debited)", s.seq, who);
-        Answer(a);
+        Answer(a, slot);
         return;
     }
     // round 45 (G80 phase B): her road devote is applied to HIS paver first (the game's own AddOthers / Status / QueueLevelUp,
@@ -505,7 +508,7 @@ void Apply(const L::Spend& s, double now) {
         for (int k = 0; k < L::kMats; ++k) in.m[k] = s.a[k];
         RR::DevoteOut out;
         if (!g_road_cfg) out.why = RR::DevoteWhy::off;
-        else wshare::HostRoadDevote(in, &out);
+        else wshare::HostRoadDevote(in, &out, who);
         if (out.why != RR::DevoteWhy::ok) {
             a.result = L::Result::refused;
             a.why = static_cast<std::uint8_t>(out.why);
@@ -515,7 +518,7 @@ void Apply(const L::Spend& s, double now) {
             ++g_road_refused;
             Log("[kit] host: spend #%u from %s (a road contribution%s on auto-paver id %u) REFUSED: %s; nothing applied, not debited", s.seq, who,
                 (s.flags & L::kFlagDev) ? ", a dev devote" : "", s.road.paver, RR::DevoteWhyName(out.why));
-            Answer(a);
+            Answer(a, slot);
             return;
         }
         ++g_road_applied;
@@ -604,7 +607,7 @@ void Apply(const L::Spend& s, double now) {
         "NameCode, %d smaller); short %s; session total %u spend(s): paid %s, short %s",
         who, s.seq, L::KindName(s.kind), (s.flags & L::kFlagDev) ? ", a dev test spend" : "", spent, paid, have, after, deleted, pl.exact, pl.same_code,
         pl.partial, sh, g_paid_tot.spends, tot_paid, tot_sh);
-    Answer(a);
+    Answer(a, slot);
 }
 
 void HostTick(double now) {
@@ -626,25 +629,25 @@ void HostTick(double now) {
             Log("[kit] host: spend #%u: his pieces were not read for the check", g_pverify.seq);
         }
     }
-    if (!g_hq_n) return;
+    if (!g_hq.Size()) return;
     if (!coop::Active() || !coop::WorldReady(nullptr)) return;
     if (saveguard::ReadsOk() && saveguard::Busy()) return;  // never in the middle of a save: the next tick
-    const L::Spend s = g_hq[0];
-    std::memmove(g_hq, g_hq + 1, sizeof(L::Spend) * (g_hq_n - 1));
-    --g_hq_n;
+    L::SpendQueue::Item it;
+    g_hq.Take(&it);
+    const L::Spend& s = it.s;
     if (const L::Ack* seen = g_applied.Find(s.nonce, s.seq)) {  // queued twice before the first was applied
         L::Ack a = *seen;
         a.result = L::Result::seen;
         a.crystals_after = Crystals();
-        Answer(a);
+        Answer(a, it.slot);
         return;
     }
-    Apply(s, now);
+    Apply(s, it.slot, now);
 }
 
-void OnSpend(const L::Spend& s) {
+void OnSpend(const L::Spend& s, unsigned slot) {
     char who[64];
-    PeerLabel(who, sizeof(who));
+    PeerLabel(who, sizeof(who), slot);
     // Friendly visits (visit_rules.hpp Rule::ledger): the host never pays for a visitor, whatever her game sent; her spending
     // stays in her sandbox. Answered refused (nothing applied, nothing debited).
     if (visit::RulesOn()) {
@@ -657,7 +660,7 @@ void OnSpend(const L::Spend& s) {
         char d[96];
         std::snprintf(d, sizeof(d), "spend #%u, %s, %d chiral crystal(s): not debited", s.seq, L::KindName(s.kind), s.a[0]);
         visit::Refused(visit::Rule::ledger, d);
-        Answer(a);
+        Answer(a, slot);
         return;
     }
     if (const L::Ack* seen = g_applied.Find(s.nonce, s.seq)) {
@@ -667,16 +670,12 @@ void OnSpend(const L::Spend& s) {
         a.crystals_after = Crystals();
         ++g_resent_seen;
         Log("[kit] host: spend #%u from %s seen before (a resend): not debited again (his chiral crystals %d)", s.seq, who, a.crystals_after);
-        Answer(a);
+        Answer(a, slot);
         return;
     }
-    for (unsigned i = 0; i < g_hq_n; ++i)
-        if (g_hq[i].nonce == s.nonce && g_hq[i].seq == s.seq) return;  // already waiting: answered when applied
-    if (g_hq_n == sizeof(g_hq) / sizeof(g_hq[0])) {
-        Log("[kit] host: 16 spends wait for his world: spend #%u from %s waits for her resend", s.seq, who);
-        return;
-    }
-    g_hq[g_hq_n++] = s;
+    // already waiting: answered when applied
+    if (g_hq.Add(s, slot, link::Slots() > 1 ? L::SpendQueue::kPerGuest : L::SpendQueue::kAlone) == L::SpendQueue::Put::full)
+        Log("[kit] host: %u spends wait for his world: spend #%u from %s waits for her resend", g_hq.Size(), s.seq, who);
 }
 
 void Drain() {
@@ -687,7 +686,7 @@ void Drain() {
         const int t = L::TypeOf(b, n);
         if (t == 1 && g_role == 1) {
             L::Spend s;
-            if (L::DecodeSpend(b, n, &s)) OnSpend(s);
+            if (L::DecodeSpend(b, n, &s)) OnSpend(s, link::RxSlot());
             else Log("[kit] host: a malformed spend record (%zu bytes): dropped", n);
         } else if (t == 2 && g_role == 2) {
             L::Ack a;
@@ -705,7 +704,7 @@ void Install(const Config& cfg) noexcept {
     g_guest_kit = cfg.guest_kit;
     g_road_cfg = cfg.road_contrib;
     g_dev = cfg.dev_tools || automation::Enabled();
-    g_nonce = static_cast<std::uint32_t>(GetTickCount64() * 2654435761ull ^ (static_cast<std::uint64_t>(GetCurrentProcessId()) << 12)) | 1u;
+    g_nonce = RandomNonce();
     if (g_role == 0) return;
     // her redirect is checked again at each spend (automation::SavesRedirected); here the role, host_save and the switch
     const char* off = L::Gate(g_role, cfg.host_save, true, g_mode);
@@ -844,7 +843,7 @@ bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept {
                 "seen before; %u refused; %u fault(s); %u waiting; LDG1 received %llu, dropped %llu; his chiral crystals %d; road devotes applied %u, refused %u "
                 "(road_contrib=%d, the guest sends them %s)",
                 g_on ? "" : ", off", static_cast<int>(g_mode), L::ModeName(g_mode), scene::PeerTakesLedger() ? "yes" : "no", g_paid_tot.spends, a, b,
-                g_resent_seen, g_refused, g_faults, g_hq_n, static_cast<unsigned long long>(rx), static_cast<unsigned long long>(drop), c, g_road_applied,
+                g_resent_seen, g_refused, g_faults, g_hq.Size(), static_cast<unsigned long long>(rx), static_cast<unsigned long long>(drop), c, g_road_applied,
                 g_road_refused, g_road_cfg ? 1 : 0, scene::PeerTakesRoads() ? "yes" : "no");
             return std::snprintf(msg, cap, "resource_ledger: host paid %u spend(s); crystals %d", g_paid_tot.spends, c), true;
         }

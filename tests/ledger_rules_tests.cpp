@@ -209,6 +209,55 @@ void TestApplied() {
     CHECK(ids.Size() == Applied::kCap && ids.Find(1, 1) == nullptr && ids.Find(9, Applied::kCap) != nullptr);
 }
 
+// The host's queue and his log together, as res_ledger.cpp uses them: whatever comes again, over whichever link, is paid once.
+void TestQueue() {
+    using Put = SpendQueue::Put;
+    SpendQueue q;
+    Applied paid;
+    unsigned debits = 0;
+    int answered = -1;
+    const auto spend = [](std::uint32_t nonce, std::uint32_t seq) {
+        Spend s;
+        s.nonce = nonce, s.seq = seq, s.a[0] = 5;
+        return s;
+    };
+    const auto pay = [&] {
+        SpendQueue::Item it;
+        if (!q.Take(&it)) return false;
+        answered = static_cast<int>(it.slot);
+        if (paid.Find(it.s.nonce, it.s.seq)) return true;  // answered "seen before"
+        ++debits;
+        Ack a;
+        a.nonce = it.s.nonce, a.seq = it.s.seq;
+        paid.Add(a);
+        return true;
+    };
+    CHECK(!pay() && q.Add(spend(7, 1), 1, SpendQueue::kPerGuest) == Put::queued);
+    CHECK(q.Add(spend(7, 1), 1, SpendQueue::kPerGuest) == Put::waiting);        // her resend while it waits
+    CHECK(q.Add(spend(7, 1), 3, SpendQueue::kPerGuest) == Put::waiting && q.Size() == 1);  // she came back in another slot
+    CHECK(pay() && debits == 1 && answered == 3 && !pay());
+    CHECK(q.Add(spend(7, 1), 2, SpendQueue::kPerGuest) == Put::queued && pay() && debits == 1 && answered == 2);  // again after it was paid
+    // two guests' first spends have the same number: both are paid
+    CHECK(q.Add(spend(8, 1), 0, SpendQueue::kPerGuest) == Put::queued && q.Add(spend(9, 1), 1, SpendQueue::kPerGuest) == Put::queued);
+    CHECK(pay() && answered == 0 && pay() && answered == 1 && debits == 3);
+    // one guest's many spends leave room for the others'; in order
+    for (unsigned i = 1; i <= SpendQueue::kPerGuest; ++i) CHECK(q.Add(spend(20, i), 1, SpendQueue::kPerGuest) == Put::queued);
+    CHECK(q.Add(spend(20, 99), 1, SpendQueue::kPerGuest) == Put::full && q.Add(spend(21, 1), 2, SpendQueue::kPerGuest) == Put::queued);
+    SpendQueue::Item it;
+    CHECK(q.Take(&it) && it.s.nonce == 20 && it.s.seq == 1 && q.Add(spend(20, 99), 1, SpendQueue::kPerGuest) == Put::queued);
+    while (q.Take(&it)) {}
+    CHECK(it.s.nonce == 20 && it.s.seq == 99 && q.Size() == 0);
+    // two players: the one guest may have 16 waiting, as before
+    for (unsigned i = 1; i <= 16; ++i) CHECK(q.Add(spend(30, i), 0, SpendQueue::kAlone) == Put::queued);
+    CHECK(q.Add(spend(30, 17), 0, SpendQueue::kAlone) == Put::full);
+    while (q.Take(&it)) {}
+    // never more than it holds, whoever sends
+    for (unsigned i = 0; i < SpendQueue::kCap; ++i) CHECK(q.Add(spend(40, i + 1), i % 7, SpendQueue::kPerGuest) == Put::queued);
+    CHECK(q.Add(spend(40, 99), 6, SpendQueue::kPerGuest) == Put::full);
+    // the log holds every guest's unanswered ones many times over
+    static_assert(Applied::kCap >= 4u * 7u * static_cast<unsigned>(kMaxPending));
+}
+
 void TestCrystals() {
     Debit d = CrystalDebit(32, 1200);
     CHECK(d.take == 32 && d.short_ == 0);
@@ -329,6 +378,7 @@ int main() {
     TestRoadCodec();
     TestTrim();
     TestApplied();
+    TestQueue();
     TestCrystals();
     TestMatch();
     TestAmounts();

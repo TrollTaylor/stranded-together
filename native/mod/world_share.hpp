@@ -79,8 +79,8 @@ bool NearestStructure(double max_m, int want_type, std::uint32_t* id, int* type,
 bool Roads(std::vector<roadrules::Paver>* out) noexcept;
 // Round 45 (M10 G80 phase B, the host, game thread; res_ledger.cpp's Apply): the guest's road devote applied to his auto-paver of
 // the same id through the game's own path (AddOthers, then Status -> QueueLevelUp), or refused (`out->why`; nothing changes in
-// his world). SEH-guarded: a fault answers DevoteWhy::fault (false).
-bool HostRoadDevote(const roadrules::DevoteIn& in, roadrules::DevoteOut* out) noexcept;
+// his world). SEH-guarded: a fault answers DevoteWhy::fault (false). `who`: the guest's name, for the log.
+bool HostRoadDevote(const roadrules::DevoteIn& in, roadrules::DevoteOut* out, const char* who) noexcept;
 // Round 45 (game thread): auto-paver `id`'s invested materials (Invested 0x142C58A50), level and last level. False when not read.
 bool PaverRead(std::uint32_t id, std::int32_t (&inv)[6], std::uint32_t* level, std::uint32_t* max_level) noexcept;
 // Round 44 (M10 G77; scene_sync's CAPS kCap2WorldPods): this game shares the landed cargo pods (world sync on, world_pods=1).

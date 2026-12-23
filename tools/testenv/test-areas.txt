@@ -287,6 +287,7 @@ native/mod/guest_state.*               guest-state guest-kit guest-cosmetics
 native/mod/guest_state_rules.hpp       guest-state
 native/mod/res_ledger.*                host-pays
 native/mod/ledger_rules.hpp            host-pays
+native/mod/random_nonce.hpp            host-pays
 native/mod/bb_state.*                  bb-state
 native/mod/bb_rules.hpp                bb-state
 native/mod/partner_map*                partner-map
@@ -1016,6 +1017,8 @@ native/mod/nametags.*       ~SetExtra|g_extra|second\spartner                   
 native/mod/overlay/overlay_tags.hpp ~kMaxTags                                                players3 name-tags
 native/mod/coop_session.*   ~GuestSession|g_gs|Star\(|XferTurn|StoryTargets|ev\.to|\bto\s=                               players3 host-save
 native/launcher/*           ~host_players|kPlayersThreeNote|hostplayers                       launcher-ui
+native/mod/world_share.*    ~GuestLines|PeerRec|g_peer\[|GuestName|NewGuestSession                  players3
+native/mod/res_ledger.*     ~SpendQueue|RxSlot|PeerLabel                                          players3
 native/net/link_session.cpp ~SessionSet                                                      players3
 native/testenv/supervisor.cpp ~g2\.|guest2                                                    players3
 native/launcher/core/*      ~second_guest|guest2|max_players|instance_number                 players3
