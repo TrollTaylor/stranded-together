@@ -82,7 +82,8 @@ struct Font {
 
 // ---- Icons (drawn, no icon font) ---------------------------------------------
 enum class Icon { setup, play, signal, tools, sliders, check, cross, copy, paste, folder, warning, person, share,
-                  logs, trash, info, dot, download, cable, echo, network, steam, stop };
+                  logs, trash, info, dot, download, cable, echo, network, steam, stop,
+                  spark, big_head, bonk, gauge, heart, moon, split };
 void DrawIcon(ImDrawList* draw, Icon icon, ImVec2 center, float size, ImU32 color);
 
 // ---- Widgets ---------------------------------------------------------------
@@ -105,6 +106,8 @@ bool RadioRow(const char* id, bool selected, const char* title, const char* desc
               float extra_logical_height = 0.0f, ImVec2* extra_pos = nullptr);
 // A checkbox drawn in the theme (accent box with a tick). Returns true when toggled.
 bool Checkbox(const char* label, bool* value, bool enabled);
+// An on/off switch (the Fun page's modes): a pill with a knob, amber when on. Returns true when it was switched.
+bool Switch(const char* id, bool* value, bool enabled, float logical_height = 22.0f);
 // Thin rounded progress bar (fraction 0..1).
 void ProgressBar(float fraction, float logical_width, float logical_height, ImU32 fill);
 // Ticking spinner (8 dots, steps every 100 ms so it stays cheap to redraw).

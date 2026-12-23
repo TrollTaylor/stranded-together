@@ -117,8 +117,10 @@ inline constexpr wchar_t kProfileSourceName[] = L"profile-source.txt";
 std::string ProfileSourceRecord(const std::wstring& src, std::uint32_t account);
 // `name`: the folder below stranded_together\sandbox (IsHostSaveGuestSandbox: coop-guest for Join, local-guest for the
 // local two-player test's guest game).
+// refresh_profile=false: an existing profile copy stays as it is (split screen's Restart player 2: player 1's running game may be
+// writing the real profile right now).
 bool SeedSessionGuest(const InstancePaths& paths, const std::wstring& real_root, std::uint32_t account, SessionGuestReport& report,
-                      std::string& error, const char* name = kCoopGuestSandbox);
+                      std::string& error, const char* name = kCoopGuestSandbox, bool refresh_profile = true);
 // The sandbox was last prepared by SeedSessionGuest (its sandbox.json says "session-guest": no save slot of its own).
 bool SandboxIsSessionGuest(const SandboxPaths& sandbox);
 

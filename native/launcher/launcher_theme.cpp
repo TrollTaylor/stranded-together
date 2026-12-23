@@ -266,6 +266,63 @@ void DrawIcon(ImDrawList* d, Icon icon, ImVec2 c, float size, ImU32 color) {
         d->AddCircleFilled(P(-0.20f, 0.18f), s * 0.08f, color);
         break;
     case Icon::stop: d->AddRectFilled(P(-0.28f, -0.28f), P(0.28f, 0.28f), color, s * 0.06f); break;
+    case Icon::spark: {   // a four-pointed star and a small one beside it
+        const auto star = [&](float x, float y, float r) {
+            const float in = r * 0.26f;
+            const ImVec2 top[4] = {P(x, y - r), P(x + in, y - in), P(x, y), P(x - in, y - in)};
+            const ImVec2 right[4] = {P(x + r, y), P(x + in, y + in), P(x, y), P(x + in, y - in)};
+            const ImVec2 bottom[4] = {P(x, y + r), P(x - in, y + in), P(x, y), P(x + in, y + in)};
+            const ImVec2 left[4] = {P(x - r, y), P(x - in, y - in), P(x, y), P(x - in, y + in)};
+            for (const ImVec2* q : {top, right, bottom, left}) d->AddConvexPolyFilled(q, 4, color);
+        };
+        star(-0.10f, 0.06f, 0.42f);
+        star(0.32f, -0.30f, 0.18f);
+        break;
+    }
+    case Icon::big_head:   // a very large head on a small body
+        d->AddCircleFilled(P(0.0f, -0.14f), s * 0.34f, color);
+        d->PathArcTo(P(0.0f, 0.48f), s * 0.20f, 3.14159265f, 2.0f * 3.14159265f);
+        d->PathFillConvex(color);
+        break;
+    case Icon::bonk: {   // a hit: a dot and the lines that fly off it
+        d->AddCircleFilled(P(-0.18f, 0.18f), s * 0.24f, color);
+        const float w = std::fmax(1.6f, s * 0.13f);
+        d->AddLine(P(0.02f, -0.18f), P(0.08f, -0.44f), color, w);
+        d->AddLine(P(0.14f, -0.06f), P(0.36f, -0.26f), color, w);
+        d->AddLine(P(0.18f, 0.12f), P(0.44f, 0.08f), color, w);
+        break;
+    }
+    case Icon::gauge:   // a speedometer
+        d->PathArcTo(P(0.0f, 0.14f), s * 0.42f, 3.14159265f * 0.92f, 3.14159265f * 2.08f);
+        d->PathStroke(color, 0, t);
+        d->AddLine(P(0.0f, 0.14f), P(0.22f, -0.12f), color, t);
+        d->AddCircleFilled(P(0.0f, 0.14f), s * 0.09f, color);
+        break;
+    case Icon::heart: {
+        d->AddCircleFilled(P(-0.19f, -0.12f), s * 0.215f, color);
+        d->AddCircleFilled(P(0.19f, -0.12f), s * 0.215f, color);
+        const ImVec2 pts[5] = {P(-0.375f, -0.02f), P(-0.10f, -0.14f), P(0.10f, -0.14f), P(0.375f, -0.02f), P(0.0f, 0.40f)};
+        d->AddConvexPolyFilled(pts, 5, color);
+        break;
+    }
+    case Icon::moon: {   // a crescent: the area between two arcs, as thin strips
+        const float r = 0.42f, r2 = 0.36f, dx = 0.20f, dy = -0.10f;
+        for (int i = 0; i < 24; ++i) {
+            const float y0 = -r + 2.0f * r * static_cast<float>(i) / 24.0f, y1 = -r + 2.0f * r * static_cast<float>(i + 1) / 24.0f;
+            const auto outer = [&](float y) { return -std::sqrt(std::fmax(0.0f, r * r - y * y)); };
+            const auto inner = [&](float y) {
+                const float k = r2 * r2 - (y - dy) * (y - dy);
+                return k > 0.0f ? std::fmax(outer(y), dx - std::sqrt(k)) : -outer(y);
+            };
+            d->AddQuadFilled(P(outer(y0), y0), P(inner(y0), y0), P(inner(y1), y1), P(outer(y1), y1), color);
+        }
+        break;
+    }
+    case Icon::split:   // a screen with two halves
+        d->AddRect(P(-0.46f, -0.34f), P(0.46f, 0.26f), color, s * 0.08f, 0, t);
+        d->AddLine(P(0.0f, -0.34f), P(0.0f, 0.26f), color, t);
+        d->AddLine(P(-0.20f, 0.42f), P(0.20f, 0.42f), color, t);
+        break;
     }
 }
 
@@ -465,6 +522,29 @@ bool Checkbox(const char* label, bool* value, bool enabled) {
     }
     d->AddText(ImVec2(b.x + Px(10.0f), p.y + (h - text.y) * 0.5f), enabled ? col::kText : col::kTextFaint, label,
                VisibleEnd(label));
+    return clicked;
+}
+
+bool Switch(const char* id, bool* value, bool enabled, float logical_height) {
+    const float h = Px(logical_height), w = h * 1.8f;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    if (!enabled) ImGui::BeginDisabled();
+    const bool clicked = ImGui::InvisibleButton(id, ImVec2(w, h)) && enabled;
+    const bool hovered = enabled && ImGui::IsItemHovered();
+    if (!enabled) ImGui::EndDisabled();
+    if (clicked) *value = !*value;
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ImDrawList* d = ImGui::GetWindowDrawList();
+    const ImVec2 q(p.x + w, p.y + h);
+    const float r = h * 0.5f, knob = r - Px(3.5f);
+    if (*value) {
+        d->AddRectFilled(p, q, enabled ? (hovered ? col::kAccentHover : col::kAccent) : col::kBorderStrong, r);
+        d->AddCircleFilled(ImVec2(q.x - r, p.y + r), knob, enabled ? col::kOnAccent : col::kTextDim);
+    } else {
+        d->AddRectFilled(p, q, col::kField, r);
+        d->AddRect(p, q, hovered ? col::kTextFaint : col::kBorderStrong, r, 0, std::fmax(1.0f, Px(1.4f)));
+        d->AddCircleFilled(ImVec2(p.x + r, p.y + r), knob, !enabled ? col::kBorderStrong : hovered ? col::kText : col::kTextDim);
+    }
     return clicked;
 }
 

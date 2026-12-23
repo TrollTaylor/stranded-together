@@ -20,8 +20,10 @@
 #include "core_session.hpp"
 #include "core_textures.hpp"
 #include "extract_plan.hpp"
+#include "core_split.hpp"
 #include "core_text.hpp"
 #include "core_update.hpp"
+#include "fun_table.hpp"   // native/mod, pure data: the Fun modes
 #include "launcher_join_code.hpp"
 #include "sandbox.hpp"   // native/mod: kLocalTestFps, the game's frame limit range
 
@@ -87,7 +89,8 @@ std::string FileStamp(const std::wstring& path) {
 
 DebugOptions ClampDebugOptions(DebugOptions o) {
     const DebugOptions d;
-    if (o.host_players != 2 && o.host_players != 3) o.host_players = d.host_players;
+    if (o.host_players < 2 || o.host_players > kMaxSessionPlayers) o.host_players = d.host_players;
+    else if (o.host_players > kOfferedSessionPlayers) o.host_players = kOfferedSessionPlayers;
     if (o.visit_minutes != 10 && o.visit_minutes != 20 && o.visit_minutes != 30 && o.visit_minutes != 60) o.visit_minutes = d.visit_minutes;
     if (o.visit_ep_max < 0 || o.visit_ep_max > 15) o.visit_ep_max = d.visit_ep_max;
     if (!VisitBlockListValid(o.visit_blocked)) o.visit_blocked = d.visit_blocked;
@@ -142,7 +145,7 @@ DebugOptions DebugOptionsFromSettings(const json::Value& settings) {
     o.partner_vehicle_damage = d->Bool("partner_vehicle_damage", o.partner_vehicle_damage);
     o.partner_gunfire = d->Bool("partner_gunfire", o.partner_gunfire);
     o.friendly_fire = d->Bool("friendly_fire", o.friendly_fire);
-    o.host_players = static_cast<int>(d->Int("host_players", o.host_players));
+    o.host_players = whole("host_players", o.host_players, 2, kMaxSessionPlayers);
     o.allow_visitors = d->Bool("allow_visitors", o.allow_visitors);
     o.visit_minutes = whole("visit_minutes", o.visit_minutes, 10, 60);
     o.visit_ep_max = whole("visit_ep_max", o.visit_ep_max, 0, 15);
@@ -201,6 +204,127 @@ void DebugOptionsToSettings(const DebugOptions& o, json::Value& settings) {
     settings["debug"] = d;
 }
 
+FunSettings NormalizeFun(const FunSettings& settings) {
+    FunSettings out;
+    std::uint32_t on = 0;
+    std::size_t count = 0;
+    const fun::Mode* modes = fun::Modes(&count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const fun::Mode& m = modes[i];
+        if (settings.on(m.key) && !(on & m.excludes)) {
+            on |= fun::Mask(m.bit);
+            out.values[m.key] = 1;
+        }
+        for (int k = 0; k < m.option_count; ++k) {
+            const fun::Option& o = m.options[k];
+            const int v = fun::ClampOption(o, settings.option(o.key, o.def));
+            if (v != o.def) out.values[o.key] = v;
+        }
+    }
+    return out;
+}
+
+namespace {
+// "fun_tether_length" of "fun_tether" -> "length": the name in launcher-settings.json.
+std::string FunOptionName(const fun::Mode& m, const fun::Option& o) {
+    const std::string key = o.key, prefix = std::string(m.key) + "_";
+    return StartsWith(key, prefix) ? key.substr(prefix.size()) : key;
+}
+}  // namespace
+
+FunSettings FunFromSettings(const json::Value& settings) {
+    FunSettings out;
+    const json::Value* fun = settings.Find("fun");
+    if (!fun || !fun->is_object()) return out;
+    std::size_t count = 0;
+    const fun::Mode* modes = fun::Modes(&count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const json::Value* m = fun->Find(modes[i].id);
+        if (!m || !m->is_object()) continue;
+        if (m->Bool("on", false)) out.values[modes[i].key] = 1;
+        for (int k = 0; k < modes[i].option_count; ++k) {
+            const fun::Option& o = modes[i].options[k];
+            const json::Value* v = m->Find(FunOptionName(modes[i], o));
+            if (!v || !v->is_number()) continue;
+            const double n = v->AsDouble(o.def);   // (a hand-edited file may hold any number: into the range before the cast)
+            if (n >= o.min && n <= o.max) out.values[o.key] = static_cast<int>(n);
+        }
+    }
+    return NormalizeFun(out);
+}
+
+void FunToSettings(const FunSettings& in, json::Value& settings) {
+    const FunSettings set = NormalizeFun(in);
+    json::Value all = json::Value::Object();
+    std::size_t count = 0;
+    const fun::Mode* modes = fun::Modes(&count);
+    for (std::size_t i = 0; i < count; ++i) {
+        json::Value m = json::Value::Object();
+        if (set.on(modes[i].key)) m["on"] = true;
+        for (int k = 0; k < modes[i].option_count; ++k) {
+            const auto at = set.values.find(modes[i].options[k].key);
+            if (at != set.values.end()) m[FunOptionName(modes[i], modes[i].options[k])] = at->second;
+        }
+        if (m.size()) all[modes[i].id] = m;
+    }
+    if (all.size()) settings["fun"] = all;
+    else settings.Remove("fun");
+}
+
+std::map<std::string, int> FunIni(const FunSettings& in, int players) {
+    const FunSettings set = NormalizeFun(in);
+    std::map<std::string, int> out;
+    std::size_t count = 0;
+    const fun::Mode* modes = fun::Modes(&count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!set.on(modes[i].key) || players < modes[i].min_players || players > modes[i].max_players) continue;
+        out[modes[i].key] = 1;
+        for (int k = 0; k < modes[i].option_count; ++k) out[modes[i].options[k].key] = set.option(modes[i].options[k].key, modes[i].options[k].def);
+    }
+    return out;
+}
+
+int FunMask(const std::map<std::string, int>& ini) {
+    std::uint32_t mask = 0;
+    for (const auto& kv : ini) {
+        const fun::Option* option = nullptr;
+        const fun::Mode* mode = fun::FindByKey(kv.first, &option);
+        if (mode && !option && kv.second) mask |= fun::Mask(mode->bit);
+    }
+    return static_cast<int>(mask);
+}
+
+FunSettings SwitchFun(const FunSettings& settings, const std::string& mode_key, bool on, std::vector<std::string>* switched_off) {
+    if (switched_off) switched_off->clear();
+    FunSettings out = NormalizeFun(settings);
+    const fun::Option* option = nullptr;
+    const fun::Mode* mode = fun::FindByKey(mode_key, &option);
+    if (!mode || option) return out;
+    if (!on) {
+        out.values.erase(mode->key);
+        return out;
+    }
+    std::size_t count = 0;
+    const fun::Mode* modes = fun::Modes(&count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const bool clash = (modes[i].excludes & fun::Mask(mode->bit)) || (mode->excludes & fun::Mask(modes[i].bit));
+        if (&modes[i] == mode || !clash || !out.on(modes[i].key)) continue;
+        out.values.erase(modes[i].key);
+        if (switched_off) switched_off->push_back(modes[i].title);
+    }
+    out.values[mode->key] = 1;
+    return out;
+}
+
+std::vector<std::string> FunTitles(const FunSettings& settings, int players, bool fits) {
+    std::vector<std::string> out;
+    std::size_t count = 0;
+    const fun::Mode* modes = fun::Modes(&count);
+    for (std::size_t i = 0; i < count; ++i)
+        if (settings.on(modes[i].key) && (players >= modes[i].min_players && players <= modes[i].max_players) == fits) out.push_back(modes[i].title);
+    return out;
+}
+
 std::string GuestPickFromSettings(const json::Value& settings, const std::string& stored) {
     // (The keys compare as the mod finds them, without case: a hand-edited "Sam" is the old default too.)
     const std::string pick = CharacterPickOrDefault(stored, kGuestCharacter);
@@ -253,6 +377,9 @@ void MakeLocalTestInis(const DebugOptions& options, const LocalTestChoices& choi
     host.room_outfit = choices.room_outfit;
     host.textures_defaults = choices.textures_defaults;   // the card's READY-MADE COLOURS (only =0 is written)
     guest = host;
+    // The Fun modes: the host's file has them, the guests on this PC get only which ones to expect.
+    host.fun = FunIni(choices.fun, choices.second_guest ? 3 : 2);
+    guest.fun_expected = FunMask(host.fun);
     guest.role = "guest";
     guest.udp_port_local = kDefaultUdpPort + 1;
     guest.udp_port_peer = kDefaultUdpPort;
@@ -342,6 +469,9 @@ public:
     }
 
     ~RealModel() override {
+        if (split_.running) env_->SplitZOrder(SplitPids(), true);   // the two games go on without this window
+        env_->SplitBackdrop({});
+        CloseSplitBlock();
         update_cancel_ = true;   // a download stops at its next read
         if (update_thread_.joinable()) update_thread_.join();
     }
@@ -448,7 +578,7 @@ public:
     bool has_saved_code() const override { return !SavedSecret().empty(); }
     bool new_code(std::string& error_out) override {
         error_out.clear();
-        if (phase_ == Phase::launching || phase_ == Phase::in_game) {
+        if (phase_ == Phase::launching || phase_ == Phase::in_game) {   // (split screen has a secret of its own)
             error_out = "End the session first: the running game uses the current code.";
             return false;
         }
@@ -587,6 +717,7 @@ public:
             error_out = r.message;
             return false;
         }
+        if (split_.running) FinishSplit();   // Steam had not started player 1's game yet
         EndSessionState();
         if (phase_ == Phase::launching || phase_ == Phase::in_game || phase_ == Phase::after_game) phase_ = Phase::ready;
         pending_ = false;
@@ -614,6 +745,14 @@ public:
         DebugOptionsToSettings(debug_, settings_);
         SaveChoices();
     }
+    FunSettings fun_settings() const override { return fun_; }
+    void set_fun_settings(const FunSettings& settings) override {
+        const FunSettings next = NormalizeFun(settings);
+        if (next == fun_) return;
+        fun_ = next;
+        FunToSettings(fun_, settings_);
+        SaveChoices();
+    }
     std::string mod_log_tail(std::size_t max_bytes) const override {
         if (!IsFile(paths_.mod_log)) return {};
         return ReadTail(paths_.mod_log, max_bytes);
@@ -625,7 +764,7 @@ public:
     }
 
     bool set_mod_enabled(bool enabled, std::string& error_out) override {
-        if (SessionPhase()) {
+        if (SessionPhase() || split_.running) {
             error_out = "A game session is running. Switch the mod on or off after the game has closed.";
             return false;
         }
@@ -655,6 +794,7 @@ public:
             return false;
         }
         LauncherLog(*env_, paths_, "session=cleared");
+        if (split_.running) FinishSplit();
         EndSessionState();
         if (SessionPhase()) phase_ = Phase::ready;
         pending_ = false;
@@ -697,6 +837,7 @@ public:
         options.summary = summary;
         options.include_dumps = include_dumps;
         if (local_.running) options.role = "local";
+        else if (split_.running) options.role = "split";
         else if (SessionPhase()) options.role = role_ == Role::host ? "host" : role_ == Role::join ? "guest" : "solo";
         CollectResult result;
         const bool ok = CollectLogs(*env_, paths_, options, result, error_out);
@@ -746,7 +887,7 @@ public:
             return false;
         }
         // any ds.exe (also one of another game folder: it would use the same save folder)
-        if (SessionPhase() || local_.running || AnyGameRunningIn(*env_, paths_.game) || !env_->GameProcesses().empty()) {
+        if (SessionPhase() || local_.running || split_.running || AnyGameRunningIn(*env_, paths_.game) || !env_->GameProcesses().empty()) {
             error_out = "DEATH STRANDING is running (or a co-op session is on). Quit the game first: a restore replaces the save "
                         "folder the game uses.";
             return false;
@@ -826,7 +967,7 @@ public:
             error_out = check.note;
             return false;
         }
-        if (local_.running || SessionPhase() || AnyGameRunningIn(*env_, paths_.game)) {
+        if (local_.running || split_.running || SessionPhase() || AnyGameRunningIn(*env_, paths_.game)) {
             error_out = "Quit DEATH STRANDING first: the test save copy is in use.";
             return false;
         }
@@ -860,7 +1001,7 @@ public:
     }
 
     bool reset_test_saves(std::string& error_out) override {
-        if (local_.running || SessionPhase() || AnyGameRunningIn(*env_, paths_.game)) {
+        if (local_.running || split_.running || SessionPhase() || AnyGameRunningIn(*env_, paths_.game)) {
             error_out = "Quit DEATH STRANDING first: the test save copies are in use.";
             return false;
         }
@@ -969,6 +1110,7 @@ public:
         choices.room_outfit = RoomOutfitFromSettings(settings_);
         choices.textures_defaults = ReadyMadeFromSettings(settings_);
         choices.second_guest = second_guest;
+        choices.fun = fun_;
         SessionIni host, guest, guest2;
         MakeLocalTestInis(debug_, choices, host, guest, guest2);
         DeleteFileChecked(JoinPath2(LocalDir(L"guest2"), L"session.ini"));
@@ -1152,7 +1294,7 @@ public:
 
     bool extract_textures(std::string& error_out) override {
         if (tex_.extracting()) return error_out = "The textures are already being extracted.", false;
-        if (AnyGameRunningIn(*env_, paths_.game) || local_.running)
+        if (AnyGameRunningIn(*env_, paths_.game) || local_.running || split_.running)
             return error_out = "Quit DEATH STRANDING first: the textures are extracted while the game is closed.", false;
         const std::wstring dir = TexturesDir();
         if (dir.empty()) return error_out = "Windows names no Documents folder: pick a folder with Change folder... first.", false;
@@ -1230,7 +1372,7 @@ public:
         AutoExtractDecision d = DecideAutoExtract(f);
         std::uint64_t free_bytes = UINT64_MAX;
         if (d.what == AutoExtract::start) {
-            f.game_running = SessionPhase() || local_.running || AnyGameRunningIn(*env_, paths_.game);
+            f.game_running = SessionPhase() || local_.running || split_.running || AnyGameRunningIn(*env_, paths_.game);
             free_bytes = FreeBytesFor(dir);
             f.low_disk = free_bytes < kAutoExtractMinFreeBytes;
             d = DecideAutoExtract(f);
@@ -1447,7 +1589,7 @@ public:
     void PollJoinRequest(std::int64_t now) {
         const std::wstring path = paths_.mod + L"\\" + std::wstring(kJoinRequestFile, kJoinRequestFile + sizeof(kJoinRequestFile) - 1);
         if (!IsFile(path)) return;
-        if (phase_ != Phase::ready && phase_ != Phase::error) return;   // a session runs: it waits (and goes stale after 5 min)
+        if ((phase_ != Phase::ready && phase_ != Phase::error) || split_.running) return;   // a session runs: it waits (and goes stale after 5 min)
         std::string text, invite;
         const bool read = ReadTextShared(path, text, 4096);
         DeleteFileW(path.c_str());
@@ -1506,6 +1648,7 @@ public:
             PollJoinRequest(now);
         }
         TickLocalTest(now);
+        TickSplit(now);
         if (session_sandbox_ && (phase_ == Phase::launching || phase_ == Phase::in_game) && IsFile(SandboxRefusedPath())) {
             // The mod ended the game in DllMain: the test-save redirect could not be installed.
             FinishSandboxCheck();
@@ -1620,7 +1763,7 @@ private:
     // "" when Update now may install here, otherwise the player's sentence.
     std::string UpdateBlocker() const {
         if (phase_ == Phase::not_in_game_folder) return "Updates install into the game folder. Move the launcher there first.";
-        if (SessionPhase() || AnyGameRunningIn(*env_, paths_.game))
+        if (SessionPhase() || split_.running || AnyGameRunningIn(*env_, paths_.game))
             return "Quit DEATH STRANDING first: the update replaces files the game uses. Then press Update now again.";
         return {};
     }
@@ -1706,6 +1849,7 @@ private:
 
     void LoadChoices() {
         debug_ = DebugOptionsFromSettings(settings_);
+        fun_ = FunFromSettings(settings_);
         transport_ = settings_.Str("transport") == "udp" ? Transport::udp : Transport::steam;
         lan_.peer_ip = settings_.Str("udp_peer");
         const std::int64_t pl = settings_.Int("udp_port_local", kDefaultUdpPort);
@@ -1943,8 +2087,11 @@ private:
         for (const wchar_t* who : {L"host", L"guest", L"guest2"}) DeleteFileChecked(JoinPath2(LocalDir(who), L"session.ini"));
     }
     std::string LocalState(const wchar_t* who, std::uint32_t pid, std::string* features_off = nullptr) {
+        return LinkStateIn(JoinPath2(LocalDir(who), L"link-status.json"), pid, features_off);
+    }
+    static std::string LinkStateIn(const std::wstring& path, std::uint32_t pid, std::string* features_off) {
         std::string text;
-        if (!ReadTextShared(JoinPath2(LocalDir(who), L"link-status.json"), text, 1u << 20)) return {};
+        if (!ReadTextShared(path, text, 1u << 20)) return {};
         const json::Value st = ParseStatusText(text, pid);
         if (features_off && st.is_object()) *features_off = st.Str("features_off");
         return st.is_object() ? st.Str("state") : std::string();
@@ -2025,6 +2172,521 @@ private:
         LauncherLog(*env_, paths_, "local_test=ended");
     }
 
+    // ---- split screen (core_split.hpp) -----------------------------------------------------------
+    struct SplitSession {
+        bool running = false;
+        SplitRun run;
+        SplitOptions options;         // devices and volumes: what the games have now; the rest: what they were started with
+        SplitPlan plan;
+        SessionIni guest_ini;         // for player 2's (next) start
+        std::string control, session_id;
+        split::SplitBlock* block = nullptr;
+        std::uint32_t pid[kSplitPlayers] = {};
+        std::int64_t start_ms[kSplitPlayers] = {};
+        SplitNow now;
+        std::string link[kSplitPlayers], off[kSplitPlayers];
+        split::SplitReport report[kSplitPlayers] = {};
+        std::int64_t beat_at[kSplitPlayers] = {};   // when the report last moved
+        std::int64_t next_scan_ms = 0, next_status_ms = 0;
+        std::string guest_error;      // why player 2's game did not start
+    };
+    // What the PC looks like, for the tab's checks and lists (refreshed while split() is asked for).
+    struct SplitPc {
+        std::vector<MonitorRow> monitors;
+        std::vector<PadRow> pads;
+        SplitFacts facts;
+        SplitOptions defaults;
+        std::int64_t at_ms = 0, pads_ms = 0;   // 0 = never
+    };
+
+    std::wstring SplitDir() const { return JoinPath2(paths_.mod, L"split"); }
+    std::wstring SplitRecordPath() const { return JoinPath2(SplitDir(), L"record.json"); }
+    std::wstring SplitHostSettings() const { return JoinPath2(SplitDir(), L"host-settings.cfg"); }   // the mod reads this one with split_settings=1
+    std::wstring SplitGuestIni() const { return JoinPath2(LocalDir(kSplitGuestInstance), L"session.ini"); }
+    std::vector<std::uint32_t> SplitPids() const { return {split_.now.host_alive ? split_.pid[0] : 0u, split_.now.guest_alive ? split_.pid[1] : 0u}; }
+
+    // Why co-op cannot start at all right now, for the tab ("" = it can; a running game is said on its own line).
+    std::string SplitNotReady() const {
+        if (UpdateRunning()) return kUpdateRunningText;
+        if (local_.running) return "The local two-player test is still running. Close both test games first.";
+        if (SessionPhase()) return "A game is already running. Close it first.";
+        if (phase_ != Phase::ready) return last_error_.empty() ? "Co-op can't start from this folder right now." : last_error_;
+        return {};
+    }
+
+    void RefreshSplitPc(bool force) const {
+        const std::int64_t now = env_->NowMs();
+        SplitPc& pc = split_pc_;
+        const auto due = [&](std::int64_t at, std::int64_t every) { return force || !at || now < at || now - at >= every; };
+        if (due(pc.pads_ms, 150)) {   // often: the page shows which controller a button is held on
+            pc.pads_ms = now;
+            pc.pads = env_->Pads();
+        }
+        if (due(pc.at_ms, 1000)) {
+            pc.at_ms = now;
+            pc.monitors = env_->Monitors();
+            pc.facts.memory = env_->Memory();
+            pc.facts.steam = SteamClientRunning(*env_);
+            pc.facts.disk_free = FreeBytesFor(paths_.game);
+            const std::uint32_t account = Account();
+            const std::wstring real = RealSaveRoot();
+            pc.facts.save_found = !account || (!real.empty() && IsDir(JoinPath2(JoinPath2(real, L"DeathStrandingDC"), std::to_wstring(account))));
+            pc.facts.busy_port = 0;
+            if (!split_.running) {
+                pc.facts.game_running = AnyGameRunningIn(*env_, paths_.game);
+                for (int port : {kSplitPortGuest, kSplitPortHost})
+                    if (!env_->UdpPortFree(port)) pc.facts.busy_port = port;
+            }
+        }
+        pc.defaults = SplitDefaults(pc.pads, pc.facts.memory);
+        const SplitOptions options = SplitOptionsFromSettings(settings_, pc.defaults);
+        pc.facts.not_ready = SplitNotReady();
+        pc.facts.test_save_on = test_use_;
+        pc.facts.options = options;
+        pc.facts.devices = SplitDevices(pc.pads, split_.running ? split_.options : options);
+        pc.facts.plan = PlanSplit(pc.monitors, options.layout, options.monitor, options.quality);
+        // A PlayStation controller answers to a running game only; its report says which one a button is held on.
+        if (split_.running)
+            for (SplitDevice& d : pc.facts.devices)
+                for (int i = 0; i < 4; ++i)
+                    if (d.id == "ps:" + std::to_string(i))
+                        for (const split::SplitReport& r : split_.report) d.active = d.active || (r.pid && (r.ps_active >> i & 1u));
+    }
+
+    bool split_running() const override { return split_.running; }
+    SplitOptions split_options() const override {
+        if (!split_pc_.at_ms) RefreshSplitPc(true);
+        return split_pc_.facts.options;
+    }
+    void set_split_options(const SplitOptions& options) override {
+        const SplitOptions now = split_options();
+        const SplitOptions next = ClampSplitOptions(ChangeSplitOptions(now, options), split_pc_.defaults);
+        if (next == now) return;
+        SplitOptionsToSettings(next, split_pc_.defaults, settings_);
+        SaveChoices();
+        split_pc_.facts.options = next;
+        split_pc_.facts.plan = PlanSplit(split_pc_.monitors, next.layout, next.monitor, next.quality);
+        split_pc_.facts.devices = SplitDevices(split_pc_.pads, next);
+        if (!split_.running) return;
+        bool live = false;
+        for (int i = 0; i < kSplitPlayers; ++i) {
+            live = live || split_.options.player[i].device != next.player[i].device || split_.options.player[i].volume != next.player[i].volume;
+            split_.options.player[i].device = next.player[i].device;
+            split_.options.player[i].volume = next.player[i].volume;
+        }
+        if (!live) return;
+        const bool sent = WriteSplitCmds();
+        SplitGuestFollowsOptions();
+        LauncherLog(*env_, paths_, "split=controls player1=" + next.player[0].device + "/" + std::to_string(next.player[0].volume) + " player2=" + next.player[1].device +
+                                       "/" + std::to_string(next.player[1].volume) + (sent ? "" : " not_sent"));
+    }
+    bool WriteSplitCmds() {
+        const split::SplitPlayerCmd cmd[split::kSplitSlots] = {SplitCmd(split_.options.player[0]), SplitCmd(split_.options.player[1])};
+        return split_.block && split::WriteCmds(split_.block, cmd);
+    }
+    // Player 2's next start begins with what she has now.
+    void SplitGuestFollowsOptions() {
+        const SplitPlayer& p = split_.options.player[1];
+        split_.guest_ini.split_input = p.device == "kbm" ? "kbm" : "pad";
+        split_.guest_ini.split_pad = p.device == "kbm" ? "none" : p.device;
+        split_.guest_ini.split_volume = p.volume;
+        split_.guest_ini.mouse_lock = p.device == "kbm";
+    }
+
+    void CloseSplitBlock() {
+        if (split_.block) env_->UnmapBlock(split_.block);
+        split_.block = nullptr;
+    }
+    void SaveSplitRecord() {
+        SplitRecord r;
+        r.session_id = split_.session_id;
+        r.control = split_.control;
+        r.started_ms = split_.run.started_ms;
+        r.host_pid = split_.pid[0];
+        r.guest_pid = split_.pid[1];
+        r.host_start_ms = split_.start_ms[0];
+        r.guest_start_ms = split_.start_ms[1];
+        std::string error;
+        if (!WriteAtomic(SplitRecordPath(), SplitRecordText(r), true, error)) LauncherLog(*env_, paths_, "split=record_failed; error=" + error);
+    }
+
+    // One game's graphics file. The player's own settings.cfg is only read.
+    bool WriteSplitSettings(int player, std::string& error) {
+        std::string own, werr;
+        const std::wstring real = JoinPath2(paths_.game, L"settings.cfg");
+        if (IsFile(real)) ReadTextShared(real, own);
+        const std::wstring to = player == 0 ? SplitHostSettings() : GetSandboxPaths(paths_, kSplitGuestSandbox).settings;
+        if (WriteAtomic(to, SplitSettingsCfg(own, split_.plan.pane[player], split_.options.quality, split_.options.fps), true, werr)) return true;
+        error = "Could not write the split screen's graphics settings: " + werr;
+        return false;
+    }
+    bool WriteSplitGuestIni(std::string& error) {
+        std::string text, werr;
+        if (!MakeSessionIniText(split_.guest_ini, text, error)) {
+            error = "Player 2's session settings are invalid: " + error + ".";
+            return false;
+        }
+        const std::wstring dir = LocalDir(kSplitGuestInstance);
+        CreateDirectories(dir);
+        for (const wchar_t* stale : {L"link-status.json", L"sandbox-refused.txt", L"sandbox-active.txt"}) DeleteFileChecked(JoinPath2(dir, stale));
+        if (WriteAtomic(SplitGuestIni(), text, true, werr)) return true;
+        error = "Could not write player 2's session.ini: " + werr;
+        return false;
+    }
+
+    bool start_split(std::string& error_out) override {
+        if (!ReadyFor(error_out)) return false;
+        RefreshSplitPc(true);
+        for (const SplitCheck& c : SplitPreflight(split_pc_.facts))
+            if (c.blocking) {
+                error_out = c.text;
+                return false;
+            }
+        const std::uint32_t account = Account();
+        const std::wstring real = RealSaveRoot();
+        split_ = SplitSession{};
+        split_.options = split_pc_.facts.options;
+        split_.plan = split_pc_.facts.plan;
+        split_.control = RandomHex(4);
+        SplitIniParts parts;
+        parts.debug = debug_;
+        parts.options = split_.options;
+        parts.plan = split_.plan;
+        parts.fun = fun_;
+        parts.name = name_;
+        parts.control = split_.control;
+        parts.textures_dir = TexturesDirForSession(settings_, paths_.game);
+        parts.boots_look = BootsLookFromSettings(settings_);
+        parts.room_outfit = RoomOutfitFromSettings(settings_);
+        parts.textures_defaults = ReadyMadeFromSettings(settings_);
+        SessionIni host;
+        MakeSplitInis(parts, host, split_.guest_ini);
+        // Player 2's folder (never a save of hers), the graphics files and her session.ini; nothing of player 1's yet.
+        SessionGuestReport guest;
+        const bool files = SeedSessionGuest(paths_, real, account, guest, error_out, kSplitGuestSandbox) &&
+                           (IsDir(SplitDir()) || CreateDirectories(SplitDir()) || (error_out = "Could not create the stranded_together\\split folder.", false)) &&
+                           WriteSplitSettings(0, error_out) && WriteSplitSettings(1, error_out) && WriteSplitGuestIni(error_out);
+        if (!files) {
+            DeleteFileChecked(SplitGuestIni());
+            return false;
+        }
+        const auto undo = [&]() {
+            CloseSplitBlock();
+            DeleteFileChecked(SplitGuestIni());
+            DeleteFileChecked(SplitRecordPath());
+            host_check_ = false;
+            split_ = SplitSession{};
+            return false;
+        };
+        // The control block is there before any game can look for it. Without one the games keep what their session.ini says.
+        split_.block = static_cast<split::SplitBlock*>(env_->MapBlock(split::ControlName(split_.control), sizeof(split::SplitBlock), true));
+        if (split_.block) {
+            const split::SplitPlayerCmd cmd[kSplitPlayers] = {SplitCmd(split_.options.player[0]), SplitCmd(split_.options.player[1])};
+            const MonitorRow& m = split_.plan.screens[0];
+            const std::int32_t area[4] = {m.x, m.y, m.w, m.h};
+            split::InitBlock(split_.block, env_->CurrentPid(), kSplitPlayers, area, cmd);
+        } else {
+            LauncherLog(*env_, paths_, "split=no_control_block (controllers and volume cannot change while the games run)");
+        }
+        // Player 1 on the real save, exactly as an online host: the backup and the check first, then Steam.
+        session_sandbox_ = false;
+        DeleteFileChecked(SandboxRefusedPath());
+        if (!PrepareHostSave(error_out)) return undo();
+        std::string id;
+        if (!ActivateSession(*env_, paths_, host, id, error_out)) return undo();
+        if (!StartWatchdogFor(*env_, paths_, id)) LauncherLog(*env_, paths_, "watchdog=unavailable; the window tidies up while it stays open");
+        split_.session_id = id;
+        split_.run.started_ms = env_->NowMs();
+        SaveSplitRecord();   // before the start: a launcher that ends now finds the two games again
+        if (!env_->OpenUrl(Wide(kSteamUrl))) {
+            CleanupSession(*env_, paths_);
+            error_out = "Steam could not be started. Start Steam, log in, then try again.";
+            return undo();
+        }
+        split_.running = true;
+        pending_ = true;
+        last_error_.clear();
+        LauncherLog(*env_, paths_, "split=start rects=" + host.split_rect + ";" + split_.guest_ini.split_rect + " render=" + std::to_string(split_.plan.pane[0].render.w) + "x" +
+                                       std::to_string(split_.plan.pane[0].render.h) + " fps=" + std::to_string(split_.options.fps) + " player1=" + host.split_input + "/" + host.split_pad +
+                                       " player2=" + split_.guest_ini.split_input + "/" + split_.guest_ini.split_pad + " characters=" + host.my_character + "," +
+                                       split_.guest_ini.my_character + " guest_wiped_slots=" + std::to_string(guest.wiped_slots) + " guest_profile=" + guest.profile +
+                                       " fun=" + std::to_string(FunMask(host.fun)));
+        return true;
+    }
+
+    // Player 2's game, started directly: Steam starts one game only. `again`: into the running session.
+    bool StartSplitGuest(bool again, std::string& error) {
+        if (split_.guest_ini.split_player != 2 || split_.plan.pane.size() != static_cast<std::size_t>(kSplitPlayers)) {
+            error = "This window did not start the session and cannot start player 2's game. Close both games and start split screen again.";
+            return false;
+        }
+        if (again) {
+            // Her last copy of the host's save goes, as at every start. Her profile stays: player 1's game may be writing the real one now.
+            SessionGuestReport report;
+            if (!SeedSessionGuest(paths_, RealSaveRoot(), Account(), report, error, kSplitGuestSandbox, false) || !WriteSplitSettings(1, error)) return false;
+        }
+        if (!WriteSplitGuestIni(error)) return false;
+        std::uint32_t pid = 0;
+        if (!env_->StartProcess(paths_.exe, paths_.game, LocalEnv(kSplitGuestInstance), pid) || !pid) {
+            DeleteFileChecked(SplitGuestIni());
+            error = "Windows could not start the second game.";
+            return false;
+        }
+        split_.pid[1] = pid;
+        split_.start_ms[1] = 0;
+        env_->ProcessStartMs(pid, split_.start_ms[1]);
+        split_.link[1].clear();
+        split_.off[1].clear();
+        SaveSplitRecord();
+        return true;
+    }
+    bool GuestStart(bool again, std::int64_t now) {
+        split_.guest_error.clear();
+        const bool ok = StartSplitGuest(again, split_.guest_error);
+        SplitDid(split_.run, SplitAct::start_guest, ok, now);
+        split_.now.guest_alive = ok;
+        LauncherLog(*env_, paths_, ok ? std::string("split=guest_") + (again ? "restarted" : "started") + " pid=" + std::to_string(split_.pid[1])
+                                      : "split=guest_start_failed; error=" + split_.guest_error);
+        return ok;
+    }
+    bool restart_split_guest(std::string& error_out) override {
+        if (!split_.running || !SplitCanRestartGuest(split_.run, split_.now)) {
+            error_out = split_.running ? "Player 2's game is still running." : "Split screen is not running.";
+            return false;
+        }
+        if (GuestStart(true, env_->NowMs())) return true;
+        error_out = split_.guest_error;
+        return false;
+    }
+    void close_split() override {
+        if (!split_.running || split_.run.closing) return;
+        split_.run.closing = true;
+        split_.run.next_close_ms = 0;
+        LauncherLog(*env_, paths_, "split=close_asked");
+    }
+    bool end_split_guest(std::string& error_out) override {
+        if (!split_.running || !SplitCanEndGuest(split_.run, split_.now, env_->NowMs()) || split_.pid[1] == split_.pid[0]) {
+            error_out = "Player 2's game can be ended only after it did not close by itself.";
+            return false;
+        }
+        const bool ok = env_->EndProcess(split_.pid[1], split_.start_ms[1]);
+        LauncherLog(*env_, paths_, std::string("split=guest_ended ok=") + (ok ? "1" : "0"));
+        if (!ok) error_out = "Windows did not let the launcher end player 2's game.";
+        return ok;
+    }
+
+    bool SplitAlive(int i) { return split_.pid[i] && ProcessAliveSince(*env_, split_.pid[i], split_.start_ms[i]); }
+
+    void TickSplit(std::int64_t now) {
+        if (!split_.running) return;
+        SplitSession& s = split_;
+        s.now.host_alive = SplitAlive(0);
+        // Steam starts player 1's game, so its number is not known: no game ran before, and player 2's is not started yet.
+        if (!s.now.host_alive && !s.run.guest_started_ms && now >= s.next_scan_ms) {
+            s.next_scan_ms = now + kStatusEveryMs;
+            for (const ProcessRow& p : GameProcessesIn(*env_, paths_.game)) {
+                if (p.unknown || !p.pid || p.pid == s.pid[1]) continue;
+                s.pid[0] = p.pid;
+                s.start_ms[0] = 0;
+                env_->ProcessStartMs(p.pid, s.start_ms[0]);
+                s.now.host_alive = true;
+                SaveSplitRecord();
+                LauncherLog(*env_, paths_, "split=host_seen pid=" + std::to_string(p.pid));
+                break;
+            }
+        }
+        s.now.guest_alive = SplitAlive(1);
+        const bool alive[kSplitPlayers] = {s.now.host_alive, s.now.guest_alive};
+        for (int i = 0; i < kSplitPlayers; ++i) {
+            split::SplitReport r{};
+            const bool there = alive[i] && s.block && split::ReadReport(s.block, i + 1, &r) && r.pid == s.pid[i];
+            if (there && (r.beat_ms != s.report[i].beat_ms || !s.report[i].pid)) s.beat_at[i] = now;
+            s.report[i] = there ? r : split::SplitReport{};
+        }
+        s.now.host_placed = (s.report[0].state & split::kRepPlaced) != 0;
+        s.now.guest_placed = (s.report[1].state & split::kRepPlaced) != 0;
+        if (now >= s.next_status_ms) {
+            s.next_status_ms = now + kStatusEveryMs;
+            const std::wstring status[kSplitPlayers] = {paths_.link_status, JoinPath2(LocalDir(kSplitGuestInstance), L"link-status.json")};
+            for (int i = 0; i < kSplitPlayers; ++i) {
+                s.off[i].clear();
+                s.link[i] = alive[i] ? LinkStateIn(status[i], s.pid[i], &s.off[i]) : std::string();
+            }
+            json::Value r;
+            s.now.session_over = !(ReadSessionRecord(paths_, r) && RecordIsActive(r) && r.Str("session_id") == s.session_id);
+        }
+        s.now.linked = s.link[0] == "connected" && s.link[1] == "connected";
+        const SplitView::State before = s.run.state;
+        const SplitAct act = SplitAdvance(s.run, s.now, now);
+        if (s.run.state != before) LauncherLog(*env_, paths_, std::string("split=state ") + SplitStateName(s.run.state));
+        switch (act) {
+        case SplitAct::none: break;
+        case SplitAct::start_guest: GuestStart(false, now); break;
+        case SplitAct::close_guest: SplitDid(s.run, act, env_->PostCloseTo(s.pid[1]), now); break;
+        case SplitAct::close_host: SplitDid(s.run, act, env_->PostCloseTo(s.pid[0]), now); break;
+        case SplitAct::show:
+            env_->SplitBackdrop(s.plan.screens);
+            env_->MinimiseSelf();
+            SplitDid(s.run, act, true, now);
+            break;
+        case SplitAct::finish: FinishSplit(); return;
+        }
+        env_->SplitZOrder(SplitPids(), false);
+    }
+
+    static const char* SplitStateName(SplitView::State s) {
+        switch (s) {
+        case SplitView::State::idle: return "idle";
+        case SplitView::State::starting_host: return "starting_host";
+        case SplitView::State::starting_guest: return "starting_guest";
+        case SplitView::State::playing: return "playing";
+        case SplitView::State::guest_lost: return "guest_lost";
+        case SplitView::State::host_lost: return "host_lost";
+        case SplitView::State::closing: return "closing";
+        case SplitView::State::ended: return "ended";
+        }
+        return "?";
+    }
+
+    // Both games are gone (or never came): the folder is as before.
+    void FinishSplit() {
+        env_->SplitZOrder({}, true);
+        env_->SplitBackdrop({});
+        CloseSplitBlock();
+        CleanupSession(*env_, paths_);   // the helper may have done it already
+        FinishHostCheck();
+        DeleteFileChecked(SplitGuestIni());
+        DeleteFileChecked(SplitRecordPath());
+        const bool asked = split_.run.closing, seen = split_.run.host_seen_ms != 0;
+        split_result_ = SplitRefusal(SandboxRefusedPath(), "Player 1's");
+        split_result_bad_ = !split_result_.empty();
+        if (split_result_.empty() && !seen && !asked) split_result_ = "Steam did not start the game. Look at the Steam window, then try again.";
+        if (split_result_.empty()) split_result_ = "Co-op is switched off again. Starting DEATH STRANDING from Steam now runs it without the mod.";
+        split_ = SplitSession{};
+        split_.run.state = SplitView::State::ended;
+        split_pc_.at_ms = 0;
+        pending_ = false;
+        LauncherLog(*env_, paths_, "split=ended");
+    }
+
+    // The mod ends a game it cannot start safely before the game does anything, and says why.
+    static std::string SplitRefusal(const std::wstring& path, const std::string& whose) {
+        std::string text;
+        if (!IsFile(path) || !ReadTextShared(path, text, 1u << 16)) return {};
+        for (const std::string& l : SplitLines(text))
+            if (StartsWith(l, "reason=")) return whose + " game did not start, and no save was touched: " + l.substr(7);
+        return whose + " game did not start, and no save was touched.";
+    }
+
+    // A session another launcher window started (this one was closed and opened again): follow its two games.
+    bool AdoptSplit() {
+        const std::wstring path = SplitRecordPath();
+        if (!IsFile(path)) return false;
+        std::string text, error;
+        SplitRecord r;
+        const bool ok = ReadTextShared(path, text, 1u << 16) && ParseSplitRecord(text, r);
+        const bool host = ok && r.host_pid && ProcessAliveSince(*env_, r.host_pid, r.host_start_ms);
+        const bool guest = ok && r.guest_pid && ProcessAliveSince(*env_, r.guest_pid, r.guest_start_ms);
+        json::Value session;
+        const bool waiting = ok && !r.host_pid && ReadSessionRecord(paths_, session) && RecordIsActive(session) && session.Str("session_id") == r.session_id &&
+                             (SessionOwnerLive(*env_, session) || AnyGameRunningIn(*env_, paths_.game));
+        if (!host && !guest && !waiting) {
+            DeleteFileChecked(path);
+            DeleteFileChecked(SplitGuestIni());
+            LauncherLog(*env_, paths_, "split=stale_record_removed");
+            return false;
+        }
+        const std::int64_t now = env_->NowMs();
+        RefreshSplitPc(true);
+        split_ = SplitSession{};
+        split_.running = true;
+        split_.options = split_pc_.facts.options;
+        split_.control = r.control;
+        split_.session_id = r.session_id;
+        split_.pid[0] = r.host_pid;
+        split_.pid[1] = r.guest_pid;
+        split_.start_ms[0] = r.host_start_ms;
+        split_.start_ms[1] = r.guest_start_ms;
+        split_.run.started_ms = r.started_ms;
+        split_.run.host_seen_ms = r.host_pid ? now : 0;
+        split_.run.guest_started_ms = r.guest_pid ? now : 0;
+        split_.run.guest_seen = r.guest_pid != 0;
+        split_.run.shown = r.guest_pid != 0;   // this window stays open: the player just opened it
+        // The two files the games were started with (a game renames its file once it has read it): the windows' places, and what a
+        // restart of player 2 needs.
+        SessionIni host_ini;
+        const std::wstring dir = LocalDir(kSplitGuestInstance);
+        const auto read = [&](const std::wstring& first, const std::wstring& last, int player, SessionIni& ini) {
+            for (const std::wstring& p : {first, last})
+                if (IsFile(p) && ReadTextShared(p, text, 1u << 20) && ParseSessionIniText(text, ini, error) && ini.split_player == player && ini.split_control == r.control)
+                    return true;
+            ini = SessionIni{};
+            return false;
+        };
+        const bool have = read(paths_.session_ini, paths_.session_last_ini, 1, host_ini) &
+                          read(JoinPath2(dir, L"session.ini"), JoinPath2(dir, L"session.last.ini"), 2, split_.guest_ini);
+        split::Rect rect[kSplitPlayers];
+        if (have && split::ParseRect(host_ini.split_rect, &rect[0]) && split::ParseRect(split_.guest_ini.split_rect, &rect[1]))
+            split_.plan = PlanFromRects(split_pc_.monitors, rect[0], rect[1], split_.options.quality);
+        if (split_.guest_ini.split_player == 2) SplitGuestFollowsOptions();
+        split_.block = static_cast<split::SplitBlock*>(env_->MapBlock(split::ControlName(r.control), sizeof(split::SplitBlock), false));
+        if (split_.block && !split::BlockOk(split_.block)) CloseSplitBlock();
+        if (split_.run.shown && host && guest) env_->SplitBackdrop(split_.plan.screens);
+        LauncherLog(*env_, paths_, std::string("split=adopted host=") + (host ? "1" : "0") + " guest=" + (guest ? "1" : "0") + " control=" + (split_.block ? "1" : "0") +
+                                       " restart=" + (split_.plan.ok() ? "1" : "0"));
+        TickSplit(now);
+        return true;
+    }
+
+    SplitView split() const override {
+        RefreshSplitPc(false);
+        const SplitFacts& f = split_pc_.facts;
+        const SplitSession& s = split_;
+        SplitView v;
+        v.running = s.running;
+        v.state = s.run.state;
+        if (!s.running && s.run.state != SplitView::State::ended) v.state = SplitView::State::idle;
+        v.devices = f.devices;
+        v.screens = SplitScreens(split_pc_.monitors);
+        const SplitPlan& plan = s.running && s.plan.ok() ? s.plan : f.plan;
+        for (const SplitPane& p : plan.pane) v.panes.push_back({p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.render.w, p.render.h});
+        for (const MonitorRow& m : plan.screens) v.areas.push_back({m.x, m.y, m.w, m.h});
+        v.backup = debug_.backup_host_saves;
+        if (!s.running) {
+            v.checks = SplitPreflight(f);
+            v.can_start = std::none_of(v.checks.begin(), v.checks.end(), [](const SplitCheck& c) { return c.blocking; });
+            if (v.state == SplitView::State::ended) {
+                v.headline = "Split screen has ended";
+                v.detail = split_result_;
+                v.tone = split_result_bad_ ? SplitView::Tone::bad : SplitView::Tone::neutral;
+            }
+            return v;
+        }
+        const std::int64_t now = env_->NowMs();
+        v.can_restart_guest = SplitCanRestartGuest(s.run, s.now) && s.plan.ok() && s.guest_ini.split_player == 2;
+        v.can_end_guest = SplitCanEndGuest(s.run, s.now, now);
+        v.live = s.block && s.report[0].pid && s.report[1].pid && now - s.beat_at[0] < 3000 && now - s.beat_at[1] < 3000;
+        const bool alive[kSplitPlayers] = {s.now.host_alive, s.now.guest_alive};
+        const bool started[kSplitPlayers] = {s.run.host_seen_ms != 0, s.run.guest_started_ms != 0};
+        for (int i = 0; i < kSplitPlayers; ++i) {
+            v.game[i].pid = alive[i] ? s.pid[i] : 0;
+            v.game[i].state = alive[i] ? (s.link[i] == "connected" ? "linked" : s.report[i].state & split::kRepPlaced ? "title screen or loading" : "starting")
+                              : !started[i] ? (i == 0 ? "Steam starts it" : "starts after player 1") : s.run.closing ? "closed" : "stopped";
+            const std::string who = "Player " + std::to_string(i + 1) + "'s game: ";
+            const auto add = [&](const std::string& what) { v.features_off += (v.features_off.empty() ? "" : "\n") + who + what; };
+            if (!s.off[i].empty()) add("off: " + s.off[i]);
+            if (s.report[i].errors & split::kErrPad) add("PlayStation controllers cannot be kept apart with this version of DEATH STRANDING.");
+            if (s.report[i].errors & split::kErrAudio) add("the volume cannot be changed.");
+            if (s.report[i].errors & split::kErrWindow) add("the window is not at its place.");
+            if (s.report[i].errors & split::kErrScaling) add("the picture may be cut off or have borders.");
+        }
+        std::string why = s.guest_error;
+        if (why.empty() && s.run.state == SplitView::State::guest_lost)
+            why = SplitRefusal(JoinPath2(LocalDir(kSplitGuestInstance), L"sandbox-refused.txt"), "Player 2's");
+        SplitTexts(v, s.run, s.now, now, why);
+        return v;
+    }
+
     // Round 49 (M15 G132): newer crash evidence than the last one the player saw (or collected) -> the notice's sentence.
     void UpdateCrashNotice() {
         const CrashEvidence ev = FindCrashEvidence(paths_);
@@ -2095,6 +2757,8 @@ private:
     // A session this window did not start (a window closed and opened again,
     // or another window): follow it, or tidy a leftover one.
     void AdoptSession() {
+        // Split screen first: its player 1 has a session record like an online host, and would be taken for one.
+        if (split_.running || AdoptSplit()) return;
         json::Value r;
         const bool active = ReadSessionRecord(paths_, r) && RecordIsActive(r);
         const bool game = AnyGameRunningIn(*env_, paths_.game);
@@ -2156,6 +2820,10 @@ private:
             error = "The local two-player test is still running. Close both test games first.";
             return false;
         }
+        if (split_.running) {
+            error = "Split screen is still running. Close both games first.";
+            return false;
+        }
         if (AnyGameRunningIn(*env_, paths_.game)) {
             error = "DEATH STRANDING is already running. Close it first, then start co-op from here so the mod gets its settings.";
             return false;
@@ -2170,7 +2838,10 @@ private:
         // The host carries the Host tab's pick; every other role the Join tab's.
         ini.my_character = std::string(role) == "host" ? host_character() : my_character();
         ApplyDebugOptions(debug_, ini);
-        if (std::string(role) == "host") ini.max_players = debug_.host_players;   // more than two players, stage 1 (a host only)
+        if (std::string(role) == "host") {   // the host decides these for everybody
+            ini.max_players = debug_.host_players;
+            ini.fun = FunIni(fun_, ini.max_players);
+        }
         ini.textures_dir = TexturesDirForSession(settings_, paths_.game);   // Fragile's textures (read by the mod of the player who is Fragile; "" when not usable)
         ini.boots_look = BootsLookFromSettings(settings_);             // her boots (the Fragile player's choice is sent to the partner)
         ini.room_outfit = RoomOutfitFromSettings(settings_);           // Fragile in the private room (read by the Fragile player's mod)
@@ -2304,6 +2975,7 @@ private:
     std::string mod_sig_;
     ModState logged_mod_state_ = static_cast<ModState>(-1);
     DebugOptions debug_;
+    FunSettings fun_;
     bool crash_present_ = false;
     std::string crash_notice_;          // round 49 (M15 G132): "" = nothing to say
     // round 49 (M15 G133): Tools > Save backups, rescanned every 3 s while shown and after a backup or a restore
@@ -2340,6 +3012,10 @@ private:
     std::string test_result_;
     TestSaveView::Tone test_tone_ = TestSaveView::Tone::neutral;
     LocalTest local_;
+    SplitSession split_;
+    mutable SplitPc split_pc_;
+    std::string split_result_;        // after split screen: how it ended
+    bool split_result_bad_ = false;
     // Tools > Fragile's textures (core_textures.hpp).
     TextureTasks tex_;
     mutable bool tex_wanted_ = false;   // textures() was asked for (the Tools page): tick() scans the folder once
@@ -2421,7 +3097,8 @@ int RunWriteSession(const std::wstring& game_dir, const WriteSessionRequest& req
     if (request.role == "host") {
         ini.role = "host";
         ini.my_character = PickCharacter(settings.Str("host_character"), kHostCharacter);
-        ini.max_players = DebugOptionsFromSettings(settings).host_players;   // more than two players, stage 1
+        ini.max_players = DebugOptionsFromSettings(settings).host_players;   // more than two players
+        ini.fun = FunIni(FunFromSettings(settings), ini.max_players);
         ini.secret = NewSecret();
         if (!self_id) return fail("Steam is not logged in (no ActiveUser): a host code needs your SteamID64");
         code = FormatJoinCode(ini.secret, self_id, JoinCodeVersion(ST_LAUNCHER_VERSION));
@@ -2495,6 +3172,7 @@ int RunWriteLocalTestIni(const std::wstring& game_dir, const std::wstring& out_d
     choices.room_outfit = RoomOutfitFromSettings(settings);
     choices.textures_defaults = ReadyMadeFromSettings(settings);
     choices.second_guest = second_guest;
+    choices.fun = FunFromSettings(settings);
     SessionIni host, guest, guest2;
     MakeLocalTestInis(options, choices, host, guest, guest2);
     if (!CreateDirectories(out_dir)) return fail("could not create " + Utf8(out_dir));
@@ -2508,6 +3186,53 @@ int RunWriteLocalTestIni(const std::wstring& game_dir, const std::wstring& out_d
     report += "result=ok\nhost_save=" + std::string(host.host_save ? "1" : "0") + "\ngame_fps=" + std::to_string(LocalTestGameFps(choices.fps)) + "\nhost_ini=" + Utf8(JoinPath2(out_dir, L"host.ini")) +
               "\nguest_ini=" + Utf8(JoinPath2(out_dir, L"guest.ini")) + "\n";
     if (second_guest) report += "guest2_ini=" + Utf8(JoinPath2(out_dir, L"guest2.ini")) + "\nmax_players=3\n";
+    return 0;
+}
+
+int RunWriteSplitIni(const std::wstring& game_dir, const std::wstring& out_dir, std::string& report) {
+    const auto fail = [&](const std::string& why) {
+        report += "result=failed\nerror=" + why + "\n";
+        return 1;
+    };
+    if (out_dir.empty()) return fail("--out <folder> is needed (nothing is written into the game folder)");
+    const InstancePaths paths = GetInstancePaths(game_dir);
+    json::Value settings;
+    ReadSettings(paths, settings);
+    std::shared_ptr<Env> env = MakeWin32Env();
+    SplitIniParts parts;
+    parts.debug = DebugOptionsFromSettings(settings);
+    parts.options = SplitOptionsFromSettings(settings, SplitDefaults(env->Pads(), env->Memory()));
+    parts.plan = PlanSplit(env->Monitors(), parts.options.layout, parts.options.monitor, parts.options.quality);
+    if (!parts.plan.ok()) return fail(parts.plan.error);
+    parts.fun = FunFromSettings(settings);
+    parts.name = settings.Str("name");
+    if (!parts.name.empty() && !IsValidPlayerName(parts.name)) parts.name.clear();
+    parts.control = RandomHex(4);
+    parts.textures_dir = TexturesDirForSession(settings, game_dir);
+    parts.boots_look = BootsLookFromSettings(settings);
+    parts.room_outfit = RoomOutfitFromSettings(settings);
+    parts.textures_defaults = ReadyMadeFromSettings(settings);
+    SessionIni host, guest;
+    MakeSplitInis(parts, host, guest);
+    if (!CreateDirectories(out_dir)) return fail("could not create " + Utf8(out_dir));
+    std::string own, error, werr;
+    const std::wstring real = JoinPath2(paths.game, L"settings.cfg");
+    if (IsFile(real)) ReadTextShared(real, own);
+    const auto write = [&](const wchar_t* file, const std::string& text) {
+        if (WriteAtomic(JoinPath2(out_dir, file), text, true, werr)) return true;
+        error = "could not write " + Utf8(JoinPath2(out_dir, file)) + ": " + werr;
+        return false;
+    };
+    for (int i = 0; i < kSplitPlayers; ++i) {
+        std::string text;
+        if (!MakeSessionIniText(i == 0 ? host : guest, text, error)) return fail(std::string(i == 0 ? "host.ini: " : "guest.ini: ") + error);
+        if (!write(i == 0 ? L"host.ini" : L"guest.ini", text) ||
+            !write(i == 0 ? L"host-settings.cfg" : L"guest-settings.cfg", SplitSettingsCfg(own, parts.plan.pane[i], parts.options.quality, parts.options.fps)))
+            return fail(error);
+    }
+    report += "result=ok\nhost_save=1\ngame_fps=" + std::to_string(parts.options.fps) + "\nhost_ini=" + Utf8(JoinPath2(out_dir, L"host.ini")) + "\nguest_ini=" +
+              Utf8(JoinPath2(out_dir, L"guest.ini")) + "\nhost_settings=" + Utf8(JoinPath2(out_dir, L"host-settings.cfg")) + "\nguest_settings=" +
+              Utf8(JoinPath2(out_dir, L"guest-settings.cfg")) + "\n";
     return 0;
 }
 

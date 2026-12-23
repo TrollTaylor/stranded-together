@@ -4,12 +4,15 @@
 #include <cstdio>
 #include <cwchar>
 
+#include "core/core_text.hpp"   // how many players a host may choose
+
 namespace st::ui {
 
 const char* PageLabel(Page page) {
     switch (page) {
     case Page::play: return "Play";
     case Page::in_game: return "In game";
+    case Page::fun: return "Fun";
     case Page::tools: return "Tools";
     case Page::debug: return "Debug";
     case Page::about: return "About";
@@ -32,6 +35,7 @@ bool PageEnabled(Phase phase, Page page) {
     switch (page) {
     case Page::play: return true;
     case Page::in_game: return SessionActive(phase);
+    case Page::fun:
     case Page::tools:
     case Page::debug:
     case Page::about: return true;
@@ -43,7 +47,7 @@ Page DefaultPage(Phase phase) { return SessionActive(phase) ? Page::in_game : Pa
 
 Page PageAfterPhaseChange(Phase from, Phase to, Page current) {
     Page next = current;
-    const bool side_page = current == Page::tools || current == Page::debug || current == Page::about;
+    const bool side_page = current == Page::fun || current == Page::tools || current == Page::debug || current == Page::about;
     if (from != to) {
         switch (to) {
         case Phase::not_in_game_folder: next = Page::play; break;
@@ -68,6 +72,7 @@ const char* PlayTabLabel(PlayTab tab) {
     switch (tab) {
     case PlayTab::host: return "Host";
     case PlayTab::join: return "Join";
+    case PlayTab::split: return "Split screen";
     case PlayTab::solo: return "Solo test";
     }
     return "";
@@ -249,6 +254,11 @@ const char* const kSceneNames[static_cast<int>(Scene::count)] = {
     "37-debug-local-test",    "38-play-join-characters", "39-play-join-hologram",   "40-debug-options-characters",
     "41-debug-options-coop",  "42-debug-local-test-off", "43-tools-textures",     "44-tools-textures-extracting",
     "45-tools-textures-done", "46-tools-save-backups",   "47-play-host-fragile",
+    "48-play-split", "49-play-split-start", "50-play-split-warn",
+    "51-play-split-blocked", "52-play-split-starting", "53-play-split-running",
+    "54-play-split-close", "55-play-split-lost", "56-play-split-ended",
+    "57-fun", "58-fun-rope", "59-fun-modes",
+    "60-fun-in-game", "61-play-host-players", "62-play-host-players-many",
 };
 }  // namespace
 
@@ -267,6 +277,91 @@ int IdleWaitMs(Phase phase, bool animating) {
     case Phase::in_game: return 250;
     default: return 1000;
     }
+}
+
+int IdleWaitMs(Phase phase, bool animating, bool hidden, bool split_running) {
+    const int wait = hidden ? 250 : IdleWaitMs(phase, animating);
+    return split_running && wait > 100 ? 100 : wait;
+}
+
+std::string PlayersLabel(int players) {
+    return std::to_string(players) + " players" + (players >= core::kExperimentalPlayers ? " (experimental: needs a fast upload)" : "");
+}
+
+PlayersNote PlayersNoteFor(int players) {
+    PlayersNote n;
+    if (players <= 2) return n;
+    n.everyone = "Everyone: joins with the same code, plays in your world and follows your story. All players see each other. What they build, your "
+                 "enemies, the weather and your vehicles are the same for all, and you pay for what they build.";
+    n.first_only = "Only the first guest who joins: BTs and bosses, lost packages, deliveries, handing things over, driving and riding in vehicles, "
+                   "friendly fire, voices and sounds.";
+    n.later = "Later guests fight their own BTs. Packages they pick up are only in their own copy of your world, which is gone when they leave. Enemies "
+              "look for you and the first guest, and notice a later guest only when they are hit.";
+    if (players >= core::kExperimentalPlayers)
+        n.upload = "Experimental: needs a fast upload on your side, about 5 Mbit/s for 6 players and 10 Mbit/s for 8.";
+    n.untested = "Three or more players over Steam is new and has not been tested yet.";
+    return n;
+}
+
+// ---- Play > Split screen -------------------------------------------------------
+DeviceView SplitDeviceView(const std::vector<SplitDevice>& devices, const std::string& id, bool running) {
+    DeviceView v;
+    const SplitDevice* d = nullptr;
+    for (const SplitDevice& x : devices)
+        if (x.id == id) d = &x;
+    v.label = d ? d->label : id;
+    if (const std::size_t at = v.label.find(" ("); at != std::string::npos) v.label.erase(at);
+    if (!d || !d->connected) {
+        v.tone = Tone::warn;
+        v.text = "Not connected";
+    } else if (id == "kbm") {
+        v.text = "Only one of you can use it";
+    } else if (d->active) {
+        v.tone = Tone::good;
+        v.text = "A button is held on this one";
+    } else if (id.rfind("ps:", 0) == 0 && !running) {
+        v.text = "Connected";   // (the launcher cannot read it before a game runs)
+    } else {
+        v.text = "Hold a button to find it";
+    }
+    return v;
+}
+
+namespace {
+std::string Size(const SplitView::Pane& p) { return std::to_string(p.w) + " x " + std::to_string(p.h); }
+}  // namespace
+
+std::string SplitSizeText(const SplitView& v) {
+    if (v.panes.size() != static_cast<std::size_t>(kSplitPlayers)) return {};
+    const SplitView::Pane &a = v.panes[0], &b = v.panes[1];
+    return a.w == b.w && a.h == b.h ? Size(a) + " each" : Size(a) + " and " + Size(b);
+}
+
+std::string SplitRenderText(const SplitView& v) {
+    for (const SplitView::Pane& p : v.panes)
+        if (p.render_h > 0 && p.render_h < p.h) return "drawn at " + std::to_string(p.render_w) + " x " + std::to_string(p.render_h);
+    return {};
+}
+
+std::string SplitBandsText(const SplitView& v) {
+    bool rows = false, columns = false;
+    for (const SplitView::Area& s : v.areas) {
+        // The part of this screen the pictures cover, together (they touch or stand alone on it).
+        int l = s.x + s.w, t = s.y + s.h, r = s.x, b = s.y;
+        for (const SplitView::Pane& p : v.panes) {
+            if (p.x + p.w <= s.x || p.x >= s.x + s.w || p.y + p.h <= s.y || p.y >= s.y + s.h) continue;
+            l = p.x < l ? p.x : l;
+            t = p.y < t ? p.y : t;
+            r = p.x + p.w > r ? p.x + p.w : r;
+            b = p.y + p.h > b ? p.y + p.h : b;
+        }
+        if (r <= l || b <= t) continue;
+        rows = rows || (b - t) * 100 < s.h * 98;
+        columns = columns || (r - l) * 100 < s.w * 98;
+    }
+    if (rows) return "The game cannot draw a tall, narrow picture, so there is black above and below.";
+    if (columns) return "The game cannot draw a wider picture, so there is black on the left and right.";
+    return {};
 }
 
 namespace {
@@ -475,14 +570,25 @@ Options ParseCommandLine(const std::vector<std::wstring>& args) {
             if (!has_value || !ParseNumber(args[i + 1], 0.5, 4.0, v)) { o.error = L"--scale needs a number from 0.5 to 4."; return o; }
             o.scale = static_cast<float>(v);
             ++i;
+        } else if (Is(a, L"--window-size")) {
+            double w = 0.0, h = 0.0;
+            const std::size_t x = has_value ? args[i + 1].find(L'x') : std::wstring::npos;
+            if (x == std::wstring::npos || !ParseNumber(args[i + 1].substr(0, x), kWindowWidth, 4000, w) ||
+                !ParseNumber(args[i + 1].substr(x + 1), kWindowHeight, 4000, h)) {
+                o.error = L"--window-size needs <width>x<height>, from 820x580 to 4000x4000.";
+                return o;
+            }
+            o.window_w = static_cast<int>(w);
+            o.window_h = static_cast<int>(h);
+            ++i;
         } else if (Is(a, L"--help") || Is(a, L"-h") || Is(a, L"/?")) {
             o.mode = Options::Mode::help;
             ++modes;
         } else if (Is(a, L"--write-session")) {
             if (!has_value ||
                 (!Is(args[i + 1], L"host") && !Is(args[i + 1], L"join") && !Is(args[i + 1], L"echo") && !Is(args[i + 1], L"solo") &&
-                 !Is(args[i + 1], L"local-test"))) {
-                o.error = L"--write-session needs host, join, echo, solo or local-test.";
+                 !Is(args[i + 1], L"local-test") && !Is(args[i + 1], L"split"))) {
+                o.error = L"--write-session needs host, join, echo, solo, local-test or split.";
                 return o;
             }
             o.mode = Options::Mode::write_session;
@@ -582,15 +688,20 @@ Options ParseCommandLine(const std::vector<std::wstring>& args) {
         return o;
     }
     const bool session_flag = o.mode == Options::Mode::write_session || o.mode == Options::Mode::end_session;
+    const bool two_games = Is(o.write_role, L"local-test") || Is(o.write_role, L"split");
+    if (o.window_w && o.mode != Options::Mode::screenshots) {
+        o.error = L"--window-size goes with --screenshot-all.";
+        return o;
+    }
     if (!o.game_dir.empty() && !session_flag) o.error = L"--game-dir goes with --write-session or --end-session.";
     else if (session_extras && o.mode != Options::Mode::write_session)
         o.error = L"--code, --out, --transport, --udp-peer and --udp-port-* go with --write-session.";
     else if (o.mode == Options::Mode::write_session && o.write_role == L"join" && o.write_code.empty())
         o.error = L"--write-session join needs --code <the host's code>.";
-    else if (o.mode == Options::Mode::write_session && Is(o.write_role, L"local-test") && o.write_out.empty())
-        o.error = L"--write-session local-test needs --out <folder> (it never writes into the game folder).";
-    else if (o.mode == Options::Mode::write_session && !Is(o.write_role, L"local-test") && !o.write_out.empty())
-        o.error = L"--out goes with --write-session local-test.";
+    else if (o.mode == Options::Mode::write_session && two_games && o.write_out.empty())
+        o.error = L"--write-session local-test and split need --out <folder> (they never write into the game folder).";
+    else if (o.mode == Options::Mode::write_session && !two_games && !o.write_out.empty())
+        o.error = L"--out goes with --write-session local-test or split.";
     else if (o.write_second_guest && !(o.mode == Options::Mode::write_session && Is(o.write_role, L"local-test")))
         o.error = L"--second-guest goes with --write-session local-test.";
     else if (session_flag && o.mock) o.error = L"--mock does not go with --write-session or --end-session.";
@@ -611,6 +722,7 @@ const wchar_t* UsageText() {
            L"  --mock-speed <factor>     run the simulation faster or slower\n"
            L"  --scale <factor>          force a UI scale instead of the monitor's DPI\n"
            L"  --screenshot-all <dir>    render every page once (hidden) and save PNGs\n"
+           L"    --window-size <w>x<h>   in a window of this size instead of the smallest one (820x580)\n"
            L"  --selftest                run the built-in checks; exit code 0 = passed\n"
            L"  --watch <session>         background helper while the game runs (no window)\n"
            L"Developer only (no window, no Steam launch, no helper):\n"
@@ -623,6 +735,8 @@ const wchar_t* UsageText() {
            L"  --write-session local-test --out <dir>   the local two-player test's host.ini + guest.ini, exactly as\n"
            L"                            Debug > Local test writes them, into <dir> (testenv -LauncherIni)\n"
            L"    --second-guest          also guest2.ini (a third game; the host's max_players=3)\n"
+           L"  --write-session split --out <dir>   split screen's host.ini + guest.ini and their two settings files,\n"
+           L"                            exactly as Play > Split screen writes them now, into <dir>\n"
            L"  --end-session [--game-dir <dir>]  remove session.ini again (not while the game runs)\n"
            L"  --collect-logs [--game-dir <dir>] [--out <dir>] [--include-dumps]   Tools > Collect logs without the window:\n"
            L"                            the redacted zip on the Desktop (or in <dir>); prints its path and entries\n"

@@ -17,8 +17,8 @@ enum class Tone { neutral, good, warn, bad };
 
 // ---- Pages and navigation --------------------------------------------------
 // "Not in the game folder" is a full-window message instead of a page.
-enum class Page { play, in_game, tools, debug, about };
-inline constexpr int kPageCount = 5;
+enum class Page { play, in_game, fun, tools, debug, about };
+inline constexpr int kPageCount = 6;
 const char* PageLabel(Page page);
 
 // A game session exists (the game is starting, running or just closed).
@@ -31,13 +31,13 @@ bool PageVisible(Phase phase, Page page);
 bool PageEnabled(Phase phase, Page page);
 Page DefaultPage(Phase phase);
 // Automatic navigation when the model's phase changes: play -> in game -> play,
-// leaving the player on Tools or About.
+// leaving the player on Fun, Tools, Debug or About.
 Page PageAfterPhaseChange(Phase from, Phase to, Page current);
 
 // ---- Play tabs -------------------------------------------------------------
-enum class PlayTab { host, join, solo };
-inline constexpr int kPlayTabCount = 3;
-const char* PlayTabLabel(PlayTab tab);   // "Host" | "Join" | "Solo test"
+enum class PlayTab { host, join, split, solo };
+inline constexpr int kPlayTabCount = 4;
+const char* PlayTabLabel(PlayTab tab);   // "Host" | "Join" | "Split screen" | "Solo test"
 PlayTab TabForRole(Role role);
 
 // ---- Debug page --------------------------------------------------------------
@@ -86,6 +86,37 @@ std::string RemoteText(const std::string& remote);   // "Visible", "Appearing...
 
 // ---- Redraw pacing ---------------------------------------------------------
 int IdleWaitMs(Phase phase, bool animating);
+// The same for a window that may be hidden (minimised, covered: nothing to draw) while split screen runs: its two games still need the
+// launcher ten times a second, for the order of the windows on the screen.
+int IdleWaitMs(Phase phase, bool animating, bool hidden, bool split_running);
+
+// ---- Players (Play > Host) ---------------------------------------------------
+std::string PlayersLabel(int players);   // "3 players", "6 players (experimental: needs a fast upload)"
+// What a host with this many players must know, said before he starts (all "" for 2). What later guests get is less than what the
+// first one gets: keep these sentences in step with docs/coop-session.md "More than two players".
+struct PlayersNote {
+    std::string everyone;     // what every guest gets
+    std::string first_only;   // what only the first guest who joins gets
+    std::string later;        // what that means for the others
+    std::string upload;       // from kExperimentalPlayers on: what the host's line must carry
+    std::string untested;     // what nobody has tried yet
+};
+PlayersNote PlayersNoteFor(int players);
+
+// ---- Play > Split screen -------------------------------------------------------
+// The line under a player's controller: whether it is there, and "this one" while a button on it is held (`running`: the games run).
+struct DeviceView {
+    Tone tone = Tone::neutral;
+    std::string label;   // for the closed list, without core's "(not connected)": the line under it says that
+    std::string text;
+};
+DeviceView SplitDeviceView(const std::vector<SplitDevice>& devices, const std::string& id, bool running);
+// "1280 x 720 each", "1920 x 1080 and 1280 x 720"; "" while the layout does not fit.
+std::string SplitSizeText(const SplitView& view);
+// "drawn at 1280 x 720" when a game draws fewer lines than its picture has (Low on a large screen); "" otherwise.
+std::string SplitRenderText(const SplitView& view);
+// What the picture's shape costs on this screen: black bands above and below, or left and right ("" when it fills its part).
+std::string SplitBandsText(const SplitView& view);
 
 // ---- Updates -----------------------------------------------------------------
 // The card on top of Play: an update to install, its download, its install, Update
@@ -159,10 +190,29 @@ enum class Scene {
     tools_textures_done,       // ... extracted, edited folders listed, Check my edits report
     tools_save_backups,        // round 49 (M15 G133): Tools > Save backups, a backup picked, Restore... asked
     play_host_fragile,         // Host: YOUR CHARACTER = Fragile (porter suit) (either player picks Sam or Fragile)
+    play_split,                // Split screen: everything is ready
+    play_split_start,          // ... scrolled to its end: the screen, a Fun mode that is on, the Start button
+    play_split_warn,           // ... on a small PC, player 2's controller not connected: the checks before the start
+    play_split_blocked,        // ... Steam is not running: Start split screen is greyed out
+    play_split_starting,       // both games start
+    play_split_running,        // both games are linked, a button is held on player 2's controller
+    play_split_close,          // Close both games pressed: the question
+    play_split_lost,           // player 2's game has closed: Restart player 2
+    play_split_ended,          // it is over
+    fun,                       // the Fun page with everything off
+    fun_rope,                  // REALLY STRANDED TOGETHER on, with its options
+    fun_modes,                 // ... scrolled to the other modes, some of them on
+    fun_in_game,               // a game runs: the modes can be looked at only
+    play_host_players,         // Host: 4 players, what later guests get, a Fun mode that is left out with 4
+    play_host_players_many,    // ... 8 players: experimental, the upload
     count
 };
 int SceneCount();
 const char* SceneName(Scene scene);   // "" when out of range
+
+// The smallest window (logical pixels, 96 DPI); it opens at this size. Every page must be usable in it.
+inline constexpr int kWindowWidth = 820;
+inline constexpr int kWindowHeight = 580;
 
 // ---- Command line ----------------------------------------------------------
 struct Options {
@@ -171,8 +221,8 @@ struct Options {
     std::wstring watch_session;     // --watch <session>
     // Developer: --write-session host|join|echo|solo [--code <code>] [--game-dir <dir>]
     //            [--transport steam|udp] [--udp-peer <ip>] [--udp-port-local <n>] [--udp-port-peer <n>]
-    std::wstring write_role;        // host | join | echo | solo | local-test
-    std::wstring write_out;         // local-test: --out <dir> (host.ini + guest.ini go there)
+    std::wstring write_role;        // host | join | echo | solo | local-test | split
+    std::wstring write_out;         // local-test, split: --out <dir> (host.ini + guest.ini go there)
     bool write_second_guest = false;  // local-test: --second-guest (guest2.ini too, the host's max_players=3)
     std::wstring write_code;
     std::wstring write_transport;
@@ -192,6 +242,7 @@ struct Options {
     std::wstring scenario;          // --mock-scenario <name>
     double mock_speed = 1.0;        // --mock-speed <factor>
     float scale = 0.0f;             // --scale <factor>; 0 = the monitor's DPI
+    int window_w = 0, window_h = 0; // --window-size <w>x<h> (logical pixels, at least the smallest window); 0 = that smallest one
     // The restart after a self-update (the old launcher passes it, core_update.hpp):
     std::uint32_t after_update = 0; // --after-update <pid>: wait for that launcher to close first
     // Developer: --update-feed <url>, a release feed on this PC (http://127.0.0.1:<port>/...) instead of GitHub's.

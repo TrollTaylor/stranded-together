@@ -401,7 +401,7 @@ bool SaveSettings(const InstancePaths& paths, const json::Value& settings, std::
 std::vector<std::pair<std::string, std::wstring>> ModLogFolders(const InstancePaths& paths) {
     std::vector<std::pair<std::string, std::wstring>> out;
     out.push_back({"mod", paths.mod});
-    for (const wchar_t* who : {L"host", L"guest"}) {
+    for (const wchar_t* who : {L"host", L"guest", L"split-guest"}) {
         const std::wstring dir = JoinPath2(JoinPath2(paths.mod, L"instances"), who);
         if (IsDir(dir) && !IsReparsePoint(dir)) out.push_back({"instances/" + Utf8(who), dir});
     }
@@ -421,10 +421,13 @@ std::int64_t NewestSessionMs(const std::wstring& dir, std::string* role) {
             std::string text;
             ReadTextShared(p, text, 256u << 10);
             role->clear();
+            bool split = false;
             for (const std::string& line : SplitLines(text)) {
                 const std::string l = Trim(line);
                 if (StartsWith(l, "role=")) *role = Trim(l.substr(5));
+                if (StartsWith(l, "split_player=")) split = true;
             }
+            if (split) *role = "split";   // player 1 of split screen: his partner's logs are in instances\split-guest
         }
     }
     return best;
@@ -479,7 +482,7 @@ std::string LogsRole(const InstancePaths& paths) {
     const std::int64_t local_ms = std::max(NewestSessionMs(JoinPath2(paths.mod, L"instances\\host"), nullptr),
                                            NewestSessionMs(JoinPath2(paths.mod, L"instances\\guest"), &guest_role));
     if (local_ms > main_ms) return "local";
-    if (main_role == "host") return "host";
+    if (main_role == "host" || main_role == "split") return main_role;
     if (main_role == "guest" || main_role == "join") return "guest";
     if (main_ms) return main_role.empty() ? std::string("none") : LowerAscii(main_role) == "echo" || LowerAscii(main_role) == "solo" ? "solo" : "none";
     return "none";

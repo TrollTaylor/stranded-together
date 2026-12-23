@@ -10,6 +10,7 @@
 #include <tlhelp32.h>
 
 #include "core_env.hpp"
+#include "core_split.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -312,6 +313,22 @@ public:
         std::snprintf(buf, sizeof(buf), "Windows %lu.%lu.%lu", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber);
         return buf;
     }
+
+    // Split screen (core_split_win.cpp)
+    std::vector<MonitorRow> Monitors() override { return split_.Monitors(); }
+    std::vector<PadRow> Pads() override { return split_.Pads(); }
+    MemoryRow Memory() override { return split_.Memory(); }
+    bool UdpPortFree(int port) override { return split_.UdpPortFree(port); }
+    void* MapBlock(const std::string& name, std::size_t size, bool create) override { return split_.MapBlock(name, size, create); }
+    void UnmapBlock(void* block) override { split_.UnmapBlock(block); }
+    void SplitBackdrop(const std::vector<MonitorRow>& screens) override { split_.Backdrop(screens); }
+    void SplitZOrder(const std::vector<std::uint32_t>& pids, bool release) override { split_.ZOrder(pids, release); }
+    bool PostCloseTo(std::uint32_t pid) override { return split_.PostCloseTo(pid); }
+    bool EndProcess(std::uint32_t pid, std::int64_t start_ms) override { return split_.EndProcess(pid, start_ms); }
+    void MinimiseSelf() override { split_.MinimiseSelf(); }
+
+private:
+    SplitWin split_;
 };
 
 }  // namespace

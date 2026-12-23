@@ -18,6 +18,21 @@ struct ProcessRow {
     bool unknown = false;   // the path could not be read (counts as "maybe this folder")
 };
 
+// This PC as split screen sees it (core_split_win.cpp fills them; physical pixels of the virtual desktop).
+struct MonitorRow {
+    std::string id;   // "\\\\.\\DISPLAY1"
+    int x = 0, y = 0, w = 0, h = 0;
+    bool primary = false;
+};
+struct PadRow {
+    std::string id;   // "xinput:0", "ps:1"
+    bool active = false;   // a button is held (XInput only: a PlayStation controller is only counted, never opened)
+};
+struct MemoryRow {
+    std::uint64_t ram_total = 0, ram_free = 0;   // bytes; 0 = unknown
+    std::uint64_t vram = 0;                      // the largest graphics card's own memory; 0 = unknown
+};
+
 class Env {
 public:
     virtual ~Env() = default;
@@ -72,6 +87,37 @@ public:
         pid_out = 0;
         return false;
     }
+
+    // Split screen (core_split.hpp). Defaults: nothing there (test fakes).
+    virtual std::vector<MonitorRow> Monitors() { return {}; }
+    virtual std::vector<PadRow> Pads() { return {}; }   // the connected controllers
+    virtual MemoryRow Memory() { return {}; }
+    virtual bool UdpPortFree(int port) {   // on 127.0.0.1
+        (void)port;
+        return true;
+    }
+    // The shared control block "<name>" (stcoop/split_control.hpp), `size` bytes, zeroed when created. nullptr: not there.
+    virtual void* MapBlock(const std::string& name, std::size_t size, bool create) {
+        (void)name, (void)size, (void)create;
+        return nullptr;
+    }
+    virtual void UnmapBlock(void* block) { (void)block; }
+    // The black window behind the two pictures, one rect per screen; an empty list takes it away. UI thread.
+    virtual void SplitBackdrop(const std::vector<MonitorRow>& screens) { (void)screens; }
+    // The two games' windows and the backdrop above the taskbar while one of them is in front, below other programs otherwise.
+    // `release`: back to normal for good (the end of the session, the launcher closing).
+    virtual void SplitZOrder(const std::vector<std::uint32_t>& pids, bool release) { (void)pids, (void)release; }
+    // Asks the program's window to close, as its X does. False: it has no window (yet).
+    virtual bool PostCloseTo(std::uint32_t pid) {
+        (void)pid;
+        return false;
+    }
+    // Ends the process with this pid AND this start time. Only ever for player 2's game, which has nothing to save.
+    virtual bool EndProcess(std::uint32_t pid, std::int64_t start_ms) {
+        (void)pid, (void)start_ms;
+        return false;
+    }
+    virtual void MinimiseSelf() {}   // the launcher's own window, without taking the focus from a game
 };
 
 std::shared_ptr<Env> MakeWin32Env();

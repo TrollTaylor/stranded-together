@@ -6,34 +6,27 @@
 #include <cstdio>
 #include <cstring>
 
+#include "core/core_split.hpp"  // the split screen scenes start from its defaults
 #include "core/core_text.hpp"   // the character list (native/mod/body_table.cpp's offered bodies)
 #include "imgui_internal.h"   // ClosePopupToLevel (the screenshot driver resets popups between scenes)
 #include "launcher_join_code.hpp"
 #include "launcher_model_mock.hpp"
+#include "launcher_parts.hpp"
 #include "launcher_theme.hpp"
 
 namespace st {
 namespace {
 using namespace theme;
+using namespace parts;
 using ui::Page;
 
 constexpr float kSidebarWidth = 204.0f;
-// Debug > Partner body = Hologram: shown next to every "you appear as" choice, because a hologram
-// game sends no joint frames and so never shows its character to the partner.
-constexpr const char* kHologramNote = "Partner body is Hologram (Debug page): your partner sees you as a hologram.";
 // Friendly fire (session.ini friendly_fire=1, the host's rule; docs/coop-session.md "Friendly fire").
 constexpr const char* kFriendlyFireOnNote = "You and your partner can hurt each other with gunfire and fists, full damage. Other attacks "
                                             "(tackles, thrown cargo, grenade blasts) use the same path but are not tested yet. Your "
                                             "partner's game follows your choice. Vehicles keep their own option (Debug page).";
 constexpr const char* kFriendlyFireOffNote = "Your partner's attacks never hurt you, and yours never hurt them. Your partner's game "
                                              "follows your choice.";
-// Play > Host, "Players" (session.ini max_players; docs/coop-session.md "More than two players", stage 1).
-constexpr const char* kPlayersThreeNote =
-    "Two guests can join with the same code. Everyone sees the other two players, their names and their moves, and both guests "
-    "get your save and follow your story and cutscenes. Only the first guest who joins shares enemies, BTs, vehicles, cargo, "
-    "deliveries and handing things over with you; the second guest's enemies, BTs and vehicles are her own, and her deliveries "
-    "count only in her copy of your world. Voices, sounds and gear of the second guest are not shown yet. Three players "
-    "over Steam (three PCs) is new and has not been tested yet.";
 // Friendly visits (docs/coop-session.md "Friendly visits"): Play > Host "Allow friendly visitors", Play > Join "Visit someone".
 constexpr const char* kVisitorsOnNote =
     "While no friend is linked, one Stranded Together player at a time may join your world for the visit length, with no "
@@ -41,7 +34,7 @@ constexpr const char* kVisitorsOnNote =
     "passenger only and never pulls you into a cutscene. Your save stays yours: a visitor never writes it. While a visitor "
     "is in your world, your friend's code does not work until the visit ends, so untick this when a friend is about to join. "
     "Matchmaking between two PCs is new and has not been tested yet.";
-constexpr const char* kVisitorsThreeNote = "With 3 players, visitors are not taken (a visit needs the second seat free).";
+constexpr const char* kVisitorsThreeNote = "With 3 or more players, visitors are not taken (a visit needs the second seat free).";
 constexpr const char* kVisitNote =
     "Your game finds a host who allows visitors (at the episode you choose under Hosts up to, or earlier) and joins their "
     "world for one visit. You play "
@@ -80,6 +73,7 @@ Icon PageIcon(Page page) {
     switch (page) {
     case Page::play: return Icon::play;
     case Page::in_game: return Icon::signal;
+    case Page::fun: return Icon::spark;
     case Page::tools: return Icon::tools;
     case Page::debug: return Icon::sliders;
     case Page::about: return Icon::info;
@@ -90,36 +84,6 @@ Icon PageIcon(Page page) {
 std::string FileName(const std::string& path) {
     const std::size_t slash = path.find_last_of("\\/");
     return slash == std::string::npos ? path : path.substr(slash + 1);
-}
-
-void Gap(float logical) { ImGui::Dummy(ImVec2(0.0f, Px(logical))); }
-
-// An icon on a soft round badge; the cursor then moves right of it.
-void IconBadge(Icon icon, ImU32 color, ImU32 background, float logical_size) {
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float s = Px(logical_size);
-    ImDrawList* d = ImGui::GetWindowDrawList();
-    const ImVec2 c(p.x + s * 0.5f, p.y + s * 0.5f);
-    d->AddCircleFilled(c, s * 0.5f, background);
-    DrawIcon(d, icon, c, s * 0.5f, color);
-    ImGui::Dummy(ImVec2(s, s));
-}
-
-// A message with a leading icon in a tone colour, wrapped to `wrap_width`
-// (from the current cursor; 0 = the rest of the region).
-void Message(Icon icon, ImU32 color, const std::string& text, float size = kSmall, float wrap_width = 0.0f, ImU32 text_color = 0) {
-    if (text.empty()) return;
-    const Font f(GetFonts().regular, size);
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float start_x = ImGui::GetCursorPosX();
-    const float line = ImGui::GetTextLineHeight();
-    DrawIcon(ImGui::GetWindowDrawList(), icon, ImVec2(p.x + Px(7.0f), p.y + line * 0.5f), Px(14.0f), color);
-    ImGui::SetCursorScreenPos(ImVec2(p.x + Px(20.0f), p.y));
-    ImGui::PushStyleColor(ImGuiCol_Text, text_color ? text_color : color);
-    ImGui::PushTextWrapPos(wrap_width > 0.0f ? start_x + wrap_width : 0.0f);
-    ImGui::TextUnformatted(text.c_str());
-    ImGui::PopTextWrapPos();
-    ImGui::PopStyleColor();
 }
 
 const char* PhaseStatus(Phase phase, const LinkView& link, Role role, ImU32& color) {
@@ -213,69 +177,6 @@ bool SliderFloatField(const char* id, const char* label, float* value, float lo,
     return changed;
 }
 
-bool SliderIntField(const char* id, const char* label, int* value, int lo, int hi, const char* format, float logical_width) {
-    ImGui::BeginGroup();
-    SectionLabel(label);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(4.0f));
-    const Font f(GetFonts().mono, kSmall + 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Px(10.0f, 7.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, Px(12.0f));
-    ImGui::SetNextItemWidth(Px(logical_width));
-    const bool changed = ImGui::SliderInt(id, value, lo, hi, format, ImGuiSliderFlags_AlwaysClamp);
-    ImGui::PopStyleVar(2);
-    ImGui::EndGroup();
-    return changed;
-}
-
-// The character list (Host, Join, both local-test games): core::CharacterChoices, by their labels, in two sections:
-// "Recommended" (Sam, Fragile (porter suit), Porter) and "All characters (experimental)" (every other offered body of
-// native/mod/body_table.cpp, sorted by label; 2026-12-08, the user's decision: no Debug gate). Returns true when another
-// character was picked (*key is set to its key). open: open the list now (the screenshot scene that shows it).
-bool CharacterCombo(const char* id, std::string* key, float logical_width, bool enabled, bool open = false) {
-    const std::vector<core::CharacterChoice> choices = core::CharacterChoices();
-    const std::string current = core::CharacterLabel(*key);
-    bool picked = false;
-    const Font f(GetFonts().regular, kSmall + 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Px(10.0f, 8.0f));
-    // The open list: roomier rows, and room above and below them (the page's WindowPadding is 0,
-    // so the first and last rows would touch the rounded border; BeginCombo sets only x).
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, Px(8.0f, 8.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Px(10.0f, 8.0f));
-    ImGui::SetNextItemWidth(Px(logical_width));
-    // About 80 bodies: the open list is capped at about 14 rows and scrolls (screenshot scene 38-play-join-characters).
-    if (open) ImGui::OpenPopupEx(ImHashStr("##ComboPopup", 0, ImGui::GetID(id)));   // BeginCombo's own popup id
-    if (!enabled) ImGui::BeginDisabled();
-    ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImVec2(FLT_MAX, Px(14.0f * 33.0f)));
-    if (ImGui::BeginCombo(id, current.c_str(), ImGuiComboFlags_None)) {
-        bool any_top = false, rest_shown = false;
-        for (const core::CharacterChoice& c : choices) {
-            if (c.recommended && !any_top) {
-                ImGui::SeparatorText("Recommended");
-                any_top = true;
-            } else if (!c.recommended && !rest_shown) {
-                ImGui::SeparatorText("All characters (experimental)");
-                rest_shown = true;
-            }
-            const bool selected = c.key == *key;
-            if (ImGui::Selectable(c.label.c_str(), selected) && !selected) {
-                *key = c.key;
-                picked = true;
-            }
-            if (selected) ImGui::SetItemDefaultFocus();
-        }
-        ImGui::EndCombo();
-    }
-    if (!enabled) ImGui::EndDisabled();
-    ImGui::PopStyleVar(3);
-    return picked;
-}
-
-// The line under every character pick: whatever either player picked, the game's cutscenes show Sam (the mod's rule).
-constexpr const char* kCutscenesSamNote = "Cutscenes always show Sam on both screens.";
-// The note beside a greyed-out pick: partner_body=holo installs no pose hook, so the game sends no character and has no
-// self view (docs/real-partner-body.md section 5).
-constexpr const char* kPickNeedsRealNote = "Needs Real partner body (Debug).";
-
 // YOUR CHARACTER on Host and Join (session.ini my_character): the combo, what it does beside it, and the cutscene rule
 // under it. Greyed out with Hologram. Returns true when another character was picked (*key is set to its key).
 bool CharacterRow(const char* id, std::string* key, bool enabled, const DebugOptions& o, bool open = false) {
@@ -296,34 +197,14 @@ bool CharacterRow(const char* id, std::string* key, bool enabled, const DebugOpt
 
 // The Local test's frame rate (v0.23): 30, 60 (default), 120 or 0 = the game's maximum (240; the game has no unlimited).
 bool FpsCombo(const char* id, int* fps, float logical_width, bool enabled) {
-    static const struct {
-        int fps;
-        const char* label;
-    } kRates[] = {{30, "30 fps"}, {60, "60 fps"}, {120, "120 fps"}, {0, "Uncapped (240 fps)"}};
-    const char* current = "60 fps";
-    for (const auto& r : kRates)
-        if (r.fps == *fps) current = r.label;
-    bool picked = false;
-    const Font f(GetFonts().regular, kSmall + 1.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, Px(10.0f, 8.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, Px(8.0f, 8.0f));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Px(10.0f, 8.0f));
-    ImGui::SetNextItemWidth(Px(logical_width));
-    if (!enabled) ImGui::BeginDisabled();
-    if (ImGui::BeginCombo(id, current, ImGuiComboFlags_HeightLargest)) {
-        for (const auto& r : kRates) {
-            const bool selected = r.fps == *fps;
-            if (ImGui::Selectable(r.label, selected) && !selected) {
-                *fps = r.fps;
-                picked = true;
-            }
-            if (selected) ImGui::SetItemDefaultFocus();
-        }
-        ImGui::EndCombo();
-    }
-    if (!enabled) ImGui::EndDisabled();
-    ImGui::PopStyleVar(3);
-    return picked;
+    static const int kRates[] = {30, 60, 120, 0};
+    static const std::vector<std::string> kLabels = {"30 fps", "60 fps", "120 fps", "Uncapped (240 fps)"};
+    int index = 1;
+    for (int i = 0; i < 4; ++i)
+        if (kRates[i] == *fps) index = i;
+    if (!ChoiceCombo(id, kLabels, &index, logical_width, enabled)) return false;
+    *fps = kRates[index];
+    return true;
 }
 
 ImU32 SoftOf(ui::Tone tone) {
@@ -424,6 +305,15 @@ void LauncherUi::Frame(double time) {
     Sidebar(phase);
     ImGui::SameLine(0.0f, 0.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, Px(28.0f, 22.0f));
+    // Another page or tab starts at its top, not where the last one was scrolled to.
+    const int view = static_cast<int>(page_) * 16 + (page_ == Page::play ? static_cast<int>(play_tab_) : page_ == Page::debug ? static_cast<int>(debug_tab_) : 0);
+    if (view != shown_view_) {
+        ImGui::SetNextWindowScroll(ImVec2(-1.0f, 0.0f));
+        // A slider that was still held when its page went away never reports its release: show the saved value again.
+        fun_editing_ = false;
+        split_volume_edit_ = -1;
+    }
+    shown_view_ = view;
     ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_AlwaysUseWindowPadding);
     page_window_ = ImGui::GetCurrentWindow();
     ImGui::PopStyleVar(2);
@@ -433,6 +323,7 @@ void LauncherUi::Frame(double time) {
         switch (page_) {
         case Page::play: PlayPage(phase); break;
         case Page::in_game: InGamePage(phase); break;
+        case Page::fun: FunPage(phase); break;
         case Page::tools: ToolsPage(phase); break;
         case Page::debug: DebugPage(phase); break;
         case Page::about: AboutPage(phase); break;
@@ -474,7 +365,7 @@ void LauncherUi::Sidebar(Phase phase) {
     ImGui::SetCursorScreenPos(ImVec2(origin.x, title_y + Px(66.0f)));
 
     // Navigation.
-    static const Page kPages[ui::kPageCount] = {Page::play, Page::in_game, Page::tools, Page::debug, Page::about};
+    static const Page kPages[ui::kPageCount] = {Page::play, Page::in_game, Page::fun, Page::tools, Page::debug, Page::about};
     for (Page page : kPages) {
         if (!ui::PageVisible(phase, page)) continue;
         const bool enabled = ui::PageEnabled(phase, page);
@@ -512,6 +403,10 @@ void LauncherUi::Sidebar(Phase phase) {
     // Status and version at the bottom.
     ImU32 status_color = col::kTextDim;
     const char* status = PhaseStatus(phase, link_, model_.session_role(), status_color);
+    if (model_.split_running()) {   // (the phase stays "ready", as with the local test)
+        status = "Split screen";
+        status_color = col::kCool;
+    }
     const float bottom = origin.y + h - Px(58.0f);
     d->AddLine(ImVec2(origin.x + Px(16.0f), bottom - Px(12.0f)), ImVec2(origin.x + w - Px(16.0f), bottom - Px(12.0f)), col::kBorder);
     StatusDot(ImVec2(origin.x + Px(26.0f), bottom + Px(9.0f)), 4.0f, status_color);
@@ -686,7 +581,7 @@ void LauncherUi::NotReadyCard() {
 
 // ---- Play ------------------------------------------------------------------
 void LauncherUi::PlayPage(Phase phase) {
-    PageHeader("Play together", "Host a game for your partner, join theirs, or try the mod on your own.");
+    PageHeader("Play together", "Host a game, join your partner's, or play together on this PC.");
     UpdateCard(phase);
     CrashCard();   // round 49 (M15 G132)
     const InstallChecks checks = model_.checks();
@@ -697,11 +592,13 @@ void LauncherUi::PlayPage(Phase phase) {
     }
     const bool session = ui::SessionActive(phase);
     ui::PlayTab tab = play_tab_;
+    const bool split = model_.split_running();
     if (session) tab = ui::TabForRole(model_.session_role());
+    else if (split) tab = ui::PlayTab::split;
     static const char* const kTabs[ui::kPlayTabCount] = {ui::PlayTabLabel(ui::PlayTab::host), ui::PlayTabLabel(ui::PlayTab::join),
-                                                          ui::PlayTabLabel(ui::PlayTab::solo)};
+                                                          ui::PlayTabLabel(ui::PlayTab::split), ui::PlayTabLabel(ui::PlayTab::solo)};
     int index = static_cast<int>(tab);
-    if (Segmented("##role", kTabs, ui::kPlayTabCount, &index, 360.0f, !session)) {
+    if (Segmented("##role", kTabs, ui::kPlayTabCount, &index, 480.0f, !session && !split)) {
         play_tab_ = static_cast<ui::PlayTab>(index);
         play_error_.clear();
     }
@@ -709,6 +606,7 @@ void LauncherUi::PlayPage(Phase phase) {
     switch (tab) {
     case ui::PlayTab::host: HostTab(phase, checks); break;
     case ui::PlayTab::join: JoinTab(phase); break;
+    case ui::PlayTab::split: SplitTab(); break;
     case ui::PlayTab::solo: SoloTab(phase); break;
     }
 }
@@ -826,21 +724,26 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
         Text(o.friendly_fire ? kFriendlyFireOnNote : kFriendlyFireOffNote, col::kTextFaint, kSmall, nullptr, 0.0f);
     }
     Gap(2.0f);
-    // Players: 2 (you and one guest) or 3 (two guests, presence first). session.ini max_players, written for the host only.
+    // Players: 2 up to what the launcher offers (core_text.hpp). session.ini max_players, written for the host only.
+    ScrollHere("players");
     SectionLabel("PLAYERS");
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(4.0f));
     {
         DebugOptions o = model_.debug_options();
-        int pick = o.host_players == 3 ? 1 : 0;
-        const char* items[] = {"2 players (you and one guest)", "3 players (you and two guests)"};
-        ImGui::SetNextItemWidth(Px(300.0f));
-        ImGui::BeginDisabled(session);
-        if (ImGui::Combo("##hostplayers", &pick, items, 2)) {
-            o.host_players = pick == 1 ? 3 : 2;
+        std::vector<std::string> labels;
+        for (int n = 2; n <= core::kOfferedSessionPlayers; ++n) labels.push_back(ui::PlayersLabel(n));
+        int index = o.host_players - 2;
+        if (ChoiceCombo("##hostplayers", labels, &index, 340.0f, !session)) {
+            o.host_players = index + 2;
             model_.set_debug_options(o);
         }
-        ImGui::EndDisabled();
-        if (o.host_players == 3) Text(kPlayersThreeNote, col::kTextFaint, kSmall, nullptr, 0.0f);
+        // What the guests after the first one get is less: said here, before the game starts.
+        const ui::PlayersNote note = ui::PlayersNoteFor(o.host_players);
+        Message(Icon::person, col::kCool, note.everyone, kSmall, 0.0f, col::kTextDim);
+        Message(Icon::person, col::kAccent, note.first_only, kSmall, 0.0f, col::kTextDim);
+        Message(Icon::info, col::kTextFaint, note.later, kSmall, 0.0f, col::kTextDim);
+        Message(Icon::warning, col::kWarn, note.upload, kSmall, 0.0f, col::kText);
+        Message(Icon::warning, col::kWarn, note.untested, kSmall, 0.0f, col::kText);
     }
     Gap(2.0f);
     // Friendly visits: "Allow friendly visitors" (off by default) and the visit length. session.ini visits=1, visit_len_s.
@@ -861,7 +764,7 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
             }
             ImGui::EndDisabled();
             Text(kVisitorsOnNote, col::kTextFaint, kSmall, nullptr, 0.0f);
-            if (o.host_players == 3) Text(kVisitorsThreeNote, col::kWarn, kSmall, nullptr, 0.0f);
+            if (o.host_players > 2) Text(kVisitorsThreeNote, col::kWarn, kSmall, nullptr, 0.0f);
             if (model_.transport() == Transport::udp) Text("Visitors come through Steam only: none in LAN mode.", col::kWarn, kSmall, nullptr, 0.0f);
         } else if (!o.host_save) {
             Text("Visits need Host holds the save (Debug page).", col::kTextFaint, kSmall, nullptr, 0.0f);
@@ -871,6 +774,7 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
         Text(("Visitors who helped you: " + std::to_string(tally.helpers)).c_str(), col::kTextDim, kSmall, nullptr, 0.0f);
     }
     Gap(4.0f);
+    FunLine(model_.debug_options().host_players);
     const bool can = ui::CanHost(phase, checks);
     if (Button("Host game", ButtonKind::primary, ImVec2(190.0f, 46.0f), can, Icon::play, true)) {
         CommitFields();
@@ -1293,7 +1197,7 @@ void LauncherUi::InGamePage(Phase phase) {
 // ---- Tools -----------------------------------------------------------------
 void LauncherUi::ToolsPage(Phase phase) {
     PageHeader("Tools", nullptr);
-    const bool in_game = phase == Phase::in_game || phase == Phase::launching;
+    const bool in_game = phase == Phase::in_game || phase == Phase::launching || model_.split_running();
     const float avail = ImGui::GetContentRegionAvail().x;
     const float gap = Px(12.0f);
     const float card_w = std::floor((avail - gap) * 0.5f);
@@ -1321,7 +1225,7 @@ void LauncherUi::ToolsPage(Phase phase) {
         const float y = ImGui::GetWindowHeight() - Px(14.0f) - Px(34.0f);
         if (ImGui::GetCursorPosY() < y) ImGui::SetCursorPosY(y);
     };
-    const float h = 158.0f;
+    const float h = 158.0f, h2 = 172.0f;   // (the second row has a box above its button)
     card("##modfolder", Icon::folder, col::kAccent, col::kAccentSoft, "Mod folder",
          "The stranded_together folder: session settings, status and logs.", h, [&] {
              bottom();
@@ -1336,7 +1240,7 @@ void LauncherUi::ToolsPage(Phase phase) {
     });
     Gap(2.0f);
     card("##collect", Icon::download, col::kTextDim, col::Rgb(0x9A, 0xA6, 0xB1, 0x22), "Collect logs",
-         "A zip on your Desktop to send for a bug report. Join codes, Steam IDs, addresses and your user name are removed.", h, [&] {
+         "A zip on your Desktop to send for a bug report. Join codes, Steam IDs, addresses and your user name are removed.", h2, [&] {
              // round 49 (M15 G132): the minidumps themselves only when ticked (they hold the game's memory)
              Checkbox("Include crash dumps (may hold IDs)", &include_dumps_, true);
              bottom();
@@ -1344,7 +1248,7 @@ void LauncherUi::ToolsPage(Phase phase) {
          });
     ImGui::SameLine(0.0f, gap);
     card("##end", Icon::stop, col::kBad, col::kBadSoft, "End session",
-         "Switches co-op off now (removes session.ini), so the game starts unmodded. Not while the game runs.", h, [&] {
+         "Switches co-op off now (removes session.ini), so the game starts unmodded. Not while the game runs.", h2, [&] {
              bottom();
              if (Button("End session##end", ButtonKind::secondary, ImVec2(-1.0f, 34.0f), !in_game && model_.session_pending())) {
                  std::string error;
@@ -1374,7 +1278,7 @@ void LauncherUi::ToolsPage(Phase phase) {
 // of your saves, newest first; Restore... asks once, then the model backs up your current saves and puts the picked one back
 // (refused while a game runs). The row it makes first ("Before a restore (undo)") undoes it.
 void LauncherUi::SaveBackupsCard(Phase phase) {
-    const bool in_game = phase == Phase::in_game || phase == Phase::launching || phase == Phase::after_game || model_.local_test().running;
+    const bool in_game = phase == Phase::in_game || phase == Phase::launching || phase == Phase::after_game || model_.local_test().running || model_.split_running();
     const std::vector<SaveBackupRow> rows = model_.save_backups();
     const SaveBackupRow* picked = nullptr;
     for (const SaveBackupRow& r : rows)
@@ -1443,7 +1347,7 @@ void LauncherUi::SaveBackupsCard(Phase phase) {
 // Tools > Fragile's textures (docs/textures.md): extract the game's suit and boots pictures into a folder the player edits.
 void LauncherUi::TexturesCard(Phase phase) {
     const TexturesView t = model_.textures();
-    const bool in_game = phase == Phase::in_game || phase == Phase::launching;
+    const bool in_game = phase == Phase::in_game || phase == Phase::launching || model_.split_running();
     const bool busy = t.state == TexturesView::State::extracting;
     if (scroll_to_textures_ && page_window_)   // screenshot scenes: the page scrolled to this card
         ImGui::SetScrollFromPosY(page_window_, ImGui::GetCursorScreenPos().y - page_window_->Pos.y - Px(12.0f), 0.0f);
@@ -1659,7 +1563,7 @@ void LauncherUi::DebugPage(Phase phase) {
 void LauncherUi::DebugSavesTab(Phase phase) {
     const TestSaveView t = model_.test_save();
     const LocalTestView lt = model_.local_test();
-    const bool can = ui::CanStartSession(phase) && !lt.running;
+    const bool can = ui::CanStartSession(phase) && !lt.running && !model_.split_running();
     const float avail = ImGui::GetContentRegionAvail().x / theme::Scale();
     BeginCard("##testsave");
     SectionLabel("TEST SAVE");
@@ -1710,6 +1614,7 @@ void LauncherUi::DebugSavesTab(Phase phase) {
     EndCard();
     Gap(4.0f);
 
+    ScrollHere("localtest");
     BeginCard("##localtest", 0.0f, col::kCard, lt.running ? col::kCoolBorder : col::kBorder);
     SectionLabel("LOCAL TWO-PLAYER TEST");
     if (!lt.running)
@@ -1727,13 +1632,13 @@ void LauncherUi::DebugSavesTab(Phase phase) {
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(9.0f));
     bool pad = lt.host_pad;
     if (Checkbox("Pads on the host too", &pad, !lt.running)) model_.set_local_test_host_pad(pad);
-    ImGui::SameLine(0.0f, Px(14.0f));
+    Gap(2.0f);   // (a row of their own: beside the button the last box is cut off at the default window size)
     {
         // More than two players, stage 0: a third game, the host's second guest (link and presence only, said below).
         bool g2 = lt.second_guest;
         if (Checkbox("A second guest##localg2", &g2, !lt.running)) model_.set_local_test_second_guest(g2);
     }
-    ImGui::SameLine(0.0f, Px(14.0f));
+    ImGui::SameLine(0.0f, Px(24.0f));
     {
         // Friendly fire: the host game's rule (its host.ini friendly_fire=1); the guest game follows it over the link.
         DebugOptions ff = model_.debug_options();
@@ -1751,7 +1656,7 @@ void LauncherUi::DebugSavesTab(Phase phase) {
         if (FpsCombo("##localfps", &fps, 200.0f, !lt.running)) model_.set_local_test_fps(fps);
         ImGui::SameLine(0.0f, Px(12.0f));
         ImGui::SetCursorPosY(row_y);   // as the guest row below: SameLine already adds the combo's text offset
-        Text("for both games (two games share this PC: lower it if either stutters).", col::kTextFaint, kSmall, nullptr, -1.0f);
+        Text("for both games. Lower it if either stutters.", col::kTextFaint, kSmall, nullptr, -1.0f);
     }
     // Each game's my_character: the quickest way to see a chosen character (each in the other's window). Sam or Fragile
     // (porter suit) for either game, the same one for both if you like; greyed out with Hologram (no pose hook).
@@ -1826,7 +1731,7 @@ void LauncherUi::DebugOptionsTab(Phase phase) {
     const bool session = ui::SessionActive(phase);
     BeginCard("##debugstart");
     SectionLabel("START A TEST");
-    const bool can = ui::CanStartSession(phase);
+    const bool can = ui::CanStartSession(phase) && !model_.split_running();
     if (Button("Debug tools only (solo)", ButtonKind::primary, ImVec2(232.0f, 40.0f), can, Icon::tools, true)) {
         CommitFields();
         std::string error;
@@ -2089,7 +1994,7 @@ void LauncherUi::DebugOptionsTab(Phase phase) {
 void LauncherUi::DebugFilesTab(Phase phase) {
     RefreshLog(false);
     const InstallChecks c = model_.checks();
-    const bool game = phase == Phase::launching || phase == Phase::in_game;
+    const bool game = phase == Phase::launching || phase == Phase::in_game || model_.split_running();
     const float avail = ImGui::GetContentRegionAvail().x / theme::Scale();
     const float gap = 8.0f;
     const float w3 = std::floor((avail - 2.0f * gap) / 3.0f);
@@ -2108,7 +2013,7 @@ void LauncherUi::DebugFilesTab(Phase phase) {
             debug_result_ = Result{false, "error.txt could not be read.", ""};
         }
     }
-    ModSwitchButton(c, !ui::SessionActive(phase), w3);
+    ModSwitchButton(c, !ui::SessionActive(phase) && !model_.split_running(), w3);
     ImGui::SameLine(0.0f, Px(gap));
     if (Button("Clear session", ButtonKind::secondary, ImVec2(w3, 38.0f), !game && model_.session_pending(), Icon::trash, true)) {
         std::string error;
@@ -2336,7 +2241,7 @@ void LauncherUi::AboutPage(Phase phase) {
     UpdatesSection(phase);
     Gap(2.0f);
     BeginCard("##aboutcard");
-    Text("Two-player online co-op for DEATH STRANDING DIRECTOR'S CUT: two porters in one world, connected over Steam or your own network.",
+    Text("Co-op for DEATH STRANDING DIRECTOR'S CUT: porters in one world, over Steam, over your own network, or two on one PC.",
          col::kText, kBody, nullptr, 0.0f);
     Gap(2.0f);
     Text("A fan project. Not affiliated with, endorsed or sponsored by Kojima Productions, 505 Games or Sony Interactive Entertainment. "
@@ -2358,6 +2263,11 @@ void LauncherUi::AboutPage(Phase phase) {
 }
 
 // ---- Screenshot scenes -----------------------------------------------------
+void LauncherUi::ScrollHere(const char* mark) {
+    if (scene_scroll_ == mark && page_window_)
+        ImGui::SetScrollFromPosY(page_window_, ImGui::GetCursorScreenPos().y - page_window_->Pos.y - Px(12.0f), 0.0f);
+}
+
 int LauncherUi::SceneCount() { return ui::SceneCount(); }
 const char* LauncherUi::SceneName(int index) { return ui::SceneName(static_cast<ui::Scene>(index)); }
 
@@ -2391,6 +2301,15 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
     mock.set_local_test_host_character(core::kHostCharacter);
     mock.set_local_test_guest_character(core::kGuestCharacter);
     open_character_list_ = false;
+    shown_view_ = -1;
+    scene_scroll_.clear();
+    split_confirm_close_ = false;
+    split_volume_edit_ = -1;
+    fun_editing_ = false;
+    fun_note_.clear();
+    mock.set_fun_settings(FunSettings{});
+    mock.set_split_state(SplitView::State::idle);
+    mock.set_split_options(core::SplitDefaults({{"xinput:0", false}}, {}));
     scroll_to_partner_body_ = false;
     scroll_to_coop_save_ = false;
     scroll_to_textures_ = false;
@@ -2471,6 +2390,7 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
         mock.set_test_save_view(t);
         mock.jump_to_local_test(-1.0);
         debug_tab_ = ui::DebugTab::saves;
+        scene_scroll_ = "localtest";
         page = Page::debug;
         break;
     }
@@ -2649,6 +2569,62 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
         u.auto_check = false;
         mock.set_update_info(u);
         page = Page::about;
+        break;
+    }
+    case ui::Scene::play_split: play_tab_ = ui::PlayTab::split; break;
+    case ui::Scene::play_split_start:
+        play_tab_ = ui::PlayTab::split;
+        mock.set_fun_settings(FunSettings{{{"fun_tether", 1}}});
+        scene_scroll_ = "screen";
+        break;
+    case ui::Scene::play_split_warn:
+        play_tab_ = ui::PlayTab::split;
+        mock.set_split_state(SplitView::State::idle, true);
+        scene_scroll_ = "checks";
+        break;
+    case ui::Scene::play_split_blocked:
+        play_tab_ = ui::PlayTab::split;
+        mock.set_scenario(MockScenario::steam_offline);
+        scene_scroll_ = "checks";
+        break;
+    case ui::Scene::play_split_starting: mock.set_split_state(SplitView::State::starting_guest); break;
+    case ui::Scene::play_split_running:
+        mock.set_split_state(SplitView::State::playing);
+        mock.set_split_pressed("xinput:0");
+        mock.set_fun_settings(FunSettings{{{"fun_tether", 1}}});
+        break;
+    case ui::Scene::play_split_close:
+        mock.set_split_state(SplitView::State::playing);
+        split_confirm_close_ = true;
+        break;
+    case ui::Scene::play_split_lost: mock.set_split_state(SplitView::State::guest_lost); break;
+    case ui::Scene::play_split_ended:
+        play_tab_ = ui::PlayTab::split;
+        mock.set_split_state(SplitView::State::ended);
+        break;
+    case ui::Scene::fun: page = Page::fun; break;
+    case ui::Scene::fun_rope:
+        mock.set_fun_settings(FunSettings{{{"fun_tether", 1}}});
+        page = Page::fun;
+        break;
+    case ui::Scene::fun_modes:
+        mock.set_fun_settings(FunSettings{{{"fun_tether", 1}, {"fun_bighead", 1}, {"fun_speed", 1}, {"fun_speed_pace", 80}, {"fun_moon", 1}}});
+        scene_scroll_ = "modes";
+        page = Page::fun;
+        break;
+    case ui::Scene::fun_in_game:
+        mock.set_fun_settings(FunSettings{{{"fun_tether", 1}, {"fun_pain", 1}}});
+        mock.jump_to_session(Role::host, Transport::steam, Phase::in_game, 12.0);
+        hosted_code_ = mock.join_code();
+        page = Page::fun;
+        break;
+    case ui::Scene::play_host_players:
+    case ui::Scene::play_host_players_many: {
+        DebugOptions o;
+        o.host_players = static_cast<ui::Scene>(index) == ui::Scene::play_host_players ? 4 : 8;
+        mock.set_debug_options(o);
+        mock.set_fun_settings(FunSettings{{{"fun_tether", 1}, {"fun_bighead", 1}}});
+        scene_scroll_ = "players";
         break;
     }
     case ui::Scene::count: break;

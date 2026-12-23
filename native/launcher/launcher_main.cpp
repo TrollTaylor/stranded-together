@@ -55,8 +55,6 @@ using st::ui::Options;
 constexpr wchar_t kWindowClass[] = L"StrandedTogetherWindow";
 constexpr wchar_t kWindowTitle[] = L"Stranded Together";
 constexpr wchar_t kFolderProp[] = L"st.folder";
-constexpr int kClientWidth = 820;
-constexpr int kClientHeight = 580;
 
 template <typename T>
 void Release(T*& p) {
@@ -349,8 +347,8 @@ void RenderFrame(App& app, bool present, const std::wstring* capture_path = null
     app.in_frame = false;
 }
 
-SIZE WindowSizeFor(float scale, UINT dpi, DWORD style) {
-    RECT rc{0, 0, static_cast<LONG>(kClientWidth * scale + 0.5f), static_cast<LONG>(kClientHeight * scale + 0.5f)};
+SIZE WindowSizeFor(float scale, UINT dpi, DWORD style, int width = st::ui::kWindowWidth, int height = st::ui::kWindowHeight) {
+    RECT rc{0, 0, static_cast<LONG>(static_cast<float>(width) * scale + 0.5f), static_cast<LONG>(static_cast<float>(height) * scale + 0.5f)};
     AdjustWindowRectExForDpi(&rc, style, FALSE, 0, dpi);
     return SIZE{rc.right - rc.left, rc.bottom - rc.top};
 }
@@ -493,7 +491,7 @@ bool InitWindow(App& app, const Options& o, bool visible) {
     app.forced_scale = o.scale > 0.0f;
     app.scale = app.forced_scale ? o.scale : dpi / 96.0f;
     const DWORD style = WS_OVERLAPPEDWINDOW;
-    const SIZE size = WindowSizeFor(app.scale, dpi, style);
+    const SIZE size = o.window_w ? WindowSizeFor(app.scale, dpi, style, o.window_w, o.window_h) : WindowSizeFor(app.scale, dpi, style);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     GetMonitorInfoW(monitor, &mi);
@@ -641,13 +639,13 @@ int RunWindow(const Options& o) {
     bool done = false;
     while (!done) {
         const bool recent_input = Now() - app.last_input < 0.6;
-        int wait = st::ui::IdleWaitMs(app.model->phase(), recent_input);
+        const bool hidden = app.gfx.occluded || IsIconic(app.hwnd);
+        int wait = st::ui::IdleWaitMs(app.model->phase(), recent_input, hidden, app.model->split_running());
         {
             const st::UpdateInfo u = app.model->update_info();
-            if ((st::ui::UpdateInProgress(u) || u.status == st::UpdateStatus::checking) && wait > 100) wait = 100;
+            if (!hidden && (st::ui::UpdateInProgress(u) || u.status == st::UpdateStatus::checking) && wait > 100) wait = 100;
         }
-        if (!recent_input && app.ui->Animating() && wait > 100) wait = 100;
-        if (app.gfx.occluded || IsIconic(app.hwnd)) wait = 250;
+        if (!hidden && !recent_input && app.ui->Animating() && wait > 100) wait = 100;
         MsgWaitForMultipleObjectsEx(0, nullptr, static_cast<DWORD>(wait), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
