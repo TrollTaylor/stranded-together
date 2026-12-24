@@ -838,6 +838,156 @@ inline const char* StoryCapBlock(std::uint64_t gs, bool gs_ok, bool loading, boo
     if (driving) return "driving";
     return nullptr;
 }
+
+// Round 24 (r24, docs/coop-session.md "Her boss state after the host's boss (r24)"; boss_end_follow=1): the game's mission result flow
+// clears BossBattle 15 and AfterBeatBoss 16 (read in ds.exe). On the guest the lock refuses the completion of the fight's order (it counts
+// on the host's game) and they stay up (a tester's log): she cannot move or open a menu (the game's own lock, from 16), and the host's
+// save, whose load ends them, waits for them, past the cap too. They stop holding the gate, the cap and the re-check before the load call
+// only when her boss is beaten, its order was refused and the save was made after the host completed that order (BossEndHeld); a fight
+// that runs, a second phase and anything not known hold as before.
+inline constexpr std::uint64_t kGsBoss = 1ull << 15, kGsBeatBoss = 1ull << 16, kGsHiggs = 1ull << 34;
+inline constexpr double kBossEndSettleMs = 5000;  // a tester's log: her ending scene began 31 ms after the refusal
+struct BossEndTrack {
+    std::uint64_t bits = 0;         // 15 / 16 at the last step
+    std::uint32_t world = 0;        // her world then
+    std::uint32_t base = 0;         // the lock's refused completions seen so far
+    std::uint64_t id = 0;           // the order refused since AfterBeatBoss came up (0: none)
+    double refused_ms = 0;
+};
+// Each guest tick. `refusals` / `refused_id`: storylock::SuccessRefusals. A refusal counts for the boss state it came in: a new
+// state (15 or 16 from none, 15 again, 16 gone while 15 stays: a next phase) or a new world starts over. Only with 16 up: an order refused
+// while her boss still fights says nothing about the fight's end. True: one was stamped now.
+inline bool BossEndStep(BossEndTrack& t, double now_ms, std::uint64_t gs, std::uint32_t world, std::uint32_t refusals, std::uint64_t refused_id) noexcept {
+    const std::uint64_t bits = gs & (kGsBoss | kGsBeatBoss);
+    const bool rose = bits && (!t.bits || ((bits & kGsBoss) && !(t.bits & kGsBoss)) || ((bits & kGsBoss) && (t.bits & kGsBeatBoss) && !(bits & kGsBeatBoss)));
+    const bool fresh = !bits || rose || world != t.world;
+    t.bits = bits;
+    t.world = world;
+    if (fresh) {
+        t.base = refusals;
+        t.id = 0;
+        t.refused_ms = 0;
+        return false;
+    }
+    if (refusals == t.base) return false;
+    t.base = refusals;
+    if (!(bits & kGsBeatBoss) || !refused_id || refused_id == t.id) return false;  // the game asks again for the same order: the first one counts
+    t.id = refused_id;
+    t.refused_ms = now_ms;
+    return true;
+}
+// The host's orders as her ORD1s told them, one entry per done crc of his (it moves with every completion; a save's STORY carries the
+// one it was made with): which of his stories have an order completed. Fed each tick, so his completion (named for 30 s only) and the
+// story he had while he still fought are known when a save waits a minute later.
+struct HostOrderBook {
+    static constexpr int kEntries = 8, kIds = 12;
+    struct Entry {
+        std::uint32_t crc = 0;
+        std::uint32_t open[kIds] = {};   // in progress at some time with this crc, and not named completed since
+        std::uint32_t done[kIds] = {};   // named completed
+        int n_open = 0, n_done = 0;
+        bool full = false;               // the last list was full: it may leave an order out
+    };
+    Entry e[kEntries];
+    int n = 0;
+    static bool Has(const std::uint32_t* a, int k, std::uint32_t id) noexcept {
+        for (int i = 0; i < k; ++i)
+            if (a[i] == id) return true;
+        return false;
+    }
+    static void Add(std::uint32_t* a, int& k, std::uint32_t id) noexcept {
+        if (Has(a, k, id)) return;
+        if (k == kIds) {   // the oldest goes
+            for (int i = 1; i < k; ++i) a[i - 1] = a[i];
+            --k;
+        }
+        a[k++] = id;
+    }
+    static void Remove(std::uint32_t* a, int& k, std::uint32_t id) noexcept {
+        int w = 0;
+        for (int i = 0; i < k; ++i)
+            if (a[i] != id) a[w++] = a[i];
+        k = w;
+    }
+    void Note(std::uint32_t crc, const std::uint32_t* open, int n_open, bool full, const std::uint32_t* done, int n_done) noexcept {
+        if (!n || e[n - 1].crc != crc) {
+            if (n == kEntries) {
+                for (int i = 1; i < n; ++i) e[i - 1] = e[i];
+                --n;
+            }
+            e[n] = Entry{};
+            e[n++].crc = crc;
+        }
+        Entry& x = e[n - 1];
+        x.full = full;
+        for (int i = 0; i < n_open; ++i) {   // in progress again (his Retry) wins over a completion still named
+            Remove(x.done, x.n_done, open[i]);
+            Add(x.open, x.n_open, open[i]);
+        }
+        for (int i = 0; i < n_done; ++i) {
+            if (Has(open, n_open, done[i])) continue;
+            Remove(x.open, x.n_open, done[i]);
+            Add(x.done, x.n_done, done[i]);
+        }
+    }
+};
+enum class HostOrder : std::uint8_t { unknown, open, completed };
+// Order `id` in the host's story now, and (`save`) in his story with `save_crc` (its last entry; unknown: never seen). An order that left
+// his list with no completion named and the same crc did not count (failed): still open.
+inline HostOrder HostOrderAt(const HostOrderBook& b, std::uint64_t id, std::uint32_t save_crc, HostOrder* save) noexcept {
+    HostOrder now = HostOrder::unknown;
+    if (save) *save = HostOrder::unknown;
+    if (!id || id > 0xFFFFFFFFull) return now;
+    const std::uint32_t k = static_cast<std::uint32_t>(id);
+    for (int i = 0; i < b.n; ++i) {
+        const HostOrderBook::Entry& x = b.e[i];
+        if (HostOrderBook::Has(x.done, x.n_done, k)) now = HostOrder::completed;
+        else if (HostOrderBook::Has(x.open, x.n_open, k)) now = HostOrder::open;
+        else if (!x.full) now = HostOrder::completed;   // hers is in progress (BossEndHeld), so his was too: gone with a new crc
+        if (save && x.crc == save_crc) *save = now;
+    }
+    return now;
+}
+struct BossEndIn {
+    double now_ms = 0;
+    HostOrder host = HostOrder::unknown;  // the refused order in his story now (unknown too without a fresh ORD1)
+    bool hers_known = false;       // her own story is read
+    bool hers_has = false;         // ... and the refused order (main or sub) is still in progress in it
+    int her_main = 0, her_sub = 0;
+    bool save_known = false;       // the waiting save's STORY is here
+    HostOrder save = HostOrder::unknown;  // the refused order in the story that save was made with
+    int save_main = 0, save_sub = 0;
+    bool host_waits = false;       // his fresh ORD1: a newer story of his still waits for its save or for its way to her
+};
+inline bool BossEndSaveAhead(const BossEndIn& in) noexcept {
+    return in.save_main >= in.her_main && in.save_sub >= in.her_sub && in.save_main + in.save_sub > in.her_main + in.her_sub;
+}
+// Why her boss state still holds the host's save; nullptr: it no longer does.
+inline const char* BossEndHeld(const BossEndTrack& t, const BossEndIn& in) noexcept {
+    if (!(t.bits & kGsBeatBoss)) return "her own boss is not beaten";
+    if (!t.id) return "no order of hers was refused since her boss was beaten";
+    if (in.now_ms - t.refused_ms < kBossEndSettleMs) return "her order was refused under 5 s ago (its ending scene may come)";
+    if (in.host == HostOrder::unknown) return "the host's orders are not known";
+    if (in.host == HostOrder::open) return "the host still has this order in progress";
+    if (!in.hers_known || !in.hers_has) return "the refused order is not in progress here";
+    if (!in.save_known) return "the story of the host's save is not known";
+    if (in.save != HostOrder::completed) return "the host's save is from before he completed this order";
+    if (!BossEndSaveAhead(in)) return "the host's save is not ahead of her story";
+    return nullptr;
+}
+// The waiting save is from before the fight's end (it came while she fought) and keeps his newer one from being sent (one transfer at a
+// time; the first run of two-games-boss-end): given up, so that the newer one comes. Also when it is ahead of her story by another order
+// (review: it would put her back before a boss he has beaten). Only when all but the save says her fight is over and the host tells that
+// a newer story waits.
+inline bool BossEndStale(const BossEndTrack& t, const BossEndIn& in) noexcept {
+    if (!in.host_waits || !in.save_known || BossEndHeld(t, in) == nullptr) return false;
+    BossEndIn good = in;
+    good.save = HostOrder::completed;
+    good.save_main = in.her_main + 1, good.save_sub = in.her_sub;
+    return BossEndHeld(t, good) == nullptr;
+}
+// The game state the gate sees once BossEndHeld says nullptr: without 15 and 16 (and HiggsFight 34 only when 16 says he is beaten).
+inline std::uint64_t BossEndGs(std::uint64_t gs) noexcept { return gs & ~(kGsBoss | kGsBeatBoss | ((gs & kGsBeatBoss) ? kGsHiggs : 0ull)); }
 // Load now: clean for kStoryCleanMs and the banner up for kStoryBannerMs; or past the cap (story_follow_wait_s) unless a
 // cutscene or a load runs (those are never cut into: the caller passes StoryCapBlock != nullptr as `cutscene`).
 // Round 39 (G43): with `count_since` (the caller's countdown start, 0 = none) a cap load comes only after a 10 s countdown

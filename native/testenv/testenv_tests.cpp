@@ -1389,6 +1389,9 @@ void SandboxRules() {
           "scenario ini: section_rescue can be pinned (also on top of launcherini)");
     Check(te::ScenarioIniKeyAllowed("down_rejoin") && te::LauncherIniOverrideAllowed("down_rejoin"),
           "scenario ini: down_rejoin can be pinned (also on top of launcherini)");
+    for (const char* k : {"boss_end_follow", "down_story_seam"})
+        Check(te::ScenarioIniKeyAllowed(k) && te::LauncherIniOverrideAllowed(k), "r24: the boss end and scripted Seam keys can be pinned (also on top of launcherini)");
+    Check(!te::ScenarioIniKeyAllowed("boss_end") && !te::LauncherIniOverrideAllowed("down_story_sea"), "r24: only the exact keys");
     {
         te::SessionOptions so2;
         so2.role = "host";

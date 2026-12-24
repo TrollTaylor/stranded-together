@@ -550,6 +550,8 @@ save carries the story.
   reason on (the game's in-danger flags 0x147BF83C0 +0x60E / +0x60F)|OFF (its byte check failed)`. A newer host save replaces a waiting one
   (`the story-follow save #L was still waiting: the host's newer save #L' replaces it`). Banners: `Syncing story with
   <host>: once you are clear (<reason>)`, `Syncing story with <host>...`, `Syncing story with <host>: loading their save`.
+* **Her boss state after the host's boss (r24)** (`boss_end_follow`, the guest, default 1; the section of that name below): BossBattle and
+  AfterBeatBoss no longer hold the host's save once the fight's order was refused here and he has completed it.
 * **After the load**: `[coop] guest: story follow: in the host's world #W again (save #L)`; 2 s later, once the host's
   position is known, `story follow: teleport to the host (debug action #N: Teleport to partner)` (15 s at most: `no
   position of the host within 15 s: no teleport`). r16 (B1, `follow_tp_beside`, the guest, default 1; the Discord report
@@ -2739,6 +2741,65 @@ turns all three off), in a linear section (`scenerules::LinearArea`; kept while 
   (no hidden run yet): an area change started from the Seam; `game::Unstuck`'s safe position inside a
   section; the static layer holding every section's ground.
 
+### Her boss state after the host's boss (r24)
+
+A tester's guest (v1.5.0) could neither move nor open a menu after the first boss (`BossBattle|AfterBeatBoss`) until the host reloaded.
+What the log shows: the lock refused the completion of the fight's order on their side (it counts on the host's game), the ending scene
+played, and the state stayed up until the log ended; the host's next save arrived and waited (`story follow waits (BossBattle)`). What ds.exe
+shows: AfterBeatBoss (bit 16) takes the player's controls, the mission result flow (`0x1433DED00`) clears it and BossBattle (15), and so does a
+world load. That the refused completion is why the result flow did not run is the likely reading, not traced and not shown in a run (the
+test op `story_order` skips that flow). Shown in a run (`two-games-boss-end-off`): with the bits up the story follow gate holds the host's
+save, past the cap too, so the load that would end the state never comes.
+
+`boss_end_follow=1` (session.ini, the guest, default 1; 0: as before). Pure rules in `coop_rules.hpp` (`BossEndStep`, `BossEndHeld`,
+`BossEndStale`, `BossEndGs`, `HostOrderBook`), the game side in `coop_session.cpp` (`BossEndTick`, `BossEndGate`, `BossEndDrop`).
+
+* **The mark.** Each tick the lock's refused completions (`storylock::SuccessRefusals`) are compared with her boss state. One that comes
+  while AfterBeatBoss is up marks it; one that comes while her boss still fights does not (review, run `20261224-105052`). A new state
+  starts over: the bits up from none, 15 up again, 16 gone while 15 stays (a next phase), a new world.
+* **The host's orders by story** (`HostOrderBook`, 8 entries): every ORD1 of his is noted under its done crc, which moves with each
+  completion: the orders in progress and the ones named completed. A save's STORY carries the done crc it was made with, so the book says
+  whether the refused order was completed in that save, and it still knows his completion after ORD1 stops naming it (30 s; the
+  tester's save came about 70 s after it). An order that left his list with the same crc and no name failed: not completed. With a full list
+  (six orders) only the name counts.
+* **The save loads through the boss bits** when all of this holds: a refusal in this state, 5 s old (her ending scene can begin right
+  after it: 31 ms in the tester's log); a fresh ORD1, and he has completed the order; her own game still has it in progress (its
+  DSMissionInfo, main or sub); the waiting save was made after he completed it; its STORY is ahead of hers (main and sub not less, the sum
+  more). Then 15 and 16 (HiggsFight 34 only together with 16) no longer count for the clean gate, the cap and the re-check before the load
+  call. Every other reason holds as before: her ending scene, a movie, a menu, combat, a BT catcher, the 3 s clean, the 5 s line, the countdown.
+* **An older save in the way.** The host sends one save at a time. One that came during her fight still waits at her gate and would keep
+  back the newer one with the completed order. When only the save is wrong and his ORD1 says that a newer story waits (`kFlagFollowWait`),
+  she gives the old one up with RESULT ok, as `NgtAdopt` does. This also when it is ahead of her story by another order: the first version
+  loaded it and put her back before the boss (run `20261224-104849`). RESULT load_refused is wrong here: she then counts as waiting for
+  him, and he sends the same old save as a late join and forgets the newer one (run 20261224-100355).
+* **It never releases when unsure**: a live fight, his Retry or a fight he still has, an older host or no ORD1, a standard
+  order, a save of the same story. With more than two players each guest decides for herself, by her own lock and story. A guest who is
+  down keeps her own rule (G31), which was never held by a boss fight.
+* **Logs**: `[config] boss_end_follow=N down_story_seam=N`; `[coop] guest: boss end: the lock refused order id N in her boss state (...)`;
+  `... her boss state still holds the host's save #L: <reason> (order id N)` (a line each time the reason changes; also `her own boss is not beaten` and
+  `no order of hers was refused since her boss was beaten`, then with id 0); `... her fight is over: order id N was refused here T s ago, the
+  host has completed it, his save #L is from after that (...): her boss state no longer holds the load`; `... the host's save #L is from before the end of
+  her fight and his newer one waits behind it: given up, the newer one comes`.
+* **Not covered**: her fight ended and the host never completes the order, or never saves: she waits (his next save, or a reload, ends it).
+  Her own copy still fights when he completes the order: held until it ends. If the game's BT catcher flag stays up after a catcher boss is
+  dead (not known), the clean gate holds on and she loads by the cap: up to 120 s + 10 s.
+* Proof: docs/hidden-testing.md "r24": `two-games-boss-end-off` (the fault with the key off), `two-games-boss-end` (the launcher's defaults).
+  The boss state came from the debug action `boss_state`, not from a fight.
+
+### A scripted Seam (r24)
+
+At the end of the Prologue the story itself sends both players to the Seam (the voidout after cs00_s00500). `down_rejoin` below took
+the guest's for a death and asked for the host's newest save after 6 s. That save is the checkpoint his game wrote as cs00_s00300 began, so
+she saw the whole chain again, alone, while he went on to his private room.
+
+`down_story_seam=1` (session.ini, the guest, with `down_rejoin=1`; default 1; 0: as before): a down that begins within 3 s of a story-class
+root cutscene of hers that is linked to his (`g_ep.linked`, the root table), with him in the Seam too (his AREA's KnotSpace) or still in that
+cutscene before the ask is due, is the story's (`DownTrack.story`): no ask for 100 s (`kDownStoryMs`; hers ends by itself after about
+70 s, then a scene of her own runs for about 20 s: she can walk about 93 s after it began), then as any other down. A story save of his that is here still loads at once. A section's down is unchanged. Log: `[rescue] down: the
+story's own Seam (right after a cutscene shared with the host, who is in it too): no ask for his newest save for 100 s`.
+
+Proof: `two-games-prologue-end` (docs/hidden-testing.md "r24"). Not run: her follow at his next save after it, and a real New Game up to here.
+
 ### The guest down in the open world (round 38, G31)
 
 Before round 38 the down timeout above ran only in a linear section, so a guest who died in the open world (a lethal Demens
@@ -2759,6 +2820,7 @@ open-world part and the DOWN message off; the section part keeps `section_rescue
 * **Otherwise she asks for his newest save.** At 6 s down (`kDownRequestMs`), and again every 30 s while she stays down and no
   follow is busy (`kDownRequestRetryMs`), the guest raises an ask:
   `[rescue] down: she is down (died) in the open world for 6 s: asking the host for his newest save (ask #1, try 1)`.
+  Not in the story's own Seam ("A scripted Seam (r24)" above).
   The ask rides on the DOWN message (below, flag bit 0 + `request_no`). The host's `HostStoryTick` takes it (once per number):
   with a story save already on its way to her (sender busy) or queued to be offered, that save answers it; otherwise it offers
   his newest save as a story follow (`HostEvent` type 4 with `down`, which skips the same-sha skip: she needs the load even

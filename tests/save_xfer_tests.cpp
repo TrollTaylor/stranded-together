@@ -1764,6 +1764,150 @@ void TestStoryFollowRules() {
         // a fight in the open world never holds the cap (her countdown warns her)
         CHECK(r::StoryCapBlock(0, true, false) == nullptr);
     }
+    // round 24 (r24): her boss state after the lock refused its order. The times are a tester's log (Order 16, id 130), in ms.
+    {
+        constexpr std::uint64_t kFight = 1ull << 15, kBeat = kFight | (1ull << 16) | (1ull << 58);
+        r::BossEndTrack tr;
+        CHECK(!r::BossEndStep(tr, 12100000, 0, 24, 3, 65));
+        CHECK(!r::BossEndStep(tr, 12150000, kFight, 24, 3, 65));        // the fight: an older refusal (id 65) is not its own
+        CHECK(!r::BossEndStep(tr, 12219590, kBeat, 24, 3, 65) && tr.id == 0);
+        CHECK(r::BossEndStep(tr, 12226078, kBeat, 24, 4, 130) && tr.id == 130);
+        CHECK(!r::BossEndStep(tr, 12229000, kBeat, 24, 5, 130) && tr.refused_ms == 12226078);   // asked again: the first one counts
+        r::BossEndIn in;
+        in.hers_known = in.hers_has = in.save_known = true;
+        in.host = in.save = r::HostOrder::completed;
+        in.her_main = 9, in.her_sub = 5, in.save_main = 10, in.save_sub = 5;
+        in.now_ms = 12226109;
+        CHECK(r::BossEndHeld(tr, in) != nullptr);                       // 31 ms after it: her ending scene begins
+        in.now_ms = 12226078 + r::kBossEndSettleMs - 1;
+        CHECK(r::BossEndHeld(tr, in) != nullptr);
+        in.now_ms = 12226078 + r::kBossEndSettleMs;
+        CHECK(r::BossEndHeld(tr, in) == nullptr);
+        in.now_ms = 12296140;                                          // his save #29 waits
+        CHECK(r::BossEndHeld(tr, in) == nullptr);
+        // the gate and the cap: held without the rule (v1.5.0's deadlock), free with it; her ending scene and a menu still hold them
+        CHECK(std::strcmp(r::StoryFollowBlock(kBeat, true, false, false), "BossBattle") == 0 && std::strcmp(r::StoryCapBlock(kBeat, true, false), "BossBattle") == 0);
+        CHECK(r::StoryFollowBlock(r::BossEndGs(kBeat), true, false, false) == nullptr && r::StoryCapBlock(r::BossEndGs(kBeat), true, false) == nullptr);
+        CHECK(std::strcmp(r::StoryFollowBlock(r::BossEndGs(kBeat | 0x40), true, false, false), "Cutscene") == 0);
+        CHECK(std::strcmp(r::StoryCapBlock(r::BossEndGs(kBeat | 0x40), true, false), "Cutscene") == 0);
+        CHECK(std::strcmp(r::StoryCapBlock(r::BossEndGs(kBeat | (1ull << 11)), true, false), "Result") == 0);
+        CHECK(std::strcmp(r::StoryCapBlock(r::BossEndGs((1ull << 34) | kFight), true, false), "HiggsFight") == 0);   // Higgs only once beaten
+        CHECK(r::StoryCapBlock(r::BossEndGs((1ull << 34) | kBeat), true, false) == nullptr);
+        // every other input holds
+        auto held = [&](void (*f)(r::BossEndIn&)) {
+            r::BossEndIn x = in;
+            f(x);
+            return r::BossEndHeld(tr, x) != nullptr;
+        };
+        CHECK(held([](r::BossEndIn& x) { x.host = r::HostOrder::unknown; }));   // an older host, a lost link, a full list
+        CHECK(held([](r::BossEndIn& x) { x.host = r::HostOrder::open; }));      // he still fights (or did his Retry)
+        CHECK(held([](r::BossEndIn& x) { x.hers_known = false; }));
+        CHECK(held([](r::BossEndIn& x) { x.hers_has = false; }));      // a standard order (the wide lock)
+        CHECK(held([](r::BossEndIn& x) { x.save_known = false; }));
+        CHECK(held([](r::BossEndIn& x) { x.save = r::HostOrder::open; }));      // ahead of her story, but from before he completed it
+        CHECK(held([](r::BossEndIn& x) { x.save = r::HostOrder::unknown; }));
+        CHECK(held([](r::BossEndIn& x) { x.save_main = 9; }));         // a save of the same story
+        CHECK(held([](r::BossEndIn& x) { x.save_main = 11, x.save_sub = 4; }));   // not simply ahead
+        // the waiting save is from before her fight's end (it came while she fought): given up only when the host's newer one waits
+        {
+            r::BossEndIn old = in;
+            old.save_main = 9;
+            CHECK(!r::BossEndStale(tr, old));                          // nothing newer is told
+            old.host_waits = true;
+            CHECK(r::BossEndStale(tr, old));
+            old.host = r::HostOrder::open;
+            CHECK(!r::BossEndStale(tr, old));                          // he still fights
+            old = in, old.host_waits = true;
+            CHECK(!r::BossEndStale(tr, old));                          // the save is from after the fight and ahead: it loads
+            old.save_main = 9, old.save_sub = 6, old.save = r::HostOrder::open;   // review: ahead by a sub order he completed before
+            CHECK(r::BossEndHeld(tr, old) != nullptr && r::BossEndStale(tr, old));
+            old.save = r::HostOrder::unknown;                          // his story of that save was never seen here
+            CHECK(r::BossEndHeld(tr, old) != nullptr && r::BossEndStale(tr, old));
+            old.host_waits = false;
+            CHECK(!r::BossEndStale(tr, old));                          // nothing newer is told: kept
+            old = in, old.host_waits = true;
+            old.save_known = false;
+            CHECK(!r::BossEndStale(tr, old));
+            old = in, old.save_main = 9, old.host_waits = true;
+            CHECK(!r::BossEndStale(r::BossEndTrack{}, old));           // a live fight
+        }
+        // a fight that runs: no refusal in it
+        r::BossEndTrack live;
+        r::BossEndStep(live, 1000, kFight, 24, 4, 130);
+        r::BossEndStep(live, 60000, kFight, 24, 4, 130);
+        CHECK(live.id == 0 && r::BossEndHeld(live, in) != nullptr);
+        // review: an order refused while only BossBattle is up (her boss still fights) is no end, not even once the boss is beaten later
+        CHECK(!r::BossEndStep(live, 61000, kFight, 24, 5, 65) && live.id == 0 && r::BossEndHeld(live, in) != nullptr);
+        CHECK(!r::BossEndStep(live, 62000, kBeat, 24, 5, 65) && live.id == 0 && r::BossEndHeld(live, in) != nullptr);
+        CHECK(r::BossEndStep(live, 63000, kBeat, 24, 6, 130) && live.id == 130);
+        {
+            r::BossEndTrack odd = tr;
+            odd.bits = kFight;                                         // never without AfterBeatBoss
+            CHECK(r::BossEndHeld(odd, in) != nullptr);
+        }
+        // the host's orders by his done crc (ORD1), against the crc a save was made with (STORY)
+        {
+            using HO = r::HostOrder;
+            const std::uint32_t both[] = {130, 65}, boss[] = {130}, next[] = {140}, sub65[] = {65};
+            r::HostOrderBook hb;
+            HO sv = HO::open;
+            CHECK(r::HostOrderAt(hb, 130, 1, &sv) == HO::unknown && sv == HO::unknown);
+            hb.Note(0xA, both, 2, false, nullptr, 0);
+            CHECK(r::HostOrderAt(hb, 130, 0xA, &sv) == HO::open && sv == HO::open);
+            hb.Note(0xB, boss, 1, false, sub65, 1);                     // his sub order done: that save is from before the boss's end
+            CHECK(r::HostOrderAt(hb, 65, 0xB, &sv) == HO::completed && sv == HO::completed);
+            CHECK(r::HostOrderAt(hb, 130, 0xB, &sv) == HO::open && sv == HO::open);
+            hb.Note(0xC, next, 1, false, boss, 1);                      // the boss order done, named
+            hb.Note(0xC, next, 1, false, nullptr, 0);                   // ... and no longer named (30 s)
+            CHECK(r::HostOrderAt(hb, 130, 0xC, &sv) == HO::completed && sv == HO::completed);
+            CHECK(r::HostOrderAt(hb, 130, 0xB, &sv) == HO::completed && sv == HO::open);
+            CHECK(r::HostOrderAt(hb, 130, 0xDD, &sv) == HO::completed && sv == HO::unknown);
+            // a full list: known by the name only, and it stays known
+            const std::uint32_t six[] = {1, 2, 3, 4, 5, 6};
+            r::HostOrderBook f;
+            f.Note(0xA, six, 6, true, nullptr, 0);
+            CHECK(r::HostOrderAt(f, 130, 0xA, &sv) == HO::unknown && sv == HO::unknown);
+            f.Note(0xB, six, 6, true, boss, 1);
+            f.Note(0xB, six, 6, true, nullptr, 0);
+            f.Note(0xE, six, 6, true, nullptr, 0);                     // another order done since
+            CHECK(r::HostOrderAt(f, 130, 0xE, &sv) == HO::completed && sv == HO::completed);
+            CHECK(r::HostOrderAt(f, 130, 0xA, &sv) == HO::completed && sv == HO::unknown);
+            // gone from the list with the same crc and no name: failed, not completed; named: the crc moved first
+            r::HostOrderBook g;
+            g.Note(0xA, boss, 1, false, nullptr, 0);
+            g.Note(0xA, nullptr, 0, false, nullptr, 0);
+            CHECK(r::HostOrderAt(g, 130, 0xA, &sv) == HO::open);
+            g.Note(0xB, boss, 1, false, nullptr, 0);
+            g.Note(0xB, nullptr, 0, false, boss, 1);
+            CHECK(r::HostOrderAt(g, 130, 0xB, &sv) == HO::completed && sv == HO::completed);
+            // his Retry: the order again in progress, even while its completion is still named
+            g.Note(0xA, boss, 1, false, boss, 1);
+            CHECK(r::HostOrderAt(g, 130, 0xA, &sv) == HO::open && sv == HO::open);
+            g.Note(0xF, nullptr, 0, false, boss, 1);
+            g.Note(0xF, boss, 1, false, nullptr, 0);
+            CHECK(r::HostOrderAt(g, 130, 0xF, &sv) == HO::open && sv == HO::open);
+            // the book keeps the newest stories
+            for (std::uint32_t i = 0; i < 20; ++i) hb.Note(0x100 + i, next, 1, false, nullptr, 0);
+            CHECK(hb.n == r::HostOrderBook::kEntries && r::HostOrderAt(hb, 130, 0xB, &sv) == HO::completed && sv == HO::unknown);
+            CHECK(r::HostOrderAt(hb, 130, 0x113, &sv) == HO::completed && sv == HO::completed);
+            CHECK(r::HostOrderAt(hb, 0, 0x113, &sv) == HO::unknown && r::HostOrderAt(hb, 0x100000082ull, 0x113, &sv) == HO::unknown);
+        }
+        // a second phase (AfterBeatBoss off, BossBattle stays; or BossBattle again), another world, the state over: all start over
+        r::BossEndTrack p = tr;
+        r::BossEndStep(p, 12300000, kFight, 24, 5, 130);
+        CHECK(p.id == 0 && r::BossEndHeld(p, in) != nullptr);
+        p = tr;
+        r::BossEndStep(p, 12300000, 1ull << 16, 24, 5, 130);
+        CHECK(p.id == 130);                                            // BossBattle off alone: still the same end
+        r::BossEndStep(p, 12301000, kBeat, 24, 5, 130);
+        CHECK(p.id == 0);
+        p = tr;
+        r::BossEndStep(p, 12300000, kBeat, 25, 5, 130);
+        CHECK(p.id == 0);
+        p = tr;
+        r::BossEndStep(p, 12300000, 0, 24, 5, 130);
+        CHECK(p.id == 0 && r::BossEndHeld(p, in) != nullptr);
+    }
     // review fix: the cap's never-cut-into set (also the re-check just before the load call after a cap)
     CHECK(std::strcmp(r::StoryCapBlock(0, false, false), "no game state") == 0);   // nothing known: never loaded
     CHECK(r::StoryCapBlock(0, true, false) == nullptr);

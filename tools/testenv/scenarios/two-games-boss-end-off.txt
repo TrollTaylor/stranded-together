@@ -1,0 +1,63 @@
+# round 24 (r24), a player's report (v1.5.0: "after we beat the first boss my game got stuck in state BossBattle|AfterBeatBoss and I couldn't
+# move or open the menu ... fixed only when the host made a save and reloaded"; docs/coop-session.md "Her boss state after the host's boss
+# (r24)"): the control, boss_end_follow=0 (as v1.5.0).
+# Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-end-off -SeedSaves story-pack -GuestSeed profile-only -Id r24
+# As two-games-boss-end from its step B on. The host's save with the completed order comes and never loads, past the 120 s cap too: she
+# stays without her controls. **It asserts the old fault.**
+# select: probe
+# covers: story-follow orders enemies
+role host
+graphics low
+timeout 700
+launcherini local-test
+@guest ini boss_end_follow=0
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 30 \[story\] guest lock on \(story_guest_lock=3: main and sub orders\)
+@guest waitlog 30 \[config\] boss_end_follow=0
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 10 \[orders\] host: Order 5 \(main, id 60\), Order 6 \(sub, id 65\)$
+wait 3000
+@guest untilnew 30 500 ly=32763 -> ok: .*player moved ([1-9][0-9]*\.[0-9]+|0\.[3-9][0-9]*) m => pad none 1000 ly=32763
+# ---- the boss is beaten (AfterBeatBoss): the game takes her controls
+log GUEST: THE BOSS IS BEATEN
+@guest action boss_state 2
+@guest waitlog 5 \[boss\] boss_state 2: asked: requested BossBattle 1, AfterBeatBoss 1
+wait 1500
+@guest pad none 1000 ly=-32763
+@guest waitnew 5 ly=-32763 -> ok: .*player moved 0\.[0-2][0-9]* m
+@guest pad START 150
+wait 2000
+@guest action log_status
+@guest waitnew 5 status: game state: \S+ \[BossBattle\|AfterBeatBoss(\|bit35)?\]
+@guest screenshot 02-guest-stuck
+# ---- her game's completion of the fight's order refused by the lock (the lab complete, as two-games-guest-lock)
+@guest until 60 5000 \[story\] order 5 complete: refused by the guest lock \(id 60, attempt 4\) => action story_order 2 5
+# ---- the host completes it: his follow save brings the new story
+log HOST: ORDER 5 COMPLETE
+action story_order 2 5
+waitlog 30 \[story\] order 5 completed by request after
+waitlog 120 \[coop\] host: story follow offer \((autosave|manualsave|quicksave)[0-9]+\): load #[0-9]+, world #[0-9]+
+@guest waitlog 90 \[coop\] guest: the host's story moved on: its save #[0-9]+ is loaded once your game is clear
+@guest waitlog 5 \[coop\] guest: story follow waits \(BossBattle\)
+log GUEST: PAST THE 120 S CAP
+@guest waitlog 140 \[coop\] guest: story follow: past the 120 s wait cap, but a load never cuts into BossBattle: it waits until that ends
+wait 20000
+@guest nolog \[coop\] guest: story follow: loading the host's save
+@guest nolog \[coop\] guest: boss end:
+@guest pad none 1000 ly=32763
+@guest waitnew 5 ly=32763 -> ok: .*player moved 0\.[0-2][0-9]* m
+@guest action log_status
+@guest waitnew 5 status: game state: \S+ \[BossBattle\|AfterBeatBoss(\|bit35)?\]
+@guest screenshot 03-guest-still-stuck
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[coop\] byte check FAILED
+@guest nolog \[story\] guest lock: .*CHANGED
+nolog \[coop\] host: story follow: a new world
+wait 1000
+@guest quit
+wait 3000
+quit

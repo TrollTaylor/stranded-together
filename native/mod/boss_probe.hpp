@@ -34,4 +34,9 @@ void Install(const Config& cfg) noexcept;
 // Game thread, every frame (player_sync's tick): the 10 s site summaries, the 1 Hz vitals, the game state bits, the deferred lines.
 void Tick(double now_ms, game::Entity* local) noexcept;
 
+// Round 24 (r24), the debug action boss_state (docs/debug-actions.md "Boss state"), game thread; hidden runs only: the game's own
+// NotifyBossBattle 0x1433CA0C0 / NotifyBeatBoss 0x1433CA050 (byte-checked), which only ask for the DSGameState bits 15 / 16 (and 58
+// off): op 0 both off, 1 BossBattle on and AfterBeatBoss off, 2 both on. No boss, no order. Works without boss_probe=1.
+bool StateCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept;
+
 }  // namespace st::bossprobe

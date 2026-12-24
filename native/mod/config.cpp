@@ -685,6 +685,14 @@ Config LoadConfig(const std::wstring& dir) {
             c.down_rejoin = ParseBool(v);
             continue;
         }
+        if (k == "boss_end_follow") {  // round 24 (r24): coop_session.cpp (her boss state after its order was refused)
+            c.boss_end_follow = ParseBool(v);
+            continue;
+        }
+        if (k == "down_story_seam") {  // round 24 (r24): scene_sync.cpp (the scripted Seam after a shared story cutscene)
+            c.down_story_seam = ParseBool(v);
+            continue;
+        }
         if (k == "ft_follow") {  // round 41 G57: scene_sync.cpp (fast travel followed)
             c.ft_follow = ParseBool(v);
             continue;
@@ -1752,6 +1760,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] section_intro_link=%d", c.section_intro_link ? 1 : 0);
     Log("[config] section_rescue=%d", c.section_rescue ? 1 : 0);
     Log("[config] down_rejoin=%d", c.down_rejoin ? 1 : 0);
+    Log("[config] boss_end_follow=%d down_story_seam=%d", c.boss_end_follow ? 1 : 0, c.down_story_seam ? 1 : 0);  // round 24 (r24)
     Log("[config] faint_regroup=%d", c.faint_regroup ? 1 : 0);
     Log("[config] ft_follow=%d ft_room_offer=%d", c.ft_follow ? 1 : 0, c.ft_room_offer ? 1 : 0);
     Log("[config] frange_follow=%d", c.frange_follow ? 1 : 0);

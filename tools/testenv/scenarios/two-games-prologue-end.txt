@@ -1,0 +1,112 @@
+# round 24 (r24), a player's report ("the host finished the cutscene and now I'm seeing it while he is in the private room", the start
+# of the game; docs/coop-session.md "A scripted Seam (r24)"): the end of the Prologue as both players get it, on the launcher's own Local
+# test ini. The host's save is story point 10 (Order 1 in progress). Order 1 is delivered at its terminal near Central Knot City: the
+# chain cs00_s00300 -> s00400 -> s00450 -> s00500 plays linked on both and he skips each part (her copies skip with him); then the
+# voidout and the story's own Seam for both. Up to v1.5.0 she counted that Seam as a death and asked for his newest save after 6 s: the
+# checkpoint his game writes as cs00_s00300 begins, so she played that scene again, alone (20261224-091726, 20261224-092616). Now
+# (down_story_seam=1): no ask, her Seam ends by itself, she can walk. His next save is not part of it: in this private room the game lets
+# nobody save, and no script gets him out of it (20261224-101552; two-games-room-hide). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-prologue-end -SeedSaves story-pack -GuestSeed profile-only -Id r24
+# covers: cut-follow cutscene story host-save
+# select: probe
+role host
+graphics low
+timeout 900
+launcherini local-test
+start story 10 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 120 \[coop\] guest: in the world after
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 60 \[vshare\] guest: world ready
+@guest waitlog 60 \[scene\] partner hello \(role host, caps 0x[0-9A-F]+\): cutscene presence on
+@guest waitplayer 60
+wait 3000
+@both action scene 1 1
+action story 0
+screenshot 01-host-start
+@guest screenshot 01-guest-start
+# ---- 1. Order 1 delivered at its own terminal by pad (hold X, "Make Delivery", "Deliver Requested Cargo", hold A on "Confirm"; route
+# ----    calibrated in 20261224-091452-r24-terminal-explore). A delivery through the dev op completes the order but not the
+# ----    terminal's scene, so the mission never comes to cs00_s00300 (20261224-085816, 20261224-090220).
+log HOST: ORDER 1 DELIVERED AT THE TERMINAL
+goto -128.3 -330 131
+wait 1500
+pad X 1500
+wait 5500
+pad A 150
+wait 4000
+pad A 150
+wait 5000
+screenshot 01b-host-terminal
+pad A 1500
+waitlog 60 \[scene\] cut #[0-9]+ root [0-9a-f-]+: sqCs50S00402
+screenshot 01c-host-delivery-scene
+untilnew 180 3000 \[scene\] cut #[0-9]+ root [0-9a-f-]+: sqCs00S00300 => pad A 150
+waitlog 15 \[scene\] cut follow: host started network b09be560-8d35-754c-a6ce-8a1021d1e46a .*CUTPLAN sent
+@guest waitlog 30 \[scene\] cut #[0-9]+ root [0-9a-f-]+: sqCs00S00300
+@guest waitlog 30 \[scene\] linked \(guid b887aadd
+wait 5000
+screenshot 02-host-s00300
+@guest screenshot 02-guest-s00300
+# ---- 2. he skips each part of the chain
+log HOST: SKIP CS00_S00300
+action scene 2
+wait 800
+action scene 4
+waitlog 60 \[scene\] cut #[0-9]+ root [0-9a-f-]+: sqCs00S00400
+wait 5000
+log HOST: SKIP CS00_S00400
+action scene 2
+wait 800
+action scene 4
+waitlog 60 \[scene\] cut #[0-9]+ root [0-9a-f-]+: sqCs00S00450
+wait 5000
+log HOST: SKIP CS00_S00450
+action scene 2
+wait 800
+action scene 4
+waitlog 60 \[scene\] cut #[0-9]+ root [0-9a-f-]+: sqCs00S00500
+@guest waitlog 30 \[scene\] cut #[0-9]+ root [0-9a-f-]+: sqCs00S00500
+wait 5000
+screenshot 03-host-s00500
+@guest screenshot 03-guest-s00500
+log HOST: SKIP CS00_S00500
+action scene 2
+wait 800
+action scene 4
+# ---- 3. the story's Seam for both: no ask, no load, no second cs00_s00300; hers ends by itself
+@guest waitlog 90 \[rescue\] down: the story's own Seam \(right after a cutscene shared with the host
+wait 6000
+screenshot 04-host-seam
+@guest screenshot 04-guest-seam
+wait 30000
+waitlog 150 \[scene\] cut #[0-9]+ root [0-9a-f-]+: sq_cs00_s00600
+@guest waitlog 60 \[rescue\] .*up again
+@guest nolog \[scene\] cut #[2-9] root [0-9a-f-]+: sqCs00S00300
+nolog \[coop\] host: the partner is down
+screenshot 05-host-room-scene
+@guest action story 0
+@guest action log_status
+@guest screenshot 05-guest-free
+# after the Seam her game plays its own scene at the crater (state Cutscene for about 20 s): it moves her too, so it ends first
+@guest waitlog 60 \[self\] cutscene over after [0-9.]+ s \(state now 0x800000000 \[bit35\]\)
+log GUEST: WALKS
+@guest untilnew 90 1000 ly=32763 -> ok: .*player moved ([1-9][0-9]*\.[0-9]+|0\.[3-9][0-9]*) m => pad none 1000 ly=32763
+# ---- 4. he skips the room's scene and is in his private room; nothing is loaded in her game
+log HOST: SKIPS THE ROOM SCENE
+action scene 2
+wait 800
+action scene 4
+wait 30000
+screenshot 06-host-room
+@guest screenshot 06-guest-later
+@guest nolog \[scene\] cut #[2-9] root [0-9a-f-]+: sqCs00S00300
+@guest nolog \[coop\] guest: story follow: loading the host's save
+@guest nolog \[rescue\] down: .*asking the host for his newest save
+nolog \[coop\] host: the partner is down
+@guest untilnew 10 1000 ly=-32763 -> ok: .*player moved ([1-9][0-9]*\.[0-9]+|0\.[3-9][0-9]*) m => pad none 1000 ly=-32763
+@both action log_status
+@both action scene 1 0
+@guest quit
+wait 3000
+quit

@@ -1,0 +1,98 @@
+# round 24 (r24), a player's report (v1.5.0: "after we beat the first boss my game got stuck in state BossBattle|AfterBeatBoss and I couldn't
+# move or open the menu ... fixed only when the host made a save and reloaded"; docs/coop-session.md "Her boss state after the host's boss
+# (r24)"). Hidden:
+#   pwsh -File tools\testenv\Run-Batch.ps1 -Scenarios two-games-boss-end -SeedSaves story-pack -GuestSeed profile-only -Id r24
+# The launcher's Local test files, no ini line. The boss itself is not driven: boss_state asks for the game's own BossBattle /
+# AfterBeatBoss state (its NotifyBossBattle / NotifyBeatBoss), story_order 2 stands in for the order's completion on both games.
+# A: a live fight (BossBattle). The host completes his sub order (Order 6): a real follow save, ahead of her story, but from before the end
+# of the boss's order. It waits; so it does after her own Order 6 was refused in the fight. B: AfterBeatBoss as well: she cannot walk or
+# open the menu; her completion of Order 5 is refused; the save waits on while the host still has that order. C: he completes it: the
+# save of A is given up, never loaded; his new one loads, the state is gone, she walks and opens the menu. The control with
+# boss_end_follow=0: two-games-boss-end-off.
+# covers: story-follow orders enemies
+role host
+graphics low
+timeout 600
+launcherini local-test
+start story 13 control 200
+waitlog 60 \[coop\] host: the title load returned 1
+@guest waitlog 30 \[story\] guest lock on \(story_guest_lock=3: main and sub orders\)
+@guest waitlog 30 \[config\] boss_end_follow=1
+@guest waitlog 120 \[coop\] guest: in the world after
+@guest waitplayer 60
+waitlog 60 \[vshare\] host: world ready
+@guest waitlog 10 \[orders\] host: Order 5 \(main, id 60\), Order 6 \(sub, id 65\)$
+wait 3000
+@guest untilnew 30 500 ly=32763 -> ok: .*player moved ([1-9][0-9]*\.[0-9]+|0\.[3-9][0-9]*) m => pad none 1000 ly=32763
+# ---- A: a fight that runs (BossBattle, no order refused): his follow save comes and waits
+log GUEST: A LIVE FIGHT
+@guest action boss_state 1
+@guest waitlog 5 \[boss\] boss_state 1: asked: requested BossBattle 1, AfterBeatBoss 0
+wait 500
+@guest action log_status
+@guest waitnew 5 status: game state: \S+ \[BossBattle
+log HOST: ORDER 6 (SUB) COMPLETE
+action story_order 2 6
+waitlog 30 \[story\] order 6 completed by request after
+waitnew 120 \[coop\] host: story follow offer \((autosave|manualsave|quicksave)[0-9]+\): load #2, world #[0-9]+, episode [0-9]+, 5 completed
+@guest waitlog 90 \[coop\] guest: the host's story moved on: its save #2 is loaded once your game is clear
+@guest waitlog 5 \[coop\] guest: story follow waits \(BossBattle\)
+@guest waitlog 5 \[coop\] guest: boss end: her boss state still holds the host's save #2: her own boss is not beaten
+# her own Order 6 refused in the fight, the host has completed it, his save is ahead: no end of the fight all the same
+@guest until 60 5000 \[story\] order 6 complete: refused by the guest lock => action story_order 2 6
+wait 20000
+@guest nolog \[coop\] guest: story follow: loading the host's save
+@guest nolog \[coop\] guest: boss end: the lock refused order
+@guest nolog \[coop\] guest: boss end: her fight is over
+@guest screenshot 01-guest-live-fight
+# ---- the boss is beaten (AfterBeatBoss): the game takes her controls
+log GUEST: THE BOSS IS BEATEN
+@guest action boss_state 2
+@guest waitlog 5 \[boss\] boss_state 2: asked: requested BossBattle 1, AfterBeatBoss 1
+wait 1500
+@guest pad none 1000 ly=-32763
+@guest waitnew 5 ly=-32763 -> ok: .*player moved 0\.[0-2][0-9]* m
+@guest pad START 150
+wait 2000
+@guest action log_status
+@guest waitnew 5 status: game state: \S+ \[BossBattle\|AfterBeatBoss(\|bit35)?\]
+@guest screenshot 02-guest-stuck
+# ---- her game's completion of the fight's order refused by the lock (the lab complete, as two-games-guest-lock)
+@guest until 60 5000 \[story\] order 5 complete: refused by the guest lock \(id 60, attempt 4\) => action story_order 2 5
+@guest waitlog 5 \[coop\] guest: boss end: the lock refused order id 60 in her boss state \(BossBattle AfterBeatBoss\)
+@guest waitlog 15 \[coop\] guest: boss end: her boss state still holds the host's save #2: the host still has this order in progress \(order id 60\)
+wait 8000
+@guest nolog \[coop\] guest: story follow: loading the host's save
+@guest nolog \[coop\] guest: boss end: her fight is over
+# ---- the host completes it: his follow save brings the new story
+log HOST: ORDER 5 COMPLETE
+action story_order 2 5
+waitlog 30 \[story\] order 5 completed by request after
+waitnew 120 \[coop\] host: story follow offer \((autosave|manualsave|quicksave)[0-9]+\): load #[0-9]+, world #[0-9]+, episode [0-9]+, 6 completed
+# the save of A still waits and holds the newer one back: given up, though it is ahead of her story
+@guest waitlog 30 \[coop\] guest: boss end: her boss state still holds the host's save #2: the host's save is from before he completed this order
+@guest waitlog 30 \[coop\] guest: boss end: the host's save #2 is from before the end of her fight
+@guest waitlog 60 \[coop\] guest: boss end: her fight is over: order id 60 was refused here
+@guest waitlog 30 \[coop\] guest: story follow: loading the host's save #3 after [0-9.]+ s \(clear for 3 s\)
+@guest nolog \[coop\] guest: story follow: loading the host's save #2
+@guest waitlog 120 \[coop\] guest: story follow: in the host's world #[0-9]+ again \(save #3\)
+@guest waitplayer 60
+@guest waitlog 25 \[coop\] guest: story follow verified \(episode
+wait 4000
+@guest action log_status
+@guest waitnew 5 status: game state: 0x(0|800000000) 
+@guest untilnew 20 500 ly=32763 -> ok: .*player moved ([1-9][0-9]*\.[0-9]+|0\.[3-9][0-9]*) m => pad none 1000 ly=32763
+@guest screenshot 04-guest-walked
+@guest pad START 150
+wait 1500
+@guest until 10 500 status: game state: \S+ \[[^\]]*(HandcuffDevice|PauseMenu) => action log_status
+@guest screenshot 05-guest-menu
+@guest pad START 150
+@guest nolog \[coop\] guest: story follow MISMATCH
+@guest nolog \[coop\] byte check FAILED
+@guest nolog \[story\] guest lock: .*CHANGED
+nolog \[coop\] host: story follow: a new world
+wait 1000
+@guest quit
+wait 3000
+quit

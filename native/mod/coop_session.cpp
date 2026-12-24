@@ -435,6 +435,18 @@ struct StoryGuest {
     char last[160] = {};          // the last verify, for the status
 };
 StoryGuest g_sg;
+// Round 24 (r24, boss_end_follow; rules::BossEndStep / BossEndHeld): her boss state after the lock refused its order. Game thread.
+rules::BossEndTrack g_boss_end;
+rules::HostOrderBook g_host_book;  // ... and the host's orders as his ORD1s told them
+struct BossEndRead {
+    double next_ms = 0;            // her story read again (1 Hz while it matters)
+    bool ok = false;
+    storyrules::Summary s;
+    bool hers_has = false;         // the refused order (main or sub) is in progress in her game
+    std::uint32_t counter = 0;     // the waiting save the last line was for
+    const char* told = "";         // the last line's reason ("" = none yet, nullptr = released)
+    std::uint32_t stale = 0;       // this waiting save is from before the fight's end: given up (BossEndDrop)
+} g_boss_read;
 // Round 35 S0 (scene_sync.cpp SetStoryDownForce): the guest down (KnotSpace / PlayerDied) in a section for 20 s. Game thread.
 bool g_story_down_force = false;
 bool g_story_down_open = false;  // round 38 (G31): ... down 3 s in an open region instead
@@ -2257,10 +2269,75 @@ std::uint8_t ReadDanger() noexcept {
     if (!m || !mem::Rd(m + kDangerCatcher, catcher) || !mem::Rd(m + kDangerCombat, combat)) return 0;
     return static_cast<std::uint8_t>((combat ? rules::kStoryCombat : 0) | (catcher ? rules::kStoryCatcher : 0));
 }
-StoryGs ReadStoryGs() {
+// Round 24 (r24): each guest tick: the host's orders into the book, the lock's refusals against her boss state (rules::BossEndStep).
+void BossEndTick(double now) {
+    if (!g_cfg.boss_end_follow) return;
+    orderrules::Msg m;
+    if (orders::HostOrders(now, &m, nullptr) && (m.flags & orderrules::kFlagStory)) {
+        std::uint32_t open[orderrules::kMaxOrders] = {};
+        int n_open = 0;
+        for (int i = 0; i < m.n_orders && i < orderrules::kMaxOrders; ++i) open[n_open++] = m.orders[i].id;
+        g_host_book.Note(m.done_crc, open, n_open, m.n_orders >= orderrules::kMaxOrders, m.done, (std::min)(m.n_done, orderrules::kMaxDone));
+    }
+    std::uint64_t cur = 0, req = 0;
+    if (!game::ReadGameState(&cur, &req)) return;
+    std::uint32_t n = 0;
+    std::uint64_t id = 0;
+    storylock::SuccessRefusals(&n, &id);
+    if (rules::BossEndStep(g_boss_end, now, cur | req, LocalWorldSerial(), n, id))
+        Log("[coop] guest: boss end: the lock refused order id %llu in her boss state (%s%s): only a load of the host's save ends that state",
+            static_cast<unsigned long long>(id), (g_boss_end.bits & rules::kGsBoss) ? "BossBattle " : "", (g_boss_end.bits & rules::kGsBeatBoss) ? "AfterBeatBoss" : "");
+}
+// The game state the gate of the waiting save #counter sees: without the boss bits once her fight is over for certain.
+std::uint64_t BossEndGate(double now, std::uint32_t counter, std::uint64_t gs) {
+    if (!g_cfg.boss_end_follow || !(gs & (rules::kGsBoss | rules::kGsBeatBoss))) return gs;
+    BossEndRead& r = g_boss_read;
+    if (g_boss_end.id && now >= r.next_ms) {
+        r.next_ms = now + 1000;
+        r.ok = story::ReadNow(&r.s) && r.s.valid;
+        // Her order itself, not the summary's list (cut at six). Kind 0 / 1: the main / sub list's (story_state.cpp ReadSummary).
+        story::InfoView iv;
+        r.hers_has = story::MissionInfoOf(g_boss_end.id, &iv) && iv.state == storyrules::kStateProgress && iv.res_read && iv.res_kind <= 1;
+    }
+    rules::BossEndIn in;
+    in.now_ms = now;
+    {
+        Lock l;
+        if (const stx::Story* st = g_story_rx.Find(counter)) {
+            in.save_known = true, in.save_main = st->main_done, in.save_sub = st->sub_done;
+            in.host = rules::HostOrderAt(g_host_book, g_boss_end.id, st->done_crc, &in.save);
+        } else {
+            in.host = rules::HostOrderAt(g_host_book, g_boss_end.id, 0, nullptr);
+        }
+    }
+    orderrules::Msg m;
+    if (orders::HostOrders(now, &m, nullptr) && (m.flags & orderrules::kFlagStory)) in.host_waits = (m.flags & orderrules::kFlagFollowWait) != 0;
+    else in.host = rules::HostOrder::unknown;   // no fresh ORD1, or he loads
+    in.hers_known = r.ok;
+    in.hers_has = r.hers_has;
+    in.her_main = r.s.main_done;
+    in.her_sub = r.s.sub_done;
+    const char* held = rules::BossEndHeld(g_boss_end, in);
+    r.stale = rules::BossEndStale(g_boss_end, in) ? counter : 0;
+    if (r.counter != counter || held != r.told) {
+        r.counter = counter;
+        r.told = held;
+        if (held)
+            Log("[coop] guest: boss end: her boss state still holds the host's save #%u: %s (order id %llu)", counter, held,
+                static_cast<unsigned long long>(g_boss_end.id));
+        else
+            Log("[coop] guest: boss end: her fight is over: order id %llu was refused here %.1f s ago, the host has completed it, his save #%u is from after that "
+                "(main %d, sub %d; hers %d, %d): her boss state no longer holds the load",
+                static_cast<unsigned long long>(g_boss_end.id), (now - g_boss_end.refused_ms) / 1000.0, counter, in.save_main, in.save_sub, in.her_main, in.her_sub);
+    }
+    return held ? gs : rules::BossEndGs(gs);
+}
+// `gate_counter`: the story follow gate's reads name the save that waits (BossEndGate); every other caller sees the state as it is.
+StoryGs ReadStoryGs(double now = 0, std::uint32_t gate_counter = 0) {
     std::uint64_t cur = 0, req = 0;
     const bool gs_ok = game::ReadGameState(&cur, &req);
-    const std::uint64_t gs = gs_ok ? (cur | req) : 0;
+    std::uint64_t gs = gs_ok ? (cur | req) : 0;
+    if (gate_counter) gs = BossEndGate(now, gate_counter, gs);
     std::uint64_t ls = 0;
     std::uint32_t mask = 0;
     const char* lo = game::LoadOrSetup(&ls, &mask);
@@ -2288,7 +2365,7 @@ bool StoryGateOpen(double now, std::uint32_t counter) {
             counter, rules::kStoryCleanMs / 1000.0, g_cfg.story_follow_wait_s);
         g_ts.next_view_ms = 0;
     }
-    const StoryGs st = ReadStoryGs();
+    const StoryGs st = ReadStoryGs(now, counter);
     const char* why = st.block;
     if (why) {
         s.clean_since = 0;
@@ -2354,9 +2431,9 @@ bool StoryGateOpen(double now, std::uint32_t counter) {
 
 // Just before the in-world load call (review fix): the gate opened at least 200 ms earlier (the slot cache refresh between),
 // so it is checked again. Null: the load goes ahead. Else the gate waits again for this save (its banner time and cap kept).
-const char* StoryGateRecheck() {
+const char* StoryGateRecheck(double now) {
     StoryGuest& s = g_sg;
-    const StoryGs st = ReadStoryGs();
+    const StoryGs st = ReadStoryGs(now, s.counter);
     const char* why = s.by_down ? st.cap_hard : s.by_cap ? st.cap : st.block;   // round 39 (G43): down: the hard cap set only
     if (why && s.by_down && rescue::rules::StoryLoadWhileDown(g_story_down_force, why, st.cap_rest)) why = nullptr;  // round 35 S0: still down
     if (!why) return nullptr;
@@ -2684,6 +2761,24 @@ bool NgtAdopt(double now, bool playable) {
     return true;
 }
 
+// Round 24 (r24): the save that waits is from before the end of her fight, and the host's newer one cannot be sent while it waits: given
+// up. Its RESULT is ok, as for a save adopted without a load (NgtAdopt): load_refused would make her "waiting" for him, and he would send
+// the same old save as a late join and forget the newer one (run 20261224-100355). True: dropped.
+bool BossEndDrop(std::uint32_t counter) {
+    if (!counter || g_boss_read.stale != counter) return false;
+    g_boss_read.stale = 0;
+    {
+        Lock l;
+        if (!g_pending.ready || g_pending.taken || g_pending.offer.load_counter != counter || g_pending.offer.reason != stx::Reason::story_follow) return false;
+        g_pending.ready = false;
+    }
+    g_sg.waiting = false;
+    PostLoadResult(stx::ResultCode::ok);
+    Log("[coop] guest: boss end: the host's save #%u is from before the end of her fight and his newer one waits behind it: given up, the newer one comes",
+        counter);
+    return true;
+}
+
 void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, const game::Guid& guid, bool stable) {
     TickState& t = g_ts;
     switch (t.load) {
@@ -2728,7 +2823,10 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             ngt_first = ngt_first && session != 0 && ngt::GuestCoStarted();
             if (ngt_first && NgtAdopt(now, player != nullptr && stable)) return;
             // Round 32 D: a story-follow save in the world waits at its gate (StoryGateOpen).
-            if ((story || ngt_first) && session != 0 && !StoryGateOpen(now, story_counter)) return;
+            if ((story || ngt_first) && session != 0 && !StoryGateOpen(now, story_counter)) {
+                if (story) BossEndDrop(story_counter);  // round 24 (r24)
+                return;
+            }
             if (session == 0) g_sg.waiting = false;
             // At the title: only once its menu is up (rules::GuestTitleLoadReady: the relabelled title page on screen for
             // a moment, or, without it, the time rule past the boot screens / the teardown after QuitGame). Until then
@@ -2779,7 +2877,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             // Review fix: a story-follow load in the world checks its gate again here (a cutscene trigger, a menu, a load may
             // have come since it opened): back to the gate with the save kept (not taken, so a newer one may replace it).
             if (session != 0 && (t.job.offer.reason == stx::Reason::story_follow || (t.job.offer.reason == stx::Reason::new_game_first_save && ngt::GuestCoStarted())) &&
-                StoryGateRecheck()) {
+                StoryGateRecheck(now)) {
                 Lock l;
                 if (g_pending.taken && g_pending.offer.load_counter == t.job.offer.load_counter) g_pending.taken = false;
                 t.load = TickState::Load::idle;
@@ -4426,6 +4524,7 @@ void Tick(double now) noexcept {
             Log("[title] no title page 45 s after the start (the game still in its boot screens, or a notice before them?): the waiting "
                 "panel explains the wait (no input block); the gate holds; the load waits for the title (the time rule is the backstop)");
         }
+        BossEndTick(now);  // round 24 (r24)
         GuestLoadTick(now, session, player, guid, stable);
         g_guest_load_busy.store(t.load != TickState::Load::idle);
         // Round 38 (G32): the game's own quick saves in the co-op folder (the post-load one): looked for 10 s after each

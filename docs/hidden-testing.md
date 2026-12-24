@@ -6481,6 +6481,60 @@ stood in), WorldReady on a native death retry, a second guest receiving the mask
 delivery of a held copy (B3's run `20261214-153928-two-games-delivery-lost` covers it: his held piece deleted). two-games-cargo-give was not rerun (its owner reruns it). All passing runs:
 saves unchanged, 0 game-server writes; they are in tools/testenv/protected-runs.txt.
 
+## r24: the Prologue's end replayed for the guest (devdash `r24`; v1.5.0; the launcher's Local test files with no ini lines)
+
+A player's report: at the start of the game the host "finished the cutscene and now I'm seeing it while he's in the private room". New
+scenario two-games-prologue-end (`# select: probe`; story-pack point 10, `-GuestSeed profile-only`). It delivers Order 1 by pad at the
+real terminal of Central Knot City: `goto -128.3 -330 131`, hold X 1.5 s, A ("Make Delivery"), A ("Deliver Requested Cargo"), hold A
+1.5 s ("Confirm"). The runs below up to 093305 are v1.5.0 and **assert the fault** (her second cs00_s00300); since the fix
+(`down_story_seam=1`, docs/coop-session.md "A scripted Seam (r24)") the scenario asserts that it does not come.
+
+What happens: his game writes its quick save ("Order Completed: No. 1") at the moment cs00_s00300 begins, with the scene's persistent
+play fact set, so the save starts the scene again when it is loaded. cs00_s00300 to s00500 play linked and end in the scripted Seam. Six
+seconds into it `down_rejoin` takes that Seam for a death and asks for his newest save (`the partner is down (ask #1)`): that quick
+save. She loads it and gets the scene again, alone, while he goes on to sq_cs00_s00600 and his private room. Two testers' logs
+(v1.0.13, v1.0.14) show the same ask and the same replay.
+
+| run | scenario | result |
+|---|---|---|
+| `20261224-085406-two-games-prologue-end` | he walks to the place with Order 1 still open | FAIL (scenario): the scene does not start before the delivery. |
+| `20261224-085816-two-games-prologue-end`, `20261224-090220-two-games-prologue-end` | Order 1 completed by the dev delivery | FAIL (scenario): the order completes but not the terminal's scene, so the mission never starts cs00_s00300. In the second one `story_cut 1 2 1` started it; she then loaded a save written before the scene and nothing replayed. |
+| `20261224-091248-r24-terminal-explore`, `20261224-091452-r24-terminal-explore` | solo held sessions | The terminal's pad route found. |
+| `20261224-091726-two-games-prologue-end` | the real delivery | FAIL on one line (it waited for "story follow offer"; the save is offered by the down ask). Reproduced: her replay began at 228.6 s and still ran at the run's end over 200 s later; he was in his private room meanwhile. |
+| `20261224-092616-two-games-prologue-end` | the line corrected | PASS (94 steps). Reproduced again. She then skips cs00_s00300 and cs00_s00400: her screen stays black (`black screen seen ... not lifted`) for the last 40 s of the run: cs00_s00450's mirrored AlreadyPlaying ends the chain there. |
+| `20261224-093305-prologue-end-nodown` | a control outside the repo: the same with `@guest ini down_rejoin=0` | PASS. No load and no replay: her own Seam ends after 70 s without input, she stands free at the crater and is told that he is in the private room. |
+| `20261224-101552-two-games-prologue-end` | the fix, the launcher's defaults | FAIL on the last step only (scenario): the game refuses a save in his private room (`Sam is not free: ... PrivateRoom`), and no script leaves that room. All before it held: `the story's own Seam ...`, no ask, no load, no second cs00_s00300, her Seam over after 70 s, she walks. |
+| `20261224-102201-two-games-prologue-end` | without that step | **PASS** (91 steps), the launcher's defaults. The chain once, linked; her Seam 190.6 s to 260.7 s, no ask, no load. Its walk step came while a scene of hers still ran and proves nothing; the pad moved her 0.47 m later (307.5 s), while he was in his private room. |
+| `20261224-105804-two-games-prologue-end` | the walk step waits for that scene's end; the reviewed build | **PASS** (92 steps), the launcher's defaults. The chain once; her Seam 188.5 s to 258.6 s, no ask, no load; then a scene of her own until 281.7 s; the pad moves her 0.98 m, and 1.28 m 34 s later. |
+
+Not run: what follows on her side at his next save (Order 2); a real New Game up to here.
+
+## r24: her boss state after the host's boss (devdash `r24`; `boss_end_follow`; the launcher's Local test files with no ini lines)
+
+A tester's guest could not move or open a menu after the first boss: docs/coop-session.md "Her boss state after the host's boss (r24)". New
+scenarios (story-pack, `-GuestSeed profile-only`; story point 13, Order 5 = id 60): two-games-boss-end-off (`# select: probe`, `@guest ini
+boss_end_follow=0`: **asserts the old fault**) and two-games-boss-end (the fix). The boss is not fought: `boss_state` (docs/debug-actions.md)
+asks for the game's own state on the guest, `story_order 2 5` completes the order on the host and is refused on the guest. So these runs show
+the gate, not why the state stays up in the real game. Two rows are scratch scenarios outside the repo that show the review's findings on the
+first version; both cases are in two-games-boss-end since.
+
+| run | scenario | result |
+|---|---|---|
+| `20261224-095529-two-games-boss-end-off` | the key off | **PASS** (47 steps), the fault: pad forward moves her 0.00 m and START opens nothing; her completion is refused; his save with the completed order waits (`BossBattle`), past the 120 s cap too; 0.00 m again at the end. |
+| `20261224-095921-two-games-boss-end` | the fix, first version | FAIL, a real fault of the fix: the save that had come during the live fight still waited, and the host sends one save at a time, so the newer one never came. |
+| `20261224-100355-two-games-boss-end` | the old save given up with RESULT load_refused | FAIL, worse: she counts as waiting for him, he sends the same old save again as a late join and drops the newer one. |
+| `20261224-100832-two-games-boss-end` | RESULT ok instead | FAIL on one line of the scenario (it expected world #1; she had joined late, world #2). The guest's log shows the whole fix working. |
+| `20261224-101248-two-games-boss-end` | that line corrected | **PASS** (73 steps), the launcher's defaults. A live fight: his save waits 25 s, nothing loads. Beaten: 0.00 m, no menu; refused; while he still has the order the save waits on. He completes it: the old save is given up, the new one comes, `clear for 3 s`, loaded, verified; the state is gone, she walks 2.37 m, START opens the map. |
+| `20261224-104849-old-presave` | the first version; the host completes Order 6 (sub) during her live fight, then Order 5 (scratch) | PASS, it asserts the fault: the save from before the fight's end is ahead of her story by Order 6, and she loads it once Order 5 is done. |
+| `20261224-105052-old-livefight` | the first version; her own Order 6 refused in the live fight (scratch) | PASS, it asserts the fault: the host's save loads into BossBattle. |
+| `20261224-105553-two-games-boss-end` | the reviewed fix, both cases added | **PASS** (77 steps), the launcher's defaults. Live fight, her Order 6 refused: the save waits. Beaten: 0.00 m, no menu. He completes Order 5: the old save is given up though ahead, the new one loads (`clear for 3 s`) and is verified, she walks 2.42 m, START opens a menu. |
+| `20261224-110517-two-games-boss-end-off` | the key off, the reviewed build | **PASS** (47 steps), the fault as before. |
+| `20261224-110346-two-games-story-follow` | an ordinary story follow, the reviewed build | **PASS** (55 steps). |
+| `20261224-102739-two-games-story-follow` | an ordinary story follow, the first version | **PASS** (55 steps). |
+| `20261224-102911-two-games-guest-down-open` | a real death in the open world (complete-100) | FAIL (scenario, not run since 2026-12-04): it expected the teleport line of before r16. The ask came at 6 s, the save loaded, she stood 1.5 m from him. |
+| `20261224-103543-two-games-guest-down-open` | that line corrected in the scenario | **PASS** (59 steps): a real death still asks after 6 s, and a story save on its way still loads in her Seam. |
+| `20261224-111304-two-games-guest-down-open` | the same on the final build | **PASS** (59 steps). |
+
 ## r23: a lost job's leftovers (v1.0.19; `delivery_lost=3`; the launcher's Local test files with no ini lines)
 
 docs/coop-session.md "A lost job's leftovers (r23)": a tester's host crashed on the results screen at ds.exe+0x3250844 (once) and

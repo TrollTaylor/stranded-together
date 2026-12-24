@@ -12,6 +12,7 @@
 #include "debug_actions.hpp"
 #include "dev_tools.hpp"
 #include "actor_census.hpp"
+#include "boss_probe.hpp"
 #include "enemy_census.hpp"
 #include "enemy_combat.hpp"
 #include "enemy_sync.hpp"
@@ -648,6 +649,9 @@ bool Command(int, char* msg, std::size_t cap) noexcept { return std::snprintf(ms
 namespace st::perfcost {  // round 17 (R3): the perf action's handler (perf_cost.cpp is not in the harness)
 bool Command(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "perf (stub)"), true; }
 }  // namespace st::perfcost
+namespace st::bossprobe {  // round 24 (r24): the boss_state action's handler (boss_probe.cpp is not in the harness)
+bool StateCommand(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "boss state (stub)"), true; }
+}  // namespace st::bossprobe
 namespace st::cutfollow {  // round 18 (B1): the cut_req action's handler (cut_follow.cpp is not in the harness)
 bool CutReqCommand(const double (&)[3], char* msg, std::size_t cap) noexcept { return std::snprintf(msg, cap, "cut req (stub)"), true; }
 }  // namespace st::cutfollow

@@ -879,3 +879,20 @@
 20261223-015557-krope  # EVIDENCE: the old false hang on a climbing rope
 20261223-025010-krope  # EVIDENCE: a teleport taken for a yank
 20261223-031924-krope  # EVIDENCE: a made-up edge in the river
+20261224-091726-two-games-prologue-end  # EVIDENCE: r24, v1.5.0: the guest left alone in the replay of cs00_s00300
+20261224-092616-two-games-prologue-end  # EVIDENCE: r24, v1.5.0: the replay, then her own skips and the black screen
+20261224-093305-prologue-end-nodown  # EVIDENCE: r24: down_rejoin=0 on the guest: her own Seam ends, no replay
+20261224-095529-two-games-boss-end-off  # EVIDENCE: r24: the guest stuck after the boss, boss_end_follow=0
+20261224-095921-two-games-boss-end  # EVIDENCE: r24: an older waiting save keeps the newer one back
+20261224-100355-two-games-boss-end  # EVIDENCE: r24: RESULT load_refused brings the old save back as a late join
+20261224-101248-two-games-boss-end  # EVIDENCE: r24: the fix on the launcher's defaults
+20261224-102201-two-games-prologue-end  # EVIDENCE: r24: the scripted Seam, no replay
+20261224-102739-two-games-story-follow  # EVIDENCE: r24: an ordinary story follow
+20261224-103543-two-games-guest-down-open  # EVIDENCE: r24: a real death still asks for the save
+20261224-111304-two-games-guest-down-open  # EVIDENCE: r24: a real death still asks for the save
+20261224-104849-old-presave  # EVIDENCE: r24 review: the first version loads a save from before the fight's end
+20261224-105052-old-livefight  # EVIDENCE: r24 review: the first version loads into a live fight
+20261224-105553-two-games-boss-end  # EVIDENCE: r24: the reviewed fix on the launcher's defaults
+20261224-105804-two-games-prologue-end  # EVIDENCE: r24: the scripted Seam, she walks after her own scene
+20261224-110346-two-games-story-follow  # EVIDENCE: r24: an ordinary story follow, the reviewed build
+20261224-110517-two-games-boss-end-off  # EVIDENCE: r24: the key off, the reviewed build

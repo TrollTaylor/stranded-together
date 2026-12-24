@@ -2,6 +2,20 @@
 
 What v1.0.19 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open. What v1.5.0 adds:
 "Fun modes", "Split screen" and "More than two players" below.
+(round 24 / r24, v1.5.1: a guest stuck in `BossBattle|AfterBeatBoss` after the first boss, and the Prologue's end played twice for the
+guest; docs/coop-session.md "Her boss state after the host's boss (r24)" and "A scripted Seam (r24)", docs/hidden-testing.md "r24". Open from
+the first: no real boss was fought in a run (the state came from the game's own notifies, the completions from `story_order`); a boss with a
+second phase, more than two players and an older host are unit-tested or read in the code only; that the refused completion is what keeps
+the state up is the likely reading, not traced; if the game's BT catcher flag stays up after a catcher boss is dead (the reported one is a
+catcher; not known), the 3 s clean gate holds on and she loads only by the cap, up to 120 s + 10 s; the answer to her down ask carries his
+story of that moment, not the newest save's own, so such a save can pass for one made after the boss (she would load twice); when the host completes the order while her
+own unlinked copy still fights, his save still waits for her fight; when he never saves, nothing ends her state (clearing it in her
+game at once was left out: it is not known what else the result flow does). Open from the second: his next save after it was not run (his
+private room refuses a save and no script leaves it); after her own Seam she stands free at the crater with Order 1 still open in her game
+until then; Order 2's scenes cs01_s00300 / s00400 / s00500 showed no CUTPLAN in the testers' logs, so she may miss them; a real New Game up
+to here was never run, and before the host's first save a New Game together is two separate worlds. The player who reported it sent
+no logs: that the Seam ask was their cause is the likely reading. On the way: once she had the scene twice, skipping it ended in a black
+screen (`20261224-092616`), not looked into, as the second showing no longer comes.)
 (round 23 / r23, hotfix: a tester's host crashed on the results screen at ds.exe+0x3250844 and ds.exe+0x3409FEB after the guest had
 delivered a lost package; docs/coop-session.md "A lost job's leftovers (r23)", docs/hidden-testing.md "r23". Both crash addresses reproduced
 with the fixes off, 0x3409FEB with a planted value: that the lost job was the tester's cause there is the likely reading, not proven. Open

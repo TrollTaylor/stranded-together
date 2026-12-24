@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "dev_tools.hpp"
+#include "boss_probe.hpp"
 #include "boss_puppet.hpp"
 #include "boss_share.hpp"
 #include "bt_sync.hpp"
@@ -325,6 +326,7 @@ bool DoSplit(const Request& r, char* msg, std::size_t cap) { return splitpads::C
 bool DoTether(const Request& r, char* msg, std::size_t cap) { return tether::Command(r.v, msg, cap); }
 bool DoRope(const Request& r, char* msg, std::size_t cap) { return ropeview::Command(r.v, msg, cap); }
 bool DoMoveFade(const Request& r, char* msg, std::size_t cap) { return movefade::DevCommand(r.v, msg, cap); }
+bool DoBossState(const Request& r, char* msg, std::size_t cap) { return bossprobe::StateCommand(r.v, msg, cap); }  // round 24 (r24)
 bool DoCutReq(const Request& r, char* msg, std::size_t cap) { return cutfollow::CutReqCommand(r.v, msg, cap); }  // round 18 (B1)
 bool DoVisitSelftest(const Request& r, char* msg, std::size_t cap) { return visit::Command(static_cast<int>(r.v[0]), msg, cap); }  // friendly visits
 bool DoEnemyOwn(const Request& r, char* msg, std::size_t cap) { return esync::Own(r.v, msg, cap); }
@@ -1016,6 +1018,11 @@ constexpr Row kRows[] = {
       "3 XInput> <index> this game's controller from now on; 2 <percent> <mute 0|1> its volume, as if the launcher had asked.",
       false},
      &DoSplit},
+    {{Action::boss_state, Tab::tools, "Boss state",
+      "Round 24 (hidden runs only; '[boss] boss_state ...'): the game's own boss notifies, no boss and no order: 0 BossBattle and AfterBeatBoss off, "
+      "1 BossBattle on (as if a fight runs), 2 AfterBeatBoss on as well (as if the boss is beaten: the game takes the controls).",
+      false},
+     &DoBossState},
 };
 constexpr std::size_t kRowCount = sizeof(kRows) / sizeof(kRows[0]);
 static_assert(kRowCount == static_cast<std::size_t>(Action::count), "every Action needs exactly one registry row");

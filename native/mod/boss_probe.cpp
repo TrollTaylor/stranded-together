@@ -312,7 +312,40 @@ void TickBody(double now, game::Entity* local) {
     }
 }
 
+// Round 24 (r24): the game's boss state notifies (void (bool)); both name the DSGameState global [0x147BF6E88].
+constexpr std::uintptr_t kNotifyBossBattle = 0x1433CA0C0, kNotifyBeatBoss = 0x1433CA050, kGsGlobal = 0x147BF6E88;
+constexpr const char* kNotifyBossBattleSig = "84 C9 48 8B 0D ?? ?? ?? ?? 74 20 8B 41 08 48 C1 E8 0F A8 01 75 1F 8B 41 10 48 C1 E8 0F A8 01 75 14 BA 00 80 00 00 E9";
+constexpr const char* kNotifyBeatBossSig = "48 83 EC 28 84 C9 48 8B 0D ?? ?? ?? ?? 74 24 8B 41 08 48 C1 E8 10 A8 01 75 3D 8B 41 10 48 C1 E8 10 A8 01 75 32 BA 00 00 01 00";
+bool CallNotify(std::uintptr_t va, bool on) noexcept {
+    __try {
+        reinterpret_cast<void (*)(bool)>(A(va))(on);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 }  // namespace
+
+bool StateCommand(const double (&v)[3], char* msg, std::size_t cap) noexcept {
+    const int op = static_cast<int>(v[0]);
+    if (!automation::Enabled()) return std::snprintf(msg, cap, "boss_state: hidden runs only"), false;
+    if (op < 0 || op > 2) return std::snprintf(msg, cap, "boss_state: 0 off, 1 BossBattle, 2 BossBattle and AfterBeatBoss"), false;
+    if (!mem::CodeMatches(A(kNotifyBossBattle), kNotifyBossBattleSig) || !mem::CodeMatches(A(kNotifyBeatBoss), kNotifyBeatBossSig) ||
+        mem::RipTarget(A(kNotifyBossBattle) + 2, 3, 7) != A(kGsGlobal) || mem::RipTarget(A(kNotifyBeatBoss) + 6, 3, 7) != A(kGsGlobal))
+        return std::snprintf(msg, cap, "boss_state: refused (a byte check failed)"), false;
+    std::uint64_t cur = 0, req = 0;
+    game::Entity* me = nullptr;
+    if (!mem::Q(A(kGsGlobal)) || !game::ReadGameState(&cur, &req) || !game::TryGetLocalPlayer(&me) || !me)
+        return std::snprintf(msg, cap, "boss_state: refused (not in a world)"), false;
+    const bool ok = CallNotify(kNotifyBeatBoss, op == 2) && CallNotify(kNotifyBossBattle, op != 0);
+    std::uint64_t c2 = 0, r2 = 0;
+    game::ReadGameState(&c2, &r2);
+    std::snprintf(msg, cap, "boss_state %d: %s: requested BossBattle %d, AfterBeatBoss %d", op, ok ? "asked" : "FAULTED", static_cast<int>((r2 >> 15) & 1),
+                  static_cast<int>((r2 >> 16) & 1));
+    Log("[boss] %s", msg);
+    return ok;
+}
 
 void Install(const Config& cfg) noexcept {
     if (!cfg.boss_probe) {

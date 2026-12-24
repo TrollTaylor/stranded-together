@@ -259,6 +259,53 @@ void TestDownOpen() {
     CHECK(DownStep(u, o) == DownAct::none && u.since < 0);
 }
 
+// Round 24 (r24): the story's own Seam (the Prologue's end; run 20261224-092616: the ask 6 s into it brought the scene's checkpoint).
+void TestDownStorySeam() {
+    const auto run = [](bool after_cut, double host_from_ms, double until_ms) {  // the time of the first ask (-1 none)
+        DownTrack t;
+        DownIn in;
+        in.on = in.open = in.down = true;
+        for (double ms = 0; ms <= until_ms; ms += 100) {
+            in.now = 1000 + ms;
+            in.after_cut = after_cut && ms <= kStorySeamCutMs;
+            in.host_too = host_from_ms >= 0 && ms >= host_from_ms;
+            if (DownStep(t, in) == DownAct::request) return ms;
+        }
+        return -1.0;
+    };
+    CHECK(run(true, 0, 90000) < 0);                      // her Seam ends by itself after about 70 s: never asked
+    CHECK(run(true, 4000, 90000) < 0);                   // he gets there a little later
+    CHECK(run(true, 0, 200000) == kDownStoryMs);         // still down: then as any other
+    CHECK(run(false, 0, 90000) == kDownRequestMs);       // both down, no shared cutscene: a death
+    CHECK(run(true, -1, 90000) == kDownRequestMs);       // she alone
+    CHECK(run(true, kDownRequestMs, 90000) == kDownRequestMs);   // he only later: asked already
+    // a cutscene that comes later in the same down never makes it the story's; a story save of his still loads; up starts over
+    DownTrack t;
+    DownIn in;
+    in.on = in.open = in.down = in.host_too = true;
+    DownStep(t, in);
+    in.after_cut = true, in.now = 1000;
+    DownStep(t, in);
+    CHECK(!t.story);
+    in.down = false;
+    DownStep(t, in);
+    in.down = true, in.now = 2000;
+    DownStep(t, in);
+    CHECK(t.story);
+    in.save_here = true, in.now = 2000 + kDownOpenMs;
+    CHECK(DownStep(t, in) == DownAct::load_save);
+    in.down = false;
+    DownStep(t, in);
+    CHECK(!t.story && !t.after_cut);
+    // a section keeps its own rule
+    DownTrack s;
+    in.down = in.in_section = true, in.save_here = false, in.now = 0;
+    DownStep(s, in);
+    CHECK(!s.story);
+    in.now = kDownForceMs;
+    CHECK(DownStep(s, in) == DownAct::wait_host);
+}
+
 void TestDeathGuard() {
     CHECK(DeathGuardBlocks(1000.0f, 0.0f));      // the fatal fall: 1000 -> 0 in one write
     CHECK(DeathGuardBlocks(1000.0f, 0.5f));
@@ -279,6 +326,7 @@ int main() {
     TestRescue();
     TestDown();
     TestDownOpen();
+    TestDownStorySeam();
     TestDeathGuard();
     std::printf("%d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

@@ -163,7 +163,14 @@ inline Rescue RescueDecide(const RescueIn& in) noexcept {
 // that arrives first wins), again every kDownRequestRetryMs while she stays down and nothing arrives.
 inline constexpr double kDownForceMs = 20000, kDownRetryMs = 10000;
 inline constexpr double kDownOpenMs = 3000, kDownRequestMs = 6000, kDownRequestRetryMs = 30000;
+// Round 24 (r24, docs/coop-session.md "A scripted Seam (r24)"; down_story_seam=1): the story itself sends both players to the Seam at the
+// end of a cutscene (the Prologue's voidout). That is no death: the host's newest save is then the scene's own checkpoint, and loading it
+// plays the scene again, alone. A down that begins within kStorySeamCutMs of a story cutscene of hers linked to his, with him in the Seam
+// too or still in that cutscene, asks for no save for kDownStoryMs (her Seam ends by itself after about 70 s); then as any other.
+inline constexpr double kStorySeamCutMs = 3000, kDownStoryMs = 100000;
 struct DownTrack {
+    bool after_cut = false;  // round 24: it began right after a story cutscene shared with the host
+    bool story = false;      // ... and he is in it too: the story's own Seam
     double since = -1;       // down since (-1 up)
     double last_force = -1;  // the newest forced follow
     int forces = 0;
@@ -179,6 +186,8 @@ struct DownIn {
     bool follow_busy = false;  // an area change of hers runs
     bool follow_due = false;   // the host is (fresh) in another area she can follow into
     bool save_here = false;    // a story-follow save of the host's waits at its gate or is arriving
+    bool after_cut = false;    // round 24: a story cutscene of hers linked to the host's runs or ended under kStorySeamCutMs ago
+    bool host_too = false;     // round 24: the host is in the Seam as well, or still in that cutscene
     double now = 0;
 };
 enum class DownAct : std::uint8_t { none, load_save, follow, wait_host, request };
@@ -190,13 +199,15 @@ inline DownAct DownStep(DownTrack& t, const DownIn& in) noexcept {
         t.since = -1, t.told_wait = false;
         t.last_force = -1, t.forces = 0;  // review fix: each down episode counts its own tries and retry gap
         t.last_request = -1, t.requests = 0;
+        t.after_cut = t.story = false;
         return DownAct::none;
     }
-    if (t.since < 0) t.since = in.now;
+    if (t.since < 0) t.since = in.now, t.after_cut = in.after_cut;
+    if (t.after_cut && in.host_too && open && in.now - t.since < kDownRequestMs) t.story = true;  // before the ask is due
     if (in.now - t.since < DownForceAfter(open)) return DownAct::none;
     if (in.save_here) return DownAct::load_save;  // the coop gate loads it (no retry gap: it is one load)
     if (open) {
-        if (in.follow_busy || in.now - t.since < kDownRequestMs) return DownAct::none;
+        if (in.follow_busy || in.now - t.since < (t.story ? kDownStoryMs : kDownRequestMs)) return DownAct::none;
         if (t.last_request >= 0 && in.now - t.last_request < kDownRequestRetryMs) return DownAct::none;
         t.last_request = in.now, ++t.requests;
         return DownAct::request;

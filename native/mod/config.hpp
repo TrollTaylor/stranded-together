@@ -703,6 +703,16 @@ struct Config {
     // already waiting for her after 3 s, else asks the host for his newest save (an SCN1 DOWN; the host offers it as a story
     // follow even when she has it already) and is teleported to him after the load; the host shows "<guest> is down". 0: none.
     bool down_rejoin = true;
+    // Round 24 (r24, docs/coop-session.md "Her boss state after the host's boss (r24)"; the guest of a host_save=1 session):
+    // boss_end_follow=1 (default since run 20261224-101248 on the launcher's Local test ini): once her boss is beaten, the guest lock has
+    // refused the fight's order and the host has completed it, her BossBattle / AfterBeatBoss state no longer holds a save of his that he
+    // made after that (its load ends that state). 0: as v1.5.0 (held until he reloads or she goes down).
+    bool boss_end_follow = true;
+    // Round 24 (r24, docs/coop-session.md "A scripted Seam (r24)"; the guest, with down_rejoin=1): down_story_seam=1 (default since
+    // run 20261224-102201 on the launcher's Local test ini): a down that begins right after a story
+    // cutscene she shared with the host, with him in the Seam too (the Prologue's end), is the story's: no ask for his newest save
+    // for 100 s (that save starts the scene again). 0: as v1.5.0 (asked after 6 s).
+    bool down_story_seam = true;
     // Round 38 (G35, docs/coop-session.md "A faint"; a host or guest with cutscene_sync=1, set on both games): faint_regroup=1
     // (default): a faint (knocked out by MULEs, DSGameState bit 14) is a banner on the other screen (the host's in his AREA,
     // the guest's in her DOWN) and a notice in the SEH1 beacon; after a faint that moved the guest more than 200 m she is taken

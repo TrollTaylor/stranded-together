@@ -221,6 +221,7 @@ struct Cfg {
     bool cut_follow = false;    // round 33 S3: cut_follow=1 for a host or guest of a host_save=1 session with cutscene_sync=1 (CUTPLAN)
     bool intro_link = false;    // round 34: section_intro_link=1 for a guest of a host_save=1 session with section follow on
     bool rescue = false;        // round 35 S0: section_rescue=1 for a guest of a host_save=1 session with section follow on
+    bool story_seam = false;    // round 24 (r24): down_story_seam=1 (the guest, with down_rejoin)
     bool down_rejoin = false;   // round 38 (G31): down_rejoin=1 for a host or guest of a host_save=1 session with cutscene_sync=1
     bool faint_regroup = false; // round 38 (G35): faint_regroup=1 for a host or guest with cutscene_sync=1 (the regroup: host_save=1)
     bool orders = false;        // round 39 (G40): order_relay=1 for a host or guest with cutscene_sync=1 (kCapOrders in the HELLO)
@@ -2847,6 +2848,8 @@ struct GuestRescue {
     int open = -1;           // round 38 (G31): her open region (kept while she is down, like the section)
     int guard = -3;          // the death guard's newest state (ride::SectionGuard; -3 never asked)
     bool down_force = false;
+    double story_cut_ms = -1;  // round 24 (r24): the last tick of a story cutscene of hers linked to the host's (-1 none)
+    bool story_told = false;
     double fall_x = 0, fall_y = 0;  // where the fall started (the log)
     double refused_ms = -1;  // review fix: the newest refused try in this fall (RescueIn::refused_ms)
     int host_refusals = 0;   // review fix: tries to the host refused in this fall
@@ -2988,8 +2991,21 @@ void RescueTick(double now, const Local& l, game::Entity* local) {
     di.follow_due = fresh && target != g_rs.section && R::FollowableArea(target);
     di.save_here = coop::HostSaveIncoming() != nullptr;
     di.now = now;
+    if (g_cfg.story_seam) {  // round 24 (r24): the story's own Seam after a cutscene both play
+        const int root = g_ep.linked && g_lc.kind ? storycat::FindRoot(g_lc.last_guid) : -1;
+        if (root >= 0 && storycat::RootClassShared(storycat::RootClassOf(storycat::kRoots[root]))) g_rs.story_cut_ms = now;
+        di.after_cut = g_rs.story_cut_ms >= 0 && now - g_rs.story_cut_ms <= RR::kStorySeamCutMs;
+        di.host_too = (fresh && (g_pa.msg.gs & R::kGsKnotSpace) != 0) || (g_ep.on && g_ep.linked);
+    }
     const RR::DownAct act = RR::DownStep(g_rs.down, di);
     const double down_ms = RR::DownFor(g_rs.down, now);
+    if (g_rs.down.story != g_rs.story_told) {
+        g_rs.story_told = g_rs.down.story;
+        if (g_rs.down.story)
+            Log("[rescue] down: the story's own Seam (right after a cutscene shared with the host, who is in it too): no ask for his newest save for "
+                "%.0f s",
+                RR::kDownStoryMs / 1000.0);
+    }
     const bool open_down = di.open && !in_section;
     const std::uint8_t code = down ? R::DownCodeOf(l.cur | l.req) : R::kDownUp;
     char where[64];
@@ -3001,8 +3017,8 @@ void RescueTick(double now, const Local& l, game::Entity* local) {
         g_rs.down_force = force;
         coop::SetStoryDownForce(force, open_down);
         if (force && open_down)
-            Log("[rescue] down: she is down (%s) in %s for %.0f s: her game is moved on (the host's save here, else his newest save; then to him)",
-                R::DownCodeName(code), where, down_ms / 1000.0);
+            Log("[rescue] down: she is down (%s) in %s for %.0f s: her game is moved on (the host's save here, else %s; then to him)",
+                R::DownCodeName(code), where, down_ms / 1000.0, g_rs.down.story ? "her own way out of the story's Seam" : "his newest save");
         else if (force)
             Log("[rescue] down: she is down (KnotSpace|bit42) in %s for 20 s: her game is moved on (the host's save, else the forced follow)",
                 R::AreaLabel(g_rs.section));
@@ -3836,6 +3852,7 @@ void Install(const Config& cfg) noexcept {
     g_cfg.intro_link = g_cfg.role == 2 && g_cfg.host_save && g_cfg.section && cfg.section_intro_link;
     g_cfg.rescue = g_cfg.role == 2 && g_cfg.host_save && g_cfg.section && cfg.section_rescue;
     g_cfg.down_rejoin = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.host_save && g_cfg.sync && cfg.down_rejoin;
+    g_cfg.story_seam = g_cfg.down_rejoin && g_cfg.role == 2 && cfg.down_story_seam;
     g_cfg.faint_regroup = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.sync && cfg.faint_regroup;
     g_cfg.orders = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.sync && cfg.order_relay;
     g_cfg.mission = (g_cfg.role == 1 || g_cfg.role == 2) && g_cfg.host_save && g_cfg.sync && cfg.mission_watch;

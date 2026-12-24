@@ -366,6 +366,9 @@ enum class Action : std::uint8_t {
     // Split screen (split_pads.hpp Command; docs/debug-actions.md "Split"): v[0] = op: 0 the status, 1 <kind> <index> this game's
     // controller, 2 <percent> <mute> its volume, as if the launcher had asked
     split,
+    // Round 24 (r24, boss_probe.hpp StateCommand; docs/debug-actions.md "Boss state"): hidden runs on sandboxed saves only: v[0] = 0 the
+    // game's BossBattle and AfterBeatBoss state off, 1 BossBattle on (a fight runs), 2 AfterBeatBoss on as well (the boss is beaten)
+    boss_state,
     count
 
 };

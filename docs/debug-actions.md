@@ -2726,6 +2726,15 @@ monitor (n times, words 0x.. 0x.., clicks dropped n)`: this game's word and the 
 <mute 0|1>` its volume, both exactly as if the launcher had asked (`[split] control: the debug action: ...`); the launcher's next change wins.
 Proven: `two-games-split`, `two-games-split-cutscene`, `two-games-split-cutscene-quit`.
 
+### Boss state (`boss_state`; r24, docs/coop-session.md "Her boss state after the host's boss (r24)")
+
+Tools tab; hidden runs only (sandboxed saves), without `boss_probe=1` too. The game's own notifies, no boss and no order: `0` BossBattle and
+AfterBeatBoss off, `1` BossBattle on (as if a fight runs), `2` AfterBeatBoss on as well (as if the boss is beaten: the game takes the
+player's controls, and START opens nothing). It calls NotifyBeatBoss `0x1433CA050` and NotifyBossBattle `0x1433CA0C0` (`void (bool)`) on the game
+thread, each after a check of its bytes and of its RIP target, the DSGameState global `[0x147BF6E88]`; they only request the state bits
+16 / 15 (and clear 58). Refused outside a world. Log: `[boss] boss_state N: asked: requested BossBattle b, AfterBeatBoss b`. Proven:
+`two-games-boss-end-off`, `two-games-boss-end`.
+
 ### Move fade (`move_fade`; GitHub issue #27, docs/coop-session.md "Fewer teleports (issue #27)")
 
 Tools tab. `0` the status line (any session): `move fade: move_fade=N, byte checks ok|FAILED, the fade object up|not up, its state
