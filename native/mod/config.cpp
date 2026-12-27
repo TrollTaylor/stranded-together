@@ -77,7 +77,7 @@ Config LoadConfig(const std::wstring& dir) {
     c.present = true;
     // split_* as written; checked together after the last line (split_rules.hpp Check)
     struct {
-        std::string rect, input, pad, control;
+        std::string rect, input, pad, control, audio, audio_peer;
         int player = 0, volume = 100;
         bool settings = false, second_instance = false;
     } split;
@@ -184,6 +184,10 @@ Config LoadConfig(const std::wstring& dir) {
         }
         if (k == "split_rect" || k == "split_input" || k == "split_pad" || k == "split_control") {
             (k == "split_rect" ? split.rect : k == "split_input" ? split.input : k == "split_pad" ? split.pad : split.control) = v;
+            continue;
+        }
+        if (k == "split_audio" || k == "split_audio_peer") {
+            (k == "split_audio" ? split.audio : split.audio_peer) = v;
             continue;
         }
         if (k == "second_instance") split.second_instance = ParseBool(v);  // automation.cpp acts on it (DllMain); here for split_settings only
@@ -1641,14 +1645,15 @@ Config LoadConfig(const std::wstring& dir) {
         split::Raw raw;
         raw.player = split.player, raw.volume = split.volume, raw.settings = split.settings;
         raw.rect = split.rect, raw.input = split.input, raw.pad = split.pad, raw.control = split.control;
+        raw.audio = split.audio, raw.audio_peer = split.audio_peer;
         raw.host = c.role == Role::host, raw.guest = c.role == Role::guest;
         raw.sandbox = !c.sandbox_saves.empty(), raw.second_instance = split.second_instance;
         const char* why = nullptr;
         if (!split::Check(raw, &c.split, &why)) Log("[config] split screen off: %s", why);
         else {
-            Log("[config] split player=%d rect=%d,%d,%d,%d input=%s pad=%s volume=%d control=%s settings=%d", c.split.player, c.split.rect.x, c.split.rect.y,
+            Log("[config] split player=%d rect=%d,%d,%d,%d input=%s pad=%s volume=%d control=%s settings=%d%s%s", c.split.player, c.split.rect.x, c.split.rect.y,
                 c.split.rect.w, c.split.rect.h, split::InputName(c.split.input), split::PadName(c.split.pad).c_str(), c.split.volume,
-                c.split.control[0] ? c.split.control : "-", c.split.settings ? 1 : 0);
+                c.split.control[0] ? c.split.control : "-", c.split.settings ? 1 : 0, c.split.audio[0] ? " audio=set" : "", c.split.audio_peer[0] ? " audio_peer=set" : "");
             if (why) Log("[config] split_settings ignored: %s", why);
             if (!c.local_input.empty() || !c.local_window.empty()) {
                 // One place for the window and one rule for the input: the Local test's keys give way (mouse_lock works with both).
@@ -1657,7 +1662,8 @@ Config LoadConfig(const std::wstring& dir) {
                 c.local_window.clear();
             }
         }
-    } else if (split.settings || !split.rect.empty() || !split.input.empty() || !split.pad.empty() || !split.control.empty()) {
+    } else if (split.settings || !split.rect.empty() || !split.input.empty() || !split.pad.empty() || !split.control.empty() || !split.audio.empty() ||
+               !split.audio_peer.empty()) {
         Log("[config] split_ keys ignored: no split_player");
     }
     // Friendly visits (visit_rules.hpp kVisitRules): a visitor game forces the visit ruleset on itself, whatever the ini says. The

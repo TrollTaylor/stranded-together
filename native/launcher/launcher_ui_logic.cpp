@@ -381,7 +381,11 @@ std::string SplitBandsText(const SplitView& v) {
     return {};
 }
 
-std::string SplitCutsceneText(SplitLayoutKind layout) {
+std::string SplitCutsceneText(SplitLayoutKind layout, bool own_outputs) {
+    if (own_outputs)
+        return layout == SplitLayoutKind::two_monitors
+                   ? "In a cutscene you share, each game plays on its own sound output."
+                   : "Cutscenes fill the whole screen, and each game keeps playing on its own sound output. Afterwards both halves are back.";
     return layout == SplitLayoutKind::two_monitors ? "In a cutscene you share, only player 1's game makes sound."
                                                    : "Cutscenes fill the whole screen. Afterwards both halves are back.";
 }

@@ -323,7 +323,7 @@ void SetOne(bool on, const char* why, const split::SplitReport& peer, IDXGISwapC
         return;
     }
     g_ones.fetch_add(1);
-    // Two monitors: each game fills its own, and only the sound is doubled.
+    // Two monitors: each game fills its own, and only the sound is doubled (on one output device; split_audio.hpp knows).
     const HMONITOR monitor = MonitorOf(g_cfg.rect);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);

@@ -43,6 +43,9 @@ inline float GainOf(int percent, bool mute) noexcept {
     if (mute || percent <= 0) return 0.0f;
     return percent >= 100 ? 1.0f : static_cast<float>(percent) / 100.0f;
 }
+// The gain in use: player 2 (`covered`: one screen shows player 1's cutscene) is silent only when both games play on one device;
+// on two devices (`separate`) each player hears his own.
+inline float GainNow(int percent, bool mute, bool covered, bool separate) noexcept { return covered && !separate ? 0.0f : GainOf(percent, mute); }
 
 // `frames` frames at `p` times a gain that goes from `from` to `to` over the buffer. False: a format it cannot change (untouched).
 inline bool Scale(std::uint8_t* p, std::uint32_t frames, Format f, float from, float to) noexcept {

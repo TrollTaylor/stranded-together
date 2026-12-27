@@ -133,6 +133,12 @@ public:
     // Split screen
     std::vector<MonitorRow> Monitors() override { return monitors; }
     std::vector<PadRow> Pads() override { return pads; }
+    std::vector<st::SplitAudioDevice> AudioOutputs() override {
+        ++audio_listed;
+        return audio;
+    }
+    std::vector<st::SplitAudioDevice> audio;
+    int audio_listed = 0;
     MemoryRow Memory() override { return memory; }
     bool UdpPortFree(int port) override { return port != busy_port; }
     void* MapBlock(const std::string& name, std::size_t size, bool create) override {
@@ -1400,6 +1406,11 @@ void SplitAndFunPages() {
     v.panes = {{0, 0, 2560, 1440, 1280, 720}, {2560, 0, 1920, 1080, 1280, 720}};
     CHECK(ui::SplitSizeText(v) == "2560 x 1440 and 1920 x 1080" && ui::SplitRenderText(v) == "drawn at 1280 x 720" && ui::SplitBandsText(v).empty());
 
+    for (SplitLayoutKind k : {SplitLayoutKind::side, SplitLayoutKind::two_monitors})
+        CHECK(ui::SplitCutsceneText(k) == ui::SplitCutsceneText(k, false) && ui::SplitCutsceneText(k, true) != ui::SplitCutsceneText(k) &&
+              ui::SplitCutsceneText(k, true).find("own sound output") != std::string::npos);
+    CHECK(ui::SplitCutsceneText(SplitLayoutKind::two_monitors).find("only player 1") != std::string::npos);
+
     // Every state the page draws comes with a sentence, and a start with an unmet check stays shut.
     MockModel m(MockOptions{});
     m.use_manual_clock(0.0);
@@ -2377,6 +2388,9 @@ void FunSettingsStore() {
 
 // ---- Split screen (core_split.hpp) ------------------------------------------------------------------
 std::vector<MonitorRow> OneScreen(int w, int h) { return {{"\\\\.\\DISPLAY1", 0, 0, w, h, true}}; }
+// Two output devices as Windows names them.
+const std::string kSpeakers = "{0.0.0.00000000}.{11111111-1111-1111-1111-111111111111}";
+const std::string kHeadset = "{0.0.0.00000000}.{abcdef01-2345-6789-ABCD-EF0123456789}";
 
 SplitIniParts SplitParts() {
     SplitIniParts p;
@@ -2411,6 +2425,24 @@ void SplitIniFiles() {
     CHECK(ParseSessionIniText(ht, back, error) && back.split_player == 1 && back.split_rect == h.split_rect && back.split_input == "kbm" && back.split_volume == 100 &&
           back.split_control == "0123abcd" && back.split_settings && MakeSessionIniText(back, text, error) && text == ht);
     CHECK(ParseSessionIniText(gt, back, error) && back.split_player == 2 && back.split_pad == "xinput:0" && !back.guest_stats && MakeSessionIniText(back, text, error) && text == gt);
+    // The Windows default: neither key. A choice: each file has its own and the other's
+    CHECK(ht.find("split_audio") == std::string::npos && gt.find("split_audio") == std::string::npos);
+    {
+        SplitIniParts a = SplitParts();
+        a.options.player[1].audio = kHeadset;
+        SessionIni ah, ag;
+        std::string aht, agt;
+        MakeSplitInis(a, ah, ag);
+        CHECK(MakeSessionIniText(ah, aht, error) && MakeSessionIniText(ag, agt, error));
+        CHECK(aht.find("split_audio=") == std::string::npos && aht.find("split_audio_peer=" + kHeadset + "\n") != std::string::npos);
+        CHECK(agt.find("split_audio=" + kHeadset + "\n") != std::string::npos && agt.find("split_audio_peer") == std::string::npos);
+        a.options.player[0].audio = kSpeakers;
+        MakeSplitInis(a, ah, ag);
+        CHECK(ah.split_audio == kSpeakers && ah.split_audio_peer == kHeadset && ag.split_audio == kHeadset && ag.split_audio_peer == kSpeakers);
+        CHECK(MakeSessionIniText(ag, agt, error) && ParseSessionIniText(agt, back, error) && back.split_audio == kHeadset && back.split_audio_peer == kSpeakers &&
+              MakeSessionIniText(back, text, error) && text == agt);
+    }
+    for (const char* line : {"split_audio=speakers\n", "split_audio_peer={0.0.0.00000000}\n", "split_audio=\n"}) CHECK(!ParseSessionIniText(ht + line, back, error));
     // "Host holds the save" is an option of online play: here player 2 always plays the host's save.
     SplitIniParts p = SplitParts();
     p.debug.host_save = false;
@@ -2445,6 +2477,8 @@ void SplitIniFiles() {
     CHECK(refused(h, [](SessionIni& i) { i.split_pad = "xinput:0"; }));            // the keyboard with a pad
     CHECK(refused(g, [](SessionIni& i) { i.split_pad = "xinput:4"; }));
     CHECK(refused(h, [](SessionIni& i) { i.split_volume = 101; }));
+    CHECK(refused(h, [](SessionIni& i) { i.split_audio = "speakers"; }));
+    CHECK(refused(g, [](SessionIni& i) { i.split_audio_peer = "{0.0.1.00000000}.{11111111-1111-1111-1111-111111111111}"; }));
     CHECK(refused(h, [](SessionIni& i) { i.split_control = "0123ABCD"; }));
     CHECK(refused(h, [](SessionIni& i) { i.split_control.clear(); }));
     CHECK(refused(h, [](SessionIni& i) { i.sandbox_saves = "test"; }));            // split_settings is for the real save only
@@ -2653,8 +2687,8 @@ void SplitSettingsStore() {
     o.monitor = "\\\\.\\DISPLAY2";
     o.quality = SplitQuality::own;
     o.fps = 30;
-    o.player[0] = {"cliff", "xinput:2", 80};
-    o.player[1] = {"sam", "kbm", 0};
+    o.player[0] = {"cliff", "xinput:2", 80, kSpeakers};
+    o.player[1] = {"sam", "kbm", 0, kHeadset};
     SplitOptionsToSettings(o, d, s);
     CHECK(json::Parse(json::Dump(s), sb) && SplitOptionsFromSettings(sb, d) == o);
     SplitOptionsToSettings(d, d, s);
@@ -2663,6 +2697,15 @@ void SplitSettingsStore() {
     CHECK(json::Parse("{\"split\":{\"layout\":\"round\",\"fps\":59,\"quality\":4,\"players\":[{\"character\":\"nobody\",\"device\":\"joystick\",\"volume\":1e30},{\"device\":\"kbm\"}]}}", sb));
     o = SplitOptionsFromSettings(sb, d);
     CHECK(o.layout == d.layout && o.fps == 60 && o.quality == d.quality && o.player[0] == d.player[0] && o.player[1].device == "ps:1");   // never one device twice
+    // An output device's id that is none is dropped; with the Windows default nothing is stored
+    o = d;
+    o.player[0].audio = "speakers";
+    o.player[1].audio = kHeadset;
+    o = ClampSplitOptions(o, d);
+    CHECK(o.player[0].audio.empty() && o.player[1].audio == kHeadset);
+    SplitOptionsToSettings(o, d, s);
+    CHECK(json::Dump(s).find(kHeadset) != std::string::npos && json::Dump(s).find("audio", json::Dump(s).find("audio") + 1) == std::string::npos);
+    s = json::Value::Object();
     // Taking the other player's controller gives him mine
     SplitOptions want = d;
     want.player[0].device = "ps:1";
@@ -2810,6 +2853,7 @@ void SplitSessionModel() {
     env->steam = true;
     env->monitors = OneScreen(2560, 1440);
     env->pads = {{"xinput:0", false}};
+    env->audio = {{kSpeakers, "Speakers"}, {kHeadset, "Headset"}};
     env->memory = {32ull << 30, 20ull << 30, 16ull << 30};
     env->game.pid = 9;
     env->game.path = JoinPath2(dir, L"ds.exe");
@@ -2833,6 +2877,23 @@ void SplitSessionModel() {
     FunSettings fun;
     fun.values = {{"fun_moon", 1}};
     m->set_fun_settings(fun);
+    {
+        SplitOptions pick = m->split_options();
+        pick.player[0].audio = kSpeakers;
+        pick.player[1].audio = kHeadset;
+        m->set_split_options(pick);
+        CHECK(m->split().audio.size() == 2 && m->split_options() == pick);
+        // The list is asked for every few seconds only
+        env->now += 4000;
+        m->split();
+        const int listed = env->audio_listed;
+        env->now += 1100;
+        m->split();
+        CHECK(env->audio_listed == listed);
+        env->now += 2000;
+        m->split();
+        CHECK(env->audio_listed == listed + 1);
+    }
     CHECK(m->start_split(error));
     CHECK(m->split_running() && m->split().state == State::starting_host && env->last_url == L"steam://rungameid/1850570" && env->started.empty() && env->mapped == 1);
     CHECK(m->phase() == Phase::ready);   // the other tabs' session is another thing
@@ -2904,6 +2965,12 @@ void SplitSessionModel() {
     m->set_split_options(o);
     CHECK(m->split_options().player[1].device == "kbm");
     CHECK(env->block()->cmd[0].input == 1 && env->block()->cmd[0].volume == 30 && env->block()->cmd[1].input == 0 && env->block()->cmd[1].pad_kind == 0);
+    // The output devices stay with their players, and do not change while the games run
+    o = m->split_options();
+    CHECK(o.player[0].audio == kSpeakers && o.player[1].audio == kHeadset);
+    o.player[1].audio.clear();
+    m->set_split_options(o);
+    CHECK(m->split_options().player[1].audio == kHeadset);
 
     // Player 2's game crashes: player 1 plays on; Restart player 2 keeps the session and what she has in her hands
     env->alive.erase(guest);
@@ -2914,7 +2981,7 @@ void SplitSessionModel() {
     guest = 32;
     SessionIni again;
     CHECK(ReadTextShared(guest_ini, text) && ParseSessionIniText(text, again, error) && again.secret == h.secret && again.split_control == h.split_control &&
-          again.split_input == "kbm" && again.split_pad == "none");
+          again.split_input == "kbm" && again.split_pad == "none" && again.split_audio == kHeadset && again.split_audio_peer == kSpeakers);
     CHECK(ReadTextShared(JoinPath2(GetSandboxPaths(paths, "split-guest").saves, L"DeathStrandingDC\\104729\\profile\\profile.dat"), text) ? text == "own profile" : true);
     CHECK(!m->restart_split_guest(error));
     WriteFile(JoinPath2(acct, L"profile\\profile.dat"), "own profile");
@@ -2930,6 +2997,7 @@ void SplitSessionModel() {
     m = MakeRealModelWithEnv(dir, env);
     CHECK(m->split_running() && m->phase() == Phase::ready && m->split().game[0].pid == kHost && m->split().game[1].pid == guest && env->mapped == 1);
     CHECK(env->backdrop.size() == 1 && env->minimised == 1);   // the player has just opened this window: it stays
+    CHECK(m->split_options().player[0].audio == kSpeakers && m->split_options().player[1].audio == kHeadset);
     tick(1000);
     CHECK(m->split().state == State::playing && m->split().panes[1].x == 1280);
     env->alive.erase(guest);
@@ -3119,6 +3187,7 @@ void SplitWindowsCalls() {
     }
     CHECK(screens.empty() || main_screens == 1);
     for (const PadRow& p : w.Pads()) CHECK(IsSplitDevice(p.id));
+    for (const st::SplitAudioDevice& d : w.AudioOutputs()) CHECK(st::split::AudioIdOk(d.id) && !d.label.empty());
     const MemoryRow memory = w.Memory();
     CHECK(memory.ram_total > 0 && memory.ram_free <= memory.ram_total);
     // The control block, as the launcher and a game see it

@@ -10,6 +10,10 @@
 #include <windows.h>
 #include <dxgi.h>
 #include <xinput.h>
+#include <objbase.h>
+#include <mmdeviceapi.h>
+#include <initguid.h>   // PKEY_Device_FriendlyName is defined here, not only declared
+#include <functiondiscoverykeys_devpkey.h>
 
 #include "core_split.hpp"
 
@@ -121,6 +125,35 @@ int CountPlayStationPads() {
     return std::min(pads, 4);
 }
 
+// The active output devices as Windows lists them. Anything that fails: the list is shorter or empty.
+void ReadAudioOutputs(std::vector<SplitAudioDevice>& out) {
+    IMMDeviceEnumerator* devices = nullptr;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&devices)))) return;
+    IMMDeviceCollection* list = nullptr;
+    UINT count = 0;
+    if (SUCCEEDED(devices->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &list)) && SUCCEEDED(list->GetCount(&count))) {
+        for (UINT i = 0; i < count; ++i) {
+            IMMDevice* device = nullptr;
+            if (FAILED(list->Item(i, &device))) continue;
+            LPWSTR id = nullptr;
+            IPropertyStore* properties = nullptr;
+            if (SUCCEEDED(device->GetId(&id)) && SUCCEEDED(device->OpenPropertyStore(STGM_READ, &properties))) {
+                PROPVARIANT name;
+                PropVariantInit(&name);
+                const std::string narrow = Utf8(id);
+                if (split::AudioIdOk(narrow) && SUCCEEDED(properties->GetValue(PKEY_Device_FriendlyName, &name)) && name.vt == VT_LPWSTR && name.pwszVal)
+                    out.push_back({narrow, Utf8(name.pwszVal)});
+                PropVariantClear(&name);
+            }
+            if (properties) properties->Release();
+            if (id) CoTaskMemFree(id);
+            device->Release();
+        }
+    }
+    if (list) list->Release();
+    devices->Release();
+}
+
 }  // namespace
 
 struct SplitWin::State {
@@ -150,6 +183,15 @@ std::vector<MonitorRow> SplitWin::Monitors() {
     std::vector<MonitorRow> out;
     EnumDisplayMonitors(nullptr, nullptr, AddMonitor, reinterpret_cast<LPARAM>(&out));
     std::sort(out.begin(), out.end(), [](const MonitorRow& a, const MonitorRow& b) { return a.id < b.id; });
+    return out;
+}
+
+std::vector<SplitAudioDevice> SplitWin::AudioOutputs() {
+    std::vector<SplitAudioDevice> out;
+    const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return out;   // (changed mode: COM is there, in the other mode)
+    ReadAudioOutputs(out);
+    if (SUCCEEDED(init)) CoUninitialize();
     return out;
 }
 

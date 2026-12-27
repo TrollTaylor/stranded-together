@@ -119,7 +119,7 @@ void LauncherUi::SplitTab() {
         SplitPlayers(v);
         Gap(2.0f);
         FunLine(kSplitPlayers);
-        Message(Icon::info, col::kTextFaint, "Characters, layout and picture can be changed after both games are closed.");
+        Message(Icon::info, col::kTextFaint, "Characters, sound output, layout and picture can be changed after both games are closed.");
         Message(Icon::warning, col::kBad, play_error_);
         return;
     }
@@ -266,6 +266,10 @@ void LauncherUi::SplitPlayers(const SplitView& v) {
     const bool can_pick = !v.running && model_.debug_options().real_partner_body;
     std::vector<std::string> labels;
     for (const SplitDevice& d : v.devices) labels.push_back(d.label);
+    std::vector<std::string> sounds = {"Windows default"};
+    for (const SplitAudioDevice& d : v.audio) sounds.push_back(d.label);
+    // (both tiles or neither, so their rows stay level)
+    const bool pick_sound = v.audio.size() > 1 || !o.player[0].audio.empty() || !o.player[1].audio.empty();
     static const char* const kIds[kSplitPlayers] = {"##splitp1", "##splitp2"};
     const float gap = 12.0f;
     const float tile_w = std::floor((ImGui::GetContentRegionAvail().x / Scale() - gap) * 0.5f);
@@ -309,6 +313,18 @@ void LauncherUi::SplitPlayers(const SplitView& v) {
             ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(at.x + Px(5.0f), at.y + line * 0.5f), Px(3.5f), color);
             ImGui::SetCursorScreenPos(ImVec2(at.x + Px(16.0f), at.y));
             Text(device.text.c_str(), color, kSmall, nullptr, -1.0f);
+        }
+        if (pick_sound) {
+            SectionLabel("SOUND OUTPUT");
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() - Px(4.0f));
+            int sound = p.audio.empty() ? 0 : -1;
+            for (std::size_t k = 0; k < v.audio.size(); ++k)
+                if (v.audio[k].id == p.audio) sound = static_cast<int>(k) + 1;
+            // The game takes it when it starts: greyed out while the games run.
+            if (ChoiceCombo("##splitaudio", sounds, &sound, field_w, !v.running, sound < 0 ? "Not connected (Windows default is used)" : nullptr)) {
+                p.audio = sound > 0 ? v.audio[static_cast<std::size_t>(sound) - 1].id : std::string();
+                changed = true;
+            }
         }
         // Saved (and sent to the running games) when the slider is released.
         int volume = split_volume_edit_ == i ? split_volume_ : p.volume;
@@ -411,7 +427,13 @@ void LauncherUi::SplitScreenCard(const SplitView& v) {
     ImGui::EndGroup();
     const std::string bands = ui::SplitBandsText(v);
     if (!bands.empty()) Text(bands.c_str(), col::kTextFaint, kSmall, nullptr, 0.0f);
-    Message(Icon::play, col::kCool, ui::SplitCutsceneText(o.layout), kSmall, 0.0f, col::kTextDim);
+    // What each game will play on: a chosen device that is not there now means the Windows default.
+    const auto output = [&](int i) {
+        for (const SplitAudioDevice& d : v.audio)
+            if (d.id == o.player[i].audio) return d.id;
+        return std::string();
+    };
+    Message(Icon::play, col::kCool, ui::SplitCutsceneText(o.layout, output(0) != output(1)), kSmall, 0.0f, col::kTextDim);
     EndCard();
     if (changed) model_.set_split_options(o);
 }

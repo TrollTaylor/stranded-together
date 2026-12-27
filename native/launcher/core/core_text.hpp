@@ -229,6 +229,8 @@ struct SessionIni {
     std::string split_input;        // kbm | pad
     std::string split_pad;          // none | xinput:0..3 | ps:0..3
     int split_volume = 100;         // 0..100
+    std::string split_audio;        // this game's output device (split::AudioIdOk); "" = the Windows default, not written
+    std::string split_audio_peer;   // the other game's, likewise
     std::string split_control;      // the shared control block's name, 8 lower-case hex digits
     bool split_settings = false;
 };

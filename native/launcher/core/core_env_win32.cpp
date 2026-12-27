@@ -316,6 +316,7 @@ public:
 
     // Split screen (core_split_win.cpp)
     std::vector<MonitorRow> Monitors() override { return split_.Monitors(); }
+    std::vector<SplitAudioDevice> AudioOutputs() override { return split_.AudioOutputs(); }
     std::vector<PadRow> Pads() override { return split_.Pads(); }
     MemoryRow Memory() override { return split_.Memory(); }
     bool UdpPortFree(int port) override { return split_.UdpPortFree(port); }

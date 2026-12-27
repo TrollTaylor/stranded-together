@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core_util.hpp"
+#include "split_view.hpp"   // SplitAudioDevice
 
 namespace st::core {
 
@@ -90,6 +91,7 @@ public:
 
     // Split screen (core_split.hpp). Defaults: nothing there (test fakes).
     virtual std::vector<MonitorRow> Monitors() { return {}; }
+    virtual std::vector<SplitAudioDevice> AudioOutputs() { return {}; }   // the active output devices
     virtual std::vector<PadRow> Pads() { return {}; }   // the connected controllers
     virtual MemoryRow Memory() { return {}; }
     virtual bool UdpPortFree(int port) {   // on 127.0.0.1

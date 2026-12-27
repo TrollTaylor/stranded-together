@@ -370,7 +370,7 @@ bool HiddenIniFromLauncher(const std::string& launcher_text, const SessionOption
 // v1.5.0: every Fun mode's keys (the table the mod and the launcher share) and the split screen keys, in both lists.
 static bool FunOrSplitKey(const std::string& key) {
     if (key == "fun_expected" || key == "fun_dev_tune" || fun::FindByKey(key, nullptr)) return true;
-    for (const char* k : {"split_player", "split_rect", "split_input", "split_pad", "split_volume", "split_control"})  // (split_settings: the real save only)
+    for (const char* k : {"split_player", "split_rect", "split_input", "split_pad", "split_volume", "split_control", "split_audio", "split_audio_peer"})  // (split_settings: the real save only)
         if (key == k) return true;
     return false;
 }

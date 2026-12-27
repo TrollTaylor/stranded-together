@@ -121,7 +121,8 @@ std::string SplitRenderText(const SplitView& view);
 // What the picture's shape costs on this screen: black bands above and below, or left and right ("" when it fills its part).
 std::string SplitBandsText(const SplitView& view);
 // What happens to the two pictures in a cutscene both players are in (native/mod/split_rules.hpp "one screen").
-std::string SplitCutsceneText(SplitLayoutKind layout);
+// own_outputs: the players chose different sound outputs, so neither game goes silent.
+std::string SplitCutsceneText(SplitLayoutKind layout, bool own_outputs = false);
 
 // ---- Updates -----------------------------------------------------------------
 // The card on top of Play: an update to install, its download, its install, Update

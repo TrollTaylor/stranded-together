@@ -2196,9 +2196,10 @@ private:
     struct SplitPc {
         std::vector<MonitorRow> monitors;
         std::vector<PadRow> pads;
+        std::vector<SplitAudioDevice> audio;
         SplitFacts facts;
         SplitOptions defaults;
-        std::int64_t at_ms = 0, pads_ms = 0;   // 0 = never
+        std::int64_t at_ms = 0, pads_ms = 0, audio_ms = 0;   // 0 = never
     };
 
     std::wstring SplitDir() const { return JoinPath2(paths_.mod, L"split"); }
@@ -2227,6 +2228,10 @@ private:
         if (due(pc.at_ms, 1000)) {
             pc.at_ms = now;
             pc.monitors = env_->Monitors();
+            if (due(pc.audio_ms, 3000)) {
+                pc.audio_ms = now;
+                pc.audio = env_->AudioOutputs();
+            }
             pc.facts.memory = env_->Memory();
             pc.facts.steam = SteamClientRunning(*env_);
             pc.facts.disk_free = FreeBytesFor(paths_.game);
@@ -2246,6 +2251,7 @@ private:
         for (int i = 0; split_.running && i < kSplitPlayers; ++i) {
             options.player[i].device = split_.options.player[i].device;
             options.player[i].volume = split_.options.player[i].volume;
+            options.player[i].audio = split_.options.player[i].audio;
         }
         pc.facts.not_ready = SplitNotReady();
         pc.facts.test_save_on = test_use_;
@@ -2267,7 +2273,9 @@ private:
     }
     void set_split_options(const SplitOptions& options) override {
         const SplitOptions now = split_options();
-        const SplitOptions next = ClampSplitOptions(ChangeSplitOptions(now, options), split_pc_.defaults);
+        SplitOptions next = ClampSplitOptions(ChangeSplitOptions(now, options), split_pc_.defaults);
+        // A game takes its output device when it starts: no change while they run.
+        for (int i = 0; split_.running && i < kSplitPlayers; ++i) next.player[i].audio = now.player[i].audio;
         if (next == now) return;
         SplitOptionsToSettings(next, split_pc_.defaults, settings_);
         SaveChoices();
@@ -2641,10 +2649,13 @@ private:
         if (split_.block && !split::BlockOk(split_.block)) CloseSplitBlock();
         split::TakeBlock(split_.block, env_->CurrentPid());
         // What the games play with now: the last commands, else what they were started with (the saved choices may say something else).
+        // The output devices are only in the files.
+        const SessionIni* const ini[kSplitPlayers] = {&host_ini, &split_.guest_ini};
+        for (int i = 0; i < kSplitPlayers; ++i)
+            if (ini[i]->split_player == i + 1) split_.options.player[i].audio = ini[i]->split_audio;
         SplitOptions given = split_.options;
         split::SplitPlayerCmd cmd[split::kSplitSlots] = {};
         std::uint32_t players = 0;
-        const SessionIni* const ini[kSplitPlayers] = {&host_ini, &split_.guest_ini};
         const bool told = split_.block && split::ReadAllCmds(split_.block, cmd, &players) == split::ReadCmds::ok;
         bool known = told || have;
         for (int i = 0; known && i < kSplitPlayers; ++i) {
@@ -2677,6 +2688,7 @@ private:
         if (!s.running && s.run.state != SplitView::State::ended) v.state = SplitView::State::idle;
         v.devices = f.devices;
         v.screens = SplitScreens(split_pc_.monitors);
+        v.audio = split_pc_.audio;
         const SplitPlan& plan = s.running && s.plan.ok() ? s.plan : f.plan;
         for (const SplitPane& p : plan.pane) v.panes.push_back({p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.render.w, p.render.h});
         for (const MonitorRow& m : plan.screens) v.areas.push_back({m.x, m.y, m.w, m.h});

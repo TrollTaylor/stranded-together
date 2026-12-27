@@ -92,6 +92,7 @@ Two players on one PC: **Play → Split screen**. Your friend needs no copy of t
 
 - Side by side, top and bottom, or a monitor each.
 - Pick a controller for each player. One of you can use keyboard and mouse.
+- Each player can have their own sound output, for example two headsets.
 - Player 1 plays the real save, and the launcher makes a backup first. Player 2 is a guest in that world and has no save.
 - Cutscenes you are both in fill the whole screen. Afterwards both halves are back.
 - The game runs twice, so it needs a strong PC: about 10 GB of free memory and 9 to 10 GB on the graphics card. A card with 8 GB

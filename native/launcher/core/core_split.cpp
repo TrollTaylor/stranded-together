@@ -197,6 +197,7 @@ SplitOptions ClampSplitOptions(SplitOptions o, const SplitOptions& d) {
         p.character = CharacterPickOrDefault(p.character, d.player[i].character);
         if (!IsSplitDevice(p.device)) p.device = d.player[i].device;
         p.volume = std::clamp(p.volume, 0, 100);
+        if (!p.audio.empty() && !split::AudioIdOk(p.audio)) p.audio.clear();   // (a device that is only not there now stays)
     }
     if (o.player[0].device == o.player[1].device) {
         // (a hand-edited file: player 1 keeps it)
@@ -234,6 +235,7 @@ SplitOptions SplitOptionsFromSettings(const json::Value& settings, const SplitOp
             o.player[i].character = p.Str("character", d.player[i].character);
             o.player[i].device = p.Str("device", d.player[i].device);
             o.player[i].volume = whole(p, "volume", d.player[i].volume);
+            o.player[i].audio = p.Str("audio", d.player[i].audio);
         }
     }
     return ClampSplitOptions(o, d);
@@ -255,6 +257,7 @@ void SplitOptionsToSettings(const SplitOptions& o, const SplitOptions& defaults,
         v["character"] = p.character;
         v["device"] = p.device;
         v["volume"] = p.volume;
+        if (!p.audio.empty()) v["audio"] = p.audio;
         players.Push(v);
     }
     s["players"] = players;
@@ -347,6 +350,8 @@ void MakeSplitInis(const SplitIniParts& p, SessionIni& host, SessionIni& guest) 
         ini[i]->split_input = player.device == "kbm" ? "kbm" : "pad";
         ini[i]->split_pad = player.device == "kbm" ? "none" : player.device;
         ini[i]->split_volume = player.volume;
+        ini[i]->split_audio = player.audio;
+        ini[i]->split_audio_peer = p.options.player[1 - i].audio;
         ini[i]->mouse_lock = player.device == "kbm";   // the mouse stays in the window of the player who has it
     }
 }

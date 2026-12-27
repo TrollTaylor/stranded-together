@@ -218,15 +218,18 @@ gets is `split_view.hpp`.
 * Once both windows are at their place a black window goes behind them and the launcher minimises itself. While one of the two
   games is in front, both and the black window are above the taskbar; when another program is in front they are behind it.
   The launcher does this ten times a second, also while it is minimised, so it must stay open for it; without it the games go on.
-* **In a story cutscene both players are in** player 1's picture fills the whole monitor and player 2's game is silent; afterwards
-  both halves are back. With Two monitors both windows stay and only player 2's sound stops. The two games decide and do this
-  themselves (sandbox-and-local-test.md "Split screen"): the launcher has no part in it and no option for it. The screen card
-  says it in one line (`ui::SplitCutsceneText`).
+* **Sound output**: each player's tile can pick the Windows output device that game plays on, or "Windows default". The list
+  is read every few seconds (`Env::AudioOutputs`). It applies when the games start, so it is greyed out while they run. A saved
+  device that is not there stays saved and the default is used. It shows when there is more than one device or a choice is saved.
+* **In a story cutscene both players are in** player 1's picture fills the whole monitor; afterwards both halves are back. If
+  both games play on one device, player 2's game is silent meanwhile; on two devices each player hears their own game. With Two
+  monitors both windows stay. The two games decide and do this themselves (sandbox-and-local-test.md "Split screen"). The screen
+  card says it in one line (`ui::SplitCutsceneText`).
 * `stranded_together\split\record.json` names the two games. A launcher that is closed and opened again takes the session over
   (`AdoptSplit`, before `AdoptSession`, which would take player 1's game for an online host). The games keep the shared block open
   (`split_block_map.hpp`), so the new launcher finds it, and it takes controllers and volumes from there, not from the saved choices.
 * **The tab** (Play > Split screen, `launcher_split_page.cpp`; screenshots `48-play-split` to `56-play-split-ended`): a card per
-  player (character, controls, volume), the screen with a small drawing of where the two pictures go, the checks, and the start
+  player (character, controls, sound output, volume), the screen with a small drawing of where the two pictures go, the checks, and the start
   button, which stays grey while a check blocks. A controller's line turns green while a button on it is held. While the games
   run the tab shows their state and the buttons of that state, the other Play tabs are locked, and the sidebar says "Split
   screen". Close both games asks once first when player 1's game runs, because what he did since his last save is lost.
@@ -696,6 +699,8 @@ split_rect=x,y,w,h              the window, in physical pixels of the whole desk
 split_input=kbm|pad             what this player uses, and
 split_pad=none|xinput:0..3|ps:0..3   the controller at the start
 split_volume=0..100             this game's sound in percent
+split_audio=<device id>         the output device this game plays on (IMMDevice id; not written: the Windows default)
+split_audio_peer=<device id>    the other game's, so that both know whether they share one device
 split_control=<8 hex digits>    the name of the shared block for changes while the games run
 split_settings=1                player 1 only: the game's settings.cfg is stranded_together\split\host-settings.cfg
 carrier_ride=1                  one rides a floating carrier while the other pulls it (mod key only, not written by the

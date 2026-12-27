@@ -75,6 +75,27 @@ bool Off(const Raw& r) {
     const char* why = nullptr;
     return !Check(r, &c, &why) && why && c.player == 0 && !c.settings;
 }
+void TestAudioKeys() {
+    constexpr const char* kId = "{0.0.0.00000000}.{01234567-89ab-cdef-ABCD-EF0123456789}";
+    constexpr const char* kOther = "{0.0.0.00000000}.{ffffffff-0000-1111-2222-333333333333}";
+    CHECK(AudioIdOk(kId) && AudioIdOk(kOther) && std::strlen(kId) == 55);
+    CHECK(!AudioIdOk("") && !AudioIdOk("speakers") && !AudioIdOk("{0.0.1.00000000}.{01234567-89ab-cdef-abcd-ef0123456789}"));  // (0.0.1: a microphone)
+    CHECK(!AudioIdOk("{0.0.0.00000000}.{01234567-89ab-cdef-abcd-ef012345678g}") && !AudioIdOk("{0.0.0.00000000}.{01234567-89ab-cdef-abcd-ef012345678}"));
+    CHECK(!AudioIdOk("{0.0.0.00000000}.{0123456789abcdef-abcd-ef0123456789--}"));
+    SplitConfig c;
+    const char* why = nullptr;
+    CHECK(Check(Guest(), &c, &why) && !why && !c.audio[0] && !c.audio_peer[0]);
+    Raw r = Guest();
+    r.audio = kId, r.audio_peer = kOther;
+    CHECK(Check(r, &c, &why) && !why && !std::strcmp(c.audio, kId) && !std::strcmp(c.audio_peer, kOther) && c.audio[55] == 0 && c.audio_peer[55] == 0);
+    r.audio = {};
+    CHECK(Check(r, &c, &why) && !c.audio[0] && !std::strcmp(c.audio_peer, kOther));
+    r.audio = "speakers";
+    CHECK(Off(r));
+    r = Host();
+    r.audio_peer = "{0.0.0.00000000}";
+    CHECK(Off(r));
+}
 void TestCheck() {
     SplitConfig c;
     const char* why = nullptr;
@@ -329,6 +350,9 @@ void TestGain() {
         CHECK(f == Format{});  // AC-3 and the like, odd sizes: never touched
     const Format f8 = FormatOf(0xFFFE, 3, 32, 8, 32);
     CHECK(UnpackFormat(PackFormat(f8)) == f8 && UnpackFormat(0) == Format{});
+    // one screen: silent only on one device
+    CHECK(GainNow(100, false, true, false) == 0.0f && GainNow(100, false, true, true) == 1.0f && GainNow(100, false, false, false) == 1.0f);
+    CHECK(GainNow(60, true, true, true) == 0.0f && GainNow(0, false, false, true) == 0.0f && std::fabs(GainNow(60, false, true, true) - 0.6f) < 1e-6f);
     CHECK(GainOf(100, false) == 1.0f && GainOf(0, false) == 0.0f && GainOf(60, true) == 0.0f && std::fabs(GainOf(60, false) - 0.6f) < 1e-6f && GainOf(300, false) == 1.0f);
 
     float f32[8] = {1, -1, 1, -1, 1, -1, 1, -1};
@@ -504,6 +528,7 @@ int main() {
     TestRect();
     TestPad();
     TestCheck();
+    TestAudioKeys();
     TestSizes();
     TestSettingsWindow();
     TestControl();

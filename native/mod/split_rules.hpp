@@ -8,6 +8,9 @@
 //   split_input=kbm|pad          what this player uses
 //   split_pad=none|xinput:0..3|ps:0..3   the controller at the start (kbm goes with none only)
 //   split_volume=0..100          this game's sound in percent
+//   split_audio={0.0.0.00000000}.{guid}   the output device this game plays on (absent: the Windows default)
+//   split_audio_peer=...         the same for player 1's game, in player 2's file only as information: on one device the shared cutscene
+//                                is heard once (player 2 silent), on two devices each player hears his own
 //   split_control=<8 lower-case hex>     the name of the launcher's shared control block
 //   split_settings=1             player 1 on the real save only: the game's settings.cfg alone is redirected
 #pragma once
@@ -44,6 +47,8 @@ struct SplitConfig {
     int volume = 100;
     char control[9] = {};  // empty: no control block
     bool settings = false;
+    char audio[56] = {};       // output device id; empty: the Windows default
+    char audio_peer[56] = {};  // the other game's (player 1's, for player 2); empty: the Windows default
 };
 
 // A whole decimal number with an optional '-', no other character. False: not one, or outside lo..hi.
@@ -109,10 +114,21 @@ inline bool ControlOk(std::string_view s) noexcept {
     return true;
 }
 
+// A Windows output device's id as IMMDevice::GetId gives it: {0.0.0.00000000}.{8-4-4-4-12 hex digits}, 55 characters.
+inline bool AudioIdOk(std::string_view s) noexcept {
+    constexpr std::string_view shape = "{0.0.0.00000000}.{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}";
+    if (s.size() != shape.size()) return false;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
+        if (shape[i] == 'x' ? !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) : c != shape[i]) return false;
+    }
+    return true;
+}
+
 // The session.ini values of one game (as text, empty when the key is absent) and what else its file says.
 struct Raw {
     int player = 0;
-    std::string_view rect, input, pad, control;
+    std::string_view rect, input, pad, control, audio, audio_peer;
     int volume = 100;
     bool settings = false;
     bool host = false, guest = false;          // role
@@ -137,6 +153,7 @@ inline bool Check(const Raw& r, SplitConfig* out, const char** why) noexcept {
     else if (c.input == Input::kbm && c.pad.kind != PadKind::none) w = "split_input=kbm needs split_pad=none";
     else if (r.volume < 0 || r.volume > 100) w = "split_volume must be 0 to 100";
     else if (!r.control.empty() && !ControlOk(r.control)) w = "split_control must be 8 lower-case hex digits";
+    else if ((!r.audio.empty() && !AudioIdOk(r.audio)) || (!r.audio_peer.empty() && !AudioIdOk(r.audio_peer))) w = "split_audio and split_audio_peer must be a Windows output device id";
     if (w) {
         *out = SplitConfig{};
         *why = w;
@@ -145,6 +162,8 @@ inline bool Check(const Raw& r, SplitConfig* out, const char** why) noexcept {
     c.player = r.player;
     c.volume = r.volume;
     for (std::size_t i = 0; i < r.control.size() && i < 8; ++i) c.control[i] = r.control[i];
+    for (std::size_t i = 0; i < r.audio.size() && i < 55; ++i) c.audio[i] = r.audio[i];
+    for (std::size_t i = 0; i < r.audio_peer.size() && i < 55; ++i) c.audio_peer[i] = r.audio_peer[i];
     if (r.settings) {
         if (r.player == 1 && r.host && !r.sandbox && !r.second_instance) c.settings = true;
         else w = "split_settings is only for player 1 on the real save (role=host, no sandbox_saves, no second_instance)";

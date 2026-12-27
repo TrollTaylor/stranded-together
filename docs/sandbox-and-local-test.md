@@ -112,11 +112,14 @@ Two players on one PC, each in a game of his own (`split_rules.hpp` lists and ch
   through `XInputGetState`.
 * **Volume** (`split_audio.*`, `split_gain.hpp`): the samples are scaled in `IAudioRenderClient::ReleaseBuffer` (float, 16, 24 and 32 bit).
   Windows' own volume of the program is not touched: Windows would remember it for the next normal game.
+* **Output device** (`split_audio=<IMMDevice id>`): the game's way to the Windows default is answered with that device. Not there: the default.
+  `split_audio_peer` names the other game's, so each knows whether the two play on one device.
 * **Live changes**: `split_control=<8 hex>` names a 512-byte shared block (`stcoop/split_control.hpp`). The game takes controller and volume
   from it ten times a second and writes its report four times a second. No block: the start values stay.
 * **One screen in cutscenes** (`split_rules.hpp` "one screen": `OneStep`, `OneRect`, `UnderRect`; no key, it is how split screen works). While
   both players are in the same story cutscene, or a full-screen story movie, player 1's window covers the monitor in front of player 2's
-  window and player 2's game is silent. When it ends or is skipped both windows go back to `split_rect` and player 2's volume counts again.
+  window and, if both games play on one device, player 2's game is silent. When it ends or is skipped both windows go back to `split_rect` and
+  player 2's volume counts again.
   * *Who decides.* Each game writes one word about its own player into the block (`SplitBlock::scene`, `kScene*`, from `scene::SplitWord`: in a
     cutscene, the story's by its root's class, a cut-in / death / room one, linked or planned with the other game, on the way, held, loading, black
     fade, has control). Player 1's game decides and sets `kSceneOne`; player 2's game follows that bit. The launcher neither writes nor reads
@@ -131,7 +134,7 @@ Two players on one PC, each in a game of his own (`split_rules.hpp` lists and ch
     window). The swap chain is not touched: ds.exe sizes it by its own setting, not by the window. Player 2's window keeps its place, cut to what
     player 1's covers. The window in front takes no focus; player 2's covered game drops mouse presses and the wheel, while the keyboard and the
     controllers go on (pause, skip). A covered `Present` is answered as shown, so her game keeps running.
-  * *Two monitors:* the windows stay, only player 2's sound stops.
+  * *Two monitors:* the windows stay; only player 2's sound stops, and only on one device.
   * Log: `[split] one screen: on|off (<why>): player N ...; words 0x.. 0x..`, `[split] sound: silent while one screen ...` / `volume N% again`.
 
 A hidden run has no launcher: with `split_control` set, player 1's game makes the block itself there (`two-games-split-cutscene`).

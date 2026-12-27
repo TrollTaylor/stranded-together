@@ -639,6 +639,11 @@ constexpr double kSplitHostAt = 4.0, kSplitGuestAt = 9.0, kSplitLinkedAt = 20.0,
 std::vector<core::MonitorRow> MockMonitors() {
     return {{"\\\\.\\DISPLAY1", 0, 0, 2560, 1440, true}, {"\\\\.\\DISPLAY2", 2560, 180, 1920, 1080, false}};
 }
+std::vector<SplitAudioDevice> MockAudio() {
+    return {{"{0.0.0.00000000}.{11111111-1111-1111-1111-111111111111}", "Speakers (Realtek High Definition Audio)"},
+            {"{0.0.0.00000000}.{22222222-2222-2222-2222-222222222222}", "Headphones (USB Audio Device)"},
+            {"{0.0.0.00000000}.{33333333-3333-3333-3333-333333333333}", "DELL U2720Q (NVIDIA High Definition Audio)"}};
+}
 SplitOptions MockSplitDefaults() { return core::SplitDefaults({{"xinput:0", false}}, {}); }
 }  // namespace
 
@@ -713,6 +718,7 @@ SplitView MockModel::split() const {
     f.plan = core::PlanSplit(MockMonitors(), split_.layout, split_.monitor, split_.quality);
     v.devices = f.devices;
     v.screens = core::SplitScreens(MockMonitors());
+    v.audio = MockAudio();
     for (const core::SplitPane& p : f.plan.pane) v.panes.push_back({p.rect.x, p.rect.y, p.rect.w, p.rect.h, p.render.w, p.render.h});
     for (const core::MonitorRow& m : f.plan.screens) v.areas.push_back({m.x, m.y, m.w, m.h});
     v.backup = debug_.backup_host_saves;

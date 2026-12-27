@@ -164,6 +164,7 @@ public:
     SplitWin(const SplitWin&) = delete;
     SplitWin& operator=(const SplitWin&) = delete;
     std::vector<MonitorRow> Monitors();
+    std::vector<SplitAudioDevice> AudioOutputs();
     std::vector<PadRow> Pads();
     MemoryRow Memory();
     bool UdpPortFree(int port);

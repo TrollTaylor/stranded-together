@@ -267,7 +267,8 @@ std::string FunProblem(const SessionIni& s) {
 // The split_ lines of a file: "" when they are fine, else the reason.
 std::string SplitProblem(const SessionIni& s) {
     if (s.split_player == 0) {
-        if (!s.split_rect.empty() || !s.split_input.empty() || !s.split_pad.empty() || !s.split_control.empty() || s.split_settings || s.split_volume != 100)
+        if (!s.split_rect.empty() || !s.split_input.empty() || !s.split_pad.empty() || !s.split_control.empty() || s.split_settings || s.split_volume != 100 ||
+            !s.split_audio.empty() || !s.split_audio_peer.empty())
             return "the split_ keys need split_player";
         return {};
     }
@@ -279,6 +280,8 @@ std::string SplitProblem(const SessionIni& s) {
     raw.pad = s.split_pad;
     raw.control = s.split_control;
     raw.volume = s.split_volume;
+    raw.audio = s.split_audio;
+    raw.audio_peer = s.split_audio_peer;
     raw.settings = s.split_settings;
     raw.host = host;
     raw.guest = guest;
@@ -580,6 +583,8 @@ bool MakeSessionIniText(const SessionIni& s, std::string& text, std::string& err
         t += "split_input=" + s.split_input + "\n";
         t += "split_pad=" + (s.split_pad.empty() ? std::string("none") : s.split_pad) + "\n";
         t += "split_volume=" + std::to_string(s.split_volume) + "\n";
+        if (!s.split_audio.empty()) t += "split_audio=" + s.split_audio + "\n";
+        if (!s.split_audio_peer.empty()) t += "split_audio_peer=" + s.split_audio_peer + "\n";
         t += "split_control=" + s.split_control + "\n";
         if (s.split_settings) t += "split_settings=1\n";
     }
@@ -598,6 +603,8 @@ bool ParseNewKey(const std::string& k, const std::string& v, SessionIni& out) {
     if (k == "split_input") return split::ParseInput(v, nullptr) && (out.split_input = v, true);
     if (k == "split_pad") return split::ParsePad(v, nullptr) && (out.split_pad = v, true);
     if (k == "split_volume") return ParseIntStrict(v, 0, 100, out.split_volume);
+    if (k == "split_audio") return split::AudioIdOk(v) && (out.split_audio = v, true);
+    if (k == "split_audio_peer") return split::AudioIdOk(v) && (out.split_audio_peer = v, true);
     if (k == "split_control") return split::ControlOk(v) && (out.split_control = v, true);
     if (k == "split_settings") return flag(out.split_settings);
     const fun::Option* option = nullptr;

@@ -20,7 +20,13 @@ struct SplitPlayer {
     std::string character;   // an offered character's key
     std::string device;      // a SplitDevice id
     int volume = 100;        // 0..100
-    bool operator==(const SplitPlayer& o) const { return character == o.character && device == o.device && volume == o.volume; }
+    std::string audio;       // a SplitAudioDevice id; "" = the Windows default. Applied when the games start
+    bool operator==(const SplitPlayer& o) const { return character == o.character && device == o.device && volume == o.volume && audio == o.audio; }
+};
+
+// A Windows output device a game can play on.
+struct SplitAudioDevice {
+    std::string id, label;   // IMMDevice::GetId (split::AudioIdOk), the device's friendly name
 };
 
 // side: left and right halves (the automatic choice). stacked: top and bottom halves. two_monitors: one screen each.
@@ -72,6 +78,7 @@ struct SplitView {
     bool can_start = false;          // no blocking check
     std::vector<SplitDevice> devices;
     std::vector<SplitScreen> screens;
+    std::vector<SplitAudioDevice> audio;   // the output devices there are now
     // Where the two pictures go (the drawing on the tab): in pixels of the desktop; empty when the layout does not fit.
     struct Pane { int x = 0, y = 0, w = 0, h = 0, render_w = 0, render_h = 0; };
     std::vector<Pane> panes;
