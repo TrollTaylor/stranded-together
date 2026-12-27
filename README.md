@@ -4,8 +4,8 @@
 
 <p align="center">
   <b>Online co-op and split screen for DEATH STRANDING DIRECTOR'S CUT</b><br>
-  Windows · Steam · <a href="https://github.com/TrollTaylor/stranded-together/releases">Download</a>  
-  
+  Windows · Steam · <a href="https://github.com/TrollTaylor/stranded-together/releases">Download</a><br>
+  Playing DEATH STRANDING 2: ON THE BEACH? <a href="https://github.com/TrollTaylor/stranded-together-2">Stranded Together 2</a> is the mod for it
 </p>
 <p align="center">
   <img href="https://discord.gg/BSqjfUMKVg" src="https://cdn.simpleicons.org/discord" alt="Discord" width="32" height="32" />
