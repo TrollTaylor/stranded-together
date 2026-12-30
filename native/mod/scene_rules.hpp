@@ -1272,8 +1272,8 @@ struct HoldIn {
 enum class CutKnown : std::uint8_t { none = 0, cutin, other };  // no root yet; a generic terminal / delivery cut-in; any other root
 // `terminal`: the partner was seen at a terminal in this cutscene. A movie before any root is never his terminal's.
 inline bool OwnCutin(CutKnown known, bool terminal, std::uint8_t kind) noexcept {
-    if (known == CutKnown::cutin) return true;
-    return known == CutKnown::none && terminal && kind != kMovie;
+    if (kind == kMovie) return false;
+    return known == CutKnown::cutin || (known == CutKnown::none && terminal);
 }
 struct HoldOut {
     Hold what = Hold::none;

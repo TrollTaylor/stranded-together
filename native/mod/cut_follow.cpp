@@ -559,7 +559,7 @@ void NewHold(const HeldSlot& sl, const scene::CutSync& cs, double now) noexcept 
     double p[3] = {};
     if (LocalPos(p)) {
         // v1.5.3: at a chain's end Sam may be at the world's origin: the host must never be pulled there
-        const bool at_void = g_cfg.void_back && R::VoidPlace(p) && g_void.have && g_void.world == g_relay.world;
+        const bool at_void = g_cfg.void_back && R::OpenArea(cs.area) && R::VoidPlace(p) && g_void.have && g_void.world == g_relay.world;
         for (int k = 0; k < 3; ++k) m.pos[k] = static_cast<float>(at_void ? g_void.pos[k] : p[k]);
     }
     const char* why = nullptr;
@@ -3037,7 +3037,7 @@ void VoidTick(double now) noexcept {
     const bool in_world = coop::Active() && coop::SessionRole() == 2 && coop::WorldReady(nullptr);
     double p[3] = {}, face[2] = {0, 1};
     R::VoidBackIn in;
-    in.on = in_world && cs.area != R::kNoArea;
+    in.on = in_world && cs.area != R::kNoArea && R::OpenArea(cs.area);  // in the Beach and the like the origin is ground
     in.playing = in.on && cs.kind == 0 && game::PlacementGate(nullptr, 0) == 0;
     in.pos_ok = in.playing && LocalPose(p, face);
     for (int k = 0; k < 3; ++k) in.pos[k] = p[k];

@@ -2840,7 +2840,7 @@ one save with the new story, a **quick save**, at 783 s: `the save that finished
 next one`. No autosave comes in the room, and the follow save found no safe point: `given up after 300 s (0 request(s))`. She got nothing (no BB)
 until they restarted, and that restart loaded this very quick save.
 
-* `rules::StoryQuickDue`: a quick save of the armed story is kept, and offered once the change is `story_follow_quick_s` old (host;
+* `rules::StoryQuickDue`: a quick save of the armed story is kept, and offered once it has waited `story_follow_quick_s` with no other save and no cutscene of his running (host;
   default 60, 0 = off, else 10..600) and no save runs. A manual save or autosave of that story before that goes first and drops it; a new
   change drops it too. Not for the world progress alone, a section's or a Retry's arm.
 * It is read like any other slot of his; nothing of his is written. Quick saves were offered before for his title Continue / Load and a down ask.
@@ -4627,7 +4627,7 @@ only she saw it.
 * **`cutscene_terminal_free=1`** (default; read by the guest only, no wire change): his cutscene never holds her while its
   last known root is a generic cut-in, or while no root is known yet and he was seen at a terminal during it
   (`scenerules::OwnCutin`); and she is never held while she is at a terminal herself. The banner line stays.
-* A story root, a movie and the lift to and from the private room hold her as before; a story cutscene that starts while
+* A story root and a movie hold her as before (the lift to and from the private room only with `cut_room_own=0`); a story cutscene that starts while
   she is at her terminal holds her once she leaves it. `0`: every cutscene of his holds her, as before.
 * Lines: `[config] cutscene_terminal_free=1`, `[scene] host cutscene kind 1 (...): banner only (the host's own terminal or
   delivery)` / `(at a terminal here)`. Tests: `TestHoldTerminal` in `tests/scene_rules_tests.cpp`. Not run in game.

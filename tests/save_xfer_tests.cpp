@@ -1641,9 +1641,11 @@ void TestStoryFollowRules() {
         };
         r::StoryTrigger s;
         armed(s);
-        CHECK(!r::StoryQuickDue(s, 60999, 60000, false) && !r::StoryQuickDue(s, 61000, 60000, true) && !r::StoryQuickDue(s, 61000, 0, false));
-        CHECK(r::StoryQuickDue(s, 61000, 60000, false) && s.queued && s.q_type == 2 && s.q_index == 17 && !s.armed && !s.quick && s.base == b);
-        CHECK(!r::StoryQuickDue(s, 99000, 60000, false) && r::StoryDue(s, 99000, true));
+        CHECK(!r::StoryQuickDue(s, 150000, 0, false) && !r::StoryQuickDue(s, 150000, 60000, false));  // a late quick save waits too
+        CHECK(!r::StoryQuickDue(s, 209999, 60000, false) && !r::StoryQuickDue(s, 210000, 60000, true));  // a save or a cutscene: from the start
+        CHECK(!r::StoryQuickDue(s, 211000, 60000, false) && !r::StoryQuickDue(s, 270999, 60000, false));
+        CHECK(r::StoryQuickDue(s, 271000, 60000, false) && s.queued && s.q_type == 2 && s.q_index == 17 && !s.armed && !s.quick && s.base == b);
+        CHECK(!r::StoryQuickDue(s, 272000, 60000, false) && r::StoryDue(s, 272000, true));
         r::StoryTrigger v;   // the autosave right after it: that one, once
         armed(v);
         r::StorySaveStarted(v, 5000, b);
@@ -1671,7 +1673,7 @@ void TestStoryFollowRules() {
         CHECK(!r::StoryQuickDue(z, 99000, 60000, false));
         r::StorySaveStarted(z, 6000, b);
         r::StorySaveFinished(z, true, 2, 6);
-        CHECK(r::StoryQuickDue(z, 99000, 60000, false) && z.q_index == 6);
+        CHECK(!r::StoryQuickDue(z, 99000, 60000, false) && r::StoryQuickDue(z, 159000, 60000, false) && z.q_index == 6);
     }
     // r25: a load that brings the same address and GUID.
     CHECK(r::LoadReachedWorld(true, true, false) && r::LoadReachedWorld(true, false, true));

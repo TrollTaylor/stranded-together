@@ -1363,7 +1363,7 @@ void Presence(double now) {
         in.h.linear = (area_fresh && g_pa.msg.phase != R::kSecOpen && g_pa.msg.section) || (g_lc.area != R::kNoArea && R::LinearArea(g_lc.area));
     }
     // v1.5.3: a terminal is each player's own: his terminal / delivery cut-ins hold nobody, and she is never held at one of hers.
-    // The lift to and from the private room (class cut-in too) holds as before.
+    // The lift to and from the private room (class cut-in too) is cut_room_own's (in.h.room below).
     in.terminal_free = g_cfg.terminal_free;
     if (partner_cut && !R::GuidZero(in.guid)) {
         const storycat::RootRow* r = storycat::Root(storycat::FindRoot(in.guid));

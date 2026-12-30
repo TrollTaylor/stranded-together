@@ -3617,15 +3617,15 @@ void HostStoryTick(double now) {
                 type == 4 ? "autosave" : "manualsave", index, h.queued.episode, h.queued.completed_count, lowb);
         } else if (armed && type == 2 && h.trig.quick && h.trig.quick_index == index) {
             h.quick = h.snap;
-            Log("[coop] host: story follow: your game's quick save quicksave%d has the new story: it is offered if no other save of it comes within %d s of the "
-                "change (story_follow_quick_s)",
+            Log("[coop] host: story follow: your game's quick save quicksave%d has the new story: it is offered if no other save of it comes within %d s "
+                "outside a cutscene (story_follow_quick_s)",
                 index, g_cfg.story_follow_quick_s);
         } else if (armed) {
             Log("[coop] host: story follow: the save that finished (type %d, index %d, %s) is not the new story's%s: waiting for the next one", type, index,
                 ok ? "ok" : "NOT ok", snap ? " (the story moved while it was written)" : " (it started before the change)");
         }
     }
-    if (rules::StoryQuickDue(h.trig, now, g_cfg.story_follow_quick_s * 1000.0, busy)) {  // r25
+    if (rules::StoryQuickDue(h.trig, now, g_cfg.story_follow_quick_s * 1000.0, busy || scene::GetCutSync().kind != 0)) {  // r25
         h.queued = h.quick;
         h.queued_ms = link::NowMsPrecise();
         h.held_since = 0;

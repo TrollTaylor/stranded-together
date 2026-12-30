@@ -407,6 +407,7 @@ struct StoryTrigger {
     // r25 (StoryQuickDue): the newest quick save of the game's own with the armed story, for when no other save of it comes.
     bool quick = false;
     int quick_index = 0;
+    double quick_ms = 0;  // since when it waits: from the save itself, again after every other save or cutscene of his (0: not yet)
     std::uint32_t quick_story = 0;
 };
 enum class StoryEvent : std::uint8_t { none, armed, coalesced, back };
@@ -505,23 +506,28 @@ inline bool StoryQueue(StoryTrigger& t, int type, int index) noexcept;
 inline bool StorySaveFinished(StoryTrigger& t, bool ok, int type, int index) noexcept {
     const bool match = t.armed && t.snap && t.snap_story == t.target && ok && index >= 0;
     t.snap = false;
-    if (match && type == 2) t.quick = true, t.quick_index = index, t.quick_story = t.target;  // r25: kept for StoryQuickDue
+    if (match && type == 2) t.quick = true, t.quick_ms = 0, t.quick_index = index, t.quick_story = t.target;  // r25: kept for StoryQuickDue
     if (!match || (type != 1 && type != 4)) return false;
     return StoryQueue(t, type, index);
 }
 // r25 (docs/coop-session.md "His quick save when no other save comes (r25)"; story_follow_quick_s): after a delivery the game writes a
 // quick save and, as a rule, its autosave some seconds later, and that one is offered. In the private room no autosave comes and the
 // host's follow save has no safe point: the quick save is the only save of the new story, and it was not used (a tester's log: the
-// cremation, the guest without the BB until both restarted). It is queued once the arm is `wait_ms` old, no save runs and the story
-// is still that save's. Not for the world progress alone, and not for a section's or a Retry's arm (they name their own save).
-inline bool StoryQuickDue(StoryTrigger& t, double now_ms, double wait_ms, bool save_busy) noexcept {
+// cremation, the guest without the BB until both restarted). It is queued once it has waited `wait_ms` with no save and no cutscene of
+// his running (`busy`), and the story is still that save's: the autosave a few seconds after it is the better one. Not for the world progress alone, and not for a section's or a Retry's arm (they name their own save).
+inline bool StoryQuickDue(StoryTrigger& t, double now_ms, double wait_ms, bool busy) noexcept {
     if (!t.quick) return false;
     if (!t.armed || t.quick_story != t.target) {
         t.quick = false;
         return false;
     }
-    if (wait_ms <= 0 || save_busy || StoryLow(t) || (t.section != SectionArm::none && t.section != SectionArm::cut_resync)) return false;
-    if (now_ms - t.armed_ms < wait_ms) return false;
+    if (wait_ms <= 0 || StoryLow(t) || (t.section != SectionArm::none && t.section != SectionArm::cut_resync)) return false;
+    if (busy) {
+        t.quick_ms = 0;
+        return false;
+    }
+    if (t.quick_ms <= 0) t.quick_ms = now_ms;
+    if (now_ms - t.quick_ms < wait_ms) return false;
     return StoryQueue(t, 2, t.quick_index);
 }
 // The save in that slot has the target's story: it waits to be offered.
