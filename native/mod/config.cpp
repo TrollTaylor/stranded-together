@@ -287,6 +287,10 @@ Config LoadConfig(const std::wstring& dir) {
             else c.cutscene_hold_max_s = s;
             continue;
         }
+        if (k == "cutscene_terminal_free") {  // v1.5.3
+            c.cutscene_terminal_free = ParseBool(v);
+            continue;
+        }
         if (k == "story_follow") {  // round 32 D (docs/coop-session.md "Story follow")
             c.story_follow = ParseBool(v);
             continue;
@@ -1732,6 +1736,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] cutscene_sync=%d cutscene_hold=%d cutscene_pause_sync=%d cutscene_guest_skip=%s", c.cutscene_sync ? 1 : 0, c.cutscene_hold ? 1 : 0,
         c.cutscene_pause_sync ? 1 : 0, scenerules::GuestSkipName(c.cutscene_guest_skip));
     Log("[config] cutscene_hold_max_s=%d", c.cutscene_hold_max_s);
+    Log("[config] cutscene_terminal_free=%d", c.cutscene_terminal_free ? 1 : 0);
     // (story_follow_quicksave last: the older scenarios match the line's start)
     Log("[config] story_follow=%d story_follow_wait_s=%d story_guest_lock=%d story_warn=%d story_follow_quicksave=%d story_progress_gap_s=%d "
         "story_guest_order_mirror=%d",

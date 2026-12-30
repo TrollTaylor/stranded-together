@@ -4553,6 +4553,22 @@ each had the piece. With **lost_take=1** (both games, CAPS3 kCap3LostTake 0x400,
     feature on (`delivery::LostOrderMake` checks it).
   * `world_cargo 16` (the guest): the keep's status, read only. Run: docs/hidden-testing.md "r16".
 
+### Two players at terminals (v1.5.3, split screen report: `cutscene_terminal_free`)
+
+To the game a terminal's and a delivery's short scenes are cutscenes (kind 1, the root zero for up to 22 s, then a cut-in
+root). The hold (docs/real-partner-body.md section 44) blocked the guest's whole input for each of them, up to
+`cutscene_hold_max_s`: she could not move while the host delivered, and her own terminal or delivery screen froze when he
+opened his (report logs: her terminal at 1068.4, `guest held` at 1073.8, released after 43.5 s). The host is never held, so
+only she saw it.
+
+* **`cutscene_terminal_free=1`** (default; read by the guest only, no wire change): his cutscene never holds her while its
+  last known root is a generic cut-in, or while no root is known yet and he was seen at a terminal during it
+  (`scenerules::OwnCutin`); and she is never held while she is at a terminal herself. The banner line stays.
+* A story root, a movie and the lift to and from the private room hold her as before; a story cutscene that starts while
+  she is at her terminal holds her once she leaves it. `0`: every cutscene of his holds her, as before.
+* Lines: `[config] cutscene_terminal_free=1`, `[scene] host cutscene kind 1 (...): banner only (the host's own terminal or
+  delivery)` / `(at a terminal here)`. Tests: `TestHoldTerminal` in `tests/scene_rules_tests.cpp`. Not run in game.
+
 ### Deliverable notices (round 50, r14; Discord "Entering a Prepper's region should highlight available deliverables on both players")
 
 The game's own highlight is the carrier's: in the destination's area the cargo on Sam's back is outlined (probe

@@ -285,6 +285,10 @@ struct Config {
     // host cutscene she cannot follow goes on ('Keep playing') after this many seconds of it, the banner staying; the F9
     // menu's Keep playing frees her earlier. 0: only the 10 min cap.
     int cutscene_hold_max_s = 60;
+    // v1.5.3 (docs/coop-session.md "Two players at terminals"): cutscene_terminal_free=1 (default): the host at a terminal or
+    // making a delivery (its cut-ins are cutscenes to the game) never holds the guest, and a guest at a terminal of her own is
+    // never held. A story cutscene of his still holds her once she is out of it. 0: every cutscene of his holds her, as before.
+    bool cutscene_terminal_free = true;
     // Round 32 C (docs/real-partner-body.md section 45), host_save=1 only: cutscene_pause_sync=1 (default): either player's
     // cutscene pause opens the other's too, either one's resume closes both; a guest held behind the host's cutscene pauses
     // and resumes it with START. The skip is the host's: a guest's Skip is refused while its cutscene is linked to the host's

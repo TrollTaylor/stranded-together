@@ -812,6 +812,11 @@ delivery.cpp. Open:
 - Ask the tester: which parts of the pack they changed (colour, patches, the cover, attachments) and on which character; a
   Collect-logs bundle from a rejoin.
 
+## Two players at terminals (v1.5.3, split screen report: built, `cutscene_terminal_free` default 1)
+
+- Cause proven from the report's logs, fix unit-tested only: no in-game run. To check: both at one terminal, both delivering at
+  the same time, the host's result screens while she walks (docs/coop-session.md "Two players at terminals").
+
 ## Fun modes (v1.5.0, built and run on one PC)
 
 docs/coop-session.md "Fun modes". Runs on the merged build or its lanes, all PASS: `20261222-234248-two-games-tether`,

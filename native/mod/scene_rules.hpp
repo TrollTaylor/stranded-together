@@ -1259,7 +1259,19 @@ struct HoldIn {
     // linear section (linear): a banner only, as SectionHold's moment (MomentHoldsIn).
     bool host_down = false;
     bool linear = false;
+    // v1.5.3 (cutscene_terminal_free=1): a terminal is each player's own. own_cutin: the partner's cutscene is his terminal's or
+    // delivery's (OwnCutin below); local_terminal: this player is at a terminal herself (a hold would freeze its screen).
+    bool own_cutin = false;
+    bool local_terminal = false;
 };
+// v1.5.3: what is known of the partner's running cutscene, for own_cutin. A root is zero for moments inside one cutscene, so the
+// last known class counts (as split_rules' SplitTick). A story root holds as before, whatever came before it.
+enum class CutKnown : std::uint8_t { none = 0, cutin, other };  // no root yet; a generic terminal / delivery cut-in; any other root
+// `terminal`: the partner was seen at a terminal in this cutscene. A movie before any root is never his terminal's.
+inline bool OwnCutin(CutKnown known, bool terminal, std::uint8_t kind) noexcept {
+    if (known == CutKnown::cutin) return true;
+    return known == CutKnown::none && terminal && kind != kMovie;
+}
 struct HoldOut {
     Hold what = Hold::none;
     const char* why = "";
@@ -1293,6 +1305,8 @@ inline HoldOut HoldGuest(const HoldIn& in) {
     if (!in.in_world) return {Hold::banner, "not in the world"};
     // round 38 review fix (G33): the host's death in the open world never holds her (her world keeps running: BTs, timefall, a ride)
     if (in.host_down && !in.linear) return {Hold::banner, "the host is down in the open world"};
+    if (in.own_cutin) return {Hold::banner, "the host's own terminal or delivery"};
+    if (in.local_terminal) return {Hold::banner, "at a terminal here"};
     if (in.partner_ms >= kHoldCapMs) return {Hold::banner, "the 10 min cap"};
     if (in.keep) return {Hold::banner, "Keep playing (the player's choice)", true};
     if (in.release_ms > 0 && in.partner_ms >= in.release_ms) return {Hold::banner, "Keep playing (cutscene_hold_max_s)", true};
@@ -1447,6 +1461,8 @@ struct Episode {
     bool kept = false;          // round 38: this tick's decision is a Keep playing release ("you keep playing")
     bool down = false;          // round 38 review fix (G33): the host was down during this cutscene (latched to its end: his
                                 // wake-up cutscene goes on after his down ends)
+    CutKnown known = CutKnown::none;  // v1.5.3: the last known root class of this cutscene
+    bool terminal = false;      // v1.5.3: the partner was at a terminal in it
 };
 struct StepIn {
     double now = 0;
@@ -1455,7 +1471,10 @@ struct StepIn {
     std::uint8_t guid[16] = {};
     double partner_since = 0;   // local clock: when the partner's cutscene began (arrival - kind_ms)
     bool linked = false;
-    HoldIn h;                   // partner_kind / partner_ms / linked filled here
+    bool terminal_free = false;          // session.ini cutscene_terminal_free
+    CutKnown known = CutKnown::none;     // the root the partner's CUT names now
+    bool partner_terminal = false;       // the partner is at a terminal now
+    HoldIn h;                   // partner_kind / partner_ms / linked / own_cutin filled here
 };
 struct StepOut {
     bool begin = false, end = false, hold_on = false, hold_off = false, linked = false, guid_changed = false;
@@ -1492,6 +1511,10 @@ inline StepOut StepEpisode(Episode& e, const StepIn& in) {
     h.keep = h.keep || e.keep;
     if (h.host_down) e.down = true;
     h.host_down = e.down;
+    if (in.known != CutKnown::none) e.known = in.known;
+    if (in.partner_terminal) e.terminal = true;
+    h.own_cutin = in.terminal_free && OwnCutin(e.known, e.terminal, in.kind);
+    h.local_terminal = in.terminal_free && h.local_terminal;
     o.decision = HoldGuest(h);
     e.what = o.decision.what;
     e.kept = o.decision.keep;
