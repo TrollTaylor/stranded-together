@@ -740,6 +740,18 @@ void TestRootTable() {
         CHECK(DemoArmable(i, kRowsLegacy) == (i < kLegacyDemoCount && !GuidZero(d.play) && st::scenerules::BossFightCutMission(d.play_name) == 0));
         CHECK(!DemoArmable(i, kRowsNone));
     }
+    // v1.5.3 (cut_room_own): the private room's rows are never held (story_jump's armed table), the open world's still are
+    {
+        const auto own = [](const char* n) {
+            for (int i = 0; i < kDemoCount; ++i)
+                if (std::strcmp(kDemos[i].name, n) == 0) return DemoRoomOwn(i);
+            CHECK(false);
+            return false;
+        };
+        CHECK(own("cs02_s00320") && own("cs02_s00500") && own("cs02_s01200") && own("cs02_s01300"));
+        CHECK(!own("cs00_s00200") && !own("cs01_s00300") && !own("cs01_s00700") && !own("cs02_s00850") && !own("cs02_s01910"));
+        CHECK(!DemoRoomOwn(-1) && !DemoRoomOwn(kDemoCount));
+    }
     // the demo-review.txt counts as stage 0 left them: 130 ok, 14 boss; 126 ok rows are followable (4 story rows lack a Scene
     // GUID); 44 of them are hand-kept. The default binds 46 hand-kept story rows (44 and the two without a Scene GUID), the
     // scanned graph-set followable rows and the 14 boss rows

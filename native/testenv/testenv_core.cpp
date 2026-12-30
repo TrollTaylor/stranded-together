@@ -426,6 +426,7 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "cut_arm_script", "cut_relay_script_s",  // GitHub issue #2 r5 stage 7: script-set rows, guest first
                                            "cut_pull_beats",  // GitHub issue #2 extra D4: the cs5x-cs7x beats pulled both ways
                                            "cut_arm_beats",  // issue #2 extra D4 review fix: rows 189-194 armed (own key)
+                                           "cut_room_own", "cut_void_back", "cut_plan_late",  // v1.5.3
                                            "cut_short_s", "move_room_guard", "story_follow_near_m", "move_fade", "cut_follow_max_m",  // GitHub issue #27: fewer teleports
                                            "story_guest_order_mirror",  // GitHub issue #2 extra D2: the host's main order start mirrored
                                            "cut_movie_follow",  // GitHub issue #2 extra D3: the host's private-room flashbacks in her own room
@@ -497,6 +498,7 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "cut_arm_script", "cut_relay_script_s",  // GitHub issue #2 r5 stage 7: script-set rows, guest first
                                            "cut_pull_beats",  // GitHub issue #2 extra D4: the cs5x-cs7x beats pulled both ways
                                            "cut_arm_beats",  // issue #2 extra D4 review fix: rows 189-194 armed (own key)
+                                           "cut_room_own", "cut_void_back", "cut_plan_late",  // v1.5.3
                                            "cut_short_s", "move_room_guard", "story_follow_near_m", "move_fade", "cut_follow_max_m",  // GitHub issue #27: fewer teleports
                                            "story_guest_order_mirror",  // GitHub issue #2 extra D2: the host's main order start mirrored
                                            "cut_movie_follow",  // GitHub issue #2 extra D3: the host's private-room flashbacks in her own room

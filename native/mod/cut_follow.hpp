@@ -82,6 +82,9 @@ bool ArmScript() noexcept;
 // GitHub issue #2 extra D4 (any thread; set once at Install): cut_arm_beats with cut_pull_beats and ArmScript (story_jump's armed
 // table takes the cs50 NXT beats 189-194 too, storycat::DemoArmable's `beats`). Off by default: no run has held one of them yet.
 bool ArmBeats() noexcept;
+// v1.5.3 (any thread; set once at Install): cut_room_own (story_jump's armed table leaves the private room's rows out,
+// storycat::DemoRoomOwn).
+bool RoomOwn() noexcept;
 // GitHub issue #2 r5 stage 4 (game thread; cut_mirror.cpp's owner-row suppression and critic C14): demo row `row` is followed
 // here now (the host's plan for it pending or her copy running) or its follow ended less than 5 s ago. The guest only.
 bool RowFollowBusy(int row, double now_ms) noexcept;

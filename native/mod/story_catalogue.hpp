@@ -318,6 +318,10 @@ inline bool DemoArmable(int i, int rows, bool script = false, bool beats = false
     if (i < kLegacyDemoCount || d.setter == kSetGraph) return true;
     return script && (DemoScriptArm(i) || (beats && DemoBeatArm(i)));
 }
+// v1.5.3 (cut_room_own): a row of the private room (its Scene under the room's instances, or reviewed 'room'): each player's own.
+// Her own set of one is never held for the host: he is never pulled there, his copy is not a cutscene to the presence (no
+// CUTPLAN comes), and the room's script waits on the demo, so the hold left her in a dead room for cut_relay_wait_s.
+inline bool DemoRoomOwn(int i) noexcept { return i >= 0 && i < kDemoCount && (kDemos[i].room_parent || kDemos[i].review == kReviewRoom); }
 // Round 33 S3 (the cut follow's binding): the bound row (DemoInRows) whose root SequenceNetwork is `net`, -1 none. `play`
 // non-zero (a play fact start): only a row whose play fact it is; else the first bound row of that network.
 inline int FindDemoNet(const std::uint8_t* net, const std::uint8_t* play, int rows) noexcept {

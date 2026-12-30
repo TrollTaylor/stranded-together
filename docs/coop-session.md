@@ -2586,6 +2586,28 @@ the host (his world is still never written).
   `-113248-two-games-cutscene-pull-guest-first`, `-113419-two-games-story-follow`, `-113553-two-games-cutscene-mirror` and
   `-113749-two-games-cutscene-force-follow` PASS; all with saves unchanged and 0 game-server writes.
 
+### The void and the private room (v1.5.3)
+
+A split screen report on v1.5.2 (`cut_void_back`, `cut_plan_late`, `cut_room_own`; all default 1, 0: as in v1.5.2; the launcher writes none).
+Nothing in it is about split screen: the same rules run online. Unit-tested; not run in a game yet.
+
+* **The void.** The guest rode down to Order 2's scene first (`sqCs50S02000`, the lead-in of cs01_s00300). That lead-in leaves Sam at the
+  world's origin for the demo to take from there, but her demo's play fact was held for the host (`cut_relay`), 1,800 m away. Her game went on
+  with Sam at 0 0 0, falling; the mod's black-screen lift then showed it, until the host's save loaded 95 s later. `VoidTick`
+  (`scenerules::VoidBack`): the guest in her world, no cutscene, the game would take a placement, Sam within 200 m of the origin and below
+  z 20 for 1.5 s: placed back where she last stood on her feet (sampled 4 times a second; same world and area, never the private room), and
+  placed again when she falls 5 m under that place in the next 8 s (its ground still loading); at most 8 placements in one world. The hold goes on: her set is not released there, because her game's completion of the order would be refused in
+  the middle of the chain. `[scene] cut void: a cutscene left Sam at the world's origin (...) ...: back where she last stood (...)`. A
+  CUTASK sent from the void carries that place too, so the host is never pulled to the origin.
+* **The plan that never came.** The host then played the same chain, and she got no CUTPLAN for any of its three demos: his cut was
+  re-opened once for its demo segment, decided at 138.016 with no start seen, and cs01_s00300's play fact rose at 138.422, in the same
+  segment. `PlanReopenIn::late_fact` (`cut_plan_late`): a catalogued play fact stamped after a decision with no plan opens it again.
+* **The private room.** Her own set of cs02_s00320 (the room's first demo) was held for the host for 120 s in two sessions. He is never
+  pulled into a room, and his own copy there sends no plan, so the hold could only time out, and the room's script waits on that demo.
+  `cut_room_own`: the rows of the private room (`storycat::DemoRoomOwn`: under the room's Scene, or reviewed 'room') are not armed, and a
+  private-room cutscene of the host's, or any of his while she is in her own room, is a banner only (`HoldIn::room`): before, the waiting
+  screen blocked her input in her own room for up to 60 s.
+
 ### Split screen: one screen in a shared cutscene (v1.5.0)
 
 Two games on one PC (docs/sandbox-and-local-test.md "Split screen") would show and play a shared cutscene twice, side by side. So while both
