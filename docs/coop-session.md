@@ -4581,6 +4581,19 @@ filled the list; #46, #47 and #48 were picked up by both players).
   or a reload of her world. `0`: the first four by slot, as before.
 * Test: `TestHeldOrder` in `tests/world_cargo_rules_tests.cpp`. Not run in game.
 
+### A postbox order that did not count (v1.5.3, split screen report: cause not proven, logging added)
+
+Order 6 (sub, id 65) wants a PCC equipped at the waystation west of Capital Knot City, then a postbox at the marked site: the
+marker at (590, 1219), radius 8 m. The game data shows its script has an "in the construction area" and a "PCC part done" fact
+and trigger spheres near the site; its logic is not decoded.
+
+* Report: her postbox was built with her about 4 m from the marker, but the host's own Sam was about 15 m away (his position
+  5 s later); his own postbox was built with him about 16 m from the marker. Both posted 'structure created' and 'level
+  reached' in his world, nothing was dropped there.
+* Likely (not proven): the order looks at the host's own Sam in the area, so her build does not count while he stands outside,
+  and his own was outside the site. Another possibility: his world's PCC part was not done.
+* Added: `[world] host: hid N at (x, y, z), our Sam at (x, y, z), D m apart` for each new build. Nothing else changed.
+
 ### Deliverable notices (round 50, r14; Discord "Entering a Prepper's region should highlight available deliverables on both players")
 
 The game's own highlight is the carrier's: in the destination's area the cargo on Sam's back is outlined (probe
