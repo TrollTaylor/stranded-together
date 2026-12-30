@@ -366,6 +366,7 @@ std::vector<SplitCheck> SplitPreflight(const SplitFacts& f) {
     if (!f.not_ready.empty()) stop("ready", f.not_ready);
     if (f.game_running) stop("game", "DEATH STRANDING is already running. Close it first.");
     if (!f.steam) stop("steam", "Start Steam and log in first.");
+    else if (!f.steam_note.empty()) warn("steam_note", f.steam_note);
     if (f.busy_port && !f.game_running) stop("ports", "Another program uses network port " + std::to_string(f.busy_port) + ". Close it first.");
     if (!f.save_found) stop("save", "No save was found for your Steam account. Start the game once on its own first.");
     if (!f.plan.ok()) stop("screen", f.plan.error);

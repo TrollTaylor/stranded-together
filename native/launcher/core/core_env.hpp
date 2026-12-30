@@ -58,6 +58,13 @@ public:
         (void)exe_name;
         return false;
     }
+    // Linux: the version Wine / Proton names itself with (ntdll's wine_get_version); "" on Windows. Default: Windows (test fakes).
+    virtual std::string WineVersion() { return {}; }
+    // An environment variable of this process; "" when not set. Default: none set (test fakes).
+    virtual std::wstring EnvVar(const std::wstring& name) {
+        (void)name;
+        return {};
+    }
     virtual std::uint32_t CurrentPid() = 0;
     virtual std::int64_t CurrentStartMs() = 0;
 

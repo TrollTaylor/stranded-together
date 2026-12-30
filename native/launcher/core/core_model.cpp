@@ -532,6 +532,11 @@ public:
             return false;
         }
         const std::uint64_t self = OwnSteamId(*env_);
+        if (!self && !env_->WineVersion().empty()) {
+            error_out = "Your Steam account number was not found. Start DEATH STRANDING once on its own (same Proton prefix as this launcher), "
+                        "then try again.";
+            return false;
+        }
         // Round 49 (M2 G09): the host's secret is kept (launcher-settings.json "host_secret", never logged; Collect logs
         // redacts it): Host again gives the same code, so the partner's saved code keeps working. "New code" drops it.
         std::string secret = SavedSecret();
@@ -1634,6 +1639,7 @@ public:
         if (now >= next_check_ms_) {
             next_check_ms_ = now + kCheckEveryMs;
             checks_.steam_running = SteamClientRunning(*env_);
+            checks_.steam_note = WineSteamNote(*env_);
             crash_present_ = IsFile(paths_.crash_report);
             if (phase_ != Phase::in_game && phase_ != Phase::launching) UpdateCrashNotice();   // round 49: a crash while this window was open
             if (phase_ == Phase::error || phase_ == Phase::ready) {
@@ -2081,10 +2087,11 @@ private:
     };
 
     std::wstring LocalDir(const wchar_t* who) const { return JoinPath2(JoinPath2(paths_.mod, L"instances"), who); }
-    static std::vector<std::wstring> LocalEnv(const wchar_t* who) {
-        // SteamAppId: steam_api64.dll's RestartAppIfNecessary answers false (no relaunch through
-        // Steam); ST_INSTANCE_DIR: the mod's per-game folder (session.ini, log, link status).
-        return {L"SteamAppId=1850570", L"SteamGameId=1850570", std::wstring(L"ST_INSTANCE_DIR=instances\\") + who};
+    std::vector<std::wstring> LocalEnv(const wchar_t* who) {
+        // ST_INSTANCE_DIR: the mod's per-game folder (session.ini, log, link status).
+        std::vector<std::wstring> vars = GameEnv();
+        vars.push_back(std::wstring(L"ST_INSTANCE_DIR=instances\\") + who);
+        return vars;
     }
     void CleanupLocalIni() {
         for (const wchar_t* who : {L"host", L"guest", L"guest2"}) DeleteFileChecked(JoinPath2(LocalDir(who), L"session.ini"));
@@ -2234,10 +2241,11 @@ private:
             }
             pc.facts.memory = env_->Memory();
             pc.facts.steam = SteamClientRunning(*env_);
+            pc.facts.steam_note = WineSteamNote(*env_);
             pc.facts.disk_free = FreeBytesFor(paths_.game);
             const std::uint32_t account = Account();
             const std::wstring real = RealSaveRoot();
-            pc.facts.save_found = !account || (!real.empty() && IsDir(JoinPath2(JoinPath2(real, L"DeathStrandingDC"), std::to_wstring(account))));
+            pc.facts.save_found = (!account && env_->WineVersion().empty()) || (account && !real.empty() && IsDir(JoinPath2(JoinPath2(real, L"DeathStrandingDC"), std::to_wstring(account))));
             pc.facts.busy_port = 0;
             if (!split_.running) {
                 pc.facts.game_running = AnyGameRunningIn(*env_, paths_.game);
@@ -2413,10 +2421,15 @@ private:
         split_.session_id = id;
         split_.run.started_ms = env_->NowMs();
         SaveSplitRecord();   // before the start: a launcher that ends now finds the two games again
-        if (!env_->OpenUrl(Wide(kSteamUrl))) {
+        std::uint32_t game_pid = 0;
+        if (!StartGame(game_pid, error_out)) {
             CleanupSession(*env_, paths_);
-            error_out = "Steam could not be started. Start Steam, log in, then try again.";
             return undo();
+        }
+        if (game_pid) {   // started from here (Wine): no need to look for it
+            split_.pid[0] = game_pid;
+            env_->ProcessStartMs(game_pid, split_.start_ms[0]);
+            SaveSplitRecord();
         }
         split_.running = true;
         pending_ = true;
@@ -2602,7 +2615,8 @@ private:
         const bool asked = split_.run.closing, seen = split_.run.host_seen_ms != 0;
         split_result_ = SplitRefusal(SandboxRefusedPath(), "Player 1's");
         split_result_bad_ = !split_result_.empty();
-        if (split_result_.empty() && !seen && !asked) split_result_ = "Steam did not start the game. Look at the Steam window, then try again.";
+        if (split_result_.empty() && !seen && !asked) split_result_ = env_->WineVersion().empty() ? "Steam did not start the game. Look at the Steam window, then try again."
+                                                                                              : "DEATH STRANDING did not start.";
         if (split_result_.empty()) split_result_ = "Co-op is switched off again. Starting DEATH STRANDING from Steam now runs it without the mod.";
         split_ = SplitSession{};
         split_.run.state = SplitView::State::ended;
@@ -2800,6 +2814,11 @@ private:
         checks_.package_version = package_.ok ? package_.version : std::string();
         checks_.mod_present = mod.state == ModState::ok || mod.state == ModState::dev_build || mod.state == ModState::mismatch;
         checks_.steam_running = SteamClientRunning(*env_);
+        checks_.steam_note = WineSteamNote(*env_);
+        if (const std::string wine = WineReport(*env_); wine != logged_wine_) {
+            logged_wine_ = wine;
+            LauncherLog(*env_, paths_, wine);
+        }
         SaveChoices();   // keeps the hash cache
         if (mod.state != logged_mod_state_) {
             logged_mod_state_ = mod.state;
@@ -2962,12 +2981,12 @@ private:
         if (!ActivateSession(*env_, paths_, ini, id, error)) return false;
         if (!StartWatchdogFor(*env_, paths_, id))
             LauncherLog(*env_, paths_, "watchdog=unavailable; the window tidies up while it stays open");
-        if (!env_->OpenUrl(Wide(kSteamUrl))) {
+        std::uint32_t game_pid = 0;
+        if (!StartGame(game_pid, error)) {
             CleanupSession(*env_, paths_);
-            error = "Steam could not be started. Start Steam, log in, then try again.";
             return false;
         }
-        LauncherLog(*env_, paths_, "launch=steam role=" + ini.role + " transport=" + ini.transport + " my_character=" + ini.my_character +
+        LauncherLog(*env_, paths_, std::string("launch=") + (game_pid ? "direct" : "steam") + " role=" + ini.role + " transport=" + ini.transport + " my_character=" + ini.my_character +
                                        " partner_body=" + ini.partner_body + " host_save=" + (ini.host_save ? "1" : "0"));
         session_id_ = id;
         role_ = role;
@@ -2980,8 +2999,32 @@ private:
         last_error_.clear();
         link_ = LinkView{};
         link_.headline = "Starting DEATH STRANDING...";
-        link_.detail = "Steam is starting the game. This can take a minute.";
+        link_.detail = game_pid ? "This can take a minute." : "Steam is starting the game. This can take a minute.";
         return true;
+    }
+
+    // Windows: Steam starts the game (pid stays 0). Wine / Proton: steam:// from inside the prefix may not reach the Steam client,
+    // so ds.exe is started here, in this prefix, as player 2's game is.
+    bool StartGame(std::uint32_t& pid, std::string& error) {
+        pid = 0;
+        const std::string wine = WineReport(*env_);
+        if (wine.empty()) {
+            if (env_->OpenUrl(Wide(kSteamUrl))) return true;
+            error = "Steam could not be started. Start Steam, log in, then try again.";
+            return false;
+        }
+        LauncherLog(*env_, paths_, wine);
+        if (env_->StartProcess(paths_.exe, paths_.game, GameEnv(), pid) && pid) return true;
+        pid = 0;
+        error = "DEATH STRANDING could not be started from the launcher.";
+        return false;
+    }
+    // The environment of a game started from here. SteamAppId: steam_api64.dll's RestartAppIfNecessary answers false (no relaunch
+    // through Steam). Wine also needs to be told to load the mod's winhttp.dll instead of its own.
+    std::vector<std::wstring> GameEnv() {
+        std::vector<std::wstring> vars = {L"SteamAppId=1850570", L"SteamGameId=1850570"};
+        if (!env_->WineVersion().empty()) vars.push_back(L"WINEDLLOVERRIDES=" + WineDllOverrides(env_->EnvVar(L"WINEDLLOVERRIDES")));
+        return vars;
     }
 
     void EndSessionState() {
@@ -3084,6 +3127,7 @@ private:
     SplitSession split_;
     mutable SplitPc split_pc_;
     std::string split_result_;        // after split screen: how it ended
+    std::string logged_wine_;         // the last WineReport written to launcher.log
     bool split_result_bad_ = false;
     // Tools > Fragile's textures (core_textures.hpp).
     TextureTasks tex_;

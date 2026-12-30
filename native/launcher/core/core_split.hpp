@@ -87,6 +87,7 @@ void MakeSplitInis(const SplitIniParts& parts, SessionIni& host, SessionIni& gue
 struct SplitFacts {
     std::string not_ready;       // why co-op cannot start from here at all ("" = it can)
     bool steam = false;          // Steam runs with a player logged in
+    std::string steam_note;      // Wine / Proton: it cannot be told for sure (a warning)
     bool game_running = false;   // a ds.exe of this folder
     int busy_port = 0;           // a port of ours another program has
     bool save_found = true;      // the player has started the game before

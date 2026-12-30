@@ -176,6 +176,10 @@ public:
     std::set<std::uint32_t> no_window;
     std::vector<std::pair<std::uint32_t, std::int64_t>> ended;
     bool ProcessNameRunning(const std::wstring& exe) override { return steam_exe && exe == L"steam.exe"; }
+    std::string wine;                                  // "" = Windows
+    std::map<std::wstring, std::wstring> env_vars;
+    std::string WineVersion() override { return wine; }
+    std::wstring EnvVar(const std::wstring& name) override { return env_vars.count(name) ? env_vars[name] : std::wstring(); }
     std::uint32_t CurrentPid() override { return 4242; }
     std::int64_t CurrentStartMs() override { return 0; }
     bool OpenUrl(const std::wstring& url) override {
@@ -3282,6 +3286,88 @@ void SplitReconnect() {
     RemoveTree(dir);
 }
 
+// Linux (Wine / Proton, GitHub #41): the pure decisions.
+void WineRules() {
+    WineSteamFacts f;
+    CHECK(!DecideWineSteam(f).running && DecideWineSteam(f).account == 0 && DecideWineSteam(f).account_why == "not found");
+    f.exe = true;   // Proton's stub, nobody "signed in"
+    CHECK(DecideWineSteam(f).running && DecideWineSteam(f).running_why == "steam.exe" && DecideWineSteam(f).account == 0);
+    f.exe = false;
+    f.environment = true;
+    f.saves = {104729};
+    WineSteam s = DecideWineSteam(f);
+    CHECK(s.running && s.running_why == "environment" && s.account == 104729 && s.account_why == "save folder");
+    f.saves = {104729, 5};
+    CHECK(DecideWineSteam(f).account == 0);   // which one is not known
+    f.logins = {77, 5};
+    s = DecideWineSteam(f);
+    CHECK(s.account == 5 && s.account_why == "loginusers.vdf");   // the login that has played
+    f.saves.clear();
+    CHECK(DecideWineSteam(f).account == 77);
+    f.registry_user = 5;
+    CHECK(DecideWineSteam(f).account == 5 && DecideWineSteam(f).account_why == "registry");
+    f.registry_user = 0x1234;   // a placeholder
+    CHECK(DecideWineSteam(f).account == 77);
+    f.logins.clear();
+    f.saves = {104729};
+    CHECK(DecideWineSteam(f).account == 104729);
+    CHECK(WineDllOverrides(L"") == L"winhttp=n,b" && WineDllOverrides(L"winhttp=b") == L"winhttp=n,b");
+    CHECK(WineDllOverrides(L"d3d11=n;winhttp,dxgi=n,b;mshtml=") == L"d3d11=n;dxgi=n,b;mshtml=;winhttp=n,b");
+    CHECK(WineUnixPath(L"/home/deck/.local/share/Steam") == L"Z:\\home\\deck\\.local\\share\\Steam" && WineUnixPath(L"C:\\Steam").empty() &&
+          WineUnixPath(L"").empty());
+    FakeEnv env;   // Windows: none of the fallbacks, whatever is there
+    env.steam_exe = true;
+    env.env_vars[L"SteamAppId"] = L"1850570";
+    CHECK(!SteamClientRunning(env) && SteamActiveUser(env) == 0 && WineReport(env).empty() && WineSteamNote(env).empty());
+}
+
+// The bundle of GitHub #41 as a model: steam.exe there, nobody signed in per the registry. Host and Split screen work, the game is
+// started directly with the DLL override; on the same facts Windows stays blocked.
+void WineModel() {
+    wchar_t root[1024]{};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", root, 1024);   // (WithFakeSaveRoot)
+    const std::wstring acct = JoinPath2(JoinPath2(root, L"KojimaProductions"), L"DeathStrandingDC\\104729");
+    for (const bool wine : {false, true}) {
+        const std::wstring dir = NewTempDir(L"st-launcher-wine-");
+        std::string error, code;
+        CHECK(WriteAtomic(JoinPath2(dir, L"ds.exe"), std::string(), true, error));
+        const InstancePaths paths = GetInstancePaths(dir);
+        CHECK(WriteAtomic(paths.mod_dll, FakeOurDll(), true, error));
+        WriteFile(JoinPath2(dir, L"settings.cfg"), "\"window_mode\" \"2\"\r\n");
+        WriteFile(JoinPath2(acct, L"profile\\profile.dat"), "own profile");
+        WriteFile(JoinPath2(acct, L"autosave0\\checkpoint.dat"), "own slot 0");
+        auto env = std::make_shared<FakeEnv>();
+        env->steam_exe = true;
+        env->wine = wine ? "9.0" : "";
+        env->env_vars[L"WINEDLLOVERRIDES"] = L"dxgi=n";
+        env->monitors = OneScreen(2560, 1440);
+        env->pads = {{"xinput:0", false}};
+        env->game.pid = 9;
+        env->game.path = JoinPath2(dir, L"ds.exe");
+        auto m = MakeRealModelWithEnv(dir, env);
+        CHECK(m->phase() == Phase::ready && m->checks().steam_running == wine && m->checks().steam_note.empty() != wine);
+        if (!wine) {
+            CHECK(!m->host(code, error) && !m->split().can_start && env->started.empty() && env->last_url.empty());
+        } else {
+            bool warned = false;
+            for (const SplitCheck& c : m->split().checks) warned = warned || (c.id == "steam_note" && !c.blocking);
+            CHECK(warned && m->split().can_start);
+            CHECK(m->host(code, error) && env->last_url.empty() && env->started.size() == 1 && env->started_exe == paths.exe);
+            const auto& vars = env->started[0];
+            CHECK(std::find(vars.begin(), vars.end(), L"SteamAppId=1850570") != vars.end() &&
+                  std::find(vars.begin(), vars.end(), L"WINEDLLOVERRIDES=dxgi=n;winhttp=n,b") != vars.end());
+            std::string log;
+            CHECK(ReadTextShared(JoinPath2(paths.mod, L"launcher.log"), log) && log.find("wine=9.0 steam=passed (steam.exe) account=save folder") != std::string::npos &&
+                  log.find("launch=direct") != std::string::npos && log.find("104729") == std::string::npos);
+            env->alive.clear();
+            CHECK(m->cancel_launch(error));
+            CHECK(m->start_split(error) && env->started.size() == 2 && m->split_running() && env->last_url.empty());
+        }
+        m.reset();
+        RemoveTree(dir);
+    }
+}
+
 // Split screen on the default choices: the second controller is only plugged in while both games run. What the games were given stays,
 // in the tab, for a change of the volume, for a launcher that is opened again and for a restart of player 2.
 void SplitGivenDevices() {
@@ -5314,6 +5400,8 @@ int main() {
     SplitWriteFiles();
     WithFakeSaveRoot(&SplitSessionModel);
     WithFakeSaveRoot(&SplitReconnect);
+    WithFakeSaveRoot(&WineRules);
+    WithFakeSaveRoot(&WineModel);
     WithFakeSaveRoot(&SplitGivenDevices);
     VisitSettings();
     VisitEpisodePick();

@@ -45,6 +45,7 @@ struct InstallChecks {
     std::string mod_note;          // mismatch / foreign / disabled: the sentence for the player
     std::string package_version;   // package.json "version" ("" without one)
     bool steam_running = false;    // Steam runs with a logged-in user
+    std::string steam_note;        // Wine / Proton: running, but it cannot be told whether it is signed in ("" else)
 };
 
 // The Debug page's options. Saved in launcher-settings.json ("debug") and written

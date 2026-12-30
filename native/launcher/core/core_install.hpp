@@ -94,6 +94,36 @@ std::uint32_t SteamActiveUser(Env& env);
 std::uint64_t OwnSteamId(Env& env);        // 0 when nobody is logged in
 // Steam's client process runs (ActiveProcess\pid alive, or any steam.exe: that pid can be stale) and a user is logged in.
 bool SteamClientRunning(Env& env);
+// ---- Linux (Wine / Proton) -------------------------------------------------------------------
+// Under Proton steam.exe is a stub and HKCU\...\ActiveProcess is partly unset or says ActiveUser 0 while the real client is signed
+// in. There a missing sign-in means "cannot tell": Steam counts as running when there is any sign of it, and the account (the save
+// folders and the join code need it) has fallbacks. SteamClientRunning and SteamActiveUser use this when Env::WineVersion is set;
+// on Windows nothing of it is looked at.
+struct WineSteamFacts {
+    bool pid_alive = false;             // ActiveProcess\pid is a running process
+    bool exe = false;                   // a steam.exe process
+    bool environment = false;           // SteamAppId, SteamGameId or STEAM_COMPAT_*: started by Steam / Proton
+    std::uint32_t registry_user = 0;    // ActiveProcess\ActiveUser
+    std::vector<std::uint32_t> logins;  // loginusers.vdf, the most recent first
+    std::vector<std::uint32_t> saves;   // the account folders under KojimaProductions\DeathStrandingDC
+};
+struct WineSteam {
+    bool running = false;
+    std::uint32_t account = 0;          // 0: none found
+    std::string running_why;            // "steam.exe,environment" / "no sign of Steam"
+    std::string account_why;            // "registry", "loginusers.vdf", "save folder", "not found"
+};
+WineSteam DecideWineSteam(const WineSteamFacts& facts);   // pure
+WineSteam ReadWineSteam(Env& env);
+// "" on Windows. Else the lines for launcher.log and summary.txt: "wine=<version>" and why each check passed (no account number).
+std::string WineReport(Env& env);
+// The warning on the pages: Wine, Steam taken as running, and the registry does not say who is signed in. "" else.
+std::string WineSteamNote(Env& env);
+// WINEDLLOVERRIDES for a game started from here: what was set, with winhttp (the mod) taken from the game folder first. Pure.
+std::wstring WineDllOverrides(const std::wstring& existing);
+// A Linux path as Wine sees it (drive Z: is /); "" for anything else. Pure.
+std::wstring WineUnixPath(const std::wstring& path);
+
 // Steam's own "app running" flag for DEATH STRANDING (HKCU\...\Apps\1850570\Running).
 bool SteamAppRunningFlag(Env& env);
 

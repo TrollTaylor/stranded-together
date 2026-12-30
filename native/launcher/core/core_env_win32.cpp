@@ -168,6 +168,19 @@ public:
         CloseHandle(snap);
         return found;
     }
+    std::string WineVersion() override {
+        using Version = const char*(__cdecl*)();
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        const Version version = ntdll ? reinterpret_cast<Version>(reinterpret_cast<void*>(GetProcAddress(ntdll, "wine_get_version"))) : nullptr;
+        const char* v = version ? version() : nullptr;
+        return v ? std::string(*v ? v : "unknown") : std::string();
+    }
+    std::wstring EnvVar(const std::wstring& name) override {
+        std::wstring value(32767, L'\0');
+        const DWORD n = GetEnvironmentVariableW(name.c_str(), value.data(), static_cast<DWORD>(value.size()));
+        value.resize(n < value.size() ? n : 0);
+        return value;
+    }
     std::uint32_t CurrentPid() override { return GetCurrentProcessId(); }
     std::int64_t CurrentStartMs() override {
         FILETIME created{}, exited{}, kernel{}, user{};
