@@ -1308,6 +1308,9 @@ struct Config {
     // kit pass waited 33 s under her open map, HandcuffDevice; the pass ran 5.5 s after it closed and stripped 6/6; no crash, no
     // refusal, no fault). The deferred deletes (G3) are unit-tested and code-read only (docs/hidden-testing.md "r19"). Review fixes rerun: 20261220-142859 PASS.
     bool bag_edit_gate = true;
+    // seq_null_guard=1 (any role): a sequence animation whose clip is not loaded shows the reference pose instead of ending the
+    // game (seq_null_clip.hpp; ds.exe+0x1D8A0B1, a guest's private room scene). 0: as the game. The launcher writes none.
+    bool seq_null_guard = true;
     // Round 42 (M8 G62, docs/coop-session.md "Her own kit across loads"; a host_save=1 guest only, written by the launcher):
     // guest_kit=1 (default): her kit (dev give's allow list: weapons, grenades, tools, equipment, boots, blood bags, magazines;
     // never order cargo) is snapshotted while she plays and right before each in-world load of the host's save, and after each

@@ -960,6 +960,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.order_track_mirror = ParseBool(v);
             continue;
         }
+        if (k == "seq_null_guard") {  // seq_null_clip.cpp
+            c.seq_null_guard = ParseBool(v);
+            continue;
+        }
         if (k == "bag_edit_gate") {  // round 19 (B1): cargo_strip.cpp (no mod DeleteBaggage under a cargo screen)
             c.bag_edit_gate = ParseBool(v);
             continue;
@@ -1760,6 +1764,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] cut_diff=%d cut_diff_lock_s=%d", c.cut_diff ? 1 : 0, c.cut_diff_lock_s);
     Log("[config] cut_dead_escape=%d cut_dead_test=%d", c.cut_dead_escape ? 1 : 0, c.cut_dead_test);  // round 18 (B1): its own line
     Log("[config] cut_black_lift=%d cut_black_test=%d", c.cut_black_lift ? 1 : 0, c.cut_black_test ? 1 : 0);  // round 18 (B2c): its own line
+    Log("[config] seq_null_guard=%d", c.seq_null_guard ? 1 : 0);
     Log("[config] bag_edit_gate=%d", c.bag_edit_gate ? 1 : 0);  // round 19 (B1): its own line
     Log("[config] cut_stall_rescue=%d", c.cut_stall_rescue ? 1 : 0);  // round 19 (B2): its own line
     Log("[config] sub_stall_show=%d", c.sub_stall_show ? 1 : 0);  // round 19 (B3): its own line

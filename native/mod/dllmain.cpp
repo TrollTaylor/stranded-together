@@ -103,6 +103,7 @@
 #include "boss_sync.hpp"
 #include "boss_watch.hpp"
 #include "seh_guard.hpp"
+#include "seq_null_clip.hpp"
 #include "steam_owner.hpp"
 #include "steam_stats.hpp"
 #include "vehicle_sync.hpp"
@@ -256,6 +257,7 @@ void HookedRunCallbacks() {
     g_original();
     FrameCap();
     st::sehguard::LogIfChanged();
+    st::seqnull::LogIfChanged();
     st::steamstats::Tick();  // M1 G03: installs the stats guard once steam_api is ready; then only its counts once a minute
     if (!g_sync_enabled.load(std::memory_order_acquire)) {
         // after a whole-mod stop: the real vehicles' followers let go on the game thread, once (guarded; no-op otherwise)
@@ -479,6 +481,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
         st::coop::EmergencyStop("MinHook init failed");
         return 0;
     }
+    st::seqnull::Install(cfg.seq_null_guard);  // a sequence animation without its clip (seq_null_clip.hpp)
     // The real shared vehicles (vehicle_sync=5 with host_save=1; docs/real-partner-body.md section 23): their byte checks and
     // the pool detours (the guest's spawn gate, the eviction refusal) go in at start-up, before any world loads.
     st::vshare::Install(cfg);

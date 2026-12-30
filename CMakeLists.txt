@@ -209,6 +209,7 @@ add_library(st_mod SHARED
   native/mod/entity_remove_hook.cpp
   native/mod/enemy_phit.cpp
   native/mod/seh_guard.cpp
+  native/mod/seq_null_clip.cpp
   native/mod/crash_dump.cpp
   native/mod/steam_selftest.cpp
   native/mod/steam_lobby.cpp
@@ -805,6 +806,12 @@ target_include_directories(st_log_rules_tests PRIVATE native/mod)
 target_compile_options(st_log_rules_tests PRIVATE ${ST_WARNINGS})
 target_compile_definitions(st_log_rules_tests PRIVATE _CRT_SECURE_NO_WARNINGS UNICODE _UNICODE)
 add_test(NAME st_log_rules_tests COMMAND st_log_rules_tests)
+
+# ---- The null-clip guard's pure part (native/mod/seq_null_rules.hpp): the pose a sequence animation without its clip gets.
+add_executable(st_seq_null_tests tests/seq_null_tests.cpp)
+target_include_directories(st_seq_null_tests PRIVATE native/mod)
+target_compile_options(st_seq_null_tests PRIVATE ${ST_WARNINGS})
+add_test(NAME st_seq_null_tests COMMAND st_seq_null_tests)
 
 # ---- BTs that sense the partner, the pure part (native/mod/bt_sense_rules.hpp; round 46 M12 G103 / G104): the near rule on the
 # partner's body, the HGZ codec (strict), the guest's host-only compare, the episode, the marker step and the info-log texts.

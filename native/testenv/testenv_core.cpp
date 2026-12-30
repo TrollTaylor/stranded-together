@@ -415,6 +415,7 @@ bool LauncherIniOverrideAllowed(const std::string& key) {
                                            "cut_dead_escape", "cut_dead_test",  // round 18 (B1): the dead-copy escape
                                            "cut_black_lift", "cut_black_test",  // round 18 (B2c): the black-screen lift
                                            "bag_edit_gate",  // round 19 (B1): the baggage-edit gate
+                                           "seq_null_guard",  // the null-clip guard
                                            "cut_stall_rescue",  // round 19 (B2): the chained-sequence rescue
                                            "sub_stall_show",  // round 19 (B3): the host's lines over her stalled cutscene state
                                            "cut_follow",  // round 19 (B3): a scenario's guest held behind a host cut she does not follow (two-games-sub-relay-stall)
@@ -487,6 +488,7 @@ bool ScenarioIniKeyAllowed(const std::string& key) {
                                            "cut_dead_escape", "cut_dead_test",  // round 18 (B1): the dead-copy escape
                                            "cut_black_lift", "cut_black_test",  // round 18 (B2c): the black-screen lift
                                            "bag_edit_gate",  // round 19 (B1): the baggage-edit gate
+                                           "seq_null_guard",  // the null-clip guard
                                            "cut_stall_rescue",  // round 19 (B2): the chained-sequence rescue
                                            "sub_stall_show",  // round 19 (B3): the host's lines over her stalled cutscene state
                                            "sub_lang", "sub_lang_test",  // round 18 (B3b): the relayed subtitles' language

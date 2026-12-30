@@ -2,6 +2,14 @@
 
 What v1.0.19 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open. What v1.5.0 adds:
 "Fun modes", "Split screen" and "More than two players" below.
+(the null clip in a private room scene, after v1.5.2: a split-screen guest crashed at ds.exe+0x1D8A0B1, read 0x48, on a worker thread.
+The game's StartAnimation 0x142447320 takes a clip that is not loaded (null) and the sequence animation's update 0x1424488D0 then reads
+through it: proven from the code and her error.txt. The same place as the four `cut_room_exit` runs of 2026-12-08 (docs/coop-session.md),
+not the rare guest crash after a far jump (ds.exe+0x38F8EDB). That her room's scenes ran out of the game's order because of the cut relay
+and the mirrored `..._end` facts is the likely reason the clip was missing, not proven. Fixed at the crash: `seq_null_guard=1`
+(native/mod/seq_null_clip.cpp): such a track shows the reference pose until its event ends. Open: not run in the game (unit test and byte
+checks only); a figure may stand in the reference pose for that event; why the clip was not loaded was not traced. A `[seqnull] a sequence
+animation runs without its clip` line in a bundle shows where to look.)
 (round 24 / r24, v1.5.1: a guest stuck in `BossBattle|AfterBeatBoss` after the first boss, and the Prologue's end played twice for the
 guest; docs/coop-session.md "Her boss state after the host's boss (r24)" and "A scripted Seam (r24)", docs/hidden-testing.md "r24". Open from
 the first: no real boss was fought in a run (the state came from the game's own notifies, the completions from `story_order`); a boss with a
