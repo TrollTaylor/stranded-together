@@ -1,4 +1,5 @@
 // World cargo, the pure part (native/mod/world_cargo_rules.hpp; round 43 M9 G68). No game.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -197,6 +198,60 @@ void TestPick() {
     // slot reused by another NameCode: another piece (no kFromSam)
     t[0].on_sam = false, t[0].ground = true, t[0].code = 10;
     CHECK(PickCensus(t, 1, m2, pick, fl, &rad, &complete) == 1 && fl[0] == 0);
+}
+
+// v1.5.3: the host with more than kMaxHeld picked-up pieces (one read and one sent census per call, as CensusTick).
+unsigned HeldRound(HeldOrder& o, Memo& memo, const Seen* s, unsigned n, std::uint16_t* out, bool sent = true) {
+    Seen t[16];
+    unsigned ord[16];
+    o.Learn(s, n, memo);
+    for (unsigned i = 0; i < n; ++i) ord[i] = i;
+    std::stable_sort(ord, ord + n, [&](unsigned a, unsigned b) { return o.Before(s[a], s[b]); });
+    for (unsigned i = 0; i < n; ++i) t[i] = s[ord[i]];
+    unsigned pick[kMaxPieces];
+    std::uint8_t fl[kMaxPieces];
+    const unsigned k = PickCensus(t, n, memo, pick, fl, nullptr, nullptr);
+    Census c;
+    c.n = static_cast<std::uint8_t>(k);
+    unsigned held = 0;
+    for (unsigned i = 0; i < k; ++i) {
+        c.p[i].idx = t[pick[i]].idx, c.p[i].code = t[pick[i]].code, c.p[i].flags = fl[i];
+        if (fl[i] & kHeld) out[held++] = t[pick[i]].idx;
+    }
+    if (sent) o.Sent(c);
+    return held;
+}
+void TestHeldOrder() {
+    auto has = [](const std::uint16_t* p, unsigned n, std::uint16_t v) { return std::find(p, p + n, v) != p + n; };
+    HeldOrder o;
+    Memo memo;
+    Seen s[10];
+    for (unsigned i = 0; i < 10; ++i) s[i].idx = static_cast<std::uint16_t>(36 + i), s[i].code = 100 + i, s[i].ground = true, s[i].dist = 5.0 + i;
+    std::uint16_t h[kMaxHeld] = {};
+    CHECK(HeldRound(o, memo, s, 10, h) == 0);
+    auto take = [&](unsigned i) { s[i].ground = false, s[i].on_sam = true, s[i].dist = 0.3; };
+    for (unsigned i = 0; i < 4; ++i) take(i);
+    for (unsigned r = 0; r < kHeldTold; ++r) CHECK(HeldRound(o, memo, s, 10, h) == 4);
+    // the report: four on his back, a fifth picked up: told at once, and kept as the newest
+    take(8);
+    for (unsigned r = 0; r < 10; ++r) CHECK(HeldRound(o, memo, s, 10, h) == kMaxHeld && has(h, kMaxHeld, 44));
+    // a census the link refused tells nobody
+    take(9);
+    CHECK(HeldRound(o, memo, s, 10, h, false) == kMaxHeld && has(h, kMaxHeld, 45) && o.At(45, 109)->told == 0);
+    // all others at once: every one is told
+    for (unsigned i = 4; i < 8; ++i) take(i);
+    for (unsigned r = 0; r < 4 * kHeldTold; ++r) HeldRound(o, memo, s, 10, h);
+    for (unsigned i = 0; i < 10; ++i) CHECK(o.At(s[i].idx, s[i].code) && o.At(s[i].idx, s[i].code)->told >= kHeldTold);
+    // her world loaded again: all told anew
+    o.Retell();
+    for (unsigned r = 0; r < 4 * kHeldTold; ++r) HeldRound(o, memo, s, 10, h);
+    for (unsigned i = 0; i < 10; ++i) CHECK(o.At(s[i].idx, s[i].code)->told >= kHeldTold);
+    // put down: forgotten; picked up again: a new pick-up
+    s[0].on_sam = false, s[0].ground = true;
+    HeldRound(o, memo, s, 10, h);
+    CHECK(!o.At(36, 100));
+    take(0);
+    CHECK(HeldRound(o, memo, s, 10, h) == kMaxHeld && has(h, kMaxHeld, 36));
 }
 
 void TestSendDue() {
@@ -1249,6 +1304,7 @@ int main() {
     TestQuat();
     TestWire();
     TestPick();
+    TestHeldOrder();
     TestSendDue();
     TestProps();
     TestMerge();

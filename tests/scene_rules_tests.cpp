@@ -1013,6 +1013,59 @@ void TestHoldKeep() {
     static_assert(kHoldMaxDefaultS == 60, "cutscene_hold_max_s default");
 }
 
+// v1.5.3 (cutscene_terminal_free): the host's terminal and delivery cut-ins hold nobody, nor is a guest held at her own terminal.
+void TestHoldTerminal() {
+    Episode e;
+    StepIn in;
+    in.h = GuestIn();
+    in.terminal_free = true;
+    in.now = in.partner_since = 1000;
+    in.partner_cut = true;
+    in.kind = kCutscene;
+    in.partner_terminal = true;  // his terminal opens: no root yet
+    StepOut o = StepEpisode(e, in);
+    CHECK(o.begin && !o.hold_on && !e.held && std::strcmp(o.decision.why, "the host's own terminal or delivery") == 0);
+    in.partner_terminal = false;  // his activity runs out in the cutscene (hidden poses): remembered
+    in.now = 4000;
+    o = StepEpisode(e, in);
+    CHECK(!o.hold_on && !e.held);
+    in.known = CutKnown::cutin;
+    in.now = 9000;
+    CHECK(!StepEpisode(e, in).hold_on);
+    in.known = CutKnown::other;  // the delivery's story cutscene: held, also while its root reads zero again
+    in.now = 10000;
+    CHECK(StepEpisode(e, in).hold_on && e.held);
+    in.known = CutKnown::none;
+    in.now = 11000;
+    o = StepEpisode(e, in);
+    CHECK(!o.hold_off && e.held);
+    in.h.local_terminal = true;  // she is at a terminal of her own: her screen stays hers, held again when she leaves
+    in.now = 12000;
+    CHECK(StepEpisode(e, in).hold_off && !e.held);
+    in.h.local_terminal = false;
+    in.now = 13000;
+    CHECK(StepEpisode(e, in).hold_on && e.held);
+    in.partner_cut = false;
+    in.now = 14000;
+    CHECK(StepEpisode(e, in).end);
+    // the next cutscene remembers nothing: no terminal, no root: held
+    in.partner_cut = true;
+    in.now = in.partner_since = 15000;
+    CHECK(StepEpisode(e, in).hold_on);
+    // his activity a moment late: released
+    in.partner_terminal = true;
+    in.now = 15200;
+    CHECK(StepEpisode(e, in).hold_off);
+    // off: as before
+    e = Episode{};
+    in.terminal_free = false;
+    in.known = CutKnown::cutin;
+    in.h.local_terminal = true;
+    CHECK(StepEpisode(e, in).hold_on);
+    CHECK(OwnCutin(CutKnown::none, true, kCutscene) && !OwnCutin(CutKnown::none, true, kMovie) && !OwnCutin(CutKnown::none, false, kCutscene));
+    CHECK(OwnCutin(CutKnown::cutin, false, kCutscene) && !OwnCutin(CutKnown::other, true, kCutscene));
+}
+
 // Round 38 review fix (G33): the host's death in the open world: his cutscenes meanwhile (kind 1, the GUID zero at first; run
 // 20261204-025829 held her 13 s for his death's and again for his wake-up's) are a banner only; in a linear section they hold.
 void TestHoldHostDown() {
@@ -4365,6 +4418,7 @@ int main() {
     TestHold();
     TestHoldKeep();
     TestHoldHostDown();
+    TestHoldTerminal();
     TestEpisode();
     TestSkip();
     TestPauseMirror();

@@ -1204,6 +1204,12 @@ void HostDiff() {
             known ? (hn.origin == wwire::Origin::guest ? "guest" : "host") : "other", known && hn.anim ? 1 : 0, known && hn.has_pcc ? 1 : 0,
             (c.ab & 0x80) ? 1 : 0,
             !part ? "not sent (the partner does not share this part)" : to ? "ADD" : "not sent (the guest is not in this world)", ToWhom(to, whom, sizeof(whom)));
+        // v1.5.3: some build orders look at where the structure and the host's own Sam are (docs/coop-session.md "A postbox order
+        // that did not count"): both in the log
+        WorldTransform sam;
+        if (known && LocalSam(&sam))
+            Log("[world] host: hid %u at (%.1f, %.1f, %.1f), our Sam at (%.1f, %.1f, %.1f), %.1f m apart", id, c.pos[0], c.pos[1], c.pos[2], sam.pos.x, sam.pos.y,
+                sam.pos.z, std::hypot(c.pos[0] - sam.pos.x, c.pos[1] - sam.pos.y, c.pos[2] - sam.pos.z));
         if (to) SendAdd(id, c.cp, known ? &hn : nullptr, to);
     }
     g_prev.swap(cur);

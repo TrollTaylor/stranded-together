@@ -230,6 +230,7 @@ struct Cfg {
     bool ft_room_offer = false; // GitHub issue #27 follow-up: ft_room_offer=1 (the follow held by his room becomes the offer)
     bool ft_follow = false;     // round 41 (G57): ft_follow=1 for a host or guest with cutscene_sync=1 (FAST; the follow: host_save=1)
     bool frange_follow = false; // round 41 (G58): frange_follow=1 (the guest: Frange followed; 0, the default: not followed, a banner only)
+    bool terminal_free = true;               // v1.5.3: session.ini cutscene_terminal_free
     int hold_max_s = R::kHoldMaxDefaultS;  // round 38 (G33): session.ini cutscene_hold_max_s (0: only the 10 min cap)
     bool resync = false;          // GitHub issue #2 r5 stage 3: cut_resync=1 with the cut follow on (CAPS3 kCap3Resync; RESYNC)
     bool skip_relay_test = false; // ... cut_skip_relay_test=1 in a hidden run (the host): his SKIP is not sent (the stuck-copy test)
@@ -1360,6 +1361,15 @@ void Presence(double now) {
         in.h.host_down = g_cfg.role == 2 && g_host_down;
         in.h.linear = (area_fresh && g_pa.msg.phase != R::kSecOpen && g_pa.msg.section) || (g_lc.area != R::kNoArea && R::LinearArea(g_lc.area));
     }
+    // v1.5.3: a terminal is each player's own: his terminal / delivery cut-ins hold nobody, and she is never held at one of hers.
+    // The lift to and from the private room (class cut-in too) holds as before.
+    in.terminal_free = g_cfg.terminal_free;
+    if (partner_cut && !R::GuidZero(in.guid)) {
+        const storycat::RootRow* r = storycat::Root(storycat::FindRoot(in.guid));
+        in.known = r && storycat::RootClassOf(*r) == storycat::kRootCutin && !storycat::RootRoomPassage(in.guid) ? R::CutKnown::cutin : R::CutKnown::other;
+    }
+    in.partner_terminal = sync::PartnerActivity(nullptr, nullptr, nullptr) == wire::Activity::terminal;
+    in.h.local_terminal = (g_lc.gs & 0x3) != 0;  // TerminalOperation, TerminalOperationSimple
     // Round 38 (G33): the player's 'Keep playing' for this cutscene (taken only while held: a stale press never counts later)
     if (g_keep_req.exchange(false)) {
         const char* src = g_keep_src.load();
@@ -3831,6 +3841,7 @@ void Install(const Config& cfg) noexcept {
     g_cfg.sync = cfg.cutscene_sync;
     g_cfg.hold = cfg.cutscene_hold;
     g_cfg.hold_max_s = cfg.cutscene_hold_max_s;
+    g_cfg.terminal_free = cfg.cutscene_terminal_free;
     g_cfg.host_save = cfg.host_save;
     g_cfg.role = cfg.role == Role::host ? 1 : cfg.role == Role::guest ? 2 : 0;
     g_cfg.probes = automation::Enabled() || cfg.dev_tools;

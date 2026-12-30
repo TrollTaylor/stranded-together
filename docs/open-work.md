@@ -786,6 +786,11 @@ delivery.cpp. Open:
   his": nothing to sync). No hidden run can show it (both games share one account).
 - Ask the tester: which piece (a lost-cargo case, a material, his order cargo); was the host near; a Collect-logs bundle.
 
+- v1.5.3 (split screen report): with more than four picked-up pieces on the host's back a new pick-up left her copy on her
+  ground; fixed by `cargo_pick_newest` (default 1), unit tests only, no in-game run. The report's second half is the label gap
+  above: his held piece is hidden but its name tag stays and his pick-up is refused (1280 refused moves in one go). Not fixed:
+  the label's source in the game is still not found.
+
 ## Deliverable highlight (round 50, Discord report: notices built, `deliverable_notice` default 1)
 
 - The game's outline is the carrier's (probe `20261213-222623`: a teleport into the destination's area raises it). The cargo
@@ -827,6 +832,17 @@ delivery.cpp. Open:
   answer, a pack with pieces in it.
 - Ask the tester: which parts of the pack they changed (colour, patches, the cover, attachments) and on which character; a
   Collect-logs bundle from a rejoin.
+
+## Two players at terminals (v1.5.3, split screen report: built, `cutscene_terminal_free` default 1)
+
+- Cause proven from the report's logs, fix unit-tested only: no in-game run. To check: both at one terminal, both delivering at
+  the same time, the host's result screens while she walks (docs/coop-session.md "Two players at terminals").
+
+## A postbox order that did not count (v1.5.3, split screen report: open)
+
+- Order 6: neither player's postbox completed it. Likely the order needs the host's own Sam inside the marked site; not proven
+  (docs/coop-session.md "A postbox order that did not count"). Next: a test at story point 13 with the host inside / outside
+  the site, or the next report's `[world] host: hid N at` lines.
 
 ## Fun modes (v1.5.0, built and run on one PC)
 

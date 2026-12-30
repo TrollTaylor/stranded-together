@@ -416,7 +416,7 @@ ini <key>=<value>            an extra session.ini line, for every game of the ru
                              and the BT keys bt_probe, bt_sync, bt_trouble, bt_markers, bt_kill,
                              bt_weather, bt_rain, bt_tar, bt_gazer_mirror, bt_void, bt_void_flash_m,
                              bt_catcher, bt_crystals, bt_respawn, bt_sky, bt_kill_look, bt_hp (round 49),
-                             bt_test_real_save, enemy_vitals (round 49), the cutscene keys cutscene_sync, cutscene_hold, cutscene_hold_max_s (round 38), cutscene_pause_sync,
+                             bt_test_real_save, enemy_vitals (round 49), the cutscene keys cutscene_sync, cutscene_hold, cutscene_hold_max_s (round 38), cutscene_terminal_free, cutscene_pause_sync,
                              cutscene_guest_skip, the story follow keys story_follow, story_follow_wait_s,
                              story_guest_lock, story_warn (round 32 D), the section keys section_follow,
                              section_hold (round 32 E), section_follow_area (round 33 S2), cut_follow (round 33 S3),

@@ -4553,6 +4553,47 @@ each had the piece. With **lost_take=1** (both games, CAPS3 kCap3LostTake 0x400,
     feature on (`delivery::LostOrderMake` checks it).
   * `world_cargo 16` (the guest): the keep's status, read only. Run: docs/hidden-testing.md "r16".
 
+### Two players at terminals (v1.5.3, split screen report: `cutscene_terminal_free`)
+
+To the game a terminal's and a delivery's short scenes are cutscenes (kind 1, the root zero for up to 22 s, then a cut-in
+root). The hold (docs/real-partner-body.md section 44) blocked the guest's whole input for each of them, up to
+`cutscene_hold_max_s`: she could not move while the host delivered, and her own terminal or delivery screen froze when he
+opened his (report logs: her terminal at 1068.4, `guest held` at 1073.8, released after 43.5 s). The host is never held, so
+only she saw it.
+
+* **`cutscene_terminal_free=1`** (default; read by the guest only, no wire change): his cutscene never holds her while its
+  last known root is a generic cut-in, or while no root is known yet and he was seen at a terminal during it
+  (`scenerules::OwnCutin`); and she is never held while she is at a terminal herself. The banner line stays.
+* A story root, a movie and the lift to and from the private room hold her as before; a story cutscene that starts while
+  she is at her terminal holds her once she leaves it. `0`: every cutscene of his holds her, as before.
+* Lines: `[config] cutscene_terminal_free=1`, `[scene] host cutscene kind 1 (...): banner only (the host's own terminal or
+  delivery)` / `(at a terminal here)`. Tests: `TestHoldTerminal` in `tests/scene_rules_tests.cpp`. Not run in game.
+
+### More than four pick-ups on the host's back (v1.5.3, split screen report: `cargo_pick_newest`)
+
+His census names at most `kMaxHeld` (4) pieces he picked up, and took the first four by slot. With four such pieces already on
+his back a new pick-up was never named: her follow never hid her copy, and she could take it too (report: his pieces #36-#39
+filled the list; #46, #47 and #48 were picked up by both players).
+
+* **`cargo_pick_newest=1`** (default; read by the host only, no wire change, the limit stays 4): pick-ups named in fewer than 3
+  sent censuses go first (the earliest first), then the newest (`wcargorules::HeldOrder`). A piece no longer named stays
+  hidden in her world (a parked follow without news stays parked) until he puts it down. All are named again after a new link
+  or a reload of her world. `0`: the first four by slot, as before.
+* Test: `TestHeldOrder` in `tests/world_cargo_rules_tests.cpp`. Not run in game.
+
+### A postbox order that did not count (v1.5.3, split screen report: cause not proven, logging added)
+
+Order 6 (sub, id 65) wants a PCC equipped at the waystation west of Capital Knot City, then a postbox at the marked site: the
+marker at (590, 1219), radius 8 m. The game data shows its script has an "in the construction area" and a "PCC part done" fact
+and trigger spheres near the site; its logic is not decoded.
+
+* Report: her postbox was built with her about 4 m from the marker, but the host's own Sam was about 15 m away (his position
+  5 s later); his own postbox was built with him about 16 m from the marker. Both posted 'structure created' and 'level
+  reached' in his world, nothing was dropped there.
+* Likely (not proven): the order looks at the host's own Sam in the area, so her build does not count while he stands outside,
+  and his own was outside the site. Another possibility: his world's PCC part was not done.
+* Added: `[world] host: hid N at (x, y, z), our Sam at (x, y, z), D m apart` for each new build. Nothing else changed.
+
 ### Deliverable notices (round 50, r14; Discord "Entering a Prepper's region should highlight available deliverables on both players")
 
 The game's own highlight is the carrier's: in the destination's area the cargo on Sam's back is outlined (probe

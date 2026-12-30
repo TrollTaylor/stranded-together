@@ -8759,6 +8759,8 @@ the host's cutscene plays, so the host's story never runs ahead of a guest who i
   host in a cutscene, not linked, the guest in the session's world (`coop::WorldReady`: never at the title screen or in a
   load; held again when it is back), under 10 min. The guest's input is blocked through the co-op view (`block_input`). The
   host is never held.
+- **Terminals** (v1.5.3, `cutscene_terminal_free=1`): his terminal's and delivery's cut-ins never hold her, and she is never
+  held while at a terminal herself (docs/coop-session.md "Two players at terminals").
 - **Linked**: both games in the same scene (the same non-zero GUID within 5 s): nobody is held.
 - **Release**: the host's cutscene ends, the link is lost, no CUT for 3 s, a new link session, the 10 min cap, or a
   setting off.

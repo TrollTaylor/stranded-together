@@ -743,6 +743,64 @@ inline unsigned PickCensus(const Seen* s, unsigned n, Memo& memo, unsigned* pick
     return k;
 }
 
+// v1.5.3 (cargo_pick_newest=1, the host): which of his picked-up pieces the census lists when he carries more than kMaxHeld.
+// PickCensus takes the first kMaxHeld in the order given, by slot: with four pieces already on his back a new pick-up was never
+// listed, so her copy of it stayed on her ground. Here a pick-up not yet told (in fewer than kHeldTold sent censuses) goes first,
+// the earliest first; then the newest pick-ups. With kMaxHeld or fewer nothing changes but the order.
+inline constexpr unsigned kHeldTold = 3;  // the census is not acknowledged: a lost packet must not hide a pick-up
+struct HeldOrder {
+    struct E {
+        std::uint16_t idx = 0;
+        std::uint32_t code = 0;
+        unsigned told = 0, seq = 0;
+        bool seen = false;
+    };
+    E e[kMemo];
+    unsigned n = 0, next = 0;
+    const E* At(std::uint16_t idx, std::uint32_t code) const noexcept {
+        for (unsigned i = 0; i < n; ++i)
+            if (e[i].idx == idx && e[i].code == code) return &e[i];
+        return nullptr;
+    }
+    // This read's pick-ups learned; one no longer on his Sam is forgotten (picked up again it is a new pick-up).
+    void Learn(const Seen* s, unsigned count, const Memo& memo) noexcept {
+        for (unsigned i = 0; i < n; ++i) e[i].seen = false;
+        for (unsigned i = 0; i < count; ++i) {
+            if (!s[i].on_sam || !memo.WasGround(s[i].idx, s[i].code)) continue;
+            E* x = const_cast<E*>(At(s[i].idx, s[i].code));
+            if (!x) {
+                if (n == kMemo) continue;
+                x = &e[n++];
+                *x = E{}, x->idx = s[i].idx, x->code = s[i].code, x->seq = next++;
+            }
+            x->seen = true;
+        }
+        unsigned k = 0;
+        for (unsigned i = 0; i < n; ++i)
+            if (e[i].seen) e[k++] = e[i];
+        n = k;
+    }
+    // a before b in the census
+    bool Before(const Seen& a, const Seen& b) const noexcept {
+        const E* x = At(a.idx, a.code);
+        const E* y = At(b.idx, b.code);
+        if (!x || !y) return x && !y;
+        const bool nx = x->told < kHeldTold, ny = y->told < kHeldTold;
+        if (nx != ny) return nx;
+        return nx ? x->seq < y->seq : x->seq > y->seq;
+    }
+    void Sent(const Census& c) noexcept {
+        for (unsigned i = 0; i < c.n; ++i)
+            if (c.p[i].flags & kHeld)
+                if (E* x = const_cast<E*>(At(c.p[i].idx, c.p[i].code))) ++x->told;
+    }
+    // Another partner session, or her world loaded again (her copies lie on her ground again): all told anew.
+    void Retell() noexcept {
+        for (unsigned i = 0; i < n; ++i) e[i].told = 0;
+    }
+    void Clear() noexcept { n = 0; }
+};
+
 // The census changed enough to send now: another set of pieces, a flag, or a piece moved more than kMoveM.
 inline bool CensusMoved(const Census& was, const Census& now) noexcept {
     if (was.n != now.n) return true;

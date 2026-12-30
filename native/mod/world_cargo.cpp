@@ -4,6 +4,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdarg>
@@ -188,6 +189,9 @@ R::Table g_table;  // host
 
 // GitHub issue #31 (the guest, cargo_follow=1): her own copies that follow the host's pieces (world_cargo_rules.hpp Follows).
 bool g_follow_want = false, g_follow_on = false;
+// v1.5.3 (cargo_pick_newest=1, the host): the order of his picked-up pieces in the census (world_cargo_rules.hpp HeldOrder).
+bool g_pick_newest = true;
+R::HeldOrder g_held_order;
 const char* g_follow_off_why = "";
 R::Follows g_follows;
 game::Entity* g_follow_hidden[R::kFollowMax] = {};  // the entity hidden for that follow (parked)
@@ -820,6 +824,11 @@ bool BuildCensus(double now, unsigned* in_use) {
         for (unsigned i = 0; i < n; ++i)
             if (mine(g_near[i].s)) ord[k++] = i;
     }
+    if (g_role == 1 && g_pick_newest) {  // v1.5.3: his new pick-ups before the pieces she was told of
+        for (unsigned i = 0; i < n; ++i) seen[i] = g_near[i].s;
+        g_held_order.Learn(seen, n, g_memo);
+        std::stable_sort(ord, ord + n, [](unsigned a, unsigned b) { return g_held_order.Before(g_near[a].s, g_near[b].s); });
+    }
     for (unsigned i = 0; i < n; ++i) seen[i] = g_near[ord[i]].s;
     unsigned pick[R::kMaxPieces];
     std::uint8_t fl[R::kMaxPieces];
@@ -1026,6 +1035,7 @@ void CensusTick(double now) {
     std::uint8_t b[R::kMaxSize];
     if (!Send(b, R::EncodeCensus(c, b, sizeof(b)), "BAG1 census")) return;
     g_last_sent = c, g_have_sent = true, g_last_send = now;
+    if (g_role == 1) g_held_order.Sent(c);
     ++g_sent;
     if (changed && g_lines < 200) {
         ++g_lines;
@@ -4620,6 +4630,7 @@ void Drain(double now) {
                     g_give_her_world = c.world, g_give_her_world_known = true;
                 }
                 const bool first = !g_have_rx || world_changed;
+                if (first && g_role == 1) g_held_order.Retell();
                 g_rx = c, g_have_rx = true, g_rx_ms = now;
                 ++g_rx_census;
                 if (first || g_rx_census <= 3)
@@ -5978,6 +5989,7 @@ void Install(const Config& cfg) noexcept {
     }
     // GitHub issue #31: the guest's own copy follows the host's piece (cargo_follow; the guest only: her sandbox world)
     g_follow_want = g_role == 2 && cfg.cargo_follow;
+    g_pick_newest = cfg.cargo_pick_newest;
     g_follow_off_why = g_role != 2 ? "the host's world is never moved (his side keeps props)" : !cfg.cargo_follow ? "off (cargo_follow=0)" : !g_on ? "off (world cargo off)" : "";
     if (g_follow_want && g_on) g_follow_on = CheckFollowSites();
     if (g_role == 2)
@@ -6226,6 +6238,7 @@ void Tick(double now_ms) noexcept {
     if (world_changed) {
         ClearProps("this game's world was loaded again");
         g_memo.Clear();
+        g_held_order.Clear();
         g_have_sent = false;
         if (g_role == 2) FollowHerWorld();  // issue #31: her copies lie where her save has them again
         if (g_role == 1) GiveReset("his world was loaded again", true);  // issue #36: his slots are not valid any more
