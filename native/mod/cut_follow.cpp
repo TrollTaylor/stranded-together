@@ -3041,7 +3041,12 @@ void VoidTick(double now) noexcept {
     in.playing = in.on && cs.kind == 0 && game::PlacementGate(nullptr, 0) == 0;
     in.pos_ok = in.playing && LocalPose(p, face);
     for (int k = 0; k < 3; ++k) in.pos[k] = p[k];
-    if (in.pos_ok && !R::VoidPlace(p)) {
+    // The private room is a place of its own, wherever it lies: never sampled, and she is never taken out of it.
+    std::uint64_t cur = 0, req = 0;
+    const bool gs_ok = in.pos_ok && game::ReadGameState(&cur, &req);
+    const bool room = !gs_ok || roomrules::InRoom(gs_ok, cur, req);
+    if (room) in.pos_ok = false;
+    if (!room && in.pos_ok && !R::VoidPlace(p)) {
         g_void.since = 0;
         if (now < g_void.land_until) {  // just placed: the ground may still be loading
             if (g_void.have && g_void.area == cs.area && g_void.tries < R::kVoidTriesMax && R::VoidFell(g_void.pos[2], p[2])) {
@@ -3054,9 +3059,6 @@ void VoidTick(double now) noexcept {
             }
             return;
         }
-        std::uint64_t cur = 0, req = 0;
-        const bool gs_ok = game::ReadGameState(&cur, &req);
-        if (!gs_ok || roomrules::InRoom(gs_ok, cur, req)) return;
         g_void.have = true;
         g_void.area = cs.area;
         g_void.world = world;
