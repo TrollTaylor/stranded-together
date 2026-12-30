@@ -90,6 +90,35 @@ void TestKit() {
     CHECK(SnapshotPlausible(two, true, empty));  // under the guard
 }
 
+// r25: an empty Sam is hers after a cargo screen, 2 s of play since, not in a private room.
+void TestEmptied() {
+    EmptyWatch w;
+    EmptyStep(w, 1000, true, 0);
+    CHECK(!EmptiedByHer(w, 9000));                      // no screen: a fall, a load, a cutscene took them
+    EmptyStep(w, 10000, true, 1ull << 4);               // the cargo menu
+    CHECK(w.screen && !EmptiedByHer(w, 99000));         // still up
+    EmptyStep(w, 12000, true, 0);
+    CHECK(!EmptiedByHer(w, 13999) && EmptiedByHer(w, 14000));
+    EmptyStep(w, 14000, true, 1ull << 6);               // a cutscene: the time starts again
+    CHECK(!EmptiedByHer(w, 20000));
+    EmptyStep(w, 20000, true, 0);
+    CHECK(!EmptiedByHer(w, 21000) && EmptiedByHer(w, 22000));
+    for (const std::uint64_t room : {1ull << 3, 1ull << 30, 1ull << 39}) {  // his room takes everything off Sam by itself
+        EmptyWatch r = w;
+        EmptyStep(r, 23000, true, room | 1ull);
+        EmptyStep(r, 24000, true, 0);
+        CHECK(!r.screen && !EmptiedByHer(r, 99000));
+    }
+    EmptyWatch u = w;
+    EmptyStep(u, 23000, false, 0);                      // the game state not read
+    CHECK(!EmptiedByHer(u, 99000));
+    for (const std::uint64_t t : {1ull << 0, 1ull << 1, 1ull << 21}) {
+        EmptyWatch s;
+        EmptyStep(s, 1, true, t);
+        CHECK(s.screen);
+    }
+}
+
 // Review fix (round 12, issue #36 cargo_give): a piece given to the host comes out of a snapshot the drop guard kept.
 void TestForgetGiven() {
     Kit k = Make({{kSticky, 1}, {kHematic1, 2}});
@@ -200,6 +229,7 @@ int main() {
     TestGate();
     TestWhatCounts();
     TestKit();
+    TestEmptied();
     TestForgetGiven();
     TestDiff();
     TestSummary();
