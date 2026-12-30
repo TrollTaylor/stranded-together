@@ -72,6 +72,10 @@ std::atomic<bool> g_disabled{false};
 SRWLOCK g_render = SRWLOCK_INIT;  // Present body, ResizeBuffers bookkeeping, Shutdown
 Renderer g_renderer;
 ImGuiContext* g_ctx = nullptr;
+// GetGpuWork: written after each draw, read without a lock.
+std::atomic<std::uint64_t> g_gw_draws{0}, g_gw_submitted{0}, g_gw_completed{0}, g_gw_ms{0};
+std::atomic<const void*> g_gw_queue{nullptr};
+std::atomic<bool> g_gw_ready{false};
 ImGuiStyle g_base_style;
 float g_ui_scale = 0;  // 0 = auto from the back-buffer height
 float g_applied_scale = -1;
@@ -624,6 +628,7 @@ void AttachWindow(IDXGISwapChain* chain) noexcept {
 void ReleaseRenderer() noexcept {
     if (g_ctx) ImGui::SetCurrentContext(g_ctx);
     if (g_renderer.Ready()) UpdateStats([](Stats& s, const void*) { ++s.renderer_releases; }, nullptr);
+    g_gw_ready.store(false);
     g_renderer.Shutdown();
     g_exclude_queue.store(nullptr);
     AcquireSRWLockExclusive(&g_cap_lock);
@@ -790,6 +795,12 @@ void FrameMain(IDXGISwapChain* chain) noexcept {
     ImDrawData* dd = ImGui::GetDrawData();
     if (g_renderer.Draw(dd)) {
         g_fail_streak = 0;
+        g_gw_draws.fetch_add(1, std::memory_order_relaxed);
+        g_gw_submitted.store(g_renderer.Submitted(), std::memory_order_relaxed);
+        g_gw_completed.store(g_renderer.Completed(), std::memory_order_relaxed);
+        g_gw_queue.store(g_renderer.GameQueue(), std::memory_order_relaxed);
+        g_gw_ms.store(GetTickCount64(), std::memory_order_relaxed);
+        g_gw_ready.store(true, std::memory_order_relaxed);
         struct DrawInfo {
             int v, l;
         } di{dd->TotalVtxCount, dd->CmdListsCount};
@@ -928,6 +939,12 @@ HRESULT MaskOcclusion(HRESULT hr) noexcept {
 
 void AfterPresent(IDXGISwapChain* chain, HRESULT hr) noexcept {
     if (hr != DXGI_ERROR_DEVICE_REMOVED && hr != DXGI_ERROR_DEVICE_RESET) return;
+    if (g_opt.device_lost) {
+        ID3D12Device* device = nullptr;
+        if (FAILED(chain->GetDevice(IID_PPV_ARGS(&device)))) device = nullptr;
+        g_opt.device_lost(device, hr);
+        if (device) device->Release();
+    }
     AcquireSRWLockExclusive(&g_render);
     if (g_renderer.Ready() && g_renderer.Chain() == chain) {
         Log("[overlay] device lost (hr=0x%08lX): renderer released; it is rebuilt on the next device", static_cast<unsigned long>(hr));
@@ -1366,6 +1383,17 @@ unsigned TakeCoopRequests() noexcept { return g_coop_requests.exchange(0); }
 bool Disabled() noexcept { return g_disabled.load(); }
 bool IsOpen() noexcept { return input::IsOpen(); }
 void SetOpen(bool open) noexcept { g_open_request.store(open ? 1 : 0); }  // ignored without the menu (Options::menu)
+
+GpuWork GetGpuWork() noexcept {
+    GpuWork w;
+    w.draws = g_gw_draws.load(std::memory_order_relaxed);
+    w.submitted = g_gw_submitted.load(std::memory_order_relaxed);
+    w.completed = g_gw_completed.load(std::memory_order_relaxed);
+    w.last_ms = g_gw_ms.load(std::memory_order_relaxed);
+    w.queue = g_gw_queue.load(std::memory_order_relaxed);
+    w.ready = g_gw_ready.load(std::memory_order_relaxed);
+    return w;
+}
 
 Stats GetStats() noexcept {
     AcquireSRWLockShared(&g_stats_lock);

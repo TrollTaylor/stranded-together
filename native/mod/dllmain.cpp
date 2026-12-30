@@ -102,6 +102,7 @@
 #include "boss_share.hpp"
 #include "boss_sync.hpp"
 #include "boss_watch.hpp"
+#include "gpu_report.hpp"
 #include "seh_guard.hpp"
 #include "seq_null_clip.hpp"
 #include "steam_owner.hpp"
@@ -377,6 +378,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
     // go to its automation\out folder (collected with the run; the real mod folder stays as it was).
     // (automation::Start makes that folder later, at the same path: OutDir() is still empty here, the writer creates the folders.)
     st::crash::Init(st::automation::Enabled() ? mod_dir + L"\\automation\\out" : mod_dir);
+    st::crash::SetAfterDump(&st::gpureport::OnCrash);  // a lost graphics device: what the GPU was doing (gpu_report.hpp)
     st::sehguard::Install();
     // The host-held save session (host_save=1, docs/coop-session.md): its byte checks and hooks go in now, before the
     // overlay waits for the game's d3d12 below, so the guest's title menu is gated before it can ever be shown.
@@ -445,6 +447,7 @@ DWORD WINAPI Bootstrap(LPVOID) {
         ov.startup_hint = menu && (cfg.startup_hint || local != st::sandbox::LocalInput::off || !cfg.local_window.empty());
         ov.banners = cfg.overlay_banners;  // round 40: the co-op banner box, a developer view
         ov.draw_over_layers = cfg.overlay_layers;  // GitHub issue #4
+        ov.device_lost = &st::gpureport::OnDeviceLost;
         ov.toggle_vk = cfg.debug_menu_vk;
         ov.mod_dir = mod_dir;
         ov.build = ST_BUILD_ID;

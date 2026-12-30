@@ -278,7 +278,9 @@ the menu shows a snapshot copy the tick publishes (every tick while the menu is 
 * The menu is drawn on the DIRECT queue the swapchain was created on (recorded by the
   creation hook). Only when the swapchain predates the hooks does the
   ExecuteCommandLists capture pick the queue, and that guess (the queue the presenting
-  thread submits to) has not been checked against the real game.
+  thread submits to) is what every player's log shows. Read in the code: the game makes one DIRECT queue
+  (renderer `[ds.exe+0x4F6D430]` +0x5BA298, init 0x1419A53F0) and presents on it, so there is no other to pick.
+  A lost device logs `its queue is the game's` or not (gpu_report.cpp).
 * While the menu is open the renderer holds the game's swapchain; if the game
   recreated its swapchain during that time (it gets no input then, so only on its own
   initiative) the new one could fail to be created. Closing the menu releases it.

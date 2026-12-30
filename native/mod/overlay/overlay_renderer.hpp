@@ -72,6 +72,9 @@ public:
 
     DXGI_FORMAT Format() const noexcept { return rtv_format_; }
     std::uint64_t DrawCount() const noexcept { return draws_; }
+    ID3D12CommandQueue* GameQueue() const noexcept { return game_queue_; }
+    UINT64 Submitted() const noexcept { return fence_last_; }
+    UINT64 Completed() const noexcept { return fence_ ? fence_->GetCompletedValue() : 0; }
 
 private:
     static constexpr UINT kSlots = 3;

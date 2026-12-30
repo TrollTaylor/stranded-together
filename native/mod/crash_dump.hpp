@@ -29,6 +29,9 @@ namespace st::crash {
 // (dllmain: the mod folder, or automation::OutDir() in a hidden run). Logs "[crash] minidumps on: ..." or "... OFF: <why>".
 void Init(const std::wstring& base_dir) noexcept;
 bool On() noexcept;
+// Called on the writer thread after a real crash's dump and its log line, with the crash address, while the crashed thread waits
+// (gpu_report.hpp). Must not take a lock of the mod or the game.
+void SetAfterDump(void (*fn)(const void* address)) noexcept;
 // seh_guard's detour, on the faulting thread: a fault the game will report and no mod guard covers. At most once per process;
 // waits up to 20 s for the writer. The writer logs "[crash] minidump written: ..." (or why not).
 void OnFatal(_EXCEPTION_POINTERS* ep) noexcept;

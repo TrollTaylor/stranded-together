@@ -11,6 +11,7 @@
 #include "MinHook.h"
 #include "automation.hpp"
 #include "coop_session.hpp"
+#include "gpu_report.hpp"
 #include "log.hpp"
 #include "logo_slots.hpp"
 #include "partner_source.hpp"
@@ -565,6 +566,7 @@ Clone* Make(const std::uint8_t id[32], int slot, const std::vector<std::uint8_t>
     c->slot = slot;
     c->made_ms = now_ms;
     ++g_made;
+    gpureport::Note(gpureport::Tex::made, GetTickCount64());
     std::uintptr_t hwvt = 0;
     Rd(hw, hwvt);
     std::uint8_t fmt = 0;
@@ -844,6 +846,7 @@ void Release(Clone& c, const char* why) {
     const std::uintptr_t hw = c.hw;
     if (!SehRelease(r, hw)) return Fault("the texture release");
     ++g_freed;
+    gpureport::Note(gpureport::Tex::freed, GetTickCount64());
     Log("[tex] clone %s %s: hw %p released (%s; %u released this session)", SlotId(c.slot), tx::Hex(c.id, 4).c_str(),
         reinterpret_cast<void*>(hw), why, g_freed);
     std::uintptr_t zero = 0;
@@ -1334,6 +1337,7 @@ bool Apply(Dress& d, std::uintptr_t e, const Look& look, double now_ms) noexcept
     char names[64] = {};
     int k = 0;
     for (std::size_t i = 0; i < nbind && k < static_cast<int>(sizeof(names)) - 4; ++i) k += std::snprintf(names + k, sizeof(names) - k, "%s%s", i ? " " : "", SlotId(look.slots[i]));
+    gpureport::Note(gpureport::Tex::bound, GetTickCount64());
     Log("[tex] body %s %p: look %s (colour %d) binding %s: %u override(s), %u filtered entr%s, drawable %p (%d mesh%s)", d.who, reinterpret_cast<void*>(e),
         tx::Hex(want, 4).c_str(), look.colour, names, d.nh, nreg, nreg == 1 ? "y" : "ies", reinterpret_cast<void*>(dr), meshes, meshes == 1 ? "" : "es");
     return true;

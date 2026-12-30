@@ -210,6 +210,7 @@ add_library(st_mod SHARED
   native/mod/enemy_phit.cpp
   native/mod/seh_guard.cpp
   native/mod/seq_null_clip.cpp
+  native/mod/gpu_report.cpp
   native/mod/crash_dump.cpp
   native/mod/steam_selftest.cpp
   native/mod/steam_lobby.cpp

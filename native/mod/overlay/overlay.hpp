@@ -23,6 +23,7 @@
 
 struct IDXGISwapChain3;
 struct ID3D12CommandQueue;
+struct ID3D12Device;
 
 namespace st::overlay {
 
@@ -47,6 +48,9 @@ struct Options {
     // GitHub issue #4: false (the default) = no drawing while OptiScaler or a frame-generation layer wraps the game's
     // swapchain (overlay_layer_rules.hpp); session.ini overlay_layers=1 draws anyway.
     bool draw_over_layers = false;
+    // The game's Present answered DEVICE_REMOVED / DEVICE_RESET: called on that thread before the renderer is dropped, with no
+    // lock of the overlay held (gpu_report.hpp). Null: only the overlay's own log line.
+    void (*device_lost)(ID3D12Device* device, long hr) = nullptr;
 };
 
 // Bootstrap thread. False = no overlay this run (reason logged).
@@ -77,6 +81,17 @@ struct Stats {
     unsigned long occluded_masked = 0;  // automation: DXGI_STATUS_OCCLUDED answered as S_OK
 };
 Stats GetStats() noexcept;
+
+// The overlay's own GPU submissions, for the device-lost report. Any thread, no lock (a crashed thread may hold one).
+struct GpuWork {
+    std::uint64_t draws = 0;      // this run
+    std::uint64_t submitted = 0;  // the last draw's fence value on the current (or last) renderer
+    std::uint64_t completed = 0;  // the fence's value when that draw was submitted
+    std::uint64_t last_ms = 0;    // GetTickCount64 of it (0: none)
+    const void* queue = nullptr;  // where it went (compared only)
+    bool ready = false;
+};
+GpuWork GetGpuWork() noexcept;
 
 // ---- screenshots (automation, harness)
 // A tightly packed 8-bit RGB image, top row first.

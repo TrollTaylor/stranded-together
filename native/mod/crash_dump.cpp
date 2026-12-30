@@ -36,6 +36,7 @@ std::atomic<long> g_busy{0};               // one request at a time
 std::atomic<unsigned> g_written{0}, g_tests{0};
 std::atomic<bool> g_arm{false};
 volatile int* volatile g_null = nullptr;
+std::atomic<void (*)(const void*)> g_after{nullptr};  // SetAfterDump
 
 // The request (filled before g_req is set, read by the writer).
 EXCEPTION_POINTERS* g_ep = nullptr;
@@ -161,6 +162,7 @@ DWORD WINAPI Writer(LPVOID) {
         // logged here (a healthy stack): the faulting thread may be out of stack
         if (g_ok) Log("[crash] minidump written: crash\\%s", g_result);
         else Log("[crash] minidump NOT written: %s", g_result);
+        if (auto* after = g_after.load(); after && !g_test && g_ep && g_ep->ExceptionRecord) after(g_ep->ExceptionRecord->ExceptionAddress);
         SetEvent(g_done);
     }
 }
@@ -206,6 +208,8 @@ void Init(const std::wstring& base_dir) noexcept {
 }
 
 bool On() noexcept { return g_on.load(); }
+
+void SetAfterDump(void (*fn)(const void* address)) noexcept { g_after.store(fn); }
 
 // RtlDllShutdownInProgress (ntdll): TRUE once ExitProcess has ended the other threads and runs the DLL detach.
 using ShutdownFn = BOOLEAN(NTAPI*)();

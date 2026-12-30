@@ -2,6 +2,14 @@
 
 What v1.0.19 ships unfinished or unproven, by area, so the next round can pick it up. Each item says why it is open. What v1.5.0 adds:
 "Fun modes", "Split screen" and "More than two players" below.
+(GitHub #38, open, cause not found: RX 7900 GRE with an AMD iGPU and a virtual display, v1.5.0 / v1.5.1: the GPU hangs (0x887A0006) minutes
+into a session as host or guest, never without the mod. The crash at ds.exe+0x18F7D85 is the game's own fatal error handler 0x1418F7CE0
+(a null write on purpose), not a fault of the mod. In the one log nothing was loaded, bound or freed near the hang; the overlay's name tag
+was being drawn each frame. The mod's own D3D12 work is that overlay draw alone: its barriers, queue and descriptors were read and hold; two
+faults that need a GPU more than 2 s behind were fixed on the way (a late fence event taken for the next wait, a teardown that freed after 2 s
+regardless). New: `[gpu] ...` lines on a lost device (native/mod/gpu_report.cpp), with D3D12's DRED breadcrumbs when the game is started with
+its own option `-enable_dred`. Next: his log with name tags off, with Sam instead of Fragile, without the virtual display, and with that
+option. The report lines have not been seen on a real lost device.)
 (the null clip in a private room scene, after v1.5.2: a split-screen guest crashed at ds.exe+0x1D8A0B1, read 0x48, on a worker thread.
 The game's StartAnimation 0x142447320 takes a clip that is not loaded (null) and the sequence animation's update 0x1424488D0 then reads
 through it: proven from the code and her error.txt. The same place as the four `cut_room_exit` runs of 2026-12-08 (docs/coop-session.md),

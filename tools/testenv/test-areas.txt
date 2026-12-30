@@ -214,6 +214,7 @@ native/mod/winhttp_forwards.inc        boot
 native/mod/log.*                       boot
 native/mod/log_rules.hpp               boot logs
 native/mod/crash_dump.*                boot logs
+native/mod/gpu_report.*                boot logs
 native/mod/seq_null_*                  boot cutscene
 native/mod/game_api.*                  boot
 native/mod/steam_owner.*               boot saves
