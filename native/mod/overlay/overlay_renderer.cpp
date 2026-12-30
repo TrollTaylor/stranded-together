@@ -201,9 +201,16 @@ bool Renderer::EnsureFormat(DXGI_FORMAT buffer_format) noexcept {
 
 bool Renderer::WaitFor(UINT64 value, DWORD timeout_ms) noexcept {
     if (!fence_ || value == 0) return true;
-    if (fence_->GetCompletedValue() >= value) return true;
-    if (FAILED(fence_->SetEventOnCompletion(value, fence_event_))) return false;
-    return WaitForSingleObject(fence_event_, timeout_ms) == WAIT_OBJECT_0;
+    // The event alone proves nothing: after a wait that timed out, the older value still sets it later, and the next wait would
+    // take that for its own (an allocator reset while the GPU runs from it). Only the fence's value counts. (A removed device
+    // completes every value.)
+    const ULONGLONG end = GetTickCount64() + timeout_ms;
+    for (;;) {
+        if (fence_->GetCompletedValue() >= value) return true;
+        const ULONGLONG now = GetTickCount64();
+        if (now >= end || FAILED(fence_->SetEventOnCompletion(value, fence_event_))) return false;
+        WaitForSingleObject(fence_event_, static_cast<DWORD>(end - now));
+    }
 }
 
 bool Renderer::WaitIdle(DWORD timeout_ms) noexcept { return WaitFor(fence_last_, timeout_ms); }
@@ -282,7 +289,12 @@ bool Renderer::Draw(ImDrawData* data) noexcept {
 }
 
 void Renderer::Shutdown() noexcept {
-    if (fence_) WaitIdle(2000);
+    // Nothing below may be freed while the GPU still runs our last draw. A GPU that is only far behind gets there; one that hangs
+    // is reset by Windows after a few seconds, which completes the fence too.
+    if (fence_ && !WaitIdle(2000)) {
+        Log("[overlay] the GPU has not finished our last draw after 2 s: waiting for it before anything is freed");
+        if (!WaitIdle(15000)) Log("[overlay] the GPU did not finish our last draw within 17 s: freed anyway");
+    }
     ShutdownBackend();
     SafeRelease(list_);
     for (Slot& s : slots_) {
