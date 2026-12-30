@@ -1631,6 +1631,51 @@ void TestStoryFollowRules() {
     CHECK(m.armed && m.target == a);
     r::StorySaveStarted(m, 200, a);
     CHECK(r::StorySaveFinished(m, true, 4, 1) && m.queued);
+    // r25: the game's own quick save is kept, and offered when no other save of that story came in time.
+    {
+        const auto armed = [&](r::StoryTrigger& s) {
+            r::StoryObserve(s, 0, a);
+            r::StoryObserve(s, 1000, b);
+            r::StorySaveStarted(s, 2000, b);
+            CHECK(!r::StorySaveFinished(s, true, 2, 17) && s.quick && s.armed && !s.queued);
+        };
+        r::StoryTrigger s;
+        armed(s);
+        CHECK(!r::StoryQuickDue(s, 60999, 60000, false) && !r::StoryQuickDue(s, 61000, 60000, true) && !r::StoryQuickDue(s, 61000, 0, false));
+        CHECK(r::StoryQuickDue(s, 61000, 60000, false) && s.queued && s.q_type == 2 && s.q_index == 17 && !s.armed && !s.quick && s.base == b);
+        CHECK(!r::StoryQuickDue(s, 99000, 60000, false) && r::StoryDue(s, 99000, true));
+        r::StoryTrigger v;   // the autosave right after it: that one, once
+        armed(v);
+        r::StorySaveStarted(v, 5000, b);
+        CHECK(r::StorySaveFinished(v, true, 4, 3) && v.q_type == 4 && !r::StoryQuickDue(v, 99000, 60000, false));
+        r::StoryTrigger x;   // the story moved on: not that save
+        armed(x);
+        r::StoryObserve(x, 6000, c);
+        CHECK(!r::StoryQuickDue(x, 99000, 60000, false) && !x.quick && x.armed);
+        r::StoryTrigger y;   // a failed one, an unknown slot, one from before the change
+        r::StoryObserve(y, 0, a);
+        r::StoryObserve(y, 1000, b);
+        r::StorySaveStarted(y, 2000, b);
+        CHECK(!r::StorySaveFinished(y, false, 2, 1) && !y.quick);
+        r::StorySaveStarted(y, 2000, b);
+        CHECK(!r::StorySaveFinished(y, true, 2, -1) && !y.quick);
+        CHECK(!r::StorySaveFinished(y, true, 2, 1) && !y.quick);
+        r::StoryTrigger z;   // a section names its own save; a scene's resync takes one from after the scene
+        armed(z);
+        r::StorySectionArm(z, 3000, b, r::SectionArm::start);
+        CHECK(!z.quick);
+        r::StorySaveStarted(z, 4000, b);
+        r::StorySaveFinished(z, true, 2, 5);
+        CHECK(!r::StoryQuickDue(z, 99000, 60000, false));
+        r::StorySectionArm(z, 5000, b, r::SectionArm::cut_resync);
+        CHECK(!r::StoryQuickDue(z, 99000, 60000, false));
+        r::StorySaveStarted(z, 6000, b);
+        r::StorySaveFinished(z, true, 2, 6);
+        CHECK(r::StoryQuickDue(z, 99000, 60000, false) && z.q_index == 6);
+    }
+    // r25: a load that brings the same address and GUID.
+    CHECK(r::LoadReachedWorld(true, true, false) && r::LoadReachedWorld(true, false, true));
+    CHECK(!r::LoadReachedWorld(true, false, false) && !r::LoadReachedWorld(false, true, true));
     // Round 32 E: a section edge arms whatever the story; its save goes at once (no 20 s gap); the story back at the base does
     // not disarm it.
     {

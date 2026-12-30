@@ -358,7 +358,7 @@ struct StoryHost {
     double next_probe_ms = 0;
     bool was_busy = false;
     unsigned seen = 0;            // saveguard::FinishedCount as taken
-    sr::Summary snap, queued, last;
+    sr::Summary snap, queued, last, quick;  // quick: r25, the story of trig.quick
     std::uint32_t salt = 0;       // hidden tests (story_follow 9): a fake story change
     unsigned fakes = 0;
     // Re-arms after a guest's story_mismatch since the last real change (at most 2 each; two players: [0]). `only`: the arm (or the
@@ -3318,7 +3318,7 @@ void HostFollowSaveTick(StoryHost& h, double now, bool connected) {
             h.fs_post_note = 0;
             if (h.trig.queued)
                 Log("[coop] host: follow save: done after %.1f s: your save %s%d has the new story (%d request(s) of ours, %d refused by the game)",
-                    (now - h.fs.edge_ms) / 1000.0, h.trig.q_type == 4 ? "autosave" : "manualsave", h.trig.q_index, h.fs.posts, h.fs.refusals);
+                    (now - h.fs.edge_ms) / 1000.0, h.trig.q_type == 4 ? "autosave" : h.trig.q_type == 2 ? "quicksave" : "manualsave", h.trig.q_index, h.fs.posts, h.fs.refusals);
             else
                 Log("[coop] host: follow save: done after %.1f s: nothing to follow any more (the story is back to the partner's or offered)",
                     (now - h.fs.edge_ms) / 1000.0);
@@ -3592,8 +3592,8 @@ void HostStoryTick(double now) {
         const bool armed = h.trig.armed, snap = h.trig.snap;
         // A save to a new slot (the menu's new save, the sandbox's story_save) leaves the save system's slot index at -1:
         // the slot is the one of that type written since the save started (run 20261128-145355).
-        if (index < 0 && ok && (type == 1 || type == 4) && armed && h.save_ft) {
-            const char* prefix = type == 4 ? "autosave" : "manualsave";
+        if (index < 0 && ok && (type == 1 || type == 4 || (type == 2 && g_cfg.story_follow_quick_s > 0)) && armed && h.save_ft) {
+            const char* prefix = type == 4 ? "autosave" : type == 2 ? "quicksave" : "manualsave";
             const std::size_t pn = std::strlen(prefix);
             std::string best;
             std::uint64_t bt = 0;
@@ -3615,10 +3615,24 @@ void HostStoryTick(double now) {
                 std::snprintf(lowb, sizeof(lowb), " (low priority: the world progress only; offered at most every %d s)", g_cfg.story_progress_gap_s);
             Log("[coop] host: story follow: your save %s%d has the new story (episode %d, %d completed): it is offered to the partner%s",
                 type == 4 ? "autosave" : "manualsave", index, h.queued.episode, h.queued.completed_count, lowb);
+        } else if (armed && type == 2 && h.trig.quick && h.trig.quick_index == index) {
+            h.quick = h.snap;
+            Log("[coop] host: story follow: your game's quick save quicksave%d has the new story: it is offered if no other save of it comes within %d s of the "
+                "change (story_follow_quick_s)",
+                index, g_cfg.story_follow_quick_s);
         } else if (armed) {
             Log("[coop] host: story follow: the save that finished (type %d, index %d, %s) is not the new story's%s: waiting for the next one", type, index,
                 ok ? "ok" : "NOT ok", snap ? " (the story moved while it was written)" : " (it started before the change)");
         }
+    }
+    if (rules::StoryQuickDue(h.trig, now, g_cfg.story_follow_quick_s * 1000.0, busy)) {  // r25
+        h.queued = h.quick;
+        h.queued_ms = link::NowMsPrecise();
+        h.held_since = 0;
+        h.told_wait = false;
+        h.low_told = false;
+        Log("[coop] host: story follow: no other save of the new story came: your quick save quicksave%d (episode %d, %d completed) is offered to the partner",
+            h.trig.q_index, h.queued.episode, h.queued.completed_count);
     }
     if (now >= h.next_probe_ms) {
         h.next_probe_ms = now + 1000;
@@ -3717,7 +3731,7 @@ void HostStoryTick(double now) {
     HostEvent ev;
     ev.type = h.trig.q_type;
     ev.index = h.trig.q_index;
-    std::snprintf(ev.slot, sizeof(ev.slot), "%s%d", ev.type == 4 ? "autosave" : "manualsave", ev.index);
+    std::snprintf(ev.slot, sizeof(ev.slot), "%s%d", ev.type == 4 ? "autosave" : ev.type == 2 ? "quicksave" : "manualsave", ev.index);
     ev.reason = stx::Reason::story_follow;
     ev.to = to;
     ev.skip = skip;
@@ -4841,7 +4855,7 @@ bool StoryFollowCommand(int op, const double (&v)[3], char* msg, std::size_t cap
                               "completed, done crc 0x%08X%s",
                               h.ready == 1 ? "on" : h.ready == 0 ? "OFF (byte check)" : "not checked yet", h.world, h.trig.have_base ? "" : "no baseline, ",
                               h.trig.armed ? "ARMED" : "idle", h.trig.target, h.trig.changes,
-                              h.trig.queued ? (h.trig.q_type == 4 ? "autosave" : "manualsave") : "none", h.last_offer, h.last.episode,
+                              h.trig.queued ? (h.trig.q_type == 4 ? "autosave" : h.trig.q_type == 2 ? "quicksave" : "manualsave") : "none", h.last_offer, h.last.episode,
                               h.last.completed_count, h.last.done_crc, h.salt ? " (test: faked)" : "");
                 // round 39 (G42): its own line (the action's reply is short)
                 Log("[coop] story follow: host: follow save %s%s (%d request(s), %d refused; this wait: %d order edge(s))",
