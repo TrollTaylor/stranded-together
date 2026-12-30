@@ -244,6 +244,66 @@ void TestPlanReopen() {
     CHECK(std::strcmp(ReopenName(Reopen::segment), "a demo segment began") == 0);
 }
 
+// v1.5.3 (cut_plan_late), a split screen report's own timings (ms of the host's log): the cut 132047, its demo segment 136000
+// (re-opened, decided 138016 with no plan), the play facts of cs01_s00300 at 138422, cs01_s00400 at 158610.
+void TestPlanReopenLate() {
+    PlanReopenIn in;
+    in.decided = in.cut_on = in.reopened = true;
+    in.seg_no = in.decided_seg = in.reopen_seg = 1;
+    in.seg_ms = in.begin_ms = 136000;
+    in.decided_ms = 138016;
+    in.fact_at = 138422;
+    CHECK(PlanReopen(in).why == Reopen::none);  // cut_plan_late=0: v1.5.2, never planned
+    in.late_fact = true;
+    const PlanReopenOut o = PlanReopen(in);
+    CHECK(o.why == Reopen::fact && o.begin_ms == 138422);
+    PlanCand pc[1] = {{138422, kPlanFact, 7, true}};
+    CHECK(PickPlanStart(pc, 1, 136000).index == -1);  // outside the segment's window: the fact's own begin takes it
+    CHECK(PickPlanStart(pc, 1, o.begin_ms).index == 0);
+    in.decided_ms = 138430;  // decided after it: never again for the same fact (no loop)
+    CHECK(PlanReopen(in).why == Reopen::none);
+    in.fact_at = 0;
+    CHECK(PlanReopen(in).why == Reopen::none);
+    in.plan_sent = true;  // the chain's next demo: 3e as before
+    in.fact_at = 158610;
+    CHECK(PlanReopen(in).why == Reopen::none);
+    in.fact_new_net = true;
+    CHECK(PlanReopen(in).why == Reopen::fact);
+    in.cut_on = false;
+    CHECK(PlanReopen(in).why == Reopen::none);
+}
+
+// v1.5.3 (cut_void_back): the same report: she stood at 1694 1056 135.7, her lead-in left her at 0 0 0, falling
+void TestVoidBack() {
+    const double origin[3] = {-0.14, -0.24, 0}, deep[3] = {0, 99.13, -15.23}, ground[3] = {10, 10, 150}, lift[3] = {1710.7, 1079.4, 105.8};
+    CHECK(VoidPlace(origin) && VoidPlace(deep) && !VoidPlace(ground) && !VoidPlace(lift));
+    const double bad[3] = {std::numeric_limits<double>::quiet_NaN(), 0, 0};
+    CHECK(!VoidPlace(bad));
+    CHECK(VoidFell(135.7, 120) && !VoidFell(135.7, 134) && !VoidFell(135.7, 140) && !VoidFell(135.7, bad[0]));
+    VoidBackIn in;
+    in.on = in.playing = in.pos_ok = in.have_last = true;
+    in.pos[2] = -12.57;
+    in.last[0] = 1694.2, in.last[1] = 1056.5, in.last[2] = 135.7;
+    in.void_ms = 500;
+    CHECK(VoidBack(in) == VoidStep::wait);  // the chain's next demo may still take her
+    in.void_ms = kVoidStayMs;
+    CHECK(VoidBack(in) == VoidStep::place);
+    in.tries = kVoidTriesMax;
+    CHECK(VoidBack(in) == VoidStep::give_up);
+    in.tries = 0;
+    in.playing = false;  // a cutscene, a load, a menu: the game has her
+    CHECK(VoidBack(in) == VoidStep::none);
+    in.playing = true;
+    in.have_last = false;  // no known place in this world
+    CHECK(VoidBack(in) == VoidStep::none);
+    in.have_last = true;
+    in.last[0] = in.last[1] = 50;  // she came from near there: not a jump
+    CHECK(VoidBack(in) == VoidStep::none);
+    in.last[0] = 1694.2;
+    in.on = false;
+    CHECK(VoidBack(in) == VoidStep::none);
+}
+
 void TestCutRelayWire() {
     std::uint8_t b[kScnMax];
     CutAskMsg m;
@@ -914,6 +974,15 @@ HoldIn GuestIn() {
     h.sync_on = h.hold_on = h.local_guest = h.host_save = h.session = h.in_world = h.link_up = true;
     h.partner_kind = kCutscene;
     return h;
+}
+
+void TestHoldRoom() {  // v1.5.3 (cut_room_own)
+    HoldIn h = GuestIn();
+    CHECK(HoldGuest(h).what == Hold::hold);
+    h.room = true;
+    CHECK(HoldGuest(h).what == Hold::banner && !HoldGuest(h).keep);
+    h.linked = true;
+    CHECK(HoldGuest(h).what == Hold::none);
 }
 
 void TestHold() {
@@ -4416,6 +4485,9 @@ int main() {
     TestCutFollow();
     TestBossFightCut();
     TestHold();
+    TestHoldRoom();
+    TestPlanReopenLate();
+    TestVoidBack();
     TestHoldKeep();
     TestHoldHostDown();
     TestHoldTerminal();

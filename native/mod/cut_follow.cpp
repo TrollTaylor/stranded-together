@@ -25,6 +25,7 @@
 #include "partner_source.hpp"
 #include "player_sync.hpp"
 #include "ride_together.hpp"
+#include "room_rules.hpp"
 #include "scene_sync.hpp"
 #include "story_catalogue.hpp"
 #include "story_jump.hpp"
@@ -95,6 +96,9 @@ struct Cfg {
     bool black = false;        // round 18 (B2c): cut_black_lift (0: the black screen logged only)
     bool black_test = false;   // ... cut_black_test in a hidden run (the guest)
     bool dev = false;          // dev_tools=1 (the cut_req action's act)
+    bool room_own = false;     // v1.5.3: cut_room_own (the private room's rows are never armed)
+    bool void_back = false;    // v1.5.3: cut_void_back (the guest: back from the world's origin)
+    bool plan_late = false;    // v1.5.3: cut_plan_late (the host: R::PlanReopenIn::late_fact)
     bool stall = false;        // round 19 (B2): cut_stall_rescue (0: its soft triggers logged only, the 3 s window, no re-open)
 } g_cfg;
 bool g_installed = false;
@@ -272,6 +276,7 @@ void HostTick(double now) noexcept {
         ri.begin_ms = g_host.begin_ms;
         ri.send_failed = g_host.send_failed && now - g_host.decided_ms > 1000;  // the link a second later
         ri.retried = g_host.retried;
+        ri.late_fact = g_cfg.plan_late;
         const R::PlanReopenOut ro = R::PlanReopen(ri);
         if (ro.why == R::Reopen::none) return DropStarts(now, 0);
         if (ro.why == R::Reopen::retry) {
@@ -413,6 +418,20 @@ void ClearSlot() noexcept {
 }
 void CallOriginalSet(std::uintptr_t db, std::uintptr_t ctx, std::uintptr_t fact, std::uint8_t v) { o_boolset(db, ctx, fact, v); }
 
+// v1.5.3 (cut_void_back): where she last stood on her feet (4 times a second, never the void, never the private room), and the
+// void she is in now
+struct VoidState {
+    bool have = false;
+    double pos[3] = {}, face[2] = {0, 1};
+    std::uint16_t area = R::kNoArea;
+    std::uint32_t world = 0;
+    double next = 0, since = 0;
+    double land_until = 0;  // a placement's landing is watched until then (0: none)
+    int tries = 0;
+    std::uint32_t tries_world = 0;
+    bool gave_up = false;
+} g_void;
+
 struct RelayState {
     bool hooked = false;  // the detour is in
     bool held = false;
@@ -538,8 +557,11 @@ void NewHold(const HeldSlot& sl, const scene::CutSync& cs, double now) noexcept 
     std::memcpy(m.net, d->net, 16);
     std::memcpy(m.play, d->play, 16);
     double p[3] = {};
-    if (LocalPos(p))
-        for (int k = 0; k < 3; ++k) m.pos[k] = static_cast<float>(p[k]);
+    if (LocalPos(p)) {
+        // v1.5.3: at a chain's end Sam may be at the world's origin: the host must never be pulled there
+        const bool at_void = g_cfg.void_back && R::VoidPlace(p) && g_void.have && g_void.world == g_relay.world;
+        for (int k = 0; k < 3; ++k) m.pos[k] = static_cast<float>(at_void ? g_void.pos[k] : p[k]);
+    }
     const char* why = nullptr;
     const bool sent = scene::SendCutAsk(m, &why);
     char sh[120] = "";
@@ -2822,6 +2844,9 @@ void Install(const Config& cfg) noexcept {
     g_cfg.black_test = g_cfg.role == 2 && automation::Enabled() && cfg.cut_black_test;
     g_cfg.dev = cfg.dev_tools;
     g_cfg.stall = cfg.cut_stall_rescue;
+    g_cfg.room_own = cfg.cut_room_own;
+    g_cfg.void_back = g_cfg.role == 2 && cfg.cut_void_back;
+    g_cfg.plan_late = cfg.cut_plan_late;
     if (!g_cfg.on) {
         if (g_cfg.role == 1 || g_cfg.role == 2)
             Log("[scene] cut follow off (%s)", !cfg.host_save ? "host_save=0" : !cfg.cutscene_sync ? "cutscene_sync=0" : "cut_follow=0");
@@ -2999,6 +3024,69 @@ void BackTick(double now) noexcept {
     g_back.next = now + R::kCutBackRetryMs;
 }
 
+// v1.5.3 (cut_void_back; docs/coop-session.md "The void and the private room (v1.5.3)"): the guest's Sam left at the world's
+// origin between two cutscenes with nothing playing: back where she last stood. A hold goes on (his plan or its timeout ends it):
+// near the scene its network stays loaded, and the host's plan can still take her. Tried again until she stands there.
+void VoidTick(double now) noexcept {
+    if (!g_cfg.void_back || now < g_void.next) return;
+    g_void.next = now + 250;
+    const std::uint32_t world = coop::LocalWorldSerial();
+    if (g_void.have && g_void.world != world) g_void.have = false, g_void.land_until = 0;
+    if (g_void.tries_world != world) g_void.tries_world = world, g_void.tries = 0, g_void.gave_up = false;
+    const scene::CutSync cs = scene::GetCutSync();
+    const bool in_world = coop::Active() && coop::SessionRole() == 2 && coop::WorldReady(nullptr);
+    double p[3] = {}, face[2] = {0, 1};
+    R::VoidBackIn in;
+    in.on = in_world && cs.area != R::kNoArea;
+    in.playing = in.on && cs.kind == 0 && game::PlacementGate(nullptr, 0) == 0;
+    in.pos_ok = in.playing && LocalPose(p, face);
+    for (int k = 0; k < 3; ++k) in.pos[k] = p[k];
+    if (in.pos_ok && !R::VoidPlace(p)) {
+        g_void.since = 0;
+        if (now < g_void.land_until) {  // just placed: the ground may still be loading
+            if (g_void.have && g_void.area == cs.area && g_void.tries < R::kVoidTriesMax && R::VoidFell(g_void.pos[2], p[2])) {
+                char m[200] = {};
+                const bool ok = game::TeleportLocalPlayerFacing(g_void.pos[0], g_void.pos[1], g_void.pos[2], g_void.face[0], g_void.face[1],
+                                                                game::TeleportMode::place, m, sizeof(m));
+                if (ok) ++g_void.tries;
+                g_void.next = now + R::kVoidRetryMs;
+                Log("[scene] cut void: Sam fell to z %.1f under the place (%.1f): placed again: %s", p[2], g_void.pos[2], m[0] ? m : ok ? "ok" : "refused");
+            }
+            return;
+        }
+        std::uint64_t cur = 0, req = 0;
+        const bool gs_ok = game::ReadGameState(&cur, &req);
+        if (!gs_ok || roomrules::InRoom(gs_ok, cur, req)) return;
+        g_void.have = true;
+        g_void.area = cs.area;
+        g_void.world = world;
+        for (int k = 0; k < 3; ++k) g_void.pos[k] = p[k];
+        g_void.face[0] = face[0], g_void.face[1] = face[1];
+        return;
+    }
+    in.have_last = g_void.have && g_void.area == cs.area;
+    for (int k = 0; k < 3; ++k) in.last[k] = g_void.pos[k];
+    in.tries = g_void.tries;
+    if (in.pos_ok && g_void.since <= 0) g_void.since = now;
+    if (!in.pos_ok) g_void.since = 0;
+    in.void_ms = g_void.since > 0 ? now - g_void.since : 0;
+    const R::VoidStep st = R::VoidBack(in);
+    if (st == R::VoidStep::give_up && !g_void.gave_up) {
+        g_void.gave_up = true;
+        Log("[scene] cut void: Sam is at the world's origin again (%.1f %.1f %.1f) after %d placements in this world: left there", p[0], p[1], p[2], g_void.tries);
+    }
+    if (st != R::VoidStep::place) return;
+    g_void.next = now + R::kVoidRetryMs;
+    char m[200] = {};
+    const bool ok = game::TeleportLocalPlayerFacing(g_void.pos[0], g_void.pos[1], g_void.pos[2], g_void.face[0], g_void.face[1], game::TeleportMode::place, m,
+                                                    sizeof(m));
+    if (ok) ++g_void.tries, g_void.land_until = now + R::kVoidLandMs;
+    Log("[scene] cut void: a cutscene left Sam at the world's origin (%.1f %.1f %.1f) with nothing playing for %.1f s%s%s: back where she last stood "
+        "(%.1f %.1f %.1f): %s",
+        p[0], p[1], p[2], in.void_ms / 1000.0, g_relay.held ? "; her trigger is held: " : "", g_relay.held ? RowName(g_relay.row) : "", g_void.pos[0],
+        g_void.pos[1], g_void.pos[2], m[0] ? m : ok ? "ok" : "refused");
+}
+
 // issue #2 r5 stage 4 (RowFollowBusy): the rows followed here lately and when their follow ended (0: it goes on)
 struct FollowedRow {
     int row = -1;
@@ -3043,6 +3131,7 @@ void Tick(double now_ms) noexcept {
     // the followed cutscene's watch (once a frame; scene_sync's section follow may run it too). Review fix: also while a run
     // goes on after its plan was replaced or held (its play fact back, its end), not only while a plan is followed
     if (g_relay.hooked) RelayTick(now_ms);  // issue #2: her held trigger (before the plan's start: it may make the held set)
+    VoidTick(now_ms);        // v1.5.3: back from the world's origin
     FollowRowsTick(now_ms);  // issue #2 r5 stage 4: the followed rows' ends (RowFollowBusy)
     if (g_guest.on || storyjump::FollowCutsceneRunning()) storyjump::FollowTick(now_ms);
     ResyncTick(now_ms);     // issue #2 r5 stage 3: the host's cut of the followed run, the stuck-copy escape
@@ -3206,6 +3295,7 @@ int CutRows() noexcept { return g_cfg.rows; }
 bool ArmScript() noexcept { return g_cfg.on && g_cfg.relay && g_cfg.role == 2 && g_cfg.arm_script; }
 bool ArmBeats() noexcept { return ArmScript() && g_cfg.pull_beats && g_cfg.arm_beats; }
 bool ActiveGate() noexcept { return g_cfg.active_gate; }
+bool RoomOwn() noexcept { return g_cfg.room_own; }
 SplitCut SplitState(std::uint32_t cut_no) noexcept {
     SplitCut c;
     if (!g_cfg.on) return c;

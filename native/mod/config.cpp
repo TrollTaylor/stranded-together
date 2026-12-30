@@ -596,6 +596,18 @@ Config LoadConfig(const std::wstring& dir) {
             c.move_room_guard = ParseBool(v);
             continue;
         }
+        if (k == "cut_room_own") {  // v1.5.3: the private room's demos are each player's own
+            c.cut_room_own = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_void_back") {  // v1.5.3: back from the world's origin after a broken cutscene chain
+            c.cut_void_back = ParseBool(v);
+            continue;
+        }
+        if (k == "cut_plan_late") {  // v1.5.3: a plan for a play fact after the re-opened decision
+            c.cut_plan_late = ParseBool(v);
+            continue;
+        }
         if (k == "story_follow_near_m") {  // GitHub issue #27: no teleport after a story follow's load when this near
             const double m = std::atof(v.c_str());
             if (!std::isfinite(m) || m < 0 || m > 200) Log("[config] story_follow_near_m=%s is not 0..200: %.0f", v.c_str(), c.story_follow_near_m);
@@ -1762,6 +1774,7 @@ Config LoadConfig(const std::wstring& dir) {
         c.section_follow_area ? 1 : 0);
     Log("[config] cut_follow=%d", c.cut_follow ? 1 : 0);
     Log("[config] cut_relay=%d cut_relay_wait_s=%d", c.cut_relay ? 1 : 0, c.cut_relay_wait_s);
+    Log("[config] cut_room_own=%d cut_void_back=%d cut_plan_late=%d", c.cut_room_own ? 1 : 0, c.cut_void_back ? 1 : 0, c.cut_plan_late ? 1 : 0);
     // (issue #2 r5: its later keys are appended at the end: the scenarios match the line's start)
     Log("[config] cut_pull=%d cut_pull_max_m=%.0f cut_pull_fire_s=%d cut_pull_lead_m=%.2f cut_follow_stream_s=%d cut_rows=%d cut_pull_kind1=%d cut_pull_root_ms=%d "
         "cut_active_gate=%d cut_follow_back=%d cut_resync=%d cut_resync_lock_s=%d cut_resync_stuck_s=%d cut_resync_all=%d cut_skip_relay_test=%d "

@@ -28,6 +28,14 @@ bundles not looked into: ds.exe+0x2C5F5FA (v1.0.14), ds.exe+0x235CAE7 (v1.0.17).
 The split screen guest's (v1.5.2) is ds.exe+0x1D8A0B1, the address of a known crash in a private room exit driven by the mod (docs/coop-session.md, `cut_room_exit`), here
 in a player's session in the private room, about 4 s after the host's cutscene there ended; the cutscene / private room work should look at it.
 Notices went off in one log after a fault of the info log call: the player then sees no reason why a locker or the recycler refuses.)
+(v1.5.3, the guest in the void and the dead private room; docs/coop-session.md "The void and the private room (v1.5.3)". Open from it: nothing
+of it was run in a game. Not known: whether the placement 2 km away lands on loaded ground at the first try (it is tried again up to 8
+times), whether standing near the lead-in's trigger again plays the lead-in a second time (then she is put back again), and how Order 2's chain
+goes on for her once its three plans reach her (her order's completion is refused in the middle: the stall rescue and the host's save are
+to take it from there). Not touched, in the same logs: her copy of cs01_s00700 died with no sequence (the known dead copy, r18; the escape
+freed her after 2.3 s, then she waited 53 s more behind the host); cs02_s01900 and cs67_s00100 were not in her registry within 3 s, after she had
+played cs02_s01910 alone when its 20 s hold ran out; the guest's game crashed once at ds.exe+0x1D8A0B1 (read 0x48) in the private room, not
+looked into.)
 (round 24 / r24, v1.5.1: a guest stuck in `BossBattle|AfterBeatBoss` after the first boss, and the Prologue's end played twice for the
 guest; docs/coop-session.md "Her boss state after the host's boss (r24)" and "A scripted Seam (r24)", docs/hidden-testing.md "r24". Open from
 the first: no real boss was fought in a run (the state came from the game's own notifies, the completions from `story_order`); a boss with a

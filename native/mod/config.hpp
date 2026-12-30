@@ -430,6 +430,15 @@ struct Config {
     // 20261209-120318-two-games-flashback-follow passed with its lines (both games: refused in either room, under 10 s after
     // leaving, then allowed again; no dedicated run drops a real pending move: the unit tests cover that).
     bool move_room_guard = true;
+    // v1.5.3 (docs/coop-session.md "The void and the private room (v1.5.3)"; the launcher writes none of them).
+    // cut_room_own=1 (default; the guest): the private room's demos are each player's own: her set of one's play fact is never held
+    // for the host, and she is not held (input blocked) behind a private-room cutscene of his or while she is in her own room.
+    // cut_void_back=1 (default; the guest): a cutscene chain that left her Sam at the world's origin with nothing playing puts her
+    // back where she last stood. cut_plan_late=1 (default; the host): a story demo whose play fact comes after the segment's one
+    // re-opened decision still gets its CUTPLAN. 0: as in v1.5.2. Unit-tested; not run in game yet.
+    bool cut_room_own = true;
+    bool cut_void_back = true;
+    bool cut_plan_late = true;
     // GitHub issue #27 (the guest of a story_follow session): story_follow_near_m (0..200, default 30): after a story follow's
     // load (the host's save), the teleport to the host is skipped when she is already this close to him (the load put her at his
     // save's place). 0: always the teleport, as before. Default 30 since the hidden run 20261209-120032-two-games-story-follow

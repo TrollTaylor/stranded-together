@@ -1190,6 +1190,9 @@ void SandboxRules() {
               te::LauncherIniOverrideAllowed("story_follow_near_m") && te::ScenarioIniKeyAllowed("move_fade") && te::LauncherIniOverrideAllowed("move_fade") &&
               !te::ScenarioIniKeyAllowed("cut_short"),
           "scenario ini: cut_short_s / move_room_guard / story_follow_near_m / move_fade allowed, over the launcher ini too (issue #27)");
+    Check(te::ScenarioIniKeyAllowed("cut_room_own") && te::LauncherIniOverrideAllowed("cut_room_own") && te::ScenarioIniKeyAllowed("cut_void_back") &&
+              te::LauncherIniOverrideAllowed("cut_void_back") && te::ScenarioIniKeyAllowed("cut_plan_late") && te::LauncherIniOverrideAllowed("cut_plan_late"),
+          "scenario ini: cut_room_own / cut_void_back / cut_plan_late allowed, over the launcher ini too (v1.5.3)");
     Check(te::ScenarioIniKeyAllowed("cut_movie_follow") && te::LauncherIniOverrideAllowed("cut_movie_follow") && !te::ScenarioIniKeyAllowed("cut_movie"),
           "scenario ini: cut_movie_follow allowed, over the launcher ini too (issue #2 extra D3)");
     Check(te::ScenarioIniKeyAllowed("story_guest_order_mirror") && te::LauncherIniOverrideAllowed("story_guest_order_mirror") &&

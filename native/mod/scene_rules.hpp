@@ -1263,6 +1263,9 @@ struct HoldIn {
     // delivery's (OwnCutin below); local_terminal: this player is at a terminal herself (a hold would freeze its screen).
     bool own_cutin = false;
     bool local_terminal = false;
+    // v1.5.3 (cut_room_own): the partner's cutscene is the private room's (its root, or he is in his room), or this game is in its
+    // own room: each player's own, so a banner only (she was kept from her own room for up to a minute).
+    bool room = false;
 };
 // v1.5.3: what is known of the partner's running cutscene, for own_cutin. A root is zero for moments inside one cutscene, so the
 // last known class counts (as split_rules' SplitTick). A story root holds as before, whatever came before it.
@@ -1307,6 +1310,7 @@ inline HoldOut HoldGuest(const HoldIn& in) {
     if (in.host_down && !in.linear) return {Hold::banner, "the host is down in the open world"};
     if (in.own_cutin) return {Hold::banner, "the host's own terminal or delivery"};
     if (in.local_terminal) return {Hold::banner, "at a terminal here"};
+    if (in.room) return {Hold::banner, "a private room: each player's own (cut_room_own=1)"};
     if (in.partner_ms >= kHoldCapMs) return {Hold::banner, "the 10 min cap"};
     if (in.keep) return {Hold::banner, "Keep playing (the player's choice)", true};
     if (in.release_ms > 0 && in.partner_ms >= in.release_ms) return {Hold::banner, "Keep playing (cutscene_hold_max_s)", true};
@@ -3264,6 +3268,10 @@ struct PlanReopenIn {
     bool send_failed = false;      // the last decision picked a start but its CUTPLAN did not go
     bool retried = false;          // the one retry was made this cut
     bool fact_new_net = false;     // fact_at is the start of a network no plan of this cut named (3e)
+    // v1.5.3 (cut_plan_late): a play fact stamped after a decision with no plan opens it again also when the segment's one
+    // re-open is spent. The chain of Order 2 (sqCs50S02000 -> cs01_s00300 -> s00400 -> s00500) is one kind 1 segment: its
+    // re-open was decided 0.4 s before the first demo's play fact, so none of the three was ever planned.
+    bool late_fact = false;
 };
 struct PlanReopenOut {
     Reopen why = Reopen::none;
@@ -3281,14 +3289,16 @@ inline PlanReopenOut PlanReopen(const PlanReopenIn& in) {
         return o;
     }
     if (in.send_failed && !in.retried) return o.why = Reopen::retry, o.begin_ms = in.begin_ms, o;
-    if (in.reopened && in.reopen_seg == in.seg_no) return o;  // at most one re-open per segment
+    const bool fact = in.fact_at > 0 && in.fact_at > in.decided_ms;
+    // at most one re-open per segment, but for a newer play fact (late_fact; each decision moves decided_ms past it: no loop)
+    if (in.reopened && in.reopen_seg == in.seg_no && !(in.late_fact && fact)) return o;
     if (in.seg_no != in.decided_seg && in.seg_ms > 0) {
         o.why = Reopen::segment;
         o.begin_ms = in.seg_ms;
         o.after_s = in.begin_ms > 0 ? (in.seg_ms - in.begin_ms) / 1000.0 : 0;
         return o;
     }
-    if (in.fact_at > 0 && in.fact_at > in.decided_ms) {
+    if (fact) {
         o.why = Reopen::fact;
         o.begin_ms = in.fact_at;
         o.after_s = (in.fact_at - in.decided_ms) / 1000.0;
@@ -3525,6 +3535,38 @@ inline RelayOut CutRelayRelease(const CutRelayReleaseIn& in) {
         return {RelayAct::keep, in.script ? "held: the host's cutscene runs (past cut_relay_script_s)" : "held: the host's cutscene runs (past cut_relay_wait_s)"};
     }
     return {RelayAct::keep, "held"};
+}
+
+// v1.5.3 (cut_void_back): the void between two cutscenes. A story chain's lead-in may leave Sam at the world's origin for the next
+// demo to take from there (sqCs50S02000 -> cs01_s00300). When that demo does not start on her side (its play fact held for the
+// host, her order's completion refused) her game goes on with Sam at 0 0 0, falling under the unloaded map until the host's next
+// save. The place: within kVoidRadiusM of the origin (the report's guest was 99 m off it after 90 s) and below kVoidZ (the open world's
+// ground there is over 100 m up), while the last place she stood at is over kVoidFarM away.
+inline constexpr double kVoidRadiusM = 200, kVoidZ = 20, kVoidFarM = 300, kVoidStayMs = 1500, kVoidRetryMs = 1000;
+inline constexpr int kVoidTriesMax = 8;  // placements in one world (a refused one is not counted)
+inline bool VoidPlace(const double (&p)[3]) {
+    return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) && std::hypot(p[0], p[1]) <= kVoidRadiusM && p[2] < kVoidZ;
+}
+struct VoidBackIn {
+    bool on = false;           // cut_void_back=1, the guest of a session in its world
+    bool playing = false;      // no cutscene (kind 0) and the game would take a placement (PlacementGate 0)
+    bool pos_ok = false;
+    double pos[3] = {};
+    bool have_last = false;    // the last place she stood at (same world, same area, on her feet, not in the private room)
+    double last[3] = {};
+    double void_ms = 0;        // how long she has been there, playing
+    int tries = 0;             // placements made in this world
+};
+// After a placement: the ground there may not be loaded yet (she comes from 2 km away): for kVoidLandMs a fall of kVoidFallM below
+// the place is placed again, and nothing is sampled as a place she stood at.
+inline constexpr double kVoidLandMs = 8000, kVoidFallM = 5;
+inline bool VoidFell(double target_z, double z) { return std::isfinite(z) && z < target_z - kVoidFallM; }
+enum class VoidStep : std::uint8_t { none, wait, place, give_up };
+inline VoidStep VoidBack(const VoidBackIn& in) {
+    if (!in.on || !in.playing || !in.pos_ok || !VoidPlace(in.pos)) return VoidStep::none;
+    if (!in.have_last || std::hypot(in.last[0], in.last[1]) < kVoidFarM) return VoidStep::none;
+    if (in.tries >= kVoidTriesMax) return VoidStep::give_up;
+    return in.void_ms >= kVoidStayMs ? VoidStep::place : VoidStep::wait;
 }
 
 // issue #2 (3d): the networks she followed (started with the host's plan) in each world (coop::LocalWorldSerial), newest kept.

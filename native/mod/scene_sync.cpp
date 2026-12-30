@@ -237,6 +237,7 @@ struct Cfg {
     bool force = false;           // GitHub issue #2 r5 stage 5: cut_force=1 with the cut follow on (CAPS3 kCap3Force, informational)
     bool area_early = false;      // GitHub issue #2 r5 stage 6: cut_follow_area_early=1, cut_follow_area_s > 0, the cut follow on (the early section follow)
     bool move_room_guard = false; // GitHub issue #27: move_room_guard=1 (no automatic move near a private room; R::MoveGuardWhy)
+    bool room_own = false;        // v1.5.3: cut_room_own=1 (never held behind a private room's cutscene, nor in her own room)
     bool tp_beside = false;       // r16 fixer: follow_tp_beside=1 (the area follow on foot and the arrival snap land at his side)
     int split = 0;                 // split screen (split_player, 0 off): SplitWord for the other game on this PC
 } g_cfg;
@@ -1370,6 +1371,8 @@ void Presence(double now) {
     }
     in.partner_terminal = sync::PartnerActivity(nullptr, nullptr, nullptr) == wire::Activity::terminal;
     in.h.local_terminal = (g_lc.gs & 0x3) != 0;  // TerminalOperation, TerminalOperationSimple
+    // v1.5.3 (cut_room_own): the private room is each player's own: his room cutscene, or any while she is in hers, never holds her
+    in.h.room = g_cfg.room_own && partner_cut && (g_mg.local_in || (g_pc.cut.flags & R::kFlagInRoom) != 0 || storycat::RootRoomPassage(g_pc.cut.guid));
     // Round 38 (G33): the player's 'Keep playing' for this cutscene (taken only while held: a stale press never counts later)
     if (g_keep_req.exchange(false)) {
         const char* src = g_keep_src.load();
@@ -3872,6 +3875,7 @@ void Install(const Config& cfg) noexcept {
     g_cfg.ft_room_offer = cfg.ft_room_offer;
     g_cfg.frange_follow = cfg.frange_follow;
     g_cfg.move_room_guard = cfg.move_room_guard;
+    g_cfg.room_own = cfg.cut_room_own;
     g_cfg.tp_beside = cfg.follow_tp_beside;
     g_cfg.split = cfg.split.player;
     Log("[scene] move guard %s", g_cfg.move_room_guard ? "on (move_room_guard=1: no automatic move while either player is in a private room, under 10 s after one was left, or in a room passage cutscene)" : "off (move_room_guard=0)");

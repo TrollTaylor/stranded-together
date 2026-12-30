@@ -2343,6 +2343,7 @@ void PublishArmed() {
     for (int i = 0; i < g_fw_n && ne < scenerules::kPlayWatchMax; ++i) {
         const FactWatch& w = g_fw[i];
         if (w.was != 0 || !w.fact || !cat::DemoArmable(w.row, rows_key, cutfollow::ArmScript(), cutfollow::ArmBeats())) continue;
+        if (cutfollow::RoomOwn() && cat::DemoRoomOwn(w.row)) continue;  // v1.5.3: the private room's demos are each player's own
         if (g_cut.on && g_cut.fact == w.fact) continue;  // the mod's own run of it
         NetInfo x;
         if (!ReadNet(w.inst, &x) || x.Idle() || !x.started) continue;  // not in its wait loop
