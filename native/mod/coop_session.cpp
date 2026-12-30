@@ -259,6 +259,7 @@ int g_last_detect_type = -100, g_last_detect_index = -100;
 bool g_player_since_detect = true;
 std::uintptr_t g_detect_player = 0;
 game::Guid g_detect_guid;
+bool g_detect_load = false, g_detect_gone = false;  // r25 (rules::LoadReachedWorld), since that detection
 stx::HostPhase g_host_phase = stx::HostPhase::title;
 bool g_host_load_pending = false;
 double g_host_load_ms = 0;
@@ -357,7 +358,7 @@ struct StoryHost {
     double next_probe_ms = 0;
     bool was_busy = false;
     unsigned seen = 0;            // saveguard::FinishedCount as taken
-    sr::Summary snap, queued, last;
+    sr::Summary snap, queued, last, quick;  // quick: r25, the story of trig.quick
     std::uint32_t salt = 0;       // hidden tests (story_follow 9): a fake story change
     unsigned fakes = 0;
     // Re-arms after a guest's story_mismatch since the last real change (at most 2 each; two players: [0]). `only`: the arm (or the
@@ -665,6 +666,7 @@ HostEvent PrepareHostLoad(int type, int index, stx::Reason reason, bool approx) 
     g_last_detect_index = index;
     g_player_since_detect = false;
     g_detect_player = reinterpret_cast<std::uintptr_t>(pl);
+    g_detect_load = g_detect_gone = false;
     g_detect_guid = pl ? pg : game::Guid{};
     return ev;
 }
@@ -801,6 +803,7 @@ void H_newworld(std::uintptr_t app, std::uintptr_t world) {
             g_last_detect_index = -1;
             g_player_since_detect = false;
             g_detect_player = 0;
+            g_detect_load = g_detect_gone = false;
             g_world_slot[0] = 0;   // a new world: no slot yet (its first save names it)
             g_world_ft = NowFt();
             counter = g_load_counter;
@@ -2176,6 +2179,7 @@ struct TickState {
     std::uintptr_t start_player = 0;
     game::Guid start_guid;
     bool saw_gap = false;
+    bool saw_load = false, saw_gone = false;  // r25 (rules::LoadReachedWorld): since the load call the game loaded, and had no player meanwhile
     bool title_accepted = false;   // the title load returned 1: the game's own loading screen is up
     std::uint32_t loaded_counter = 0;
     // Round 38 (G32): the load in wait_world is a redirected request of hers (H_wreq): no RESULT unless the save waited
@@ -2337,13 +2341,18 @@ StoryGs ReadStoryGs(double now = 0, std::uint32_t gate_counter = 0) {
     std::uint64_t cur = 0, req = 0;
     const bool gs_ok = game::ReadGameState(&cur, &req);
     std::uint64_t gs = gs_ok ? (cur | req) : 0;
-    if (gate_counter) gs = BossEndGate(now, gate_counter, gs);
+    bool boss_over = false;  // r25: her fight is over for certain: the game's in-danger flags of that fight no longer hold the save either
+    if (gate_counter) {
+        const std::uint64_t seen = gs;
+        gs = BossEndGate(now, gate_counter, gs);
+        boss_over = gs != seen;
+    }
     std::uint64_t ls = 0;
     std::uint32_t mask = 0;
     const char* lo = game::LoadOrSetup(&ls, &mask);
     const bool carried = ride::Carried(), driving = vdrive::LocalDriving(nullptr);
     StoryGs r;
-    r.combat = ReadDanger();
+    r.combat = boss_over ? 0 : ReadDanger();
     r.block = rules::StoryFollowBlock(gs, gs_ok, lo != nullptr, carried, driving, r.combat);
     r.cap = rules::StoryCapBlock(gs, gs_ok, lo != nullptr, carried, driving);
     r.cap_hard = rules::StoryCapHardBlock(gs, gs_ok, lo != nullptr);
@@ -2797,6 +2806,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
                     t.start_player = g_redirect.player;
                     t.start_guid = g_redirect.guid;
                     t.saw_gap = !player || reinterpret_cast<std::uintptr_t>(player) != g_redirect.player;
+                    t.saw_load = t.saw_gone = false;
                     t.load_at_title = false;
                     t.load = TickState::Load::wait_world;
                     t.load_t = now;
@@ -2887,6 +2897,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             t.start_player = reinterpret_cast<std::uintptr_t>(player);
             t.start_guid = guid;
             t.saw_gap = player == nullptr;
+            t.saw_load = t.saw_gone = false;
             bool ok = false;
             if (!g_load_call) {
                 // Fallback (a load call failed its byte check): hidden runs only, a virtual pad A on CONTINUE with the gate open
@@ -2937,7 +2948,13 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             }
             const bool differs = player && (reinterpret_cast<std::uintptr_t>(player) != t.start_player || guid != t.start_guid);
             if (!player || differs) t.saw_gap = true;
-            if (stable && t.saw_gap && differs) {
+            if (game::LoadOrSetup(nullptr, nullptr)) t.saw_load = true;
+            if (!player && t.saw_load) t.saw_gone = true;
+            if (rules::LoadReachedWorld(stable, differs, t.saw_gone)) {
+                if (!differs)
+                    Log("[coop] guest: the new world's Sam has the address and GUID of the one before the load (0x%llX): the load is told by the game's own "
+                        "loading and the time without a player",
+                        static_cast<unsigned long long>(t.start_player));
                 Log("[coop] guest: in the world after %.1f s: the host's save #%u (%s, '%s') is loaded", (now - t.load_t) / 1000.0, t.job.offer.load_counter,
                     t.job.offer.slot_name, t.job.title.c_str());
                 const bool redirect = t.redirect;
@@ -3007,6 +3024,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             if (now - t.load_t > kLoadTimeoutMs) {
                 Log("[coop] guest: the load of manualsave%d did not reach the world within %.0f s: FAILED", t.job.slot, kLoadTimeoutMs / 1000.0);
                 if (!t.redirect || t.redirect_pending) PostLoadResult(stx::ResultCode::load_failed);
+                if (t.saw_gap) guestkit::LoadLost();  // r25: whose world she is in is not known: its Sam is never taken as hers
                 t.redirect = false;
                 t.title_accepted = false;
                 t.load = TickState::Load::idle;
@@ -3300,7 +3318,7 @@ void HostFollowSaveTick(StoryHost& h, double now, bool connected) {
             h.fs_post_note = 0;
             if (h.trig.queued)
                 Log("[coop] host: follow save: done after %.1f s: your save %s%d has the new story (%d request(s) of ours, %d refused by the game)",
-                    (now - h.fs.edge_ms) / 1000.0, h.trig.q_type == 4 ? "autosave" : "manualsave", h.trig.q_index, h.fs.posts, h.fs.refusals);
+                    (now - h.fs.edge_ms) / 1000.0, h.trig.q_type == 4 ? "autosave" : h.trig.q_type == 2 ? "quicksave" : "manualsave", h.trig.q_index, h.fs.posts, h.fs.refusals);
             else
                 Log("[coop] host: follow save: done after %.1f s: nothing to follow any more (the story is back to the partner's or offered)",
                     (now - h.fs.edge_ms) / 1000.0);
@@ -3574,8 +3592,8 @@ void HostStoryTick(double now) {
         const bool armed = h.trig.armed, snap = h.trig.snap;
         // A save to a new slot (the menu's new save, the sandbox's story_save) leaves the save system's slot index at -1:
         // the slot is the one of that type written since the save started (run 20261128-145355).
-        if (index < 0 && ok && (type == 1 || type == 4) && armed && h.save_ft) {
-            const char* prefix = type == 4 ? "autosave" : "manualsave";
+        if (index < 0 && ok && (type == 1 || type == 4 || (type == 2 && g_cfg.story_follow_quick_s > 0)) && armed && h.save_ft) {
+            const char* prefix = type == 4 ? "autosave" : type == 2 ? "quicksave" : "manualsave";
             const std::size_t pn = std::strlen(prefix);
             std::string best;
             std::uint64_t bt = 0;
@@ -3597,10 +3615,24 @@ void HostStoryTick(double now) {
                 std::snprintf(lowb, sizeof(lowb), " (low priority: the world progress only; offered at most every %d s)", g_cfg.story_progress_gap_s);
             Log("[coop] host: story follow: your save %s%d has the new story (episode %d, %d completed): it is offered to the partner%s",
                 type == 4 ? "autosave" : "manualsave", index, h.queued.episode, h.queued.completed_count, lowb);
+        } else if (armed && type == 2 && h.trig.quick && h.trig.quick_index == index) {
+            h.quick = h.snap;
+            Log("[coop] host: story follow: your game's quick save quicksave%d has the new story: it is offered if no other save of it comes within %d s of the "
+                "change (story_follow_quick_s)",
+                index, g_cfg.story_follow_quick_s);
         } else if (armed) {
             Log("[coop] host: story follow: the save that finished (type %d, index %d, %s) is not the new story's%s: waiting for the next one", type, index,
                 ok ? "ok" : "NOT ok", snap ? " (the story moved while it was written)" : " (it started before the change)");
         }
+    }
+    if (rules::StoryQuickDue(h.trig, now, g_cfg.story_follow_quick_s * 1000.0, busy)) {  // r25
+        h.queued = h.quick;
+        h.queued_ms = link::NowMsPrecise();
+        h.held_since = 0;
+        h.told_wait = false;
+        h.low_told = false;
+        Log("[coop] host: story follow: no other save of the new story came: your quick save quicksave%d (episode %d, %d completed) is offered to the partner",
+            h.trig.q_index, h.queued.episode, h.queued.completed_count);
     }
     if (now >= h.next_probe_ms) {
         h.next_probe_ms = now + 1000;
@@ -3699,7 +3731,7 @@ void HostStoryTick(double now) {
     HostEvent ev;
     ev.type = h.trig.q_type;
     ev.index = h.trig.q_index;
-    std::snprintf(ev.slot, sizeof(ev.slot), "%s%d", ev.type == 4 ? "autosave" : "manualsave", ev.index);
+    std::snprintf(ev.slot, sizeof(ev.slot), "%s%d", ev.type == 4 ? "autosave" : ev.type == 2 ? "quicksave" : "manualsave", ev.index);
     ev.reason = stx::Reason::story_follow;
     ev.to = to;
     ev.skip = skip;
@@ -4474,6 +4506,7 @@ void Tick(double now) noexcept {
     g_tick_player.store(stable);
     const bool in_world = session != 0 && stable;
     const bool at_title = session == 0;
+    const bool loading = g_role == 1 && game::LoadOrSetup(nullptr, nullptr) != nullptr;
     bool connected = false;
     stx::State hs;
     bool have_hs = false;
@@ -4483,7 +4516,12 @@ void Tick(double now) noexcept {
         hs = g_ui.host_state;
         have_hs = g_ui.have_host_state;
         if (g_role == 1) {
-            if (stable && !g_player_since_detect && (reinterpret_cast<std::uintptr_t>(player) != g_detect_player || guid != g_detect_guid)) {
+            if (!g_player_since_detect) {
+                if (loading) g_detect_load = true;
+                if (!player && g_detect_load) g_detect_gone = true;
+            }
+            if (!g_player_since_detect &&
+                rules::LoadReachedWorld(stable, player && (reinterpret_cast<std::uintptr_t>(player) != g_detect_player || guid != g_detect_guid), g_detect_gone)) {
                 g_player_since_detect = true;
                 if (g_host_load_pending) Log("[coop] host: in the world (load #%u) after %.1f s", g_load_counter, (now - g_host_load_ms) / 1000.0);
                 g_host_load_pending = false;
@@ -4817,7 +4855,7 @@ bool StoryFollowCommand(int op, const double (&v)[3], char* msg, std::size_t cap
                               "completed, done crc 0x%08X%s",
                               h.ready == 1 ? "on" : h.ready == 0 ? "OFF (byte check)" : "not checked yet", h.world, h.trig.have_base ? "" : "no baseline, ",
                               h.trig.armed ? "ARMED" : "idle", h.trig.target, h.trig.changes,
-                              h.trig.queued ? (h.trig.q_type == 4 ? "autosave" : "manualsave") : "none", h.last_offer, h.last.episode,
+                              h.trig.queued ? (h.trig.q_type == 4 ? "autosave" : h.trig.q_type == 2 ? "quicksave" : "manualsave") : "none", h.last_offer, h.last.episode,
                               h.last.completed_count, h.last.done_crc, h.salt ? " (test: faked)" : "");
                 // round 39 (G42): its own line (the action's reply is short)
                 Log("[coop] story follow: host: follow save %s%s (%d request(s), %d refused; this wait: %d order edge(s))",

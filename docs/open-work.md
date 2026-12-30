@@ -18,6 +18,16 @@ and the mirrored `..._end` facts is the likely reason the clip was missing, not 
 (native/mod/seq_null_clip.cpp): such a track shows the reference pose until its event ends. Open: not run in the game (unit test and byte
 checks only); a figure may stand in the reference pose for that event; why the clip was not loaded was not traced. A `[seqnull] a sequence
 animation runs without its clip` line in a bundle shows where to look.)
+(round 25 / r25, from testers' logs: a load that brings the same Sam counted as failed and made the host's cargo hers; a Sam she emptied herself was
+filled again; the host's quick save was never offered; docs/coop-session.md "A load that brings the same Sam (r25)" and the two sections after
+it. Unit-tested only, **no game run**: the same-address load (the log shows it twice, both v1.0.15; that the GUID was the same too is by
+elimination), the emptied Sam after a real terminal, a follow by a quick save, the boss end with the catcher flag up. Open: a kit already
+filled with the host's things by an older version is not cleaned; whether a guest whose Order 3 is still open can leave the private room to
+load the save; loads of his save while she stands at a terminal wait for it with his cargo on her (about a minute in one log). Crashes in those
+bundles not looked into: ds.exe+0x2C5F5FA (v1.0.14), ds.exe+0x235CAE7 (v1.0.17).
+The split screen guest's (v1.5.2) is ds.exe+0x1D8A0B1, the address of a known crash in a private room exit driven by the mod (docs/coop-session.md, `cut_room_exit`), here
+in a player's session in the private room, about 4 s after the host's cutscene there ended; the cutscene / private room work should look at it.
+Notices went off in one log after a fault of the info log call: the player then sees no reason why a locker or the recycler refuses.)
 (round 24 / r24, v1.5.1: a guest stuck in `BossBattle|AfterBeatBoss` after the first boss, and the Prologue's end played twice for the
 guest; docs/coop-session.md "Her boss state after the host's boss (r24)" and "A scripted Seam (r24)", docs/hidden-testing.md "r24". Open from
 the first: no real boss was fought in a run (the state came from the game's own notifies, the completions from `story_order`); a boss with a

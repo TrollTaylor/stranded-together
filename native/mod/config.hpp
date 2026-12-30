@@ -312,6 +312,10 @@ struct Config {
     // load...) the mod asks his game for its OWN autosave (DSCreateSaveGame type 4; the game may refuse it: combat, enemy
     // territory, the cooldown), so the guest follows within seconds. 0: the guest follows at his next save of his own.
     bool story_follow_quicksave = true;
+    // r25 (docs/coop-session.md "His quick save when no other save comes (r25)"), the host: when the story changed this many seconds
+    // ago and the only save written with it is the game's own quick save (his private room: no autosave comes there), that quick save
+    // is offered to the guest. 0: quick saves are not used for the story follow (as up to v1.5.2).
+    int story_follow_quick_s = 60;
     // GitHub issue #37 (docs/coop-session.md "Order changes and the host's follow save"), the host: follow_skip_order_start=1:
     // an order START alone (nothing completed or failed) no longer arms the story follow (no follow save, nothing offered): the
     // guest keeps playing and her game gets the order with the next follow save another change arms (his next completion, fail

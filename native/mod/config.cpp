@@ -305,6 +305,12 @@ Config LoadConfig(const std::wstring& dir) {
             c.story_follow_quicksave = ParseBool(v);
             continue;
         }
+        if (k == "story_follow_quick_s") {  // r25: coop_session.cpp HostStoryTick (rules::StoryQuickDue)
+            const int s = std::atoi(v.c_str());
+            if ((s != 0 && (s < 10 || s > 600)) || (s == 0 && v != "0")) Log("[config] story_follow_quick_s=%s is not 0 or 10..600: %d", v.c_str(), c.story_follow_quick_s);
+            else c.story_follow_quick_s = s;
+            continue;
+        }
         if (k == "follow_skip_order_start") {  // GitHub issue #37: coop_session.cpp HostOrderEdge (an order start alone: no follow)
             c.follow_skip_order_start = ParseBool(v);
             continue;
@@ -1750,6 +1756,7 @@ Config LoadConfig(const std::wstring& dir) {
         "story_guest_order_mirror=%d",
         c.story_follow ? 1 : 0, c.story_follow_wait_s, c.story_guest_lock, c.story_warn ? 1 : 0, c.story_follow_quicksave ? 1 : 0,
         c.story_progress_gap_s, c.story_guest_order_mirror);
+    Log("[config] story_follow_quick_s=%d", c.story_follow_quick_s);  // r25
     Log("[config] road_follow=%d road_contrib=%d", c.road_follow ? 1 : 0, c.road_contrib ? 1 : 0);
     Log("[config] section_follow=%d section_hold=%d section_follow_area=%d", c.section_follow ? 1 : 0, c.section_hold ? 1 : 0,
         c.section_follow_area ? 1 : 0);

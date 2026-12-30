@@ -2782,9 +2782,49 @@ save, past the cap too, so the load that would end the state never comes.
   her fight and his newer one waits behind it: given up, the newer one comes`.
 * **Not covered**: her fight ended and the host never completes the order, or never saves: she waits (his next save, or a reload, ends it).
   Her own copy still fights when he completes the order: held until it ends. If the game's BT catcher flag stays up after a catcher boss is
-  dead (not known), the clean gate holds on and she loads by the cap: up to 120 s + 10 s.
+  dead (not known): since r25 the in-danger flags (catcher, combat) no longer hold the save once the rule above has let go of her boss state;
+  before, she loaded by the cap, up to 120 s + 10 s.
 * Proof: docs/hidden-testing.md "r24": `two-games-boss-end-off` (the fault with the key off), `two-games-boss-end` (the launcher's defaults).
   The boss state came from the debug action `boss_state`, not from a fight.
+
+### A load that brings the same Sam (r25)
+
+A guest's log (v1.0.15): `in-world load of manualsave5 requested`, 0.2 s later her player entity goes, 0.2 s later it is back **at the same
+address**, she plays on, and after 150 s `the load of manualsave5 did not reach the world within 150 s: FAILED`. The load had worked. The mod
+told a new world by another address or another entity GUID; a save of the same host session brings the same GUID, and the game may use the
+address again. For those 150 s she counted as "not in the world": no order cargo strip, no kit pass, no order sync. Then her Sam, a copy of the
+host's with all his cargo, was taken as **her** kit (8 pieces, then 22, then 28), sent to the host as her saved state, and put back on
+every later load and join. The host also offered the save again, so what she had unloaded came back.
+
+* `rules::LoadReachedWorld`: the load also counts when the game was seen loading and without a player since the call, and her Sam has been
+  stable since. Log: `the new world's Sam has the address and GUID of the one before the load`. The host's own loads use the same rule (else he
+  counts as loading for 180 s).
+
+### Her kit after a lost load, and an emptied Sam (r25)
+
+* **A load that still fails** by the 150 s limit after her old world went: whose Sam she has is not known. `guestkit::LoadLost`: no snapshot of
+  that world and nothing of it sent to the host; the snapshot from before the load stays until the next load.
+* **She puts everything down herself.** The snapshot guard (3 or more pieces, then none: not taken) kept the old list, so the next load gave
+  her everything again while the pieces she had put down still lay there. `kitrules::EmptiedByHer`: an empty Sam is taken when a terminal or
+  cargo screen was up since her last piece was read and she has played for 2 s since, never in a private room (the game empties Sam there).
+  Log: `she put them down herself: taken`. A fall, a faint or a cutscene that empties her Sam: the guard as before.
+* **Not covered**: a kit that already holds the host's things from an older version stays as it is; she puts them down once. A surplus weapon,
+  equipment piece or pair of boots of his is still kept. No key: both correct what "her kit" means (`guest_kit=0` turns all of it off).
+
+### His quick save when no other save comes (r25)
+
+Split screen testers' log (v1.5.2), Order 3, the cremation: the order completed at 638 s and his next scenes ran in the private room. The game wrote
+one save with the new story, a **quick save**, at 783 s: `the save that finished (type 2, index -1, ok) is not the new story's: waiting for the
+next one`. No autosave comes in the room, and the follow save found no safe point: `given up after 300 s (0 request(s))`. She got nothing (no BB)
+until they restarted, and that restart loaded this very quick save.
+
+* `rules::StoryQuickDue`: a quick save of the armed story is kept, and offered once the change is `story_follow_quick_s` old (host;
+  default 60, 0 = off, else 10..600) and no save runs. A manual save or autosave of that story before that goes first and drops it; a new
+  change drops it too. Not for the world progress alone, a section's or a Retry's arm.
+* It is read like any other slot of his; nothing of his is written. Quick saves were offered before for his title Continue / Load and a down ask.
+* Logs: `[config] story_follow_quick_s=N`; `your game's quick save quicksaveN has the new story: it is offered if no other save of it comes
+  ...`; `no other save of the new story came: your quick save quicksaveN (...) is offered to the partner`.
+* **Not covered**: her own gate still waits for her cutscene and her private room (`StoryFollowBlock`): she loads when she leaves them.
 
 ### A scripted Seam (r24)
 
@@ -3531,7 +3571,8 @@ load (guest_kit.cpp; pure part kit_rules.hpp, `st_kit_rules_tests`).
   cargo, body bags, bombs). Never story cargo, never materials or her other cargo (counted as "other pieces", logged).
 * **The snapshot:** every 2 s once her world's own restore settled (logged when it changed: `her kit changed (load #N)`), and
   right before coop_session's in-world load call of a host save (`guestkit::BeforeLoad`: `snapshot before the load
-  (story_follow)`). A read that finds no kit piece while the snapshot has some is not taken (`kitrules::SnapshotPlausible`).
+  (story_follow)`). A read that finds no kit piece while the snapshot has some is not taken (`kitrules::SnapshotPlausible`; r25: unless she put
+  them down herself, "Her kit after a lost load, and an emptied Sam (r25)").
   Her first world in a game has no snapshot: it becomes the snapshot (`no snapshot yet`).
 * **The pass:** once per load (`coop::LocalWorldSerial`), 5 s after her world is ready and once G50's strip settled
   (`cargostrip::PassSettled`, at most 20 s): `kitrules::Compute(snapshot, her Sam now)`. Each missing piece is added through

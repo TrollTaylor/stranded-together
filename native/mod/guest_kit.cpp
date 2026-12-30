@@ -11,6 +11,7 @@
 #include "cargo_rules.hpp"
 #include "cargo_strip.hpp"
 #include "coop_session.hpp"
+#include "game_actions.hpp"
 #include "guest_state.hpp"
 #include "guest_state_rules.hpp"
 #include "handover.hpp"
@@ -80,6 +81,9 @@ unsigned g_pack_added = 0, g_pack_removed = 0;
 std::uint32_t g_snap_serial = 0;
 double g_snap_at = 0;
 bool g_snap_guard_told = false;
+K::EmptyWatch g_empty;            // r25: whether an empty Sam is her own doing
+bool g_lost = false;              // r25 (LoadLost): the world of serial g_lost_serial may be the host's copy: no snapshot of it
+std::uint32_t g_lost_serial = 0;
 // Round 50 (r14, guest_state.cpp): her saved state's kit seeded as her snapshot (Seed). g_pack_unset: the pack was not seeded
 // (an earlier save: her stored pack stays in the file), so this world's pass takes the pack her Sam has as hers (not removed).
 bool g_pack_unset = false;
@@ -213,7 +217,7 @@ bool ReadKit(K::Kit* kit, cargostrip::HeldPiece* pieces, int* n_pieces, int* tot
 }
 
 bool Steady(std::uint32_t serial) {
-    return g_watch.any && g_watch.done == serial && !g_pass_due && !g_job.active && g_verify.at == 0 && !g_repass;
+    return !(g_lost && g_lost_serial == serial) && g_watch.any && g_watch.done == serial && !g_pass_due && !g_job.active && g_verify.at == 0 && !g_repass;
 }
 
 // Her kit now becomes her snapshot (when plausible). `why`: nullptr for the 2 s refresh (logged only when it changed).
@@ -223,13 +227,17 @@ void Snapshot(double now, std::uint32_t serial, const char* why) {
         if (why) Log("[kit] guest: snapshot (%s): her Sam's pieces not read; the snapshot from load #%u is kept", why, g_snap_serial);
         return;
     }
-    if (!K::SnapshotPlausible(g_snap, g_have_snap, k)) {
+    const bool emptied = k.read && k.pieces == 0 && K::EmptiedByHer(g_empty, now);
+    if (k.pieces > 0) g_empty.screen = false;
+    if (!emptied && !K::SnapshotPlausible(g_snap, g_have_snap, k)) {
         if (why || !g_snap_guard_told)
             Log("[kit] guest: snapshot (%s): her Sam holds no kit piece now (her snapshot has %d): not taken, the snapshot from load #%u is kept",
                 why ? why : "2 s refresh", g_snap.pieces, g_snap_serial);
         g_snap_guard_told = true;
         return;
     }
+    if (emptied && g_snap.pieces > 0)
+        Log("[kit] guest: her Sam holds no kit piece after a cargo screen (her snapshot had %d): she put them down herself: taken", g_snap.pieces);
     g_snap_guard_told = false;
     const bool changed = !g_have_snap || !K::Same(k, g_snap);
     if (g_keep_pack) {  // GitHub issue #37: her pack with her kit
@@ -537,7 +545,15 @@ void Tick(double now_ms) noexcept {
         g_job = Job{};
         g_verify = VerifyState{};
     }
-    if (!ready) return;
+    if (!ready) {
+        g_empty = K::EmptyWatch{};
+        return;
+    }
+    {
+        std::uint64_t cur = 0, req = 0;
+        const bool ok = game::ReadGameState(&cur, &req);
+        K::EmptyStep(g_empty, now_ms, ok, cur | req);
+    }
     // round 19 (B1): no kit pass (its DeleteBaggage) and no gives while a screen that lists cargo, a cutscene or a load is up;
     // that time does not count toward kStripWaitMs (else the 20 s fallback would run the pass inside the terminal)
     const char* blk_why = nullptr;
@@ -591,6 +607,15 @@ void Tick(double now_ms) noexcept {
     }
 }
 
+void LoadLost() noexcept {
+    if (!g_on) return;
+    g_lost = true;
+    g_lost_serial = coop::LocalWorldSerial();
+    Log("[kit] guest: that load was not seen to reach the world: what her Sam holds until the next load is not taken as hers (the snapshot from load #%u is "
+        "kept: %d piece(s))",
+        g_snap_serial, g_snap.pieces);
+}
+
 void BeforeLoad(const char* why) noexcept {
     if (!g_on) return;
     const std::uint32_t serial = coop::LocalWorldSerial();
@@ -612,7 +637,7 @@ bool Current(K::Kit* kit, K::Kit* pack, bool* steady) noexcept {
 }
 
 bool AfterLoadDone(std::uint32_t serial) noexcept {
-    return g_on && g_watch.any && g_watch.done == serial && !g_pass_due && !g_job.active && g_verify.at == 0 && !g_repass;
+    return g_on && Steady(serial);
 }
 
 bool KeepsPack() noexcept { return g_keep_pack; }

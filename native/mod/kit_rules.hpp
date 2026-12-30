@@ -149,6 +149,29 @@ inline bool SnapshotPlausible(const Kit& last, bool have_last, const Kit& now) n
     return true;
 }
 
+// r25 (docs/coop-session.md "Her kit after a lost load, and an emptied Sam (r25)"): she put down everything herself. The guard above
+// kept her old snapshot then, so the next load of the host's save gave her all of it again (and what she had put down still lay
+// there). An empty Sam is hers when her last pieces went while a terminal or the cargo menu was up and the game has been played
+// for kEmptyClearMs since; never in a private room, a cutscene, a load. One step each tick with a ready world.
+inline constexpr std::uint64_t kCargoScreenGs = (1ull << 0) | (1ull << 1) | (1ull << 4) | (1ull << 21);  // the terminal, BaggageSelect, RelocateBaggage
+inline constexpr double kEmptyClearMs = 2000;
+struct EmptyWatch {
+    bool screen = false;     // a cargo screen was up since the last read with a kit piece
+    double clear_since = 0;  // no screen, cutscene, load or room since (0: one is up)
+};
+inline void EmptyStep(EmptyWatch& w, double now_ms, bool gs_ok, std::uint64_t gs) noexcept {
+    if (!gs_ok || (gs & cargorules::kBagRoomGs)) {
+        w = EmptyWatch{};
+        return;
+    }
+    if (gs & kCargoScreenGs) w.screen = true;
+    if (gs & (cargorules::kBagPassGs | (1ull << 8) | (1ull << 9))) w.clear_since = 0;  // Subspace and KnotSpace too: another Sam
+    else if (w.clear_since <= 0) w.clear_since = now_ms;
+}
+inline bool EmptiedByHer(const EmptyWatch& w, double now_ms) noexcept {
+    return w.screen && w.clear_since > 0 && now_ms - w.clear_since >= kEmptyClearMs;
+}
+
 // ---------------------------------------------------------------- the difference
 struct Step {
     std::uint32_t code = 0;

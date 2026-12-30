@@ -35,6 +35,13 @@ inline stx::HostPhase HostPhaseOf(bool session, bool stable_player, bool load_pe
     return stx::HostPhase::title;
 }
 
+// A load has reached the world (the guest's load of the host's save; the host's own load): her Sam has been the same entity for
+// kStableMs, and it is not the one from before the load call. Usually its address or GUID differs. Both can be the same: a save of the
+// same host session brings the same GUID, and the game may give the new Sam the old one's address (docs/coop-session.md "A load that
+// brings the same Sam (r25)": two loads in a tester's log counted as failed after 150 s while she played in the new world). Then it
+// counts when the game was seen loading and without a player since the call (`gone_in_load`).
+inline bool LoadReachedWorld(bool stable, bool differs, bool gone_in_load) noexcept { return stable && (differs || gone_in_load); }
+
 // The host offers its newest save to a partner without the current world (late join, back at its title after a lost
 // link, a failed load): only in the world, with nothing being sent, versions equal, the partner's state fresh, at most
 // once per kReofferMs.
@@ -397,6 +404,10 @@ struct StoryTrigger {
     // (StorySkipOrderStart): his story back there (he cancelled that order before any follow) is nothing to follow.
     bool have_skip = false;
     std::uint32_t skip_base = 0, skip_base_major = 0;
+    // r25 (StoryQuickDue): the newest quick save of the game's own with the armed story, for when no other save of it comes.
+    bool quick = false;
+    int quick_index = 0;
+    std::uint32_t quick_story = 0;
 };
 enum class StoryEvent : std::uint8_t { none, armed, coalesced, back };
 // `major` (round 39, G44): the key without the world progress (the callers that do not split it pass the key itself: never
@@ -422,6 +433,7 @@ inline StoryEvent StoryObserve(StoryTrigger& t, double now_ms, std::uint32_t sto
         t.target_major = major;
         t.changes = 1;
         t.snap = false;
+        t.quick = false;
         t.told_no_save = false;
         t.section = SectionArm::none;
         return StoryEvent::armed;
@@ -470,6 +482,7 @@ inline void StorySectionArm(StoryTrigger& t, double now_ms, std::uint32_t story,
     t.target_major = major;
     ++t.changes;
     t.snap = false;
+    t.quick = false;
     t.section = kind;
 }
 inline void StorySectionArm(StoryTrigger& t, double now_ms, std::uint32_t story, SectionArm kind) noexcept {
@@ -488,10 +501,31 @@ inline StoryEvent StorySaveStarted(StoryTrigger& t, double now_ms, std::uint32_t
 inline StoryEvent StorySaveStarted(StoryTrigger& t, double now_ms, std::uint32_t story) noexcept { return StorySaveStarted(t, now_ms, story, story); }
 // A save finished: true when it is the target's (ok, a manual or auto slot, started while armed with the target's story):
 // queued, and the partner's story is the target from now on.
+inline bool StoryQueue(StoryTrigger& t, int type, int index) noexcept;
 inline bool StorySaveFinished(StoryTrigger& t, bool ok, int type, int index) noexcept {
-    const bool match = t.armed && t.snap && t.snap_story == t.target && ok && index >= 0 && (type == 1 || type == 4);
+    const bool match = t.armed && t.snap && t.snap_story == t.target && ok && index >= 0;
     t.snap = false;
-    if (!match) return false;
+    if (match && type == 2) t.quick = true, t.quick_index = index, t.quick_story = t.target;  // r25: kept for StoryQuickDue
+    if (!match || (type != 1 && type != 4)) return false;
+    return StoryQueue(t, type, index);
+}
+// r25 (docs/coop-session.md "His quick save when no other save comes (r25)"; story_follow_quick_s): after a delivery the game writes a
+// quick save and, as a rule, its autosave some seconds later, and that one is offered. In the private room no autosave comes and the
+// host's follow save has no safe point: the quick save is the only save of the new story, and it was not used (a tester's log: the
+// cremation, the guest without the BB until both restarted). It is queued once the arm is `wait_ms` old, no save runs and the story
+// is still that save's. Not for the world progress alone, and not for a section's or a Retry's arm (they name their own save).
+inline bool StoryQuickDue(StoryTrigger& t, double now_ms, double wait_ms, bool save_busy) noexcept {
+    if (!t.quick) return false;
+    if (!t.armed || t.quick_story != t.target) {
+        t.quick = false;
+        return false;
+    }
+    if (wait_ms <= 0 || save_busy || StoryLow(t) || (t.section != SectionArm::none && t.section != SectionArm::cut_resync)) return false;
+    if (now_ms - t.armed_ms < wait_ms) return false;
+    return StoryQueue(t, 2, t.quick_index);
+}
+// The save in that slot has the target's story: it waits to be offered.
+inline bool StoryQueue(StoryTrigger& t, int type, int index) noexcept {
     // A newer save replacing a queued one keeps the queued one's priority: a normal (or a section's) save still waiting is
     // never turned low priority by a world-progress-only arm landing on it, and a section's offer-at-once stays.
     const bool was_normal = t.queued && !t.q_low;
@@ -506,6 +540,7 @@ inline bool StorySaveFinished(StoryTrigger& t, bool ok, int type, int index) noe
     t.base = t.target;
     t.base_major = t.target_major;
     t.armed = false;
+    t.quick = false;
     t.have_skip = false;  // her world gets his story with this save
     return true;
 }
