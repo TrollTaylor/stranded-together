@@ -717,6 +717,10 @@ Config LoadConfig(const std::wstring& dir) {
             c.world_cargo = ParseBool(v);
             continue;
         }
+        if (k == "cargo_pick_newest") {  // v1.5.3: world_cargo.cpp (which of the host's pick-ups his census lists)
+            c.cargo_pick_newest = ParseBool(v);
+            continue;
+        }
         if (k == "cargo_follow") {  // GitHub issue #31: world_cargo.cpp (her own copy follows the host's piece)
             c.cargo_follow = ParseBool(v);
             continue;
@@ -1794,6 +1798,7 @@ Config LoadConfig(const std::wstring& dir) {
     Log("[config] section_content=%d postgame_follow=%d", c.section_content ? 1 : 0, c.postgame_follow ? 1 : 0);  // round 47 (M13 G112 + G113)
     Log("[config] world_cargo=%d", c.world_cargo ? 1 : 0);
     Log("[config] cargo_follow=%d", c.cargo_follow ? 1 : 0);
+    Log("[config] cargo_pick_newest=%d", c.cargo_pick_newest ? 1 : 0);
     Log("[config] cargo_spawn=%d", c.cargo_spawn ? 1 : 0);
     Log("[config] cargo_give=%d", c.cargo_give ? 1 : 0);
     Log("[config] lost_take=%d deliverable_notice=%d", c.lost_take ? 1 : 0, c.deliverable_notice ? 1 : 0);  // round 50 (r14)

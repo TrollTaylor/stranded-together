@@ -905,6 +905,10 @@ struct Config {
     // a prop as before. Review fix (2026-12-09): never a piece he carried in and dropped (kFromSam: no origin), never a piece she
     // had on her Sam this session (wcargorules::PickHerCopy); run 20261209-191322-two-games-cargo-follow PASS with it.
     bool cargo_follow = true;
+    // v1.5.3 (docs/coop-session.md "More than four pick-ups on the host's back"; the host): cargo_pick_newest=1 (default): his
+    // census lists at most four picked-up pieces, the ones she was not told of yet first, then the newest, so her copy of every
+    // piece he picks up is hidden. 0: the first four by slot, as before (a fifth pick-up left her copy on her ground).
+    bool cargo_pick_newest = true;
     // The user's Local test report after v1.0.6 (docs/coop-session.md "Her copy follows his piece", "A piece with no copy of hers"; the
     // guest of a host_save=1 session with cargo_follow=1): cargo_spawn=1: a piece the host put down that has NO copy in her world
     // (carried in from his back or inventory and dropped, or her copy went: his pick-up revoked her grant) is made as a REAL piece

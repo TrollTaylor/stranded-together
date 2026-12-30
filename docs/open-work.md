@@ -770,6 +770,11 @@ delivery.cpp. Open:
   his": nothing to sync). No hidden run can show it (both games share one account).
 - Ask the tester: which piece (a lost-cargo case, a material, his order cargo); was the host near; a Collect-logs bundle.
 
+- v1.5.3 (split screen report): with more than four picked-up pieces on the host's back a new pick-up left her copy on her
+  ground; fixed by `cargo_pick_newest` (default 1), unit tests only, no in-game run. The report's second half is the label gap
+  above: his held piece is hidden but its name tag stays and his pick-up is refused (1280 refused moves in one go). Not fixed:
+  the label's source in the game is still not found.
+
 ## Deliverable highlight (round 50, Discord report: notices built, `deliverable_notice` default 1)
 
 - The game's outline is the carrier's (probe `20261213-222623`: a teleport into the destination's area raises it). The cargo
