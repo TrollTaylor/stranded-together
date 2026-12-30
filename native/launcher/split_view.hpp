@@ -61,7 +61,8 @@ struct SplitCheck {
 struct SplitView {
     // starting_host: Steam starts player 1's game. starting_guest: player 2's game starts. playing: both games are linked.
     // guest_lost: player 2's game is gone, player 1 plays on. host_lost: player 1's game is gone. closing: Close both games.
-    enum class State { idle, starting_host, starting_guest, playing, guest_lost, host_lost, closing, ended };
+    // reconnecting: Reconnect player 2, until the new game of player 2 is started (starting_guest follows).
+    enum class State { idle, starting_host, starting_guest, playing, guest_lost, reconnecting, host_lost, closing, ended };
     enum class Tone { neutral, good, warn, bad };
     bool running = false;
     State state = State::idle;
@@ -74,6 +75,7 @@ struct SplitView {
     std::string features_off;        // what a running game reports off, one line per game ("" = nothing)
     bool can_restart_guest = false;  // restart_split_guest works now
     bool can_end_guest = false;      // player 2's game did not close by itself: end_split_guest works now
+    bool can_reconnect_guest = false;   // both games run: reconnect_split_guest works now
     std::vector<SplitCheck> checks;  // idle only
     bool can_start = false;          // no blocking check
     std::vector<SplitDevice> devices;

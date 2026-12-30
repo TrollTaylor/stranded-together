@@ -8,6 +8,7 @@
 #include <tlhelp32.h>
 
 #include "core_install.hpp"
+#include "core_sandbox.hpp"   // RealSaveRoot (Wine's account fallback)
 
 #include <algorithm>
 #include <cstdlib>
@@ -345,7 +346,101 @@ std::vector<std::uint32_t> SteamLoginAccounts(Env& env) {
     return ParseLoginUsers(text);
 }
 
+// ---- Linux (Wine / Proton) ----
+std::wstring WineUnixPath(const std::wstring& path) {
+    if (path.empty() || path[0] != L'/') return {};
+    std::wstring out = L"Z:" + path;
+    std::replace(out.begin(), out.end(), L'/', L'\\');
+    return out;
+}
+
+WineSteam DecideWineSteam(const WineSteamFacts& f) {
+    WineSteam s;
+    const auto has = [](const std::vector<std::uint32_t>& v, std::uint32_t a) { return std::find(v.begin(), v.end(), a) != v.end(); };
+    for (const auto& [on, what] : {std::pair<bool, const char*>{f.pid_alive, "registry pid"}, {f.exe, "steam.exe"}, {f.environment, "environment"}})
+        if (on) s.running_why += (s.running_why.empty() ? "" : ",") + std::string(what);
+    s.running = !s.running_why.empty();
+    if (!s.running) s.running_why = "no sign of Steam";
+    const auto take = [&](std::uint32_t account, const char* why) {
+        s.account = account;
+        s.account_why = why;
+        return s;
+    };
+    // The registry's user when nothing speaks against it (Steam can leave a placeholder there).
+    if (f.registry_user && (has(f.logins, f.registry_user) || (f.logins.empty() && (f.saves.empty() || has(f.saves, f.registry_user)))))
+        return take(f.registry_user, "registry");
+    for (std::uint32_t a : f.logins)
+        if (has(f.saves, a)) return take(a, "loginusers.vdf");
+    if (f.saves.size() == 1) return take(f.saves[0], "save folder");
+    if (!f.logins.empty()) return take(f.logins[0], "loginusers.vdf");
+    return take(0, "not found");
+}
+
+WineSteam ReadWineSteam(Env& env) {
+    WineSteamFacts f;
+    std::uint32_t pid = 0;
+    f.pid_alive = env.RegDword(false, L"Software\\Valve\\Steam\\ActiveProcess", L"pid", pid) && pid != 0 && env.ProcessAlive(pid);
+    f.exe = env.ProcessNameRunning(L"steam.exe");
+    for (const wchar_t* name : {L"SteamAppId", L"SteamGameId", L"STEAM_COMPAT_DATA_PATH", L"STEAM_COMPAT_CLIENT_INSTALL_PATH"})
+        f.environment = f.environment || !env.EnvVar(name).empty();
+    if (!env.RegDword(false, L"Software\\Valve\\Steam\\ActiveProcess", L"ActiveUser", f.registry_user)) f.registry_user = 0;
+    f.logins = SteamLoginAccounts(env);
+    if (f.logins.empty()) {   // the Linux client's own file
+        const std::wstring client = WineUnixPath(env.EnvVar(L"STEAM_COMPAT_CLIENT_INSTALL_PATH"));
+        std::string text;
+        if (!client.empty() && ReadTextShared(client + L"\\config\\loginusers.vdf", text, 1u << 20)) f.logins = ParseLoginUsers(text);
+    }
+    const std::wstring root = RealSaveRoot();
+    if (!root.empty())
+        for (const DirEntry& e : ListDirectory(JoinPath2(root, L"DeathStrandingDC"))) {
+            if (!e.directory || e.name.empty() || e.name.size() > 10 || e.name.find_first_not_of(L"0123456789") != std::wstring::npos) continue;
+            const unsigned long long a = std::wcstoull(e.name.c_str(), nullptr, 10);
+            if (a && a <= 0xFFFFFFFFull) f.saves.push_back(static_cast<std::uint32_t>(a));
+        }
+    return DecideWineSteam(f);
+}
+
+std::string WineReport(Env& env) {
+    const std::string wine = env.WineVersion();
+    if (wine.empty()) return {};
+    const WineSteam s = ReadWineSteam(env);
+    return "wine=" + wine + " steam=" + (s.running ? "passed (" : "failed (") + s.running_why + ") account=" + s.account_why;
+}
+
+std::string WineSteamNote(Env& env) {
+    if (env.WineVersion().empty()) return {};
+    const WineSteam s = ReadWineSteam(env);
+    if (!s.running || s.account_why == "registry") return {};
+    return "Linux (Wine / Proton, experimental): the launcher cannot tell whether Steam is signed in. If co-op does not connect, check that "
+           "Steam is online.";
+}
+
+std::wstring WineDllOverrides(const std::wstring& existing) {
+    // "name,name=mode;name=mode": every other entry stays, winhttp gets ours.
+    std::wstring out;
+    for (std::size_t at = 0; at < existing.size();) {
+        std::size_t end = existing.find(L';', at);
+        if (end == std::wstring::npos) end = existing.size();
+        const std::wstring entry = existing.substr(at, end - at);
+        at = end + 1;
+        const std::size_t eq = entry.find(L'=');
+        const std::wstring names = entry.substr(0, eq), mode = eq == std::wstring::npos ? std::wstring() : entry.substr(eq);
+        std::wstring kept;
+        for (std::size_t n = 0; n < names.size();) {
+            std::size_t comma = names.find(L',', n);
+            if (comma == std::wstring::npos) comma = names.size();
+            const std::wstring name = names.substr(n, comma - n);
+            n = comma + 1;
+            if (name.empty() || IEquals(name, L"winhttp") || IEquals(name, L"winhttp.dll")) continue;
+            kept += (kept.empty() ? L"" : L",") + name;
+        }
+        if (!kept.empty()) out += kept + mode + L";";
+    }
+    return out + L"winhttp=n,b";
+}
+
 std::uint32_t SteamActiveUser(Env& env) {
+    if (!env.WineVersion().empty()) return ReadWineSteam(env).account;
     std::uint32_t v = 0;
     if (!env.RegDword(false, L"Software\\Valve\\Steam\\ActiveProcess", L"ActiveUser", v) || v == 0) return 0;   // logged out
     // Steam can leave ActiveUser stale (seen: 0x1234 with a dead pid after Steam restarted itself): trust it only when it
@@ -361,6 +456,7 @@ std::uint64_t OwnSteamId(Env& env) {
 }
 
 bool SteamClientRunning(Env& env) {
+    if (!env.WineVersion().empty()) return ReadWineSteam(env).running;
     // ActiveProcess\pid can name a process that is gone while Steam runs (Steam restarted itself): any steam.exe counts too.
     std::uint32_t pid = 0;
     const bool by_pid = env.RegDword(false, L"Software\\Valve\\Steam\\ActiveProcess", L"pid", pid) && pid != 0 && env.ProcessAlive(pid);
@@ -697,6 +793,7 @@ bool CollectLogs(Env& env, const InstancePaths& paths, const CollectOptions& opt
     summary += "GPU " + PrimaryGpu() + "\n";
     summary += std::string("Steam running ") + (SteamExeRunning() ? "yes" : "no") + " (steam.exe), signed in per the registry " +
                (SteamClientRunning(env) ? "yes" : "no") + "\n";
+    if (const std::string wine = WineReport(env); !wine.empty()) summary += wine + " (under Wine \"signed in\" above means: taken as running)\n";
     const PackageInfo package = ReadPackage(paths);
     summary += "package " + (package.present ? (package.ok ? package.version + " (" + package.build_id + ")" : "damaged: " + package.problem) : std::string("none")) + "\n";
     const CrashEvidence ev = FindCrashEvidence(paths);

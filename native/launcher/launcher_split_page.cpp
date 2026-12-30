@@ -123,7 +123,7 @@ void LauncherUi::SplitTab() {
         Message(Icon::warning, col::kBad, play_error_);
         return;
     }
-    split_confirm_close_ = false;
+    split_confirm_close_ = split_confirm_reconnect_ = false;
     if (v.state == State::ended && !v.headline.empty()) {
         const bool bad = v.tone == SplitView::Tone::bad;
         BeginCard("##splitended", 0.0f, col::kCard, bad ? col::kBadBorder : col::kGoodBorder);
@@ -191,7 +191,7 @@ void LauncherUi::SplitTab() {
 
 // The two games as they are now, and what can be done with them.
 void LauncherUi::SplitStatusCard(const SplitView& v) {
-    const bool busy = v.state == State::starting_host || v.state == State::starting_guest || v.state == State::closing;
+    const bool busy = v.state == State::starting_host || v.state == State::starting_guest || v.state == State::reconnecting || v.state == State::closing;
     BeginCard("##splitstatus", 0.0f, col::kCard, SplitToneBorder(v.tone));
     {
         const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -217,7 +217,21 @@ void LauncherUi::SplitStatusCard(const SplitView& v) {
     const bool closing = v.state == State::closing || v.state == State::host_lost;
     // Player 1's game may hold progress that is not saved yet: ask once. Before his game exists there is nothing to lose.
     if (closing) split_confirm_close_ = false;
-    if (split_confirm_close_) {
+    if (!v.can_reconnect_guest) split_confirm_reconnect_ = false;
+    if (split_confirm_reconnect_) {
+        Message(Icon::warning, col::kWarn,
+                "Use this when player 2 is stuck. Player 2's game restarts and loads player 1's last save. If you can, let player 1 leave the "
+                "cutscene and save first.",
+                kSmall, 0.0f, col::kText);
+        if (Button("Yes, reconnect##splitreconnectyes", ButtonKind::primary, ImVec2(170.0f, 36.0f), true, Icon::check, true)) {
+            std::string error;
+            if (model_.reconnect_split_guest(error)) play_error_.clear();
+            else play_error_ = error;
+            split_confirm_reconnect_ = false;
+        }
+        ImGui::SameLine(0.0f, Px(8.0f));
+        if (Button("Keep playing##splitreconnectno", ButtonKind::secondary, ImVec2(140.0f, 36.0f))) split_confirm_reconnect_ = false;
+    } else if (split_confirm_close_) {
         Message(Icon::warning, col::kWarn, "Save in player 1's game first: everything since the last save is lost.", kSmall, 0.0f, col::kText);
         if (Button("Yes, close both##splitcloseyes", ButtonKind::danger, ImVec2(170.0f, 36.0f), true, Icon::check, true)) {
             model_.close_split();
@@ -241,6 +255,14 @@ void LauncherUi::SplitStatusCard(const SplitView& v) {
                 std::string error;
                 if (model_.end_split_guest(error)) play_error_.clear();
                 else play_error_ = error;
+            }
+            any = true;
+        }
+        if (v.can_reconnect_guest) {
+            if (any) ImGui::SameLine(0.0f, Px(8.0f));
+            if (Button("Reconnect player 2", ButtonKind::secondary, ImVec2(190.0f, 36.0f), true, Icon::play, true)) {
+                play_error_.clear();
+                split_confirm_reconnect_ = true;
             }
             any = true;
         }

@@ -35,6 +35,26 @@ On start the launcher checks, in this order:
 | `winhttp.dll` (`core::CheckMod`) | The Play page's mod chip and, when co-op cannot start, its card (Host/Join/Solo unavailable): **missing**: "Install the co-op mod first" with the steps. **foreign** (not a PE with the proxy's `\\.\GLOBALROOT\SystemRoot\System32\winhttp.dll.` forwarders naming `stranded_together`, or a link): "Another winhttp.dll is in the way"; the file is never renamed, replaced or deleted. **disabled** (only our `winhttp.dll.disabled`): "The mod is switched off" with **Enable mod**. **ok**: SHA-256 equals `package.json`'s `winhttp.dll` row, the exe in the folder equals its `StrandedTogether.exe` row and its `build_id` is this launcher's: chip "Mod 0.1.0". **mismatch** (ours, but any of those differ, or `package.json` is damaged): **warning only**, "The mod files don't match" card. **dev_build** (ours, no `package.json`, e.g. `tools\deploy.ps1`): chip "Mod: development build" and a one-line note. Re-checked every 2 s when the size or write time of the DLL, its `.disabled` twin, `package.json` or the exe changes. |
 | Steam running with a logged-in user (`HKCU\Software\Valve\Steam\ActiveProcess` `pid` alive, or any `steam.exe` process, and `ActiveUser` != 0; since 1.0.1 an `ActiveUser` that is not one of the accounts in `<SteamPath>\config\loginusers.vdf` is taken as stale and the most recent login is used: Steam can leave a dead `pid` and a placeholder `ActiveUser` such as 0x1234 after it restarts itself; `--selftest` prints `steam: running, logged in (account ...NNNN[, from loginusers.vdf: Steam's ActiveUser is stale])`) | Host is disabled ("Start Steam and log in": the join code carries the host's SteamID64). Join and Solo test stay available (`steam://` starts Steam). |
 
+## Linux / Steam Deck (experimental, untested)
+
+The mod is made and tested on Windows. **Nothing in this section has been tried on Linux** (GitHub issue 41 asked for it).
+
+* **Run the launcher in DEATH STRANDING's own Proton prefix** (app id 1850570), for example with Protontricks:
+  `protontricks-launch --appid 1850570 StrandedTogether.exe`. In another prefix (a non-Steam shortcut of its own) the launcher and
+  the game it starts do not see your saves.
+* **The mod's DLL.** Wine uses its own `winhttp.dll` unless told otherwise. The launcher sets `WINEDLLOVERRIDES="winhttp=n,b"` for
+  every game it starts. To start the game from Steam yourself with the mod, add `WINEDLLOVERRIDES="winhttp=n,b" %command%` to the
+  game's launch options.
+* **What the launcher does differently under Wine** (seen by ntdll's `wine_get_version`; on Windows nothing changes):
+  Steam counts as running with a `steam.exe` process or `SteamAppId` / `SteamGameId` / `STEAM_COMPAT_*` set; a missing sign-in is a
+  warning ("Steam: cannot tell"). The account number comes from the registry, else `loginusers.vdf` (the prefix's, or the Linux
+  client's through `Z:`), else the only account folder under `KojimaProductions\DeathStrandingDC`. Host, Join, Split screen and
+  Solo test start `ds.exe` directly with `SteamAppId` set (`launch=direct`), not through `steam://`.
+* `launcher.log`, `--selftest` and the log zip's `summary.txt` name `wine=<version>` and why each check passed
+  (`core::WineReport`): send the zip with a report.
+* Not known: whether the in-game Steam connection works under Proton with a directly started game, and whether split screen's two
+  windows, controllers and sound behave.
+
 ## Play
 
 * **Host**: makes a new 20-character secret, takes the own SteamID64
@@ -225,10 +245,19 @@ gets is `split_view.hpp`.
   both games play on one device, player 2's game is silent meanwhile; on two devices each player hears their own game. With Two
   monitors both windows stay. The two games decide and do this themselves (sandbox-and-local-test.md "Split screen"). The screen
   card says it in one line (`ui::SplitCutsceneText`).
+* **Reconnect player 2** (both games run; asks once first): for a player 2 who is stuck (a cutscene that never ends, a terminal,
+  a story reward that did not come). The launcher asks her window to close, ends the process if it is still there after 20 s
+  (she has no save to lose; player 1's is never ended), waits until the process and UDP port 27556 are free (10 s at most,
+  then `guest_lost` with the reason and Restart player 2), clears her word about cutscenes in the control block, and starts it
+  as Restart player 2 does: the same session, her save folder wiped of slots and `incoming\`, the graphics file and
+  `session.ini` written again. The session, the record and player 1's game are not touched. For player 1's game this is the
+  guest who leaves and joins again: a new link session, and the late-join rule offers her the newest save. Player 1 should be
+  out of a cutscene and save first. `launcher.log`: `split=reconnect_asked`, `split=guest_ended`, `split=guest_restarted`.
+  **Not tried with real games.**
 * `stranded_together\split\record.json` names the two games. A launcher that is closed and opened again takes the session over
   (`AdoptSplit`, before `AdoptSession`, which would take player 1's game for an online host). The games keep the shared block open
   (`split_block_map.hpp`), so the new launcher finds it, and it takes controllers and volumes from there, not from the saved choices.
-* **The tab** (Play > Split screen, `launcher_split_page.cpp`; screenshots `48-play-split` to `56-play-split-ended`): a card per
+* **The tab** (Play > Split screen, `launcher_split_page.cpp`; screenshots `48-play-split` to `56-play-split-ended`, `63-play-split-reconnect` and `64-...-reconnecting`): a card per
   player (character, controls, sound output, volume), the screen with a small drawing of where the two pictures go, the checks, and the start
   button, which stays grey while a check blocks. A controller's line turns green while a button on it is held. While the games
   run the tab shows their state and the buttons of that state, the other Play tabs are locked, and the sidebar says "Split
@@ -936,7 +965,7 @@ StrandedTogether.exe                      the window (real model)
   --scale <f>                             force a UI scale
   --selftest                              built-in checks (exit 0 = passed); reports, but does not
                                           fail on, a folder without ds.exe
-  --screenshot-all <dir> [--scale 1]      render every page hidden and save PNGs (62 scenes)
+  --screenshot-all <dir> [--scale 1]      render every page hidden and save PNGs (64 scenes)
     --window-size <w>x<h>                 with it: a larger window than 820x580, the default and smallest size
   --watch <session>                       the hidden helper
   --after-update <pid>                    (the updater) the new window waits for the old one to close
@@ -1027,8 +1056,8 @@ with faint drip lines, like the logo. `--check` compares pixels (tolerance 2).
 
 ### Screenshots
 
-`st_launcher_screens` renders 62 scenes into `build-launcher\launcher-shots\`
-(`01-play-host` ... `62-play-host-players-many`), among them `36-debug-test-saves`, `37-debug-local-test`,
+`st_launcher_screens` renders 64 scenes into `build-launcher\launcher-shots\`
+(`01-play-host` ... `64-play-split-reconnecting`), among them `36-debug-test-saves`, `37-debug-local-test`,
 `38-play-join-characters` (the character list open), `39-play-join-hologram` (the character row greyed out),
 `47-play-host-fragile` (the Host tab with Fragile (porter suit) picked), `40-debug-options-characters`
 (Debug > Options scrolled to PARTNER BODY; there is no "Allow other characters" box any more), `41-debug-options-coop`
@@ -1038,7 +1067,8 @@ with faint drip lines, like the logo. `--check` compares pixels (tolerance 2).
 `20-ingame-solo`, `27-debug-options`, `28-debug-files`, `29-debug-in-game`,
 and the updater's `31-play-update-available`, `32-play-update-downloading`,
 `33-play-update-failed`, `34-play-updated` and `35-about-updates`. Split screen has `48-play-split` ... `56-play-split-ended`,
-the Fun page `57-fun` ... `60-fun-in-game`, the player choice `61-play-host-players` and `62-play-host-players-many`.
+the Fun page `57-fun` ... `60-fun-in-game`, the player choice `61-play-host-players` and `62-play-host-players-many`, Reconnect player 2
+`63-play-split-reconnect` and `64-play-split-reconnecting`.
 A scene can scroll to a place on its page: `scene_scroll_` names a `ScrollHere` mark. Look at new pages with `--scale 1.5` and
 with `--window-size 1280x800` too.
 

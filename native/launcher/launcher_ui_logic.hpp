@@ -211,6 +211,8 @@ enum class Scene {
     fun_in_game,               // a game runs: the modes can be looked at only
     play_host_players,         // Host: 4 players, what later guests get, a Fun mode that is left out with 4
     play_host_players_many,    // ... 8 players: experimental, the upload
+    play_split_reconnect,      // Split screen: Reconnect player 2 pressed: the question
+    play_split_reconnecting,   // ... player 2's game is closing
     count
 };
 int SceneCount();

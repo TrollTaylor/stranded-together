@@ -259,6 +259,7 @@ const char* const kSceneNames[static_cast<int>(Scene::count)] = {
     "54-play-split-close", "55-play-split-lost", "56-play-split-ended",
     "57-fun", "58-fun-rope", "59-fun-modes",
     "60-fun-in-game", "61-play-host-players", "62-play-host-players-many",
+    "63-play-split-reconnect", "64-play-split-reconnecting",
 };
 }  // namespace
 

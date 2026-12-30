@@ -143,6 +143,7 @@ private:
 
     // Split screen
     bool split_confirm_close_ = false;       // Close both games pressed: the question is shown
+    bool split_confirm_reconnect_ = false;   // Reconnect player 2 pressed: the same
     int split_volume_edit_ = -1;             // the player whose volume is being dragged (saved when it is released)
     int split_volume_ = 0;
 

@@ -161,6 +161,7 @@ public:
     bool start_split(std::string& error_out) override;
     void close_split() override;
     bool restart_split_guest(std::string& error_out) override;
+    bool reconnect_split_guest(std::string& error_out) override;
     bool end_split_guest(std::string& error_out) override;
     // screenshot driver: split screen in a given state (idle: not running); `small_pc`: a PC with 8 GB of graphics memory and little
     // free memory, player 2's controller not connected
@@ -250,6 +251,7 @@ private:
     FunSettings fun_;
     SplitOptions split_ = {SplitLayoutKind::side, "", SplitQuality::low, 60, {{"sam", "kbm", 100}, {"fragile_suit", "xinput:0", 60}}};
     double split_start_ = -1.0, split_close_ = -1.0;        // mock clock; < 0: not running, not closing
+    double split_reconnect_ = -1.0;                         // Reconnect player 2 pressed at (< 0: not)
     SplitView::State split_forced_ = SplitView::State::idle;   // set_split_state's (idle: the clock decides)
     bool split_small_pc_ = false, split_ended_ = false;
     std::string split_pressed_;

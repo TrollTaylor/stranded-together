@@ -462,8 +462,9 @@ void LauncherUi::ChecksStrip(const InstallChecks& c, Phase phase) {
         Chip(label.c_str(), icon, tone == ui::Tone::neutral ? col::kCool : ToneColor(tone), SoftOf(tone));
     }
     ImGui::SameLine(0.0f, Px(8.0f));
-    Chip(c.steam_running ? "Steam running" : "Steam not running", c.steam_running ? Icon::check : Icon::warning,
-         c.steam_running ? col::kGood : col::kWarn, c.steam_running ? col::kGoodSoft : col::kWarnSoft);
+    const bool steam_sure = c.steam_running && c.steam_note.empty();
+    Chip(!c.steam_running ? "Steam not running" : steam_sure ? "Steam running" : "Steam: cannot tell", steam_sure ? Icon::check : Icon::warning,
+         steam_sure ? col::kGood : col::kWarn, steam_sure ? col::kGoodSoft : col::kWarnSoft);
     if (!c.version_tested && !c.version_note.empty()) {
         Gap(2.0f);
         BeginCard("##untested", 0.0f, col::kCard, col::kWarnBorder);
@@ -792,6 +793,8 @@ void LauncherUi::HostTab(Phase phase, const InstallChecks& checks) {
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + Px(16.0f));
     if (!checks.steam_running)
         Message(Icon::warning, col::kWarn, "Start Steam and log in to host: the code carries your Steam account.", kSmall, 0.0f, col::kTextDim);
+    else if (!checks.steam_note.empty())
+        Message(Icon::warning, col::kWarn, checks.steam_note, kSmall, 0.0f, col::kTextDim);
     else
         Message(Icon::steam, col::kCool,
                 model_.transport() == Transport::udp ? "Connects over your LAN / VPN (Advanced)." : "Connects through Steam.", kSmall, 0.0f,
@@ -2303,7 +2306,7 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
     open_character_list_ = false;
     shown_view_ = -1;
     scene_scroll_.clear();
-    split_confirm_close_ = false;
+    split_confirm_close_ = split_confirm_reconnect_ = false;
     split_volume_edit_ = -1;
     fun_editing_ = false;
     fun_note_.clear();
@@ -2598,6 +2601,11 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
         split_confirm_close_ = true;
         break;
     case ui::Scene::play_split_lost: mock.set_split_state(SplitView::State::guest_lost); break;
+    case ui::Scene::play_split_reconnect:
+        mock.set_split_state(SplitView::State::playing);
+        split_confirm_reconnect_ = true;
+        break;
+    case ui::Scene::play_split_reconnecting: mock.set_split_state(SplitView::State::reconnecting); break;
     case ui::Scene::play_split_ended:
         play_tab_ = ui::PlayTab::split;
         mock.set_split_state(SplitView::State::ended);

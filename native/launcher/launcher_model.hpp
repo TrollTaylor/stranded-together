@@ -45,6 +45,7 @@ struct InstallChecks {
     std::string mod_note;          // mismatch / foreign / disabled: the sentence for the player
     std::string package_version;   // package.json "version" ("" without one)
     bool steam_running = false;    // Steam runs with a logged-in user
+    std::string steam_note;        // Wine / Proton: running, but it cannot be told whether it is signed in ("" else)
 };
 
 // The Debug page's options. Saved in launcher-settings.json ("debug") and written
@@ -457,6 +458,11 @@ public:
     virtual void close_split() {}
     // SplitView::can_restart_guest: player 2's game again, into the running session.
     virtual bool restart_split_guest(std::string& error_out) {
+        error_out = "Split screen is not running.";
+        return false;
+    }
+    // SplitView::can_reconnect_guest: player 2's game is closed (ended if it does not close) and started again into the running session.
+    virtual bool reconnect_split_guest(std::string& error_out) {
         error_out = "Split screen is not running.";
         return false;
     }

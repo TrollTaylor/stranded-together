@@ -130,9 +130,10 @@ int RunSelfTest(const std::wstring& exe_dir, std::string& report) {
             const std::string a = std::to_string(acct);   // the last 4 digits only (the account id is the SteamID)
             std::uint32_t reg = 0;
             const bool stale = env->RegDword(false, L"Software\\Valve\\Steam\\ActiveProcess", L"ActiveUser", reg) && reg != acct;
-            report += " (account ..." + a.substr(a.size() > 4 ? a.size() - 4 : 0) + (stale ? ", from loginusers.vdf: Steam's ActiveUser is stale" : "") + ")";
+            report += " (account ..." + a.substr(a.size() > 4 ? a.size() - 4 : 0) + (stale && env->WineVersion().empty() ? ", from loginusers.vdf: Steam's ActiveUser is stale" : "") + ")";
         }
         report += "\n";
+        if (const std::string wine = WineReport(*env); !wine.empty()) report += wine + "\n";
         if (!gate.path_problem.empty()) report += "path problem: " + gate.path_problem + "\n";
     }
     return failures == 0 ? 0 : 1;
