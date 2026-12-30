@@ -35,6 +35,13 @@ inline stx::HostPhase HostPhaseOf(bool session, bool stable_player, bool load_pe
     return stx::HostPhase::title;
 }
 
+// A load has reached the world (the guest's load of the host's save; the host's own load): her Sam has been the same entity for
+// kStableMs, and it is not the one from before the load call. Usually its address or GUID differs. Both can be the same: a save of the
+// same host session brings the same GUID, and the game may give the new Sam the old one's address (docs/coop-session.md "A load that
+// brings the same Sam (r25)": two loads in a tester's log counted as failed after 150 s while she played in the new world). Then it
+// counts when the game was seen loading and without a player since the call (`gone_in_load`).
+inline bool LoadReachedWorld(bool stable, bool differs, bool gone_in_load) noexcept { return stable && (differs || gone_in_load); }
+
 // The host offers its newest save to a partner without the current world (late join, back at its title after a lost
 // link, a failed load): only in the world, with nothing being sent, versions equal, the partner's state fresh, at most
 // once per kReofferMs.

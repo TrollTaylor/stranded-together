@@ -35,6 +35,10 @@ void Tick(double now_ms) noexcept;
 // Game thread: coop_session right before the guest's in-world load call of a host save (the world is still hers): her kit
 // snapshotted now (kept as it was when this world's own restore had not settled). `why`: the load's reason for the log.
 void BeforeLoad(const char* why) noexcept;
+// r25: a load of a host save was asked for, her old world went and the new one was not seen within the time (coop_session's
+// load_failed): the Sam she may have now is a copy of the host's. Nothing of this world is taken as her kit; the snapshot from
+// before that load stays until the next load. Game thread.
+void LoadLost() noexcept;
 // Debug action "Guest kit" (debug_actions.cpp; game thread): 0 the status and a census of her kit on Sam; dev tools or a hidden
 // run, the host_save=1 guest: 1 snapshot now, 2 the after-load pass now (against the snapshot).
 bool Command(const double (&v)[3], char* msg, std::size_t cap) noexcept;

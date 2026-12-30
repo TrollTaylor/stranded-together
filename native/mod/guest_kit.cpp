@@ -217,7 +217,7 @@ bool ReadKit(K::Kit* kit, cargostrip::HeldPiece* pieces, int* n_pieces, int* tot
 }
 
 bool Steady(std::uint32_t serial) {
-    return g_watch.any && g_watch.done == serial && !g_pass_due && !g_job.active && g_verify.at == 0 && !g_repass;
+    return !(g_lost && g_lost_serial == serial) && g_watch.any && g_watch.done == serial && !g_pass_due && !g_job.active && g_verify.at == 0 && !g_repass;
 }
 
 // Her kit now becomes her snapshot (when plausible). `why`: nullptr for the 2 s refresh (logged only when it changed).
@@ -607,6 +607,15 @@ void Tick(double now_ms) noexcept {
     }
 }
 
+void LoadLost() noexcept {
+    if (!g_on) return;
+    g_lost = true;
+    g_lost_serial = coop::LocalWorldSerial();
+    Log("[kit] guest: that load was not seen to reach the world: what her Sam holds until the next load is not taken as hers (the snapshot from load #%u is "
+        "kept: %d piece(s))",
+        g_snap_serial, g_snap.pieces);
+}
+
 void BeforeLoad(const char* why) noexcept {
     if (!g_on) return;
     const std::uint32_t serial = coop::LocalWorldSerial();
@@ -628,7 +637,7 @@ bool Current(K::Kit* kit, K::Kit* pack, bool* steady) noexcept {
 }
 
 bool AfterLoadDone(std::uint32_t serial) noexcept {
-    return g_on && g_watch.any && g_watch.done == serial && !g_pass_due && !g_job.active && g_verify.at == 0 && !g_repass;
+    return g_on && Steady(serial);
 }
 
 bool KeepsPack() noexcept { return g_keep_pack; }

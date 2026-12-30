@@ -259,6 +259,7 @@ int g_last_detect_type = -100, g_last_detect_index = -100;
 bool g_player_since_detect = true;
 std::uintptr_t g_detect_player = 0;
 game::Guid g_detect_guid;
+bool g_detect_load = false, g_detect_gone = false;  // r25 (rules::LoadReachedWorld), since that detection
 stx::HostPhase g_host_phase = stx::HostPhase::title;
 bool g_host_load_pending = false;
 double g_host_load_ms = 0;
@@ -665,6 +666,7 @@ HostEvent PrepareHostLoad(int type, int index, stx::Reason reason, bool approx) 
     g_last_detect_index = index;
     g_player_since_detect = false;
     g_detect_player = reinterpret_cast<std::uintptr_t>(pl);
+    g_detect_load = g_detect_gone = false;
     g_detect_guid = pl ? pg : game::Guid{};
     return ev;
 }
@@ -801,6 +803,7 @@ void H_newworld(std::uintptr_t app, std::uintptr_t world) {
             g_last_detect_index = -1;
             g_player_since_detect = false;
             g_detect_player = 0;
+            g_detect_load = g_detect_gone = false;
             g_world_slot[0] = 0;   // a new world: no slot yet (its first save names it)
             g_world_ft = NowFt();
             counter = g_load_counter;
@@ -2176,6 +2179,7 @@ struct TickState {
     std::uintptr_t start_player = 0;
     game::Guid start_guid;
     bool saw_gap = false;
+    bool saw_load = false, saw_gone = false;  // r25 (rules::LoadReachedWorld): since the load call the game loaded, and had no player meanwhile
     bool title_accepted = false;   // the title load returned 1: the game's own loading screen is up
     std::uint32_t loaded_counter = 0;
     // Round 38 (G32): the load in wait_world is a redirected request of hers (H_wreq): no RESULT unless the save waited
@@ -2797,6 +2801,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
                     t.start_player = g_redirect.player;
                     t.start_guid = g_redirect.guid;
                     t.saw_gap = !player || reinterpret_cast<std::uintptr_t>(player) != g_redirect.player;
+                    t.saw_load = t.saw_gone = false;
                     t.load_at_title = false;
                     t.load = TickState::Load::wait_world;
                     t.load_t = now;
@@ -2887,6 +2892,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             t.start_player = reinterpret_cast<std::uintptr_t>(player);
             t.start_guid = guid;
             t.saw_gap = player == nullptr;
+            t.saw_load = t.saw_gone = false;
             bool ok = false;
             if (!g_load_call) {
                 // Fallback (a load call failed its byte check): hidden runs only, a virtual pad A on CONTINUE with the gate open
@@ -2937,7 +2943,13 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             }
             const bool differs = player && (reinterpret_cast<std::uintptr_t>(player) != t.start_player || guid != t.start_guid);
             if (!player || differs) t.saw_gap = true;
-            if (stable && t.saw_gap && differs) {
+            if (game::LoadOrSetup(nullptr, nullptr)) t.saw_load = true;
+            if (!player && t.saw_load) t.saw_gone = true;
+            if (rules::LoadReachedWorld(stable, differs, t.saw_gone)) {
+                if (!differs)
+                    Log("[coop] guest: the new world's Sam has the address and GUID of the one before the load (0x%llX): the load is told by the game's own "
+                        "loading and the time without a player",
+                        static_cast<unsigned long long>(t.start_player));
                 Log("[coop] guest: in the world after %.1f s: the host's save #%u (%s, '%s') is loaded", (now - t.load_t) / 1000.0, t.job.offer.load_counter,
                     t.job.offer.slot_name, t.job.title.c_str());
                 const bool redirect = t.redirect;
@@ -3007,6 +3019,7 @@ void GuestLoadTick(double now, std::uintptr_t session, game::Entity* player, con
             if (now - t.load_t > kLoadTimeoutMs) {
                 Log("[coop] guest: the load of manualsave%d did not reach the world within %.0f s: FAILED", t.job.slot, kLoadTimeoutMs / 1000.0);
                 if (!t.redirect || t.redirect_pending) PostLoadResult(stx::ResultCode::load_failed);
+                if (t.saw_gap) guestkit::LoadLost();  // r25: whose world she is in is not known: its Sam is never taken as hers
                 t.redirect = false;
                 t.title_accepted = false;
                 t.load = TickState::Load::idle;
@@ -4474,6 +4487,7 @@ void Tick(double now) noexcept {
     g_tick_player.store(stable);
     const bool in_world = session != 0 && stable;
     const bool at_title = session == 0;
+    const bool loading = g_role == 1 && game::LoadOrSetup(nullptr, nullptr) != nullptr;
     bool connected = false;
     stx::State hs;
     bool have_hs = false;
@@ -4483,7 +4497,12 @@ void Tick(double now) noexcept {
         hs = g_ui.host_state;
         have_hs = g_ui.have_host_state;
         if (g_role == 1) {
-            if (stable && !g_player_since_detect && (reinterpret_cast<std::uintptr_t>(player) != g_detect_player || guid != g_detect_guid)) {
+            if (!g_player_since_detect) {
+                if (loading) g_detect_load = true;
+                if (!player && g_detect_load) g_detect_gone = true;
+            }
+            if (!g_player_since_detect &&
+                rules::LoadReachedWorld(stable, player && (reinterpret_cast<std::uintptr_t>(player) != g_detect_player || guid != g_detect_guid), g_detect_gone)) {
                 g_player_since_detect = true;
                 if (g_host_load_pending) Log("[coop] host: in the world (load #%u) after %.1f s", g_load_counter, (now - g_host_load_ms) / 1000.0);
                 g_host_load_pending = false;
