@@ -2438,7 +2438,14 @@ private:
         if (again) {
             // Her last copy of the host's save goes, as at every start. Her profile stays: player 1's game may be writing the real one now.
             SessionGuestReport report;
+            if (!env_->UdpPortFree(kSplitPortGuest)) {
+                error = "Network port " + std::to_string(kSplitPortGuest) + " is still in use. Wait a moment, then press Restart player 2.";
+                return false;
+            }
             if (!SeedSessionGuest(paths_, RealSaveRoot(), Account(), report, error, kSplitGuestSandbox, false) || !WriteSplitSettings(1, error)) return false;
+            LauncherLog(*env_, paths_, "split=guest_prepared wiped_slots=" + std::to_string(report.wiped_slots));
+            // A game that was ended may have left its word about a cutscene in the block; player 1's game must not act on it.
+            if (split_.block) split::WriteScene(split_.block, 2, 0);
         }
         if (!WriteSplitGuestIni(error)) return false;
         std::uint32_t pid = 0;
@@ -2473,6 +2480,22 @@ private:
         error_out = split_.guest_error;
         return false;
     }
+    bool reconnect_split_guest(std::string& error_out) override {
+        if (!split_.running || !SplitCanReconnectGuest(split_.run, split_.now) || !split_.plan.ok() || split_.guest_ini.split_player != 2) {
+            error_out = split_.running ? "Player 2's game cannot be reconnected right now." : "Split screen is not running.";
+            return false;
+        }
+        split_.guest_error.clear();
+        SplitReconnectGuest(split_.run);
+        LauncherLog(*env_, paths_, "split=reconnect_asked");
+        return true;
+    }
+    // Ends player 2's game by force: she has no save to lose. Never player 1's.
+    bool KillSplitGuest() {
+        const bool ok = split_.pid[1] != split_.pid[0] && env_->EndProcess(split_.pid[1], split_.start_ms[1]);
+        LauncherLog(*env_, paths_, std::string("split=guest_ended ok=") + (ok ? "1" : "0"));
+        return ok;
+    }
     void close_split() override {
         if (!split_.running || split_.run.closing) return;
         split_.run.closing = true;
@@ -2484,8 +2507,7 @@ private:
             error_out = "Player 2's game can be ended only after it did not close by itself.";
             return false;
         }
-        const bool ok = env_->EndProcess(split_.pid[1], split_.start_ms[1]);
-        LauncherLog(*env_, paths_, std::string("split=guest_ended ok=") + (ok ? "1" : "0"));
+        const bool ok = KillSplitGuest();
         if (!ok) error_out = "Windows did not let the launcher end player 2's game.";
         return ok;
     }
@@ -2520,6 +2542,7 @@ private:
             if (there && (r.beat_ms != s.report[i].beat_ms || !s.report[i].pid)) s.beat_at[i] = now;
             s.report[i] = there ? r : split::SplitReport{};
         }
+        s.now.guest_port_busy = s.run.reconnect && !s.now.guest_alive && !env_->UdpPortFree(kSplitPortGuest);
         s.now.host_placed = (s.report[0].state & split::kRepPlaced) != 0;
         s.now.guest_placed = (s.report[1].state & split::kRepPlaced) != 0;
         if (now >= s.next_status_ms) {
@@ -2538,7 +2561,8 @@ private:
         if (s.run.state != before) LauncherLog(*env_, paths_, std::string("split=state ") + SplitStateName(s.run.state));
         switch (act) {
         case SplitAct::none: break;
-        case SplitAct::start_guest: GuestStart(false, now); break;
+        case SplitAct::start_guest: GuestStart(s.run.reconnect, now); break;
+        case SplitAct::kill_guest: SplitDid(s.run, act, KillSplitGuest(), now); break;
         case SplitAct::close_guest: SplitDid(s.run, act, env_->PostCloseTo(s.pid[1]), now); break;
         case SplitAct::close_host: SplitDid(s.run, act, env_->PostCloseTo(s.pid[0]), now); break;
         case SplitAct::show:
@@ -2558,6 +2582,7 @@ private:
         case SplitView::State::starting_guest: return "starting_guest";
         case SplitView::State::playing: return "playing";
         case SplitView::State::guest_lost: return "guest_lost";
+        case SplitView::State::reconnecting: return "reconnecting";
         case SplitView::State::host_lost: return "host_lost";
         case SplitView::State::closing: return "closing";
         case SplitView::State::ended: return "ended";
@@ -2706,12 +2731,15 @@ private:
         const std::int64_t now = env_->NowMs();
         v.can_restart_guest = SplitCanRestartGuest(s.run, s.now) && s.plan.ok() && s.guest_ini.split_player == 2;
         v.can_end_guest = SplitCanEndGuest(s.run, s.now, now);
+        v.can_reconnect_guest = SplitCanReconnectGuest(s.run, s.now) && s.plan.ok() && s.guest_ini.split_player == 2;
         v.live = s.block && s.report[0].pid && s.report[1].pid && now - s.beat_at[0] < 3000 && now - s.beat_at[1] < 3000;
         const bool alive[kSplitPlayers] = {s.now.host_alive, s.now.guest_alive};
         const bool started[kSplitPlayers] = {s.run.host_seen_ms != 0, s.run.guest_started_ms != 0};
         for (int i = 0; i < kSplitPlayers; ++i) {
             v.game[i].pid = alive[i] ? s.pid[i] : 0;
-            v.game[i].state = alive[i] ? (s.link[i] == "connected" ? "linked" : s.report[i].state & split::kRepPlaced ? "title screen or loading" : "starting")
+            v.game[i].state = alive[i] && i == 1 && s.run.reconnect ? "closing"
+                              : alive[i] ? (s.link[i] == "connected" ? "linked" : s.report[i].state & split::kRepPlaced ? "title screen or loading" : "starting")
+                              : i == 1 && s.run.reconnect ? "starting again"
                               : !started[i] ? (i == 0 ? "Steam starts it" : "starts after player 1") : s.run.closing ? "closed" : "stopped";
             const std::string who = "Player " + std::to_string(i + 1) + "'s game: ";
             const auto add = [&](const std::string& what) { v.features_off += (v.features_off.empty() ? "" : "\n") + who + what; };

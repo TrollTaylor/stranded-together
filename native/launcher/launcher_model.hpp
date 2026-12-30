@@ -460,6 +460,11 @@ public:
         error_out = "Split screen is not running.";
         return false;
     }
+    // SplitView::can_reconnect_guest: player 2's game is closed (ended if it does not close) and started again into the running session.
+    virtual bool reconnect_split_guest(std::string& error_out) {
+        error_out = "Split screen is not running.";
+        return false;
+    }
     // SplitView::can_end_guest: player 2's game did not close by itself. Ends it by force (it has no save to lose).
     virtual bool end_split_guest(std::string& error_out) {
         error_out = "Split screen is not running.";

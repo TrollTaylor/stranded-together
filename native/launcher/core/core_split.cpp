@@ -415,6 +415,7 @@ SplitAct SplitAdvance(SplitRun& run, const SplitNow& now, std::int64_t t) {
     }
 
     if (run.closing || host_lost) {
+        run.reconnect = run.rejoining = false;
         run.state = run.closing ? State::closing : State::host_lost;
         // Player 2 first: her game has nothing to save, and it would only wait for the host.
         const bool guest_due = run.closing || t - run.host_gone_ms >= kSplitGuestAloneMs;
@@ -430,12 +431,26 @@ SplitAct SplitAdvance(SplitRun& run, const SplitNow& now, std::int64_t t) {
         run.state = State::starting_host;
         return now.host_placed || t - run.host_seen_ms >= kSplitGuestAfterMs ? SplitAct::start_guest : SplitAct::none;
     }
+    if (run.reconnect) {
+        run.state = State::reconnecting;
+        if (now.guest_alive) {
+            run.guest_gone_ms = 0;
+            if (t < run.next_close_ms) return SplitAct::none;
+            if (SplitCanEndGuest(run, now, t)) return SplitAct::kill_guest;
+            return run.guest_close_ms ? SplitAct::none : SplitAct::close_guest;
+        }
+        if (!run.guest_gone_ms) run.guest_gone_ms = t;
+        return !now.guest_port_busy || t - run.guest_gone_ms >= kSplitPortWaitMs ? SplitAct::start_guest : SplitAct::none;
+    }
     if (run.guest_failed || (run.guest_seen && !now.guest_alive)) {
+        run.rejoining = false;
         run.state = State::guest_lost;
         return SplitAct::none;
     }
-    if (now.linked) run.state = State::playing;
-    else if (run.state != State::playing) run.state = State::starting_guest;   // (a short break of the link is not a new start)
+    if (now.linked) {
+        run.state = State::playing;
+        run.rejoining = false;
+    } else if (run.state != State::playing) run.state = State::starting_guest;   // (a short break of the link is not a new start)
     if (!run.shown && ((now.host_placed && now.guest_placed) || now.linked)) return SplitAct::show;
     return SplitAct::none;
 }
@@ -448,6 +463,8 @@ void SplitDid(SplitRun& run, SplitAct act, bool ok, std::int64_t t) {
         run.guest_seen = ok;
         run.guest_failed = !ok;
         run.guest_close_ms = run.guest_asked_ms = 0;
+        run.rejoining = ok && run.reconnect;
+        run.reconnect = false;
         break;
     case SplitAct::close_guest:
         if (!run.guest_asked_ms) run.guest_asked_ms = t;
@@ -458,6 +475,7 @@ void SplitDid(SplitRun& run, SplitAct act, bool ok, std::int64_t t) {
         if (ok) run.host_close_ms = t;
         else run.next_close_ms = t + 1000;
         break;
+    case SplitAct::kill_guest: run.next_close_ms = t + 1000; break;   // (still there then: once more)
     case SplitAct::show: run.shown = true; break;
     case SplitAct::finish:
     case SplitAct::none: break;
@@ -471,6 +489,18 @@ bool SplitCanRestartGuest(const SplitRun& run, const SplitNow& now) {
 bool SplitCanEndGuest(const SplitRun& run, const SplitNow& now, std::int64_t t) {
     const std::int64_t since = run.guest_close_ms ? run.guest_close_ms : run.guest_asked_ms;
     return now.guest_alive && since && t - since >= kSplitStuckMs;
+}
+
+bool SplitCanReconnectGuest(const SplitRun& run, const SplitNow& now) {
+    using State = SplitView::State;
+    return (run.state == State::starting_guest || run.state == State::playing) && now.host_alive && now.guest_alive && !run.closing && !run.reconnect;
+}
+
+void SplitReconnectGuest(SplitRun& run) {
+    run.reconnect = true;
+    run.rejoining = false;
+    run.state = SplitView::State::reconnecting;
+    run.guest_close_ms = run.guest_asked_ms = run.next_close_ms = run.guest_gone_ms = 0;
 }
 
 void SplitTexts(SplitView& v, const SplitRun& run, const SplitNow& s, std::int64_t now, const std::string& guest_why) {
@@ -489,7 +519,11 @@ void SplitTexts(SplitView& v, const SplitRun& run, const SplitNow& s, std::int64
         else say("Starting player 1's game...", "Steam is starting DEATH STRANDING. This can take a minute. Player 2's game follows by itself.");
         break;
     case State::starting_guest:
-        say("Both games are starting", "Player 1: choose Continue. Player 2 waits for you and then joins your game by itself. Player 2's game may first "
+        if (run.rejoining)
+            say("Player 2's game is starting again",
+                "Player 1 plays on. Player 2 joins the running game by itself and loads player 1's last save. If player 2's game says that it cannot "
+                "reach the game server: press OK.");
+        else say("Both games are starting", "Player 1: choose Continue. Player 2 waits for you and then joins your game by itself. Player 2's game may first "
                                        "say that it cannot reach the game server: press OK.");
         break;
     case State::playing:
@@ -499,6 +533,12 @@ void SplitTexts(SplitView& v, const SplitRun& run, const SplitNow& s, std::int64
     case State::guest_lost:
         say(run.guest_failed ? "Player 2's game could not be started" : "Player 2's game has closed",
             (guest_why.empty() ? std::string() : guest_why + " ") + "Player 1 can play on. Restart player 2 brings them back.", SplitView::Tone::warn);
+        break;
+    case State::reconnecting:
+        if (v.can_end_guest)
+            say("Player 2's game does not close", "The launcher ends it. Player 2 has no save, so nothing is lost.", SplitView::Tone::warn);
+        else if (s.guest_alive) say("Player 2's game is closing", "Player 1 plays on. Player 2's game starts again by itself.");
+        else say("Player 2's game is starting again", "Player 1 plays on.");
         break;
     case State::host_lost:
         if (v.can_end_guest)

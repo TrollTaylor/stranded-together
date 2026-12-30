@@ -98,6 +98,7 @@ Two players on one PC: **Play → Split screen**. Your friend needs no copy of t
 - The game runs twice, so it needs a strong PC: about 10 GB of free memory and 9 to 10 GB on the graphics card. A card with 8 GB
   is below that. The Low picture and 30 frames per second help.
 - Turn Steam Input off for DEATH STRANDING, or one controller may move both players.
+- Player 2 stuck? **Reconnect player 2** restarts that game, and it loads player 1's last save.
 
 ## More than two players
 

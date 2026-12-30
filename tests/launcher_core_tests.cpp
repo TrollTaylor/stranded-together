@@ -1345,7 +1345,7 @@ void UiLogic() {
         CHECK(!ui::ParseCommandLine({L"--write-session", L"host", L"--second-guest"}).error.empty());
         CHECK(!ui::ParseCommandLine({L"--second-guest"}).error.empty());
     }
-    CHECK(ui::SceneCount() == static_cast<int>(ui::Scene::count) && ui::SceneCount() == 62);
+    CHECK(ui::SceneCount() == static_cast<int>(ui::Scene::count) && ui::SceneCount() == 64);
     CHECK(std::string(ui::SceneName(ui::Scene::play_host_fragile)) == "47-play-host-fragile");
     CHECK(std::string(ui::SceneName(ui::Scene::play_split)) == "48-play-split" && std::string(ui::SceneName(ui::Scene::fun)) == "57-fun" &&
           std::string(ui::SceneName(ui::Scene::play_host_players_many)) == "62-play-host-players-many");
@@ -2825,6 +2825,46 @@ void SplitSteps() {
         else r.closing = true;
         CHECK(step(100) == SplitAct::finish);
     }
+    // Reconnect player 2: close, kill after the timeout, start; Close both games and a lost player 1 take over
+    r = SplitRun{};
+    n = SplitNow{};
+    n.host_alive = n.guest_alive = true;
+    r.guest_started_ms = t;
+    r.shown = true;
+    n.linked = true;
+    step(100);
+    CHECK(SplitCanReconnectGuest(r, n));
+    SplitReconnectGuest(r);
+    CHECK(r.state == State::reconnecting && !SplitCanReconnectGuest(r, n) && !SplitCanRestartGuest(r, n));
+    CHECK(step(100) == SplitAct::close_guest);
+    SplitDid(r, SplitAct::close_guest, true, t);
+    CHECK(step(100) == SplitAct::none && step(kSplitStuckMs - 200) == SplitAct::none && step(200) == SplitAct::kill_guest);
+    SplitDid(r, SplitAct::kill_guest, false, t);
+    CHECK(step(500) == SplitAct::none && step(600) == SplitAct::kill_guest);
+    n.guest_alive = false;
+    n.guest_port_busy = true;
+    CHECK(step(100) == SplitAct::none && step(kSplitPortWaitMs) == SplitAct::start_guest);
+    n.guest_port_busy = false;
+    CHECK(step(100) == SplitAct::start_guest);
+    SplitDid(r, SplitAct::start_guest, true, t);
+    CHECK(r.rejoining && !r.reconnect);
+    n.guest_alive = true;
+    n.linked = false;
+    CHECK(step(100) == SplitAct::none && r.state == State::starting_guest && r.rejoining);
+    n.linked = true;
+    CHECK(step(100) == SplitAct::none && r.state == State::playing && !r.rejoining);
+    for (bool closing : {true, false}) {
+        SplitReconnectGuest(r);
+        r.closing = closing;
+        n.host_alive = closing;
+        step(100);
+        step(kSplitHostSettleMs);
+        CHECK(!r.reconnect && r.state == (closing ? State::closing : State::host_lost));
+        r.closing = false;
+        n.host_alive = true;
+        step(100);
+    }
+
     // Player 1's game starts itself again (its process changes): nothing is given up in between
     r = SplitRun{};
     n = SplitNow{};
@@ -3085,6 +3125,157 @@ void SplitSessionModel() {
     CHECK(WriteAtomic(record, SplitRecordText(stale), true, error));
     m = MakeRealModelWithEnv(dir, env);
     CHECK(!m->split_running() && !IsFile(record));
+    for (const auto& e : env->ended) CHECK(e.first != kHost);
+    CHECK(SaveTreeManifest(real) == real_before);
+    m.reset();
+    RemoveTree(dir);
+}
+
+// Reconnect player 2: her game is closed while both run, waited for, and started again into player 1's session.
+void SplitReconnect() {
+    wchar_t root[1024]{};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", root, 1024);   // (WithFakeSaveRoot)
+    const std::wstring real = JoinPath2(root, L"KojimaProductions"), acct = JoinPath2(real, L"DeathStrandingDC\\104729");
+    const std::wstring dir = NewTempDir(L"st-launcher-reconnect-");
+    std::string error, text;
+    CHECK(WriteAtomic(JoinPath2(dir, L"ds.exe"), std::string(), true, error));
+    const InstancePaths paths = GetInstancePaths(dir);
+    CHECK(WriteAtomic(paths.mod_dll, FakeOurDll(), true, error));
+    WriteFile(JoinPath2(dir, L"settings.cfg"), "\"window_mode\" \"2\"\r\n");
+    WriteFile(JoinPath2(acct, L"profile\\profile.dat"), "own profile");
+    WriteFile(JoinPath2(acct, L"autosave0\\checkpoint.dat"), "own slot 0");
+    const std::string real_before = SaveTreeManifest(real);
+    auto env = std::make_shared<FakeEnv>();
+    env->steam = true;
+    env->monitors = OneScreen(2560, 1440);
+    env->pads = {{"xinput:0", false}};
+    env->game.pid = 9;
+    env->game.path = JoinPath2(dir, L"ds.exe");
+    const std::uint32_t kHost = 9;
+    const std::wstring record = JoinPath2(paths.mod, L"split\\record.json"), guest_dir = JoinPath2(paths.mod, L"instances\\split-guest");
+    const std::wstring guest_ini = JoinPath2(guest_dir, L"session.ini");
+    using State = SplitView::State;
+    auto m = MakeRealModelWithEnv(dir, env);
+    const auto tick = [&](std::int64_t ms) {
+        for (std::int64_t left = ms; left > 0; left -= 100) {
+            env->now += 100;
+            m->tick();
+        }
+    };
+    // What a running game does: it renames its session.ini and says it is linked.
+    const auto run = [&](const std::wstring& game_dir, const std::wstring& ini, const std::wstring& status, std::uint32_t pid) {
+        MoveFileExW(ini.c_str(), JoinPath2(game_dir, L"session.last.ini").c_str(), MOVEFILE_REPLACE_EXISTING);
+        WriteFile(status, "{\"v\":1,\"pid\":" + std::to_string(pid) + ",\"state\":\"connected\",\"connected\":true}");
+    };
+    const auto guest_runs = [&](std::uint32_t pid) { run(guest_dir, guest_ini, JoinPath2(guest_dir, L"link-status.json"), pid); };
+
+    CHECK(!m->reconnect_split_guest(error) && error.find("not running") != std::string::npos);
+    CHECK(m->start_split(error));
+    CHECK(!m->split().can_reconnect_guest && !m->reconnect_split_guest(error));   // no game yet
+    env->game_running = true;
+    env->start_times[kHost] = env->now;
+    tick(kSplitGuestAfterMs + 1000);
+    CHECK(env->started.size() == 1);
+    std::uint32_t guest = 31;
+    env->start_times[guest] = env->now;
+    run(paths.mod, paths.session_ini, paths.link_status, kHost);
+    guest_runs(guest);
+    tick(1000);
+    CHECK(m->split().state == State::playing && m->split().can_reconnect_guest);
+    SessionIni before;
+    CHECK(ReadTextShared(JoinPath2(guest_dir, L"session.last.ini"), text) && ParseSessionIniText(text, before, error));
+
+    // The happy path: asked to close once, waited for, port free, started again; player 1 and the session are left alone.
+    const std::wstring slot = JoinPath2(GetSandboxPaths(paths, "split-guest").saves, L"DeathStrandingDC\\104729\\manualsave5\\checkpoint.dat");
+    WriteFile(slot, "a save she received");
+    CHECK(m->reconnect_split_guest(error) && m->split().state == State::reconnecting && !m->split().can_reconnect_guest);
+    CHECK(!m->reconnect_split_guest(error) && !error.empty());   // a double click
+    tick(2000);
+    CHECK(env->asked_to_close == std::vector<std::uint32_t>{guest} && env->ended.empty() && env->started.size() == 1);
+    CHECK(m->split().headline == "Player 2's game is closing" && m->split().game[1].state == "closing" && !m->split().can_end_guest && !m->split().can_restart_guest);
+    env->busy_port = kSplitPortGuest;   // the process is gone, its port not yet
+    env->alive.erase(guest);
+    tick(1000);
+    CHECK(env->started.size() == 1 && m->split().state == State::reconnecting && m->split().headline == "Player 2's game is starting again");
+    env->busy_port = 0;
+    st::split::WriteScene(env->block(), 2, 5);
+    tick(200);
+    guest = 32;
+    env->start_times[guest] = env->now;
+    CHECK(env->started.size() == 2 && m->split().state == State::starting_guest && m->split().headline == "Player 2's game is starting again");
+    CHECK(st::split::ReadScene(env->block(), 2) == 0 && !IsFile(slot));
+    SessionIni again;
+    CHECK(ReadTextShared(guest_ini, text) && ParseSessionIniText(text, again, error) && again.secret == before.secret && again.split_control == before.split_control &&
+          again.split_rect == before.split_rect && again.split_pad == before.split_pad);
+    CHECK(IsFile(paths.session_last_ini) && IsFile(record) && env->mapped == 1 && !env->backdrop.empty() && env->minimised == 1);
+    guest_runs(guest);
+    tick(1000);
+    CHECK(m->split().state == State::playing && m->split().headline == "Both games are linked" && m->split().can_reconnect_guest);
+
+    // A hung game: asked, not ended before the timeout, then ended by itself; never player 1's.
+    env->asked_to_close.clear();
+    CHECK(m->reconnect_split_guest(error));
+    tick(kSplitStuckMs - 1000);
+    CHECK(env->asked_to_close == std::vector<std::uint32_t>{guest} && env->ended.empty() && env->started.size() == 2);
+    tick(2000);
+    CHECK(env->ended.size() == 1 && env->ended[0].first == guest && env->started.size() == 3);
+    guest = 33;
+    env->start_times[guest] = env->now;
+    guest_runs(guest);
+    tick(1000);
+    CHECK(m->split().state == State::playing);
+    // ... also one without a window
+    env->asked_to_close.clear();
+    env->no_window.insert(guest);
+    CHECK(m->reconnect_split_guest(error));
+    tick(kSplitStuckMs + 1000);
+    CHECK(env->asked_to_close.empty() && env->ended.size() == 2 && env->ended[1].first == guest && env->started.size() == 4);
+    guest = 34;
+    env->start_times[guest] = env->now;
+    guest_runs(guest);
+    tick(1000);
+
+    // The port stays taken: no second game into it; Restart player 2 once it is free.
+    CHECK(m->reconnect_split_guest(error));
+    tick(300);
+    env->busy_port = kSplitPortGuest;
+    env->alive.erase(guest);
+    tick(kSplitPortWaitMs + 1000);
+    CHECK(env->started.size() == 4 && m->split().state == State::guest_lost && m->split().detail.find("still in use") != std::string::npos);
+    env->busy_port = 0;
+    CHECK(m->split().can_restart_guest && m->restart_split_guest(error) && env->started.size() == 5);
+    guest = 35;
+    env->start_times[guest] = env->now;
+    guest_runs(guest);
+    tick(1000);
+    CHECK(m->split().state == State::playing);
+
+    // A launcher that was closed and opened again can reconnect too.
+    m.reset();
+    m = MakeRealModelWithEnv(dir, env);
+    CHECK(m->split_running() && m->split().can_reconnect_guest && m->reconnect_split_guest(error));
+    tick(300);
+    env->alive.erase(guest);
+    tick(500);
+    CHECK(env->started.size() == 6);
+    guest = 36;
+    env->start_times[guest] = env->now;
+    CHECK(ReadTextShared(guest_ini, text) && ParseSessionIniText(text, again, error) && again.secret == before.secret && again.split_control == before.split_control);
+    guest_runs(guest);
+    tick(1000);
+    CHECK(m->split().state == State::playing);
+
+    // Player 1 closes meanwhile: no new game for player 2, and the usual end.
+    CHECK(m->reconnect_split_guest(error));
+    tick(300);
+    env->game_running = false;
+    tick(1000);
+    env->alive.erase(guest);
+    tick(1000);
+    const std::size_t starts = env->started.size();   // (he may only be starting himself again)
+    CHECK(starts == 6 && m->split_running());
+    tick(kSplitHostSettleMs + kSplitGoneMs + 1000);
+    CHECK(!m->split_running() && m->split().state == State::ended && env->started.size() == starts && !IsFile(record) && !IsFile(paths.session_ini));
     for (const auto& e : env->ended) CHECK(e.first != kHost);
     CHECK(SaveTreeManifest(real) == real_before);
     m.reset();
@@ -5122,6 +5313,7 @@ int main() {
     SplitUi();
     SplitWriteFiles();
     WithFakeSaveRoot(&SplitSessionModel);
+    WithFakeSaveRoot(&SplitReconnect);
     WithFakeSaveRoot(&SplitGivenDevices);
     VisitSettings();
     VisitEpisodePick();

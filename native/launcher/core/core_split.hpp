@@ -106,6 +106,7 @@ enum class SplitAct {
     start_guest,       // start player 2's game
     close_guest,       // ask player 2's window to close
     close_host,        // ask player 1's window to close
+    kill_guest,        // Reconnect player 2: her game did not close by itself (it has no save to lose)
     show,              // both windows are at their place: the black background is up, the launcher goes out of the way (once)
     finish,            // both games are gone: tidy up
 };
@@ -123,24 +124,32 @@ struct SplitRun {
     std::int64_t guest_close_ms = 0, host_close_ms = 0;   // when the window took our close
     std::int64_t guest_asked_ms = 0;    // the first try to close player 2's game, taken or not (a game that hangs may have no window)
     std::int64_t next_close_ms = 0;     // the next try after a window that did not take it
+    bool reconnect = false;             // Reconnect player 2 was pressed: close her game, then start it again
+    bool rejoining = false;             // ... and the new one is not linked yet
+    std::int64_t guest_gone_ms = 0;     // ... since when the old one is gone
 };
 struct SplitNow {
     bool host_alive = false, guest_alive = false;
     bool host_placed = false, guest_placed = false;   // the mod's report: the window is where it belongs
     bool linked = false;                              // both link-status.json say connected
     bool session_over = false;                        // the session's record was ended elsewhere (the helper gave up waiting for Steam)
+    bool guest_port_busy = false;                     // reconnecting: player 2's network port is not free yet
 };
 inline constexpr std::int64_t kSplitGuestAfterMs = 8000;     // player 2 starts this long after player 1's game at the latest
 inline constexpr std::int64_t kSplitHostSettleMs = 4000;     // player 1's game must be gone this long (it may start itself again)
 inline constexpr std::int64_t kSplitGuestAloneMs = 5000;     // player 1 is gone: player 2 is asked to close after this
 inline constexpr std::int64_t kSplitStuckMs = 20000;         // a window that took the close and is still there after this
 inline constexpr std::int64_t kSplitGoneMs = 3000;
+inline constexpr std::int64_t kSplitPortWaitMs = 10000;       // reconnecting: the longest wait for the old game's port
 inline constexpr std::int64_t kSplitSteamSlowMs = 180000;    // Steam should have started the game by now
 // One step: moves run.state on and says what to do now. The caller reports what came of it with SplitDid.
 SplitAct SplitAdvance(SplitRun& run, const SplitNow& now, std::int64_t now_ms);
 void SplitDid(SplitRun& run, SplitAct act, bool ok, std::int64_t now_ms);
 bool SplitCanRestartGuest(const SplitRun& run, const SplitNow& now);
 bool SplitCanEndGuest(const SplitRun& run, const SplitNow& now, std::int64_t now_ms);
+// Reconnect player 2: both games run and nothing closes them. SplitReconnectGuest asks for it; SplitAdvance does the rest.
+bool SplitCanReconnectGuest(const SplitRun& run, const SplitNow& now);
+void SplitReconnectGuest(SplitRun& run);
 
 // The view's headline, detail and tone for a running session (can_end_guest must be set). guest_why: why player 2's game is not there.
 void SplitTexts(SplitView& view, const SplitRun& run, const SplitNow& now, std::int64_t now_ms, const std::string& guest_why);

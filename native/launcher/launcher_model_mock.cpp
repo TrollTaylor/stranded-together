@@ -635,6 +635,7 @@ void MockModel::set_fun_settings(const FunSettings& settings) { fun_ = core::Nor
 
 namespace {
 constexpr double kSplitHostAt = 4.0, kSplitGuestAt = 9.0, kSplitLinkedAt = 20.0, kSplitCloseTakes = 3.0;
+constexpr double kSplitRejoinedAt = 14.0;   // after Reconnect player 2 (the close takes kSplitCloseTakes)
 
 std::vector<core::MonitorRow> MockMonitors() {
     return {{"\\\\.\\DISPLAY1", 0, 0, 2560, 1440, true}, {"\\\\.\\DISPLAY2", 2560, 180, 1920, 1080, false}};
@@ -660,7 +661,7 @@ bool MockModel::start_split(std::string& error_out) {
             return false;
         }
     split_start_ = now();
-    split_close_ = -1.0;
+    split_close_ = split_reconnect_ = -1.0;
     split_forced_ = SplitView::State::idle;
     split_ended_ = false;
     return true;
@@ -680,6 +681,16 @@ bool MockModel::restart_split_guest(std::string& error_out) {
     return true;
 }
 
+bool MockModel::reconnect_split_guest(std::string& error_out) {
+    if (!split().can_reconnect_guest) {
+        error_out = "Player 2's game cannot be reconnected right now.";
+        return false;
+    }
+    split_forced_ = SplitView::State::idle;
+    split_reconnect_ = now();
+    return true;
+}
+
 bool MockModel::end_split_guest(std::string& error_out) {
     if (!split().can_end_guest) {
         error_out = "Player 2's game can be ended only after it did not close by itself.";
@@ -694,7 +705,7 @@ void MockModel::set_split_state(SplitView::State state, bool small_pc) {
     split_pressed_.clear();
     split_forced_ = state;
     split_ended_ = state == SplitView::State::ended;
-    split_close_ = -1.0;
+    split_close_ = split_reconnect_ = -1.0;
     split_start_ = state == SplitView::State::idle || split_ended_ ? -1.0 : now();
 }
 
@@ -735,25 +746,31 @@ SplitView MockModel::split() const {
     }
     const double s = now() - split_start_;
     v.running = true;
+    const double r = split_reconnect_ < 0.0 ? -1.0 : now() - split_reconnect_;
     v.state = split_forced_ != State::idle ? split_forced_
               : split_close_ >= 0.0        ? State::closing
+              : r >= 0.0 && r < kSplitCloseTakes   ? State::reconnecting
+              : r >= 0.0 && r < kSplitRejoinedAt   ? State::starting_guest
               : s < kSplitGuestAt          ? State::starting_host
               : s < kSplitLinkedAt         ? State::starting_guest
                                            : State::playing;
     core::SplitRun run;
     core::SplitNow n;
     run.state = v.state;
+    run.rejoining = r >= 0.0 && v.state == State::starting_guest;
     n.linked = v.state == State::playing;
     n.host_alive = v.state != State::host_lost && (v.state != State::starting_host || s >= kSplitHostAt);
     n.guest_alive = v.state != State::starting_host && v.state != State::guest_lost;
     if (n.host_alive) run.host_seen_ms = 1;
     v.can_restart_guest = v.state == State::guest_lost;
     v.can_end_guest = v.state == State::host_lost && s >= 20.0;
+    v.can_reconnect_guest = v.state == State::playing || v.state == State::starting_guest;
     v.live = n.linked;
     const bool alive[kSplitPlayers] = {n.host_alive, n.guest_alive};
     for (int i = 0; i < kSplitPlayers; ++i) {
         v.game[i].pid = alive[i] ? 20480u + 512u * static_cast<unsigned>(i) : 0u;
         v.game[i].state = alive[i] ? (n.linked ? "linked" : "title screen or loading") : v.state == State::starting_host ? (i == 0 ? "Steam starts it" : "starts after player 1") : "stopped";
+        if (v.state == State::reconnecting) v.game[i].state = i == 0 ? "linked" : "closing";
     }
     core::SplitTexts(v, run, n, 0, {});
     return v;

@@ -2303,7 +2303,7 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
     open_character_list_ = false;
     shown_view_ = -1;
     scene_scroll_.clear();
-    split_confirm_close_ = false;
+    split_confirm_close_ = split_confirm_reconnect_ = false;
     split_volume_edit_ = -1;
     fun_editing_ = false;
     fun_note_.clear();
@@ -2598,6 +2598,11 @@ void LauncherUi::PrepareScene(int index, MockModel& mock) {
         split_confirm_close_ = true;
         break;
     case ui::Scene::play_split_lost: mock.set_split_state(SplitView::State::guest_lost); break;
+    case ui::Scene::play_split_reconnect:
+        mock.set_split_state(SplitView::State::playing);
+        split_confirm_reconnect_ = true;
+        break;
+    case ui::Scene::play_split_reconnecting: mock.set_split_state(SplitView::State::reconnecting); break;
     case ui::Scene::play_split_ended:
         play_tab_ = ui::PlayTab::split;
         mock.set_split_state(SplitView::State::ended);
