@@ -2341,13 +2341,18 @@ StoryGs ReadStoryGs(double now = 0, std::uint32_t gate_counter = 0) {
     std::uint64_t cur = 0, req = 0;
     const bool gs_ok = game::ReadGameState(&cur, &req);
     std::uint64_t gs = gs_ok ? (cur | req) : 0;
-    if (gate_counter) gs = BossEndGate(now, gate_counter, gs);
+    bool boss_over = false;  // r25: her fight is over for certain: the game's in-danger flags of that fight no longer hold the save either
+    if (gate_counter) {
+        const std::uint64_t seen = gs;
+        gs = BossEndGate(now, gate_counter, gs);
+        boss_over = gs != seen;
+    }
     std::uint64_t ls = 0;
     std::uint32_t mask = 0;
     const char* lo = game::LoadOrSetup(&ls, &mask);
     const bool carried = ride::Carried(), driving = vdrive::LocalDriving(nullptr);
     StoryGs r;
-    r.combat = ReadDanger();
+    r.combat = boss_over ? 0 : ReadDanger();
     r.block = rules::StoryFollowBlock(gs, gs_ok, lo != nullptr, carried, driving, r.combat);
     r.cap = rules::StoryCapBlock(gs, gs_ok, lo != nullptr, carried, driving);
     r.cap_hard = rules::StoryCapHardBlock(gs, gs_ok, lo != nullptr);
