@@ -62,9 +62,9 @@ struct PackageInfo {
 };
 PackageInfo ReadPackage(const InstancePaths& paths);
 PackageInfo ParsePackageText(const std::string& text);
-// The file is a PE image that forwards winhttp's exports to System32 through
-// \.\GLOBALROOT\SystemRoot\System32\winhttp.dll (the Stranded Together proxy)
-// and names its stranded_together folder. Another mod's or loader's winhttp.dll does not.
+// The file is a PE image that acts as the Stranded Together WinHTTP proxy
+// (runtime proxy marker or legacy System32/Proton forwarders) and names its
+// stranded_together folder. Another mod's or loader's winhttp.dll does not.
 bool LooksLikeOurDll(const std::wstring& path);
 bool LooksLikeOurDllBytes(const std::string& bytes);
 struct ModCheck {

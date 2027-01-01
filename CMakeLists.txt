@@ -120,8 +120,14 @@ set(ST_OVERLAY_SOURCES
   native/mod/game_font_raster.cpp)
 
 # ---- The mod: winhttp.dll proxy loaded by ds.exe from the game folder
+if(MSVC)
+  enable_language(ASM_MASM)
+endif()
+
 add_library(st_mod SHARED
   native/mod/dllmain.cpp
+  native/mod/winhttp_proxy.cpp
+  native/mod/winhttp_proxy_x64.asm
   native/mod/log.cpp
   native/mod/config.cpp
   native/mod/game_api.cpp
@@ -285,8 +291,8 @@ add_library(st_mod SHARED
   ${ST_OVERLAY_SOURCES})
 set_target_properties(st_mod PROPERTIES OUTPUT_NAME winhttp PREFIX "")
 target_include_directories(st_mod PRIVATE native/mod)
-target_compile_definitions(st_mod PRIVATE "ST_BUILD_ID=\"${ST_BUILD_ID}\"" UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
-target_compile_options(st_mod PRIVATE ${ST_WARNINGS})
+target_compile_definitions(st_mod PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:ST_BUILD_ID=\"${ST_BUILD_ID}\";UNICODE;_UNICODE;_CRT_SECURE_NO_WARNINGS>")
+target_compile_options(st_mod PRIVATE "$<$<COMPILE_LANGUAGE:C,CXX>:${ST_WARNINGS}>")
 target_link_libraries(st_mod PRIVATE st_net st_minhook user32 st_mod_imgui st_textures delayimp)
 # The proxy emits its own winhttp.lib; never link the SDK one into the mod.
 # Graphics DLLs load only when the debug menu is used (the game delay-loads them too).
@@ -1206,6 +1212,8 @@ if(Python3_Interpreter_FOUND)
   # the round 27 enemy-target gate's verdict rules on a synthetic run-3 fixture (tests/fixtures/enemy-target-gate)
   add_test(NAME st_enemy_target_gate_tests
            COMMAND ${Python3_EXECUTABLE} -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/enemy_target_gate_test.py")
+  add_test(NAME st_winhttp_proxy_tests
+           COMMAND ${Python3_EXECUTABLE} -I -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/winhttp_proxy_patch_test.py")
 endif()
 
 # ---- Launcher (StrandedTogether.exe)

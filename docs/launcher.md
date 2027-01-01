@@ -32,19 +32,15 @@ On start the launcher checks, in this order:
 | `ds.exe` next to the launcher | "Move me to your game folder" page. Steam's own copy of the game is found from the registry (`SteamPath`/`InstallPath`, the `Steam App 1850570` uninstall key), every library in `libraryfolders.vdf` and `appmanifest_1850570.acf` `installdir` (default `DEATH STRANDING DIRECTORS CUT`), and offered with "Open my game folder". |
 | Folder path (not a drive root, not a junction/symlink, not too long) | "Co-op can't start here" card. |
 | `ds.exe` SHA-256 = `9D5306D7…EDD2B`, `steam_api64.dll` SHA-256 = `F1EB582E…AB69` | **Warning only**: "Untested game version" banner. Hashes are cached in `launcher-settings.json` by size and write time (ds.exe is 86 MB). |
-| `winhttp.dll` (`core::CheckMod`) | The Play page's mod chip and, when co-op cannot start, its card (Host/Join/Solo unavailable): **missing**: "Install the co-op mod first" with the steps. **foreign** (not a PE with the proxy's `\\.\GLOBALROOT\SystemRoot\System32\winhttp.dll.` forwarders naming `stranded_together`, or a link): "Another winhttp.dll is in the way"; the file is never renamed, replaced or deleted. **disabled** (only our `winhttp.dll.disabled`): "The mod is switched off" with **Enable mod**. **ok**: SHA-256 equals `package.json`'s `winhttp.dll` row, the exe in the folder equals its `StrandedTogether.exe` row and its `build_id` is this launcher's: chip "Mod 0.1.0". **mismatch** (ours, but any of those differ, or `package.json` is damaged): **warning only**, "The mod files don't match" card. **dev_build** (ours, no `package.json`, e.g. `tools\deploy.ps1`): chip "Mod: development build" and a one-line note. Re-checked every 2 s when the size or write time of the DLL, its `.disabled` twin, `package.json` or the exe changes. |
+| `winhttp.dll` (`core::CheckMod`) | The Play page's mod chip and, when co-op cannot start, its card (Host/Join/Solo unavailable): **missing**: "Install the co-op mod first" with the steps. **foreign** (not a PE carrying the `StrandedTogether.WinHttpProxy.v1` marker or legacy `\\.\GLOBALROOT\SystemRoot\System32\winhttp.dll.` / `C:\windows\system32\winhttp.dll.` forwarders naming `stranded_together`, or a link): "Another winhttp.dll is in the way"; the file is never renamed, replaced or deleted. **disabled** (only our `winhttp.dll.disabled`): "The mod is switched off" with **Enable mod**. **ok**: SHA-256 equals `package.json`'s `winhttp.dll` row, the exe in the folder equals its `StrandedTogether.exe` row and its `build_id` is this launcher's: chip "Mod 0.1.0". **mismatch** (ours, but any of those differ, or `package.json` is damaged): **warning only**, "The mod files don't match" card. **dev_build** (ours, no `package.json`, e.g. `tools\deploy.ps1`): chip "Mod: development build" and a one-line note. Re-checked every 2 s when the size or write time of the DLL, its `.disabled` twin, `package.json` or the exe changes. |
 | Steam running with a logged-in user (`HKCU\Software\Valve\Steam\ActiveProcess` `pid` alive, or any `steam.exe` process, and `ActiveUser` != 0; since 1.0.1 an `ActiveUser` that is not one of the accounts in `<SteamPath>\config\loginusers.vdf` is taken as stale and the most recent login is used: Steam can leave a dead `pid` and a placeholder `ActiveUser` such as 0x1234 after it restarts itself; `--selftest` prints `steam: running, logged in (account ...NNNN[, from loginusers.vdf: Steam's ActiveUser is stale])`) | Host is disabled ("Start Steam and log in": the join code carries the host's SteamID64). Join and Solo test stay available (`steam://` starts Steam). |
 
-## Linux / Steam Deck (experimental, untested)
+## Linux / Steam Deck (Proton 11.0)
 
-The mod is made and tested on Windows. **Nothing in this section has been tried on Linux** (GitHub issue 41 asked for it).
+Tested on Steam Deck (SteamOS / Proton 11.0) with Steam and LAN/VPN (UDP) transports, `host_save=1`, sandboxed `coop-guest` saves, and the D3D12 `vkd3d-proton` overlay (`F9` menu and name tags). Full setup instructions: [docs/steam-deck.md](steam-deck.md).
 
-* **Run the launcher in DEATH STRANDING's own Proton prefix** (app id 1850570), for example with Protontricks:
-  `protontricks-launch --appid 1850570 StrandedTogether.exe`. In another prefix (a non-Steam shortcut of its own) the launcher and
-  the game it starts do not see your saves.
-* **The mod's DLL.** Wine uses its own `winhttp.dll` unless told otherwise. The launcher sets `WINEDLLOVERRIDES="winhttp=n,b"` for
-  every game it starts. To start the game from Steam yourself with the mod, add `WINEDLLOVERRIDES="winhttp=n,b" %command%` to the
-  game's launch options.
+* **Run the launcher in DEATH STRANDING's own Proton prefix** (app id 1850570) using [`tools/steamdeck/launch-steamdeck.sh`](../tools/steamdeck/launch-steamdeck.sh) or `protontricks-launch --appid 1850570 StrandedTogether.exe`. In another prefix (a standalone non-Steam shortcut) the launcher and game do not see your saves.
+* **The mod's DLL & prebuilt v1.5.3 forwarders.** Wine uses its own `winhttp.dll` unless told otherwise (`WINEDLLOVERRIDES="winhttp=n,b"`). In addition, prebuilt v1.5.3 releases used `\\.\GLOBALROOT\SystemRoot\System32\winhttp.dll.*` PE export forwarders, which fail in Wine/Proton (`STATUS_DLL_NOT_FOUND 0xc0000135`); builds from source resolve System32 dynamically via `winhttp_proxy.cpp` + `winhttp_proxy_x64.asm`, and [`tools/steamdeck/patch-proton-winhttp.py`](../tools/steamdeck/patch-proton-winhttp.py) patches prebuilt v1.5.3 releases in-place.
 * **What the launcher does differently under Wine** (seen by ntdll's `wine_get_version`; on Windows nothing changes):
   Steam counts as running with a `steam.exe` process or `SteamAppId` / `SteamGameId` / `STEAM_COMPAT_*` set; a missing sign-in is a
   warning ("Steam: cannot tell"). The account number comes from the registry, else `loginusers.vdf` (the prefix's, or the Linux
@@ -52,8 +48,7 @@ The mod is made and tested on Windows. **Nothing in this section has been tried 
   Solo test start `ds.exe` directly with `SteamAppId` set (`launch=direct`), not through `steam://`.
 * `launcher.log`, `--selftest` and the log zip's `summary.txt` name `wine=<version>` and why each check passed
   (`core::WineReport`): send the zip with a report.
-* Not known: whether the in-game Steam connection works under Proton with a directly started game, and whether split screen's two
-  windows, controllers and sound behave.
+* Not tested on Steam Deck: split screen's two simultaneous instances, controllers, and audio routing.
 
 ## Play
 

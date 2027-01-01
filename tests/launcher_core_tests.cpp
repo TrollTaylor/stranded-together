@@ -217,12 +217,12 @@ std::wstring NewTempDir(const wchar_t* prefix) {
     return dir;
 }
 
-// Bytes that pass LooksLikeOurDll: a PE header, the proxy's GLOBALROOT forwarder
+// Bytes that pass LooksLikeOurDll: a PE header, runtime proxy marker or legacy forwarder,
 // and the mod folder's name in UTF-16 (what the real build carries).
-std::string FakeOurDll(const std::string& salt = "") {
+std::string FakeDllWithMarker(const std::string& marker, const std::string& salt = "") {
     std::string b = "MZ";
     b.append(62, '\0');
-    b += "DllCanUnloadNow=\\\\.\\GLOBALROOT\\SystemRoot\\System32\\winhttp.dll.DllCanUnloadNow";
+    b += marker;
     b.append(8, '\0');
     for (char c : std::string("stranded_together")) {
         b.push_back(c);
@@ -230,6 +230,14 @@ std::string FakeOurDll(const std::string& salt = "") {
     }
     b += salt;
     return b;
+}
+
+std::string FakeOurDll(const std::string& salt = "") {
+    return FakeDllWithMarker("DllCanUnloadNow=\\\\.\\GLOBALROOT\\SystemRoot\\System32\\winhttp.dll.DllCanUnloadNow", salt);
+}
+
+std::string FakeRuntimeProxyDll(const std::string& salt = "") {
+    return FakeDllWithMarker("StrandedTogether.WinHttpProxy.v1", salt);
 }
 
 std::string PackageJsonFor(const std::string& dll, const std::string& build_id, const std::string& exe = "") {
@@ -838,8 +846,11 @@ void PackageAndMod() {
     CHECK(!ParsePackageText("{\"product\":\"other\",\"v\":1,\"version\":\"0.1.0\",\"files\":[{\"path\":\"winhttp.dll\",\"sha256\":\"" +
                             Sha256Hex(dll) + "\"}]}").ok);
     CHECK(LooksLikeOurDllBytes(dll));
+    CHECK(LooksLikeOurDllBytes(FakeRuntimeProxyDll("rt-a")));
+    CHECK(LooksLikeOurDllBytes("MZ" + std::string(62, '\0') + "C:\\windows\\system32\\winhttp.dll.WinHttpOpen" + "stranded_together"));
     CHECK(!LooksLikeOurDllBytes(std::string()) && !LooksLikeOurDllBytes("MZ" + std::string(100, 'x')));
     CHECK(!LooksLikeOurDllBytes("MZ" + std::string(62, '\0') + "\\\\.\\GLOBALROOT\\SystemRoot\\System32\\winhttp.dll.X"));
+    CHECK(!LooksLikeOurDllBytes("MZ" + std::string(62, '\0') + "StrandedTogether.WinHttpProxy.v1"));
 
     const std::wstring dir = NewTempDir(L"st-launcher-pkg-");
     std::string error;

@@ -62,12 +62,15 @@ function Resolve-Under([string]$Path, [string]$Default) {
 function Get-Sha256([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToUpperInvariant() }
 
 # The same test the launcher applies (core_install LooksLikeOurDll): a PE image with the
-# proxy's GLOBALROOT forwarders that names the stranded_together folder.
+# Stranded Together proxy marker (or legacy System32/Proton forwarders) and stranded_together folder.
 function Test-OurDll([string]$Path) {
     $bytes = [IO.File]::ReadAllBytes($Path)
     if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { return $false }
     $latin = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
-    if (-not $latin.Contains('\\.\GLOBALROOT\SystemRoot\System32\winhttp.dll.')) { return $false }
+    $hasProxy = $latin.Contains('StrandedTogether.WinHttpProxy.v1') -or
+                $latin.Contains('\\.\GLOBALROOT\SystemRoot\System32\winhttp.dll.') -or
+                $latin.Contains('C:\windows\system32\winhttp.dll.')
+    if (-not $hasProxy) { return $false }
     $wide = [Text.Encoding]::GetEncoding(28591).GetString([Text.Encoding]::Unicode.GetBytes('stranded_together'))
     return $latin.Contains('stranded_together') -or $latin.Contains($wide)
 }
@@ -102,7 +105,7 @@ if ($NoBuild) {
     foreach ($pair in @(@($dll, @("native\mod", "native\net", "native\include")), @($exe, @("native\launcher", "native\net", "native\include")))) {
         $built = (Get-Item -LiteralPath $pair[0]).LastWriteTimeUtc
         $newer = @(foreach ($d in $pair[1]) {
-                Get-ChildItem -LiteralPath (Join-Path $root $d) -Recurse -File -Include *.cpp, *.hpp, *.h, *.inc -ErrorAction SilentlyContinue |
+                Get-ChildItem -LiteralPath (Join-Path $root $d) -Recurse -File -Include *.cpp, *.hpp, *.h, *.inc, *.asm -ErrorAction SilentlyContinue |
                     Where-Object { $_.LastWriteTimeUtc -gt $built }
             })
         if ($newer.Count -gt 0) {

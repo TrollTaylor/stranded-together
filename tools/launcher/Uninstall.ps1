@@ -41,14 +41,17 @@ $Mod = Join-Path $GameDir "stranded_together"
 $Dll = Join-Path $GameDir "winhttp.dll"
 $Exe = Join-Path $GameDir "StrandedTogether.exe"
 
-# The launcher's check (core_install LooksLikeOurDll): a PE image with the proxy's GLOBALROOT forwarders that names the
-# stranded_together folder.
+# The launcher's check (core_install LooksLikeOurDll): a PE image with the Stranded Together
+# proxy marker (or legacy System32/Proton forwarders) that names the stranded_together folder.
 function Test-OurDll([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
     $bytes = [IO.File]::ReadAllBytes($Path)
     if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { return $false }
     $latin = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
-    if (-not $latin.Contains('\\.\GLOBALROOT\SystemRoot\System32\winhttp.dll.')) { return $false }
+    $hasProxy = $latin.Contains('StrandedTogether.WinHttpProxy.v1') -or
+                $latin.Contains('\\.\GLOBALROOT\SystemRoot\System32\winhttp.dll.') -or
+                $latin.Contains('C:\windows\system32\winhttp.dll.')
+    if (-not $hasProxy) { return $false }
     $wide = [Text.Encoding]::GetEncoding(28591).GetString([Text.Encoding]::Unicode.GetBytes('stranded_together'))
     return $latin.Contains('stranded_together') -or $latin.Contains($wide)
 }
