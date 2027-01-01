@@ -35,7 +35,7 @@ Productions, 505 Games or Sony Interactive Entertainment.
 - Steam running and logged in on every PC, each with its own account, and every guest a Steam friend of the host.
 - The **same Stranded Together version** and the same game version on every PC (the launcher checks both).
 - For split screen: one PC, one copy of the game and one Steam account, but a strong PC ([Split screen](#split-screen)).
-- Windows. Linux / Steam Deck through Proton is experimental and untested ([notes](docs/launcher.md#linux--steam-deck-experimental-untested)).
+- Windows, or SteamOS / Steam Deck through Proton 11.0 ([Steam Deck guide](docs/steam-deck.md)).
 - No port forwarding: the connection goes through Steam.
 
 ## Install
@@ -183,6 +183,7 @@ Your saves are not touched.
 - [docs/friend-test.md](docs/friend-test.md): a first two-PC session, step by step, and what to write down.
 - [docs/coop-session.md](docs/coop-session.md): how the host-held save session works.
 - [docs/launcher.md](docs/launcher.md): every launcher page (Play, Fun, Tools, Debug with the Local test on one PC).
+- [docs/steam-deck.md](docs/steam-deck.md): SteamOS / Steam Deck setup through Proton (including LAN / VPN UDP over Tailscale).
 
 ## For developers
 

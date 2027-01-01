@@ -7,7 +7,7 @@
 .DESCRIPTION
   Never overwrites or deletes a winhttp.dll that is not Stranded Together's
   (another mod or loader): the same check the launcher makes (a PE image with
-  the proxy's GLOBALROOT forwarders that names the stranded_together folder).
+  the Stranded Together proxy marker or legacy forwarders that names stranded_together).
 
   A -Session file is persistent (no one_shot): the mod reads it on every game
   start until -Uninstall or the launcher's Debug > Clear session removes it.
@@ -83,7 +83,10 @@ function Test-OurDll([string]$Path) {
     $bytes = [IO.File]::ReadAllBytes($Path)
     if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { return $false }
     $latin = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
-    if (-not $latin.Contains('\\.\GLOBALROOT\SystemRoot\System32\winhttp.dll.')) { return $false }
+    $hasProxy = $latin.Contains('StrandedTogether.WinHttpProxy.v1') -or
+                $latin.Contains('\\.\GLOBALROOT\SystemRoot\System32\winhttp.dll.') -or
+                $latin.Contains('C:\windows\system32\winhttp.dll.')
+    if (-not $hasProxy) { return $false }
     $wide = [Text.Encoding]::GetEncoding(28591).GetString([Text.Encoding]::Unicode.GetBytes('stranded_together'))
     return $latin.Contains('stranded_together') -or $latin.Contains($wide)
 }

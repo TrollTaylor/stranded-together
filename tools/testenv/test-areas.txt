@@ -161,6 +161,7 @@ tools/package.ps1                      none
 tools/deploy.ps1                       none
 tools/Test-Package.ps1                 none
 tools/gen_winhttp_proxy.py             boot
+tools/steamdeck/*                      none
 tools/textool/*                        textures
 
 # ---- the hidden test environment (ctest covers these tools; the run scripts and the supervisor run in every hidden run)
@@ -211,6 +212,8 @@ native/include/*                       link
 native/mod/dllmain.cpp                 boot
 native/mod/seh_guard.*                 boot
 native/mod/winhttp_forwards.inc        boot
+native/mod/winhttp_exports.inc         boot
+native/mod/winhttp_proxy*              boot
 native/mod/log.*                       boot
 native/mod/log_rules.hpp               boot logs
 native/mod/crash_dump.*                boot logs

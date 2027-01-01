@@ -143,9 +143,13 @@ PackageInfo ReadPackage(const InstancePaths& paths) {
 
 bool LooksLikeOurDllBytes(const std::string& bytes) {
     if (bytes.size() < 64 || bytes[0] != 'M' || bytes[1] != 'Z') return false;
-    // The forwarders the proxy generator writes (tools/gen_winhttp_proxy.py).
+    // Runtime proxy marker (current builds) or static PE forwarders (legacy v1.5.3 Windows / Proton).
+    static const char kRuntimeProxy[] = "StrandedTogether.WinHttpProxy.v1";
     static const char kForwarder[] = "\\\\.\\GLOBALROOT\\SystemRoot\\System32\\winhttp.dll.";
-    if (bytes.find(kForwarder) == std::string::npos) return false;
+    static const char kProtonForwarder[] = "C:\\windows\\system32\\winhttp.dll.";
+    const bool has_proxy = bytes.find(kRuntimeProxy) != std::string::npos || bytes.find(kForwarder) != std::string::npos ||
+                           bytes.find(kProtonForwarder) != std::string::npos;
+    if (!has_proxy) return false;
     static const char kFolder[] = "stranded_together";
     if (bytes.find(kFolder) != std::string::npos) return true;
     std::string wide;
